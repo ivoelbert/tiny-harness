@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>tiny-harness</title>
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+
+<form id="signin" hidden>
+	<h1>tiny-harness</h1>
+	<label for="key">Key</label>
+	<input id="key" type="password" autocomplete="current-password" required>
+	<button>Sign in</button>
+	<p id="signin-error" class="error" role="alert"></p>
+</form>
+
+<div id="app" hidden>
+	<aside id="sidebar">
+		<header>
+			<strong>tiny-harness</strong>
+			<button id="new" type="button">New session</button>
+		</header>
+		<nav id="sessions" aria-label="Sessions"></nav>
+		<footer>
+			<button id="open-mcp" type="button" class="quiet">MCP servers</button>
+			<button id="signout" type="button" class="quiet">Sign out</button>
+		</footer>
+	</aside>
+
+	<main>
+		<header id="bar">
+			<button id="menu" type="button" class="quiet" aria-label="Show sessions">☰</button>
+			<h1 id="title">New session</h1>
+			<span id="usage" title="How much of your Claude plan's limits is used"></span>
+			<div id="session-mcp"></div>
+			<button id="delete" type="button" class="quiet" hidden>Delete</button>
+		</header>
+		<div id="scroll">
+			<div id="transcript"></div>
+			<div id="live" class="assistant"></div>
+			<p id="status" role="status"></p>
+		</div>
+		<form id="composer">
+			<textarea id="input" rows="1" placeholder="Message the agent" aria-label="Message"></textarea>
+			<div class="row">
+				<select id="model" aria-label="Model">
+					<option value="opus">Opus</option>
+					<option value="fable">Fable</option>
+					<option value="sonnet">Sonnet</option>
+				</select>
+				<select id="effort" aria-label="Effort">
+					<option value="low">Low effort</option>
+					<option value="medium">Medium effort</option>
+					<option value="high" selected>High effort</option>
+					<option value="xhigh">Extra high effort</option>
+					<option value="max">Max effort</option>
+				</select>
+				<span class="grow"></span>
+				<button id="stop" type="button" class="danger" hidden>Stop</button>
+				<button id="send">Send</button>
+			</div>
+		</form>
+	</main>
+</div>
+
+<dialog id="mcp">
+	<h2>MCP servers</h2>
+	<p class="hint">The agent reaches a server only from its shell, at <code>http://mcp.internal</code>, and only in sessions where you switch the server on. A credential you save here is encrypted, is added to requests outside the agent's container, and cannot be read back.</p>
+	<ul id="mcp-list"></ul>
+	<form id="mcp-form">
+		<h3>Connect a server</h3>
+		<label>Name <input name="name" required pattern="[a-z][a-z0-9-]{0,31}" placeholder="github" autocomplete="off"></label>
+		<label>URL <input name="url" type="url" required placeholder="https://api.githubcopilot.com/mcp/" autocomplete="off"></label>
+		<label>Credential header <input name="header" value="Authorization" autocomplete="off"></label>
+		<label>Credential value <input name="value" type="password" placeholder="Bearer …" autocomplete="off"></label>
+		<label>Allowed tools <input name="tools" placeholder="All tools, or names separated by commas" autocomplete="off"></label>
+		<p id="mcp-error" class="error" role="alert"></p>
+		<div class="row">
+			<span class="grow"></span>
+			<button type="button" id="close-mcp" class="quiet">Close</button>
+			<button>Save</button>
+		</div>
+	</form>
+</dialog>
+
+</body>
+</html>

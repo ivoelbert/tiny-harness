@@ -1,0 +1,94 @@
+# tiny-harness
+
+A very small cloud harness for coding agents. Each session is one Linux container on Cloudflare that runs the stock [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI with a single tool, the shell. A Worker serves a web page where you start sessions, send messages, and watch the agent work. It runs on your Claude subscription and entirely on your own Cloudflare account.
+
+It is built for one person: whoever holds the key is the owner.
+
+## How it works
+
+- **Worker** (`src/index.ts`): checks the key and routes requests. It serves the page from `public/`.
+- **Session** (`src/session.ts`): one Durable Object per session. It owns the session's container and its event log (SQLite), and streams events to the page.
+- **Container** (`Dockerfile`): Debian with Node, Python, git, and Claude Code. No harness code runs in it.
+- **Turn**: one run of `claude -p --tools Bash` in the container, detached, writing JSON events to a file. The Session follows that file, so a turn keeps running when you close the page or the Worker is redeployed.
+- **Persistence**: after every turn the container's disk is saved as a snapshot. A container with no turn for 10 minutes is stopped, and the next message restores the snapshot. Files and the conversation come back; processes do not.
+- **Compaction**: Claude Code summarizes a conversation by itself when it nears the model's context window. The page shows when that happened.
+
+## Security model
+
+The container is treated as untrusted: the agent runs any command in it and it has open internet access, so anything in it could be read and sent elsewhere. Therefore it holds no credential.
+
+- **Claude token**: Claude Code in the container talks to `http://anthropic.internal`, which exists only as a handler in the Worker (`AnthropicEgress`). The handler adds the subscription token and forwards to `api.anthropic.com`. It allows only `POST /v1/messages`, and refuses requests that would make Anthropic's servers contact an address the container picks: `mcp_servers`, server-side tools such as web fetch, and content sourced from a URL (`src/policy.ts`).
+- **MCP credentials**: see below.
+- **Page**: it loads nothing from other sites (enforced by a Content-Security-Policy in `public/_headers`) and renders the agent's Markdown with `textContent` only.
+- **Sign-in**: one long random key, `ADMIN_KEY`, sent as a bearer token. The page keeps it in the browser's local storage. Putting [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) in front of the Worker is a good addition.
+
+What this does not protect: the files in a session. The agent can send anything in its container anywhere, so do not put secrets there.
+
+## MCP servers, without tools
+
+You can connect remote MCP servers (Streamable HTTP), but the model never gets them as tools. Its only tool stays the shell. The Worker is the MCP client, and the container reaches it at `http://mcp.internal`:
+
+```sh
+curl -s http://mcp.internal/                      # the servers switched on for this session, and how to use them
+curl -s http://mcp.internal/github                # a server's tools: name and one-sentence summary
+curl -s http://mcp.internal/github/get_me         # one tool: full description and input schema
+curl -s http://mcp.internal/github/get_me -d '{}' # call it; the body is the tool's arguments as JSON
+```
+
+The agent reads tool definitions only when it needs them, so a server with a hundred tools costs no context until it is used.
+
+How credentials stay safe (`McpEgress` in `src/egress.ts`, `src/mcp.ts`, `src/vault.ts`):
+
+- **Write-only**: you enter a credential on the page once. It is encrypted with AES-256-GCM under the Worker secret `MCP_KEY` before it is stored, and no route returns it.
+- **Added outside the container**: the handler adds the credential to requests it sends itself. Nothing from the container's request reaches the MCP server except a tool name and its JSON arguments; headers the container sends are dropped.
+- **Fixed destination**: a credential is sent only to the HTTPS URL you stored. Redirects are not followed.
+- **Scrubbed answers**: stored credential values are removed from everything returned to the container, in case a server echoes them.
+- **Off by default**: a server is reachable only in sessions where you switch it on, and you can limit it to a list of tools.
+- **Logged**: every tool call is written to the session's event log by the Worker, with its arguments, whatever command made it.
+
+Limits: servers that need an OAuth sign-in are not supported yet, only servers that take a credential in a header (or none). There is no per-call approval: a switched-on server can be called by anything running in the container, so give each credential the narrowest permissions that do the job.
+
+## Set up
+
+You need a Cloudflare account on the Workers Paid plan, Docker running locally, Node 24 or later, and a Claude subscription.
+
+```sh
+npm install
+
+# The subscription token. Run this where Claude Code is installed and copy the token it prints.
+claude setup-token
+
+# The Worker's three secrets, in a file that git ignores.
+cat > .env.secrets <<EOF
+CLAUDE_TOKEN=<the token from claude setup-token>
+ADMIN_KEY=$(openssl rand -hex 32)
+MCP_KEY=$(openssl rand -hex 32)
+EOF
+
+npx wrangler deploy --secrets-file .env.secrets
+```
+
+Open the Worker's URL and sign in with `ADMIN_KEY`. Later deploys are `npx wrangler deploy`. A deploy does not stop running containers; a session picks up a new image the next time its container starts from the image, which is only for new sessions.
+
+`wrangler dev` needs a kernel with TPROXY for the container's outbound handlers, so test on Cloudflare if your machine lacks it.
+
+## API
+
+Every route needs `authorization: Bearer <ADMIN_KEY>`.
+
+| Route | What it does |
+|---|---|
+| `GET /api/sessions`, `POST /api/sessions` | List sessions, create one |
+| `GET /api/sessions/<id>`, `DELETE /api/sessions/<id>` | A session's state; delete it with its container |
+| `POST /api/sessions/<id>/messages` | Start a turn: `{"text", "model", "effort"}`. `model` is `opus`, `fable`, or `sonnet`; `effort` is `low`, `medium`, `high`, `xhigh`, or `max` |
+| `POST /api/sessions/<id>/stop` | Stop the running turn |
+| `GET /api/sessions/<id>/stream?after=<seq>` | Server-sent events: stored events after `seq`, then live ones |
+| `PUT /api/sessions/<id>/mcp` | Switch MCP servers on for the session: `{"servers": ["github"]}` |
+| `GET /api/mcp`, `PUT /api/mcp/<name>`, `DELETE /api/mcp/<name>` | List, connect (`{"url", "headers", "tools"}`), remove MCP servers |
+
+## Develop
+
+```sh
+npm run check   # types
+npm test        # unit tests: request policy, event reader, MCP validation and sealing, Markdown
+```

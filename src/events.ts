@@ -1,0 +1,60 @@
+// Reads Claude Code's stream-json output, one JSON event per line, from a byte stream.
+
+export type Line = { text: string; end: number };
+
+// Splits a byte stream into lines and reports the absolute byte offset just past each line,
+// so a reader that stops can resume exactly after the last line it handled.
+export class LineReader {
+	private buffer = new Uint8Array(0);
+	private readonly decoder = new TextDecoder();
+	// The absolute offset of buffer[0] in the file.
+	private offset: number;
+
+	constructor(startOffset: number) {
+		this.offset = startOffset;
+	}
+
+	push(chunk: Uint8Array): Line[] {
+		const scanFrom = this.buffer.length;
+		const data = new Uint8Array(scanFrom + chunk.length);
+		data.set(this.buffer);
+		data.set(chunk, scanFrom);
+
+		const lines: Line[] = [];
+		let start = 0;
+		for (let i = scanFrom; i < data.length; i++) {
+			if (data[i] !== 10) continue;
+			lines.push({ text: this.decoder.decode(data.subarray(start, i)), end: this.offset + i + 1 });
+			start = i + 1;
+		}
+		this.buffer = data.slice(start);
+		this.offset += start;
+		return lines;
+	}
+}
+
+// What the session does with an event:
+// "store" keeps it in the session's log, "live" only forwards it to open pages, "skip" drops it.
+export type Disposition = "store" | "live" | "skip";
+
+export function classify(event: { type?: unknown; subtype?: unknown }): Disposition {
+	if (event.type === "stream_event") return "live";
+	// Progress reports. "status" says when Claude Code is summarizing a long conversation, which the page shows.
+	if (event.type === "system" && event.subtype === "status") return "live";
+	if (event.type === "system" && event.subtype === "thinking_tokens") return "skip";
+	return "store";
+}
+
+const MAX_STORED_BYTES = 1_000_000;
+const INIT_FIELDS = ["type", "subtype", "session_id", "model", "tools", "claude_code_version", "cwd"];
+
+// Returns the JSON to store for an event. The init event lists every setting of the run, so only the
+// fields the page uses are kept. An event too large for one row is replaced by a note saying so.
+export function toStored(event: Record<string, unknown>): string {
+	if (event.type === "system" && event.subtype === "init") {
+		return JSON.stringify(Object.fromEntries(INIT_FIELDS.filter((key) => key in event).map((key) => [key, event[key]])));
+	}
+	const json = JSON.stringify(event);
+	if (json.length <= MAX_STORED_BYTES) return json;
+	return JSON.stringify({ type: "harness.notice", message: `An event of type ${String(event.type)} was too large to keep (${json.length} characters).` });
+}
