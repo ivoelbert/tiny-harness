@@ -17,8 +17,6 @@ type OAuthLoaded = { url: string; app: OAuthApp | undefined; scope: string | und
 // An access token this close to its end is renewed before it is used.
 const RENEW_BEFORE_MS = 60_000;
 
-const TITLE_LENGTH = 80;
-
 export class Registry extends DurableObject<Env> {
 	private readonly sql: SqlStorage;
 	// The last task of each MCP server's queue. Tasks that read and then write a server's record run one at a time.
@@ -75,10 +73,15 @@ export class Registry extends DurableObject<Env> {
 		return this.sql.exec("SELECT 1 FROM sessions WHERE id = ?", id).toArray().length === 1;
 	}
 
-	// Records activity. A session takes its title from its first message.
-	touch(id: string, message: string): void {
-		const title = message.trim().replace(/\s+/g, " ").slice(0, TITLE_LENGTH);
-		this.sql.exec("UPDATE sessions SET updated_at = ?, title = CASE WHEN title = '' THEN ? ELSE title END WHERE id = ?", Date.now(), title, id);
+	// Records activity, and says whether the session still needs a name.
+	touch(id: string): boolean {
+		this.sql.exec("UPDATE sessions SET updated_at = ? WHERE id = ?", Date.now(), id);
+		return this.sql.exec<{ title: string }>("SELECT title FROM sessions WHERE id = ?", id).one().title === "";
+	}
+
+	// Names a session that has no name yet, and says whether it did.
+	setTitle(id: string, title: string): boolean {
+		return this.sql.exec("UPDATE sessions SET title = ? WHERE id = ? AND title = ''", title, id).rowsWritten > 0;
 	}
 
 	remove(id: string): void {

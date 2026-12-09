@@ -192,6 +192,11 @@ export class Session extends DurableObject<Env> {
 		this.append({ type: "harness.mcp", ...call });
 	}
 
+	// Tells the page the session's name, which arrives after its first message.
+	async announceTitle(title: string): Promise<void> {
+		this.append({ type: "harness.title", title });
+	}
+
 	async erase(): Promise<void> {
 		await this.exclusive(async () => {
 			for (const client of this.clients) client.controller.close();

@@ -269,7 +269,7 @@ function renderSessions() {
 		if (session.id === current.id) button.setAttribute("aria-current", "page");
 		const time = el("time", "", name === "Today" ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : date.toLocaleDateString(undefined, { month: "short", day: "numeric" }));
 		time.dateTime = date.toISOString();
-		button.append(el("span", "session-title", titleText(session.title)));
+		button.append(el("span", `session-title${session.id === renamed ? " renamed" : ""}`, titleText(session.title)));
 		if (session.id === current.id && current.running && current.ready) button.append(el("span", "live"));
 		else button.append(time);
 		button.addEventListener("click", (event) => {
@@ -281,6 +281,24 @@ function renderSessions() {
 	}
 	if (sessions.length === 0) nodes.push(el("p", "sessions-empty", "Your sessions appear here."));
 	$("sessions").replaceChildren(...nodes);
+	renamed = null;
+}
+
+// A session's name arrives a moment after its first message, and fades in where "New session" was.
+let renamed = null;
+function showTitle(title) {
+	const listed = sessions.find((session) => session.id === current.id);
+	if (!listed || listed.title === title) return;
+	listed.title = title;
+	$("title").textContent = titleText(title);
+	document.title = `${$("title").textContent} · tiny-harness`;
+	if (current.ready) {
+		renamed = current.id;
+		$("title").classList.remove("renamed");
+		void $("title").offsetWidth;
+		$("title").classList.add("renamed");
+	}
+	renderSessions();
 }
 
 // `history` says how the address changes: "push" for a session the person chose, "replace" when the page
@@ -307,6 +325,17 @@ async function openSession(id, { history: how = "replace" } = {}) {
 	renderSessions();
 	renderSessionMcp();
 	if (matchMedia("(hover: hover)").matches) $("input").focus();
+	// A session left before its name arrived gets the name from the list.
+	void api("GET", "/sessions")
+		.then((fresh) => {
+			let changed = false;
+			for (const listed of sessions) {
+				const title = fresh.find((other) => other.id === listed.id)?.title;
+				if (title && title !== listed.title) [listed.title, changed] = [title, true];
+			}
+			if (changed) renderSessions();
+		})
+		.catch(() => {});
 	if (!id) return;
 	void follow(session);
 	try {
@@ -453,11 +482,8 @@ $("composer").addEventListener("submit", async (event) => {
 		const answer = await api("POST", `/sessions/${current.id}/messages`, { text, model, effort });
 		if (!answer.accepted) throw new Error(answer.reason);
 		const session = sessions.find((candidate) => candidate.id === current.id);
-		if (session && !session.title) session.title = text.trim().replace(/\s+/g, " ").slice(0, 80);
 		if (session) session.updatedAt = Date.now();
 		sessions.sort((a, b) => b.updatedAt - a.updatedAt);
-		$("title").textContent = titleText(session?.title);
-		document.title = `${$("title").textContent} · tiny-harness`;
 		renderSessions();
 	} catch (error) {
 		setRunning(false);
@@ -895,6 +921,9 @@ function show(event) {
 			break;
 		case "harness.mcp":
 			showMcpCall(event);
+			break;
+		case "harness.title":
+			showTitle(event.title);
 			break;
 		case "harness.notice":
 			note(event.message, "info");

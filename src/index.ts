@@ -5,6 +5,7 @@ import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { EFFORTS, MODELS, type Message } from "./session";
 import { cleanUp, type CleanupReport } from "./snapshots";
+import { nameFor } from "./title";
 
 export { AnthropicEgress, McpEgress } from "./egress";
 export { Registry } from "./registry";
@@ -56,7 +57,7 @@ export default {
 		);
 	},
 
-	async fetch(request: Request, env: Env): Promise<Response> {
+	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const url = new URL(request.url);
 		const [root, collection, id, action, extra] = url.pathname.split("/").filter(Boolean);
 		// Public: how the harness describes itself to OAuth providers that take a URL as the client ID.
@@ -140,7 +141,16 @@ export default {
 		if (action === "messages" && method === "POST") {
 			const message = parseMessage(await request.json().catch(() => null));
 			if (!message) return json({ error: `Send JSON with text, and optionally model (${MODELS.join(", ")}) and effort (${EFFORTS.join(", ")}).` }, 400);
-			await registry.touch(id, message.text);
+			// The first message names the session, alongside starting the turn, which can take a while.
+			// The name reaches the page as an event in the session's stream.
+			if (await registry.touch(id)) {
+				ctx.waitUntil(
+					(async () => {
+						const title = await nameFor(env.CLAUDE_TOKEN, message.text);
+						if (await registry.setTitle(id, title)) await session.announceTitle(title);
+					})(),
+				);
+			}
 			return json(await session.send(message), 202);
 		}
 		if (action === "stop" && method === "POST") return json(await session.stop());
