@@ -17,9 +17,6 @@ export type CatalogEntry = {
 
 export const CATALOG: readonly CatalogEntry[] = [
 	{ name: "github", title: "GitHub", url: "https://api.githubcopilot.com/mcp/", scope: "repo", app: { registerAt: "https://github.com/settings/applications/new" } },
-	{ name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp" },
-	{ name: "notion", title: "Notion", url: "https://mcp.notion.com/mcp" },
-	{ name: "sentry", title: "Sentry", url: "https://mcp.sentry.dev/mcp" },
 ];
 
 export const catalogEntry = (name: string) => CATALOG.find((entry) => entry.name === name);

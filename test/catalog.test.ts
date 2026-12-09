@@ -5,7 +5,8 @@ import { publicHttpsProblem, validName, validateServer } from "../src/mcp.ts";
 import { NeedsSignIn, StoredProvider } from "../src/oauth.ts";
 
 const github = catalogEntry("github")!;
-const linear = catalogEntry("linear")!;
+// A provider that registers clients itself, as Linear does. The catalog has none today, but the code supports them.
+const selfRegistering = { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp" };
 const APP = { OAUTH_GITHUB_CLIENT_ID: "Ov23abc", OAUTH_GITHUB_CLIENT_SECRET: "shh" };
 
 test("every built-in server has a usable name and a public https address", () => {
@@ -31,7 +32,7 @@ test("a provider's OAuth app is two Worker secrets, and both are needed", () => 
 	assert.equal(ready(github, {}), false);
 	assert.equal(ready(github, appsOf(APP)), true);
 	// A provider that registers clients itself needs nothing from the deployment, and never gets its secrets.
-	assert.equal(ready(linear, {}), true);
+	assert.equal(ready(selfRegistering, {}), true);
 	assert.deepEqual(appsOf({ OAUTH_LINEAR_CLIENT_ID: "x", OAUTH_LINEAR_CLIENT_SECRET: "y", ADMIN_KEY: "k" }), {});
 });
 

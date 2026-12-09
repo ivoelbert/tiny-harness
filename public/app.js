@@ -850,7 +850,8 @@ function renderServers() {
 		...servers.map((server) => {
 			const item = el("li");
 			const signedIn = server.oauth.signedIn;
-			const mark = el("span", "server-mark", titleOf(server).slice(0, 1).toUpperCase());
+			const mark = el("span", "server-mark");
+			mark.append(MARKS[server.name] ? icon(MARKS[server.name]) : titleOf(server).slice(0, 1).toUpperCase());
 			const text = el("div", "server-text");
 			const name = el("div", "server-name", titleOf(server));
 			if (signedIn) name.append(el("span", "badge badge-ok", "Connected"));
@@ -901,6 +902,39 @@ function renderServers() {
 	);
 }
 
+// The built-in servers that have a mark in the sprite. Others show their first letter.
+const MARKS = { github: "github" };
+
+// A server's name is part of the address the agent calls, so it is lowercase letters, digits, and hyphens.
+const toName = (text) => text.toLowerCase().replace(/[\s_.]+/g, "-").replace(/[^a-z0-9-]/g, "").replace(/^[^a-z]+/, "").slice(0, 32);
+// A name from a server's address: its most specific part that is not a generic word, as "glideapps" in mcp.glideapps.dev.
+function nameFromUrl(address) {
+	try {
+		const labels = new URL(address).hostname.split(".").slice(0, -1).filter((label) => !["mcp", "www", "api"].includes(label));
+		return toName(labels.at(-1) ?? "");
+	} catch {
+		return "";
+	}
+}
+const nameInput = $("mcp-form").elements.name;
+const urlInput = $("mcp-form").elements.url;
+// True once the person typed a name, so the address no longer fills it in.
+let nameTyped = false;
+const showAddress = () => {
+	$("mcp-address-name").textContent = nameInput.value || "example";
+};
+nameInput.addEventListener("input", () => {
+	const name = toName(nameInput.value);
+	if (name !== nameInput.value) nameInput.value = name;
+	nameTyped = nameInput.value !== "";
+	showAddress();
+});
+urlInput.addEventListener("input", () => {
+	if (nameTyped) return;
+	nameInput.value = nameFromUrl(urlInput.value);
+	showAddress();
+});
+
 const hostOf = (address) => {
 	try {
 		return new URL(address).host;
@@ -939,6 +973,8 @@ $("mcp-form").addEventListener("submit", async (event) => {
 			tools: tools.length ? tools : null,
 		});
 		event.target.reset();
+		nameTyped = false;
+		showAddress();
 		$("mcp-add").open = false;
 		clearMessages();
 		await loadServers();

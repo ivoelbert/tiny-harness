@@ -488,6 +488,10 @@ dialog:not([open])::backdrop { opacity: 0; }
 #mcp-add[open] > summary { color: var(--ink); }
 #mcp-form { display: grid; gap: 14px; padding: 4px 14px 14px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1.6fr; gap: 12px; }
+.form-grid-url { grid-template-columns: 1.6fr 1fr; }
+#mcp-address { margin-top: -6px; }
+#mcp-address code { font-size: 11.5px; }
+.server-mark .icon { width: 18px; height: 18px; color: var(--ink); }
 .sub > summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; cursor: pointer; font-size: 12.5px; color: var(--ink-2); }
 .sub > summary:hover { color: var(--ink); }
 .sub > summary .icon { transition: transform 0.2s var(--ease); }
