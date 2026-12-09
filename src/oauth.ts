@@ -13,7 +13,8 @@ import {
 	type StoredOAuthClientInformation,
 	type StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
-// With its extension, so that Node can load this file in the tests.
+// With their extensions, so that Node can load this file in the tests.
+import type { OAuthApp } from "./catalog.ts";
 import { publicHttpsProblem, validName } from "./mcp.ts";
 
 // Where the provider sends the owner's browser back to. It is a static page that hands the result to the API.
@@ -28,8 +29,6 @@ const REQUEST_MS = 20_000;
 export type OAuthRecord = {
 	// The harness's public address when the sign-in started. The provider redirects back to it.
 	origin?: string;
-	// The secret of a client the owner registered with the provider by hand.
-	clientSecret?: string;
 	// Clients the harness registered itself, by the issuer of the authorization server that knows them.
 	clients: Record<string, StoredOAuthClientInformation>;
 	tokens?: StoredOAuthTokens;
@@ -89,10 +88,11 @@ export class StoredProvider implements OAuthClientProvider {
 
 	private readonly name: string;
 	private readonly record: OAuthRecord;
+	// `app` is the deployment's OAuth app, for a built-in server whose provider requires one.
 	// `interactive` is true only while the owner is signing in from the page.
-	private readonly options: { clientId: string | null; interactive: boolean };
+	private readonly options: { app: OAuthApp | undefined; interactive: boolean };
 
-	constructor(name: string, record: OAuthRecord, options: { clientId: string | null; interactive: boolean }) {
+	constructor(name: string, record: OAuthRecord, options: { app: OAuthApp | undefined; interactive: boolean }) {
 		this.name = name;
 		this.record = record;
 		this.options = options;
@@ -103,7 +103,7 @@ export class StoredProvider implements OAuthClientProvider {
 	}
 
 	get clientMetadataUrl(): string | undefined {
-		return this.options.clientId ? undefined : this.record.origin + CLIENT_DOCUMENT_PATH;
+		return this.options.app ? undefined : this.record.origin + CLIENT_DOCUMENT_PATH;
 	}
 
 	get clientMetadata(): OAuthClientMetadata {
@@ -118,20 +118,17 @@ export class StoredProvider implements OAuthClientProvider {
 	}
 
 	clientInformation(ctx?: OAuthClientInformationContext): StoredOAuthClientInformation | undefined {
-		const { clientId } = this.options;
-		if (clientId) {
-			// A secret goes in the request body, the form every provider documents. Providers that list the
-			// methods they accept, and do not list this one, get the SDK's choice instead.
-			const secret = this.record.clientSecret;
-			return { client_id: clientId, ...(secret ? { client_secret: secret, token_endpoint_auth_method: "client_secret_post" } : {}) } as StoredOAuthClientInformation;
-		}
+		const { app } = this.options;
+		// The secret goes in the request body, the form every provider documents. Providers that list the
+		// methods they accept, and do not list this one, get the SDK's choice instead.
+		if (app) return { client_id: app.clientId, client_secret: app.clientSecret, token_endpoint_auth_method: "client_secret_post" } as StoredOAuthClientInformation;
 		const issuer = ctx?.issuer ?? this.record.tokens?.issuer;
 		return issuer ? this.record.clients[issuer] : undefined;
 	}
 
 	saveClientInformation(information: StoredOAuthClientInformation, ctx?: OAuthClientInformationContext): void {
 		const issuer = ctx?.issuer ?? information.issuer;
-		if (!this.options.clientId && issuer) this.record.clients[issuer] = information;
+		if (!this.options.app && issuer) this.record.clients[issuer] = information;
 	}
 
 	tokens(): StoredOAuthTokens | undefined {
@@ -206,7 +203,7 @@ export function describeFailure(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
 	// The SDK's words for a provider, such as GitHub, that neither registers clients on request nor takes a client document.
 	if (/dynamic client registration/i.test(message)) {
-		return "this provider only signs in clients that were registered with it by hand. Register an OAuth app with the provider, then save the server again with the app's client ID and secret";
+		return "this provider only signs in clients that were registered with it by hand, so a server of your own cannot use it. It has to be one of the built-in servers, with an OAuth app of the deployment";
 	}
 	return message;
 }

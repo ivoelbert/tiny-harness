@@ -69,34 +69,32 @@
 
 <dialog id="mcp">
 	<h2>MCP servers</h2>
-	<p class="hint">The agent reaches a server only from its shell, at <code>http://mcp.internal</code>, and only in sessions where you switch the server on. A credential you save here, and the tokens of a sign-in, are encrypted, are added to requests outside the agent's container, and cannot be read back.</p>
+	<p class="hint">The agent reaches a server only from its shell, at <code>http://mcp.internal</code>, and only in sessions where you switch the server on. Your sign-ins and credentials are encrypted, are added to requests outside the agent's container, and cannot be read back.</p>
 	<p id="mcp-notice" role="status"></p>
 	<ul id="mcp-list"></ul>
-	<form id="mcp-form">
-		<h3>Connect a server</h3>
-		<label>Name <input name="name" required pattern="[a-z][a-z0-9-]{0,31}" placeholder="github" autocomplete="off"></label>
-		<label>URL <input name="url" type="url" required placeholder="https://api.githubcopilot.com/mcp/" autocomplete="off"></label>
-		<label>Allowed tools <input name="tools" placeholder="All tools, or names separated by commas" autocomplete="off"></label>
-		<p class="hint">A server that uses OAuth needs nothing more: save it, then press Sign in.</p>
-		<details>
-			<summary>Credential in a header, for servers that take a token instead</summary>
-			<label>Header <input name="header" value="Authorization" autocomplete="off"></label>
-			<label>Value <input name="value" type="password" placeholder="Bearer …" autocomplete="off"></label>
-		</details>
-		<details>
-			<summary>Your own OAuth app, for providers such as GitHub</summary>
-			<p class="hint">Some providers only sign in clients that were registered with them by hand. Register an OAuth app there with the callback URL <code id="callback-url"></code>, then enter its client ID and secret here.</p>
-			<label>Client ID <input name="clientId" autocomplete="off"></label>
-			<label>Client secret <input name="clientSecret" type="password" autocomplete="off"></label>
-			<label>Scopes <input name="scope" placeholder="What the server asks for, or your own list separated by spaces" autocomplete="off"></label>
-		</details>
-		<p id="mcp-error" class="error" role="alert"></p>
-		<div class="row">
-			<span class="grow"></span>
-			<button type="button" id="close-mcp" class="quiet">Close</button>
-			<button>Save</button>
-		</div>
-	</form>
+	<details id="mcp-add">
+		<summary>Add another server</summary>
+		<form id="mcp-form">
+			<label>Name <input name="name" required pattern="[a-z][a-z0-9-]{0,31}" placeholder="docs" autocomplete="off"></label>
+			<label>URL <input name="url" type="url" required placeholder="https://example.com/mcp" autocomplete="off"></label>
+			<label>Allowed tools <input name="tools" placeholder="All tools, or names separated by commas" autocomplete="off"></label>
+			<p class="hint">A server that uses OAuth needs nothing more: save it, then press Sign in.</p>
+			<details>
+				<summary>Credential in a header, for servers that take a token instead</summary>
+				<label>Header <input name="header" value="Authorization" autocomplete="off"></label>
+				<label>Value <input name="value" type="password" placeholder="Bearer …" autocomplete="off"></label>
+			</details>
+			<div class="row">
+				<span class="grow"></span>
+				<button>Save</button>
+			</div>
+		</form>
+	</details>
+	<p id="mcp-error" class="error" role="alert"></p>
+	<div class="row">
+		<span class="grow"></span>
+		<button type="button" id="close-mcp" class="quiet">Close</button>
+	</div>
 </dialog>
 
 </body>

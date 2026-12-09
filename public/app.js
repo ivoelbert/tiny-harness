@@ -356,9 +356,11 @@ function show(event) {
 
 function renderSessionMcp() {
 	$("session-mcp").replaceChildren(
-		...(current.id ? servers : []).map((server) => {
+		// A built-in server appears here once it is connected.
+		...(current.id ? servers.filter((server) => !server.builtin || server.oauth.signedIn) : []).map((server) => {
+			const title = server.builtin?.title ?? server.name;
 			const label = el("label");
-			label.title = `Let the agent in this session use the MCP server ${server.name}`;
+			label.title = `Let the agent in this session use the MCP server ${title}`;
 			const box = el("input");
 			box.type = "checkbox";
 			box.checked = current.mcp.includes(server.name);
@@ -370,10 +372,36 @@ function renderSessionMcp() {
 					box.checked = !box.checked;
 				}
 			});
-			label.append(box, server.name);
+			label.append(box, title);
 			return label;
 		}),
 	);
+}
+
+// A button that starts a sign-in at the server's provider, or forgets the sign-in.
+function signButton(server, labels) {
+	const signedIn = server.oauth.signedIn;
+	const button = el("button", signedIn || !labels.primary ? "quiet" : "", signedIn ? labels.out : labels.in);
+	button.type = "button";
+	button.addEventListener("click", async () => {
+		$("mcp-error").textContent = "";
+		$("mcp-notice").textContent = "";
+		button.disabled = true;
+		try {
+			if (signedIn) {
+				await api("POST", `/mcp/${server.name}/signout`);
+				await loadServers();
+			} else {
+				// The Worker answers with the provider's sign-in page. The provider sends the browser back to /oauth/callback.
+				const { url } = await api("POST", `/mcp/${server.name}/signin`);
+				if (new URL(url).protocol === "https:") location.assign(url);
+			}
+		} catch (error) {
+			button.disabled = false;
+			$("mcp-error").textContent = error.message;
+		}
+	});
+	return button;
 }
 
 function renderServers() {
@@ -381,34 +409,26 @@ function renderServers() {
 		...servers.map((server) => {
 			const item = el("li");
 			const text = el("div");
-			text.append(el("strong", "", server.name), el("small", "", server.url));
 			const signedIn = server.oauth.signedIn;
+			if (server.builtin) {
+				// A built-in server: one button, and nothing to fill in.
+				const { title, ready } = server.builtin;
+				item.className = "builtin";
+				text.append(el("strong", "", title));
+				if (signedIn) text.append(el("small", "", "Connected"));
+				else if (ready) text.append(el("small", "", "Not connected"));
+				else text.append(el("small", "wrap", `Not available yet. Whoever runs this tiny-harness sets ${title} up once, in a terminal: npm run oauth-app ${server.name}`));
+				const connect = signButton(server, { in: "Connect", out: "Disconnect", primary: true });
+				connect.disabled = !signedIn && !ready;
+				item.append(text, connect);
+				return item;
+			}
+			text.append(el("strong", "", server.name), el("small", "", server.url));
 			const facts = [
 				signedIn ? `Signed in through ${hostOf(server.oauth.issuer)}` : server.headerNames.length ? `Credential in ${server.headerNames.join(", ")}` : "Not signed in",
-				server.oauth.clientId ? "Your OAuth app" : null,
 				server.tools ? `Tools: ${server.tools.join(", ")}` : "All tools",
 			];
-			text.append(el("small", "", facts.filter(Boolean).join(" · ")));
-			const sign = el("button", "quiet", signedIn ? "Sign out" : "Sign in");
-			sign.type = "button";
-			sign.addEventListener("click", async () => {
-				$("mcp-error").textContent = "";
-				$("mcp-notice").textContent = "";
-				sign.disabled = true;
-				try {
-					if (signedIn) {
-						await api("POST", `/mcp/${server.name}/signout`);
-						await loadServers();
-					} else {
-						// The Worker answers with the provider's sign-in page. The provider sends the browser back to /oauth/callback.
-						const { url } = await api("POST", `/mcp/${server.name}/signin`);
-						if (new URL(url).protocol === "https:") location.assign(url);
-					}
-				} catch (error) {
-					sign.disabled = false;
-					$("mcp-error").textContent = error.message;
-				}
-			});
+			text.append(el("small", "", facts.join(" · ")));
 			const remove = el("button", "quiet", "Remove");
 			remove.type = "button";
 			remove.addEventListener("click", async () => {
@@ -416,7 +436,7 @@ function renderServers() {
 				await api("DELETE", `/mcp/${server.name}`);
 				await loadServers();
 			});
-			item.append(text, sign, remove);
+			item.append(text, signButton(server, { in: "Sign in", out: "Sign out", primary: false }), remove);
 			return item;
 		}),
 	);
@@ -442,7 +462,6 @@ $("open-mcp").addEventListener("click", () => {
 	$("mcp-notice").textContent = "";
 	$("mcp").showModal();
 });
-$("callback-url").textContent = `${location.origin}/oauth/callback`;
 $("close-mcp").addEventListener("click", () => $("mcp").close());
 $("mcp-form").addEventListener("submit", async (event) => {
 	event.preventDefault();
@@ -454,7 +473,6 @@ $("mcp-form").addEventListener("submit", async (event) => {
 			url: form.get("url"),
 			headers: value ? { [String(form.get("header")).trim() || "Authorization"]: value } : {},
 			tools: tools.length ? tools : null,
-			oauth: { clientId: form.get("clientId"), clientSecret: form.get("clientSecret"), scope: form.get("scope") },
 		});
 		event.target.reset();
 		$("mcp-error").textContent = "";

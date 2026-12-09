@@ -144,14 +144,23 @@ dialog h3 { margin: 4px 0 0; font-size: 15px; }
 #mcp-list li { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; }
 #mcp-list div { flex: 1; min-width: 0; }
 #mcp-list small { display: block; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#mcp-list small.wrap { white-space: normal; }
 #mcp-list li button { white-space: nowrap; }
 /* On a narrow page the buttons go under the text, which would otherwise be cut to a few letters. */
 @media (max-width: 560px) {
 	#mcp-list li { flex-wrap: wrap; justify-content: flex-end; gap: 2px 10px; }
 	#mcp-list div { flex: 1 1 100%; }
+	/* A built-in server has one button and a short text, so they stay side by side. */
+	#mcp-list li.builtin { flex-wrap: nowrap; }
+	#mcp-list li.builtin div { flex: 1; }
 }
 #mcp-notice { color: var(--accent); font-weight: 600; margin: 0 0 10px; }
 #mcp-notice:empty { display: none; }
+#mcp-error:empty { display: none; }
+#mcp-error { margin-bottom: 10px; }
+#mcp-add { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 12px; }
+#mcp-add > summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+#mcp-add[open] > summary { margin-bottom: 10px; }
 #mcp-form { display: grid; gap: 8px; }
 #mcp-form details { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
 #mcp-form details[open] { display: grid; gap: 8px; }

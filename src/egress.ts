@@ -2,6 +2,7 @@
 // They hold the credentials, so the container never does.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { Client, SdkHttpError, StreamableHTTPClientTransport, UnauthorizedError, type AuthProvider } from "@modelcontextprotocol/client";
+import { appsOf, catalogEntry } from "./catalog";
 import { MCP_HOST, parseRoute, redact, summary } from "./mcp";
 import { checkModelRequest } from "./policy";
 
@@ -82,13 +83,13 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string }> {
 		if (found.signedIn) {
 			server.auth = {
 				token: async () => {
-					token = await registry.oauthToken(name);
+					token = await registry.oauthToken(name, appsOf(this.env));
 					if (token) secrets[`oauth token ${Object.keys(secrets).length}`] = token;
 					return token;
 				},
 				// The server refused the token. The request is sent once more when the registry could renew it.
 				onUnauthorized: async () => {
-					if (!(await registry.oauthRenew(name, token))) throw new UnauthorizedError();
+					if (!(await registry.oauthRenew(name, token, appsOf(this.env)))) throw new UnauthorizedError();
 				},
 			};
 		}
@@ -140,7 +141,9 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string }> {
 		} catch (error) {
 			console.error(JSON.stringify({ egress: "mcp", server: name, failed: redact(String(error), secrets) }));
 			if (refusedSignIn(error)) {
-				return reply(401, { error: `The MCP server ${name} needs the user to sign in. Only the user can do that: ask them to open "MCP servers" in tiny-harness and sign in to ${name}. Nothing in this container can.` }, secrets);
+				const entry = catalogEntry(name);
+				const how = entry ? `press Connect next to ${entry.title}` : `sign in to ${name}`;
+				return reply(401, { error: `The MCP server ${name} needs the user to sign in. Only the user can do that: ask them to open "MCP servers" in tiny-harness and ${how}. Nothing in this container can.` }, secrets);
 			}
 			return reply(502, { error: `The MCP server ${name} did not answer the request: ${String(error)}` }, secrets);
 		}

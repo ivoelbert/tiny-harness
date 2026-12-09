@@ -24,7 +24,7 @@ if (!query) {
 		});
 		const result = await response.json().catch(() => ({}));
 		if (response.ok && result.server) {
-			sessionStorage.setItem("mcpNotice", `Signed in to ${result.server}.`);
+			sessionStorage.setItem("mcpNotice", `${result.title ?? result.server} is connected.`);
 			location.replace("/");
 		} else {
 			say(result.error ?? "The sign-in could not be finished.");

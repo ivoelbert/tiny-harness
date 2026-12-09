@@ -10,20 +10,22 @@
 // The handler adds the server's credential outside the container and sends requests only to the URL the
 // owner stored, so nothing in the container can read a credential or point one at another address.
 
+// With its extension, so that Node can load this file in the tests.
+import { catalogEntry } from "./catalog.ts";
+
 export const MCP_HOST = "mcp.internal";
 
-// Optional OAuth settings. A client ID and secret are for providers, such as GitHub, where the owner has to
-// register the harness as a client by hand. `scope` replaces the scopes the server asks for.
-export type McpOAuthInput = { clientId: string | null; clientSecret: string | null; scope: string | null };
-// What the owner enters. Every header value and the client secret are treated as secrets.
-export type McpServerInput = { url: string; headers: Record<string, string>; tools: string[] | null; oauth: McpOAuthInput };
-// What the page may see.
+// What a user enters for a server of their own. Every header value is treated as a secret.
+export type McpServerInput = { url: string; headers: Record<string, string>; tools: string[] | null };
+// What the page may see. `builtin` is set for a server of the catalog; `ready` is false while the
+// deployment lacks the OAuth app that server's provider requires.
 export type McpServerInfo = {
 	name: string;
 	url: string;
 	headerNames: string[];
 	tools: string[] | null;
-	oauth: { clientId: string | null; scope: string | null; signedIn: boolean; issuer: string | null };
+	oauth: { signedIn: boolean; issuer: string | null };
+	builtin: { title: string; ready: boolean } | null;
 };
 // What the gateway works with.
 export type McpServerOpen = { url: string; headers: Record<string, string>; tools: string[] | null; signedIn: boolean };
@@ -39,7 +41,9 @@ export function validateServer(name: string, input: unknown): { ok: true; server
 	const deny = (reason: string) => ({ ok: false as const, reason });
 	if (!validName(name)) return deny("the name must be 1 to 32 lowercase letters, digits, or hyphens, starting with a letter");
 	if (typeof input !== "object" || input === null || Array.isArray(input)) return deny("send a JSON object with url, headers, and optionally tools");
-	const { url, headers = {}, tools = null, oauth = null } = input as Record<string, unknown>;
+	// A built-in server's address is the harness's to choose: the deployment's OAuth app is used there.
+	if (catalogEntry(name)) return deny(`${name} is a built-in server. Connect it with its button instead`);
+	const { url, headers = {}, tools = null } = input as Record<string, unknown>;
 
 	let parsed: URL;
 	try {
@@ -65,16 +69,7 @@ export function validateServer(name: string, input: unknown): { ok: true; server
 		return deny("tools must be a list of tool names, or null to allow every tool");
 	}
 
-	if (typeof oauth !== "object" || Array.isArray(oauth)) return deny("oauth must be an object with clientId, clientSecret, and scope");
-	const settings: McpOAuthInput = { clientId: null, clientSecret: null, scope: null };
-	for (const key of ["clientId", "clientSecret", "scope"] as const) {
-		const value = (oauth as Record<string, unknown> | null)?.[key];
-		if (value == null || value === "") continue;
-		if (typeof value !== "string" || value.length > 2048 || /[\r\n\0]/.test(value)) return deny(`oauth.${key} must be one line of text`);
-		settings[key] = value.trim();
-	}
-	if (settings.clientSecret && !settings.clientId) return deny("an OAuth client secret needs its client ID");
-	return { ok: true, server: { url: parsed.toString(), headers: headers as Record<string, string>, tools: tools as string[] | null, oauth: settings } };
+	return { ok: true, server: { url: parsed.toString(), headers: headers as Record<string, string>, tools: tools as string[] | null } };
 }
 
 // Says what is wrong with an address that a credential would be sent to, or undefined when it is a public

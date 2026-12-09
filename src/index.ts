@@ -1,5 +1,6 @@
 // The Worker: checks the caller's key and routes API requests to the registry and the session Durable Objects.
 // Files in public/ are served before this code runs, and they hold no secrets.
+import { appsOf } from "./catalog";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { EFFORTS, MODELS, type Message } from "./session";
@@ -44,9 +45,9 @@ export default {
 		const registry = env.REGISTRY.getByName("main");
 		const method = request.method;
 
-		// MCP servers. A credential goes in with PUT and no route returns it.
+		// MCP servers. GET lists the built-in servers and the user's own. A credential goes in with PUT and no route returns it.
 		if (collection === "mcp" && !action) {
-			if (!id && method === "GET") return json(await registry.mcpList());
+			if (!id && method === "GET") return json(await registry.mcpList(appsOf(env)));
 			if (id && method === "PUT") {
 				const checked = validateServer(id, await request.json().catch(() => null));
 				if (!checked.ok) return json({ error: `The server was not saved: ${checked.reason}.` }, 400);
@@ -63,7 +64,7 @@ export default {
 		// the provider sends the browser to a static page, which passes what it received to "finish".
 		if (collection === "mcp" && id && method === "POST" && !extra && validName(id)) {
 			if (action === "signin") {
-				const started = await registry.oauthStart(id, url.origin);
+				const started = await registry.oauthStart(id, url.origin, appsOf(env));
 				return json(started, "url" in started ? 200 : 400);
 			}
 			if (action === "signout") {
@@ -73,7 +74,7 @@ export default {
 		}
 		if (collection === "oauth" && id === "finish" && method === "POST" && !action) {
 			const { query } = ((await request.json().catch(() => null)) ?? {}) as { query?: unknown };
-			const finished = await registry.oauthFinish(typeof query === "string" ? query.slice(0, 8192) : "");
+			const finished = await registry.oauthFinish(typeof query === "string" ? query.slice(0, 8192) : "", appsOf(env));
 			return json(finished, "server" in finished ? 200 : 400);
 		}
 		if (collection !== "sessions" || extra) return json({ error: "Not found" }, 404);
@@ -102,7 +103,8 @@ export default {
 		if (action === "stop" && method === "POST") return json(await session.stop());
 		if (action === "mcp" && method === "PUT") {
 			const { servers } = ((await request.json().catch(() => null)) ?? {}) as { servers?: unknown };
-			const known = (await registry.mcpList()).map((server) => server.name);
+			// A built-in server can be switched on once the user has connected it.
+			const known = (await registry.mcpList(appsOf(env))).filter((server) => !server.builtin || server.oauth.signedIn).map((server) => server.name);
 			if (!Array.isArray(servers) || !servers.every((name) => known.includes(name))) return json({ error: `Send {"servers": [...]} with names from: ${known.join(", ") || "none connected"}.` }, 400);
 			await session.setMcpServers([...new Set(servers as string[])]);
 			return json({ mcp: servers });
