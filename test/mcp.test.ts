@@ -18,7 +18,7 @@ test("a sealed value opens with its key and label, and with nothing else", async
 
 test("a server needs a public https address", () => {
 	const ok = validateServer("github", { url: "https://api.githubcopilot.com/mcp/#frag", headers: { Authorization: "Bearer x" }, tools: ["get_me"] });
-	assert.deepEqual(ok, { ok: true, server: { url: "https://api.githubcopilot.com/mcp/", headers: { Authorization: "Bearer x" }, tools: ["get_me"] } });
+	assert.deepEqual(ok, { ok: true, server: { url: "https://api.githubcopilot.com/mcp/", headers: { Authorization: "Bearer x" }, tools: ["get_me"], oauth: { clientId: null, clientSecret: null, scope: null } } });
 	const reason = (url: string) => (validateServer("s", { url }) as { reason?: string }).reason;
 	assert.match(reason("http://example.com/mcp") ?? "", /https/);
 	assert.match(reason("https://user:pw@example.com/mcp") ?? "", /user name/);
@@ -39,6 +39,17 @@ test("names, headers, and tools are checked", () => {
 	assert.match(reason("s", { url, headers: { "bad name": "x" } }) ?? "", /not a header name/);
 	assert.match(reason("s", { url, tools: "get_me" }) ?? "", /list of tool names/);
 	assert.equal(reason("s", { url, headers: { "X-MCP-Tools": "get_me,push_files" }, tools: null }), undefined);
+});
+
+test("the settings of the owner's own OAuth app are checked", () => {
+	const url = "https://example.com/mcp";
+	const saved = validateServer("s", { url, oauth: { clientId: " Ov23abc ", clientSecret: "shh", scope: "" } });
+	assert.deepEqual(saved.ok && saved.server.oauth, { clientId: "Ov23abc", clientSecret: "shh", scope: null });
+	const reason = (oauth: unknown) => (validateServer("s", { url, oauth }) as { reason?: string }).reason;
+	assert.match(reason({ clientSecret: "shh" }) ?? "", /needs its client ID/);
+	assert.match(reason({ clientId: "a\nb" }) ?? "", /one line/);
+	assert.match(reason({ clientId: 7 }) ?? "", /one line/);
+	assert.match(reason(["x"]) ?? "", /must be an object/);
 });
 
 test("stored header values are removed from text", () => {

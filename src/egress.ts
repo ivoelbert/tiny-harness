@@ -1,8 +1,8 @@
 // Outbound handlers: code in the Worker that receives requests a session container sends to a placeholder host.
 // They hold the credentials, so the container never does.
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { MCP_HOST, parseRoute, redact, summary, type McpServerInput } from "./mcp";
+import { Client, SdkHttpError, StreamableHTTPClientTransport, UnauthorizedError, type AuthProvider } from "@modelcontextprotocol/client";
+import { MCP_HOST, parseRoute, redact, summary } from "./mcp";
 import { checkModelRequest } from "./policy";
 
 export const ANTHROPIC_HOST = "anthropic.internal";
@@ -70,15 +70,34 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string }> {
 		}
 
 		const name = route.server;
-		const server = enabled.includes(name) ? await this.env.REGISTRY.getByName("main").mcpOpen(name) : undefined;
-		if (!server) return reply(404, { error: `No MCP server named ${JSON.stringify(name)} is switched on for this session. Switched on: ${enabled.join(", ") || "none"}.` });
-		const allowed = (tool: string) => server.tools === null || server.tools.includes(tool);
+		const registry = this.env.REGISTRY.getByName("main");
+		const found = enabled.includes(name) ? await registry.mcpOpen(name) : undefined;
+		if (!found) return reply(404, { error: `No MCP server named ${JSON.stringify(name)} is switched on for this session. Switched on: ${enabled.join(", ") || "none"}.` });
+		const allowed = (tool: string) => found.tools === null || found.tools.includes(tool);
+
+		// Everything that must not reach the container: the stored header values, and each OAuth token this request used.
+		const secrets: Record<string, string> = { ...found.headers };
+		let token: string | undefined;
+		const server: Connection = { url: found.url, headers: found.headers };
+		if (found.signedIn) {
+			server.auth = {
+				token: async () => {
+					token = await registry.oauthToken(name);
+					if (token) secrets[`oauth token ${Object.keys(secrets).length}`] = token;
+					return token;
+				},
+				// The server refused the token. The request is sent once more when the registry could renew it.
+				onUnauthorized: async () => {
+					if (!(await registry.oauthRenew(name, token))) throw new UnauthorizedError();
+				},
+			};
+		}
 
 		try {
 			if (!route.tool) {
 				if (method !== "GET") return reply(405, { error: `Use GET to list tools. To call one, POST to ${ROOT}/${name}/<tool>.` });
 				const { tools } = await withClient(server, (client) => client.listTools());
-				return reply(200, { server: name, tools: tools.filter((tool) => allowed(tool.name)).map((tool) => ({ name: tool.name, summary: summary(tool.description) })) }, server);
+				return reply(200, { server: name, tools: tools.filter((tool) => allowed(tool.name)).map((tool) => ({ name: tool.name, summary: summary(tool.description) })) }, secrets);
 			}
 
 			const toolName = route.tool;
@@ -87,7 +106,7 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string }> {
 				const { tools } = await withClient(server, (client) => client.listTools());
 				const tool = tools.find((candidate) => candidate.name === toolName);
 				if (!tool) return reply(404, { error: `${name} has no tool named ${JSON.stringify(toolName)}. GET ${ROOT}/${name} lists its tools.` });
-				return reply(200, { name: tool.name, description: tool.description, inputSchema: tool.inputSchema, annotations: tool.annotations, call: `POST ${ROOT}/${name}/${tool.name}` }, server);
+				return reply(200, { name: tool.name, description: tool.description, inputSchema: tool.inputSchema, annotations: tool.annotations, call: `POST ${ROOT}/${name}/${tool.name}` }, secrets);
 			}
 
 			const text = await request.text();
@@ -106,30 +125,40 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string }> {
 			const record = (ok: boolean, error?: string) =>
 				this.ctx.waitUntil(
 					session
-						.recordMcp({ server: name, tool: toolName, ok, ms: Date.now() - started, arguments: redact(text, server.headers).slice(0, 2000), error: error && redact(error, server.headers) })
+						.recordMcp({ server: name, tool: toolName, ok, ms: Date.now() - started, arguments: redact(text, secrets).slice(0, 2000), error: error && redact(error, secrets) })
 						.catch((failure: unknown) => console.error("recording an MCP call failed", String(failure))),
 				);
 			try {
 				const result = await withClient(server, (client) => client.callTool({ name: toolName, arguments: args as Record<string, unknown> }, { timeout: CALL_TIMEOUT_MS }));
 				record(!result.isError);
-				return reply(result.isError ? 422 : 200, { isError: Boolean(result.isError), content: result.content, structuredContent: result.structuredContent }, server);
+				return reply(result.isError ? 422 : 200, { isError: Boolean(result.isError), content: result.content, structuredContent: result.structuredContent }, secrets);
 			} catch (error) {
-				record(false, String(error));
+				// The transcript shows this line to the user.
+				record(false, refusedSignIn(error) ? `Not signed in to ${name}` : String(error));
 				throw error;
 			}
 		} catch (error) {
-			console.error(JSON.stringify({ egress: "mcp", server: name, failed: redact(String(error), server.headers) }));
-			return reply(502, { error: `The MCP server ${name} did not answer the request: ${String(error)}` }, server);
+			console.error(JSON.stringify({ egress: "mcp", server: name, failed: redact(String(error), secrets) }));
+			if (refusedSignIn(error)) {
+				return reply(401, { error: `The MCP server ${name} needs the user to sign in. Only the user can do that: ask them to open "MCP servers" in tiny-harness and sign in to ${name}. Nothing in this container can.` }, secrets);
+			}
+			return reply(502, { error: `The MCP server ${name} did not answer the request: ${String(error)}` }, secrets);
 		}
 	}
 }
 
+type Connection = { url: string; headers: Record<string, string>; auth?: AuthProvider };
+
+// True when the server answered 401: there is no sign-in, or it has ended and could not be renewed.
+const refusedSignIn = (error: unknown) => UnauthorizedError.isInstance(error) || (SdkHttpError.isInstance(error) && error.status === 401);
+
 // One connection per request. The client first tries the protocol of 2026-07-28, which has no handshake,
 // and falls back to the older handshake when the server does not speak it.
-async function withClient<T>(server: McpServerInput, use: (client: Client) => Promise<T>): Promise<T> {
+async function withClient<T>(server: Connection, use: (client: Client) => Promise<T>): Promise<T> {
 	const client = new Client({ name: "tiny-harness", version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
 	// The credential is sent only to the stored URL: a redirect is returned as it is, which the client treats as a failure.
-	const transport = new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers, redirect: "manual" } });
+	// An OAuth token, when the owner signed in, takes the place of a stored Authorization header.
+	const transport = new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers, redirect: "manual" }, ...(server.auth ? { authProvider: server.auth } : {}) });
 	await client.connect(transport);
 	try {
 		return await use(client);
@@ -138,8 +167,7 @@ async function withClient<T>(server: McpServerInput, use: (client: Client) => Pr
 	}
 }
 
-// Every answer to the container passes through here, so every answer has the server's header values removed.
-function reply(status: number, body: unknown, server?: McpServerInput): Response {
-	const text = JSON.stringify(body, null, 1);
-	return new Response((server ? redact(text, server.headers) : text) + "\n", { status, headers: { "content-type": "application/json" } });
+// Every answer to the container passes through here, so every answer has the server's secrets removed.
+function reply(status: number, body: unknown, secrets: Record<string, string> = {}): Response {
+	return new Response(redact(JSON.stringify(body, null, 1), secrets) + "\n", { status, headers: { "content-type": "application/json" } });
 }

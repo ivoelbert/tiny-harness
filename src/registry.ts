@@ -1,17 +1,26 @@
 // The one Durable Object that knows which sessions exist and which MCP servers the owner connected.
 import { DurableObject } from "cloudflare:workers";
-import type { McpServerInfo, McpServerInput } from "./mcp";
+import { auth } from "@modelcontextprotocol/client";
+import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
+import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
 import { seal, unseal } from "./vault";
 
 export type SessionInfo = { id: string; title: string; createdAt: number; updatedAt: number };
 
 type Row = { id: string; title: string; created_at: number; updated_at: number };
 type McpRow = { name: string; url: string; header_names: string; tools: string | null };
+type OAuthRow = { client_id: string | null; scope: string | null; sealed: string };
+type OAuthLoaded = { url: string; clientId: string | null; scope: string | null; record: OAuthRecord };
+
+// An access token this close to its end is renewed before it is used.
+const RENEW_BEFORE_MS = 60_000;
 
 const TITLE_LENGTH = 80;
 
 export class Registry extends DurableObject<Env> {
 	private readonly sql: SqlStorage;
+	// The last task of each MCP server's queue. Tasks that read and then write a server's record run one at a time.
+	private readonly queues = new Map<string, Promise<unknown>>();
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
@@ -32,6 +41,15 @@ export class Registry extends DurableObject<Env> {
 				sealed TEXT NOT NULL,
 				header_names TEXT NOT NULL,
 				tools TEXT
+			)`,
+		);
+		// A server's OAuth state. `sealed` is an OAuthRecord, encrypted: tokens, registered clients, a client secret.
+		this.sql.exec(
+			`CREATE TABLE IF NOT EXISTS mcp_oauth (
+				name TEXT PRIMARY KEY,
+				client_id TEXT,
+				scope TEXT,
+				sealed TEXT NOT NULL
 			)`,
 		);
 	}
@@ -65,34 +83,194 @@ export class Registry extends DurableObject<Env> {
 
 	// ---- MCP servers ----
 
-	mcpList(): McpServerInfo[] {
-		return this.sql
-			.exec<McpRow>("SELECT name, url, header_names, tools FROM mcp_servers ORDER BY name")
-			.toArray()
-			.map((row) => ({ name: row.name, url: row.url, headerNames: JSON.parse(row.header_names), tools: row.tools === null ? null : JSON.parse(row.tools) }));
-	}
-
-	// Stores a server, replacing one of the same name. `server` has passed validateServer().
-	async mcpPut(name: string, server: McpServerInput): Promise<void> {
-		const sealed = await seal(this.env.MCP_KEY, name, JSON.stringify(server.headers));
-		this.sql.exec(
-			"INSERT OR REPLACE INTO mcp_servers (name, url, sealed, header_names, tools) VALUES (?, ?, ?, ?, ?)",
-			name,
-			server.url,
-			sealed,
-			JSON.stringify(Object.keys(server.headers)),
-			server.tools === null ? null : JSON.stringify(server.tools),
+	async mcpList(): Promise<McpServerInfo[]> {
+		const rows = this.sql.exec<McpRow>("SELECT name, url, header_names, tools FROM mcp_servers ORDER BY name").toArray();
+		return Promise.all(
+			rows.map(async (row) => {
+				const oauth = await this.oauthLoad(row.name);
+				const tokens = oauth?.record.tokens;
+				return {
+					name: row.name,
+					url: row.url,
+					headerNames: JSON.parse(row.header_names),
+					tools: row.tools === null ? null : JSON.parse(row.tools),
+					oauth: { clientId: oauth?.clientId ?? null, scope: oauth?.scope ?? null, signedIn: Boolean(tokens), issuer: tokens?.issuer ?? null },
+				};
+			}),
 		);
 	}
 
-	mcpRemove(name: string): void {
-		this.sql.exec("DELETE FROM mcp_servers WHERE name = ?", name);
+	// Stores a server, replacing one of the same name and signing it out. `server` has passed validateServer().
+	async mcpPut(name: string, server: McpServerInput): Promise<void> {
+		await this.exclusive(name, async () => {
+			const record: OAuthRecord = { clients: {}, ...(server.oauth.clientSecret ? { clientSecret: server.oauth.clientSecret } : {}) };
+			const [headers, oauth] = await Promise.all([seal(this.env.MCP_KEY, name, JSON.stringify(server.headers)), seal(this.env.MCP_KEY, `oauth:${name}`, JSON.stringify(record))]);
+			this.sql.exec(
+				"INSERT OR REPLACE INTO mcp_servers (name, url, sealed, header_names, tools) VALUES (?, ?, ?, ?, ?)",
+				name,
+				server.url,
+				headers,
+				JSON.stringify(Object.keys(server.headers)),
+				server.tools === null ? null : JSON.stringify(server.tools),
+			);
+			this.sql.exec("INSERT OR REPLACE INTO mcp_oauth (name, client_id, scope, sealed) VALUES (?, ?, ?, ?)", name, server.oauth.clientId, server.oauth.scope, oauth);
+		});
+	}
+
+	async mcpRemove(name: string): Promise<void> {
+		await this.exclusive(name, async () => {
+			this.sql.exec("DELETE FROM mcp_servers WHERE name = ?", name);
+			this.sql.exec("DELETE FROM mcp_oauth WHERE name = ?", name);
+		});
 	}
 
 	// Returns a server with its headers readable. Only the MCP gateway calls this; no route of the Worker does.
-	async mcpOpen(name: string): Promise<McpServerInput | undefined> {
+	async mcpOpen(name: string): Promise<McpServerOpen | undefined> {
 		const [row] = this.sql.exec<McpRow & { sealed: string }>("SELECT name, url, sealed, header_names, tools FROM mcp_servers WHERE name = ?", name).toArray();
 		if (!row) return undefined;
-		return { url: row.url, headers: JSON.parse(await unseal(this.env.MCP_KEY, name, row.sealed)), tools: row.tools === null ? null : JSON.parse(row.tools) };
+		const oauth = await this.oauthLoad(name);
+		return {
+			url: row.url,
+			headers: JSON.parse(await unseal(this.env.MCP_KEY, name, row.sealed)),
+			tools: row.tools === null ? null : JSON.parse(row.tools),
+			signedIn: Boolean(oauth?.record.tokens),
+		};
+	}
+
+	// ---- OAuth sign-in for MCP servers ----
+
+	// Starts a sign-in and returns the address of the provider's page for the owner's browser.
+	// `origin` is the harness's own public address, where the provider sends the browser back to.
+	async oauthStart(name: string, origin: string): Promise<{ url: string } | { error: string }> {
+		return this.exclusive(name, async () => {
+			const loaded = await this.oauthLoad(name);
+			if (!loaded) return { error: `No MCP server is named ${name}.` };
+			const { record } = loaded;
+			// A client registered for another address of the harness has the wrong redirect address.
+			if (record.origin !== origin) record.clients = {};
+			record.origin = origin;
+			// A new sign-in replaces the old one and asks the server again which authorization server it uses.
+			delete record.tokens;
+			delete record.discovery;
+			delete record.pending;
+			const provider = new StoredProvider(name, record, { clientId: loaded.clientId, interactive: true });
+			try {
+				const challenge = await challengeOf(loaded.url);
+				const scope = loaded.scope ?? challenge.scope;
+				await auth(provider, { serverUrl: loaded.url, fetchFn: guardedFetch, ...(scope ? { scope } : {}), ...(challenge.resourceMetadataUrl ? { resourceMetadataUrl: challenge.resourceMetadataUrl } : {}) });
+			} catch (error) {
+				return { error: `The sign-in could not start: ${describeFailure(error)}.` };
+			} finally {
+				await this.oauthSave(name, record);
+			}
+			const url = provider.authorizationUrl;
+			if (url?.protocol !== "https:") return { error: "The sign-in could not start: the server gave no HTTPS sign-in page." };
+			return { url: url.toString() };
+		});
+	}
+
+	// Finishes a sign-in with the query string the provider sent the browser back with.
+	async oauthFinish(query: string): Promise<{ server: string } | { error: string }> {
+		const params = new URLSearchParams(query);
+		const state = params.get("state") ?? "";
+		const stale = { error: "This sign-in is not valid any more. Start it again from MCP servers." };
+		const name = serverOfState(state);
+		if (!name) return stale;
+		return this.exclusive(name, async () => {
+			const loaded = await this.oauthLoad(name);
+			if (!loaded || !pendingMatches(loaded.record, state, Date.now())) return stale;
+			const { record } = loaded;
+			const provider = new StoredProvider(name, record, { clientId: loaded.clientId, interactive: true });
+			try {
+				// The error text in the query is not shown: anyone can put text into a link to the callback page.
+				if (params.has("error")) return { error: params.get("error") === "access_denied" ? "Access was not granted." : "The provider answered with an error instead of signing in." };
+				const code = params.get("code");
+				const iss = params.get("iss");
+				if (!code) return stale;
+				await auth(provider, { serverUrl: loaded.url, authorizationCode: code, fetchFn: guardedFetch, ...(iss ? { iss } : {}), ...(loaded.scope ? { scope: loaded.scope } : {}) });
+				return { server: name };
+			} catch (error) {
+				return { error: `The sign-in could not be finished: ${describeFailure(error)}.` };
+			} finally {
+				// A state and its code verifier are used once.
+				delete record.pending;
+				await this.oauthSave(name, record);
+			}
+		});
+	}
+
+	async oauthSignOut(name: string): Promise<void> {
+		await this.exclusive(name, async () => {
+			const loaded = await this.oauthLoad(name);
+			if (!loaded) return;
+			delete loaded.record.tokens;
+			delete loaded.record.discovery;
+			delete loaded.record.pending;
+			await this.oauthSave(name, loaded.record);
+		});
+	}
+
+	// The access token for a request to the server, renewed first when it is about to end.
+	// Only the MCP gateway calls this and oauthRenew; no route of the Worker does.
+	async oauthToken(name: string): Promise<string | undefined> {
+		return this.exclusive(name, async () => {
+			const loaded = await this.oauthLoad(name);
+			const tokens = loaded?.record.tokens;
+			if (!loaded || !tokens) return undefined;
+			const life = tokens.expires_in === undefined ? Infinity : tokens.expires_in * 1000;
+			const left = (loaded.record.obtainedAt ?? 0) + life - Date.now();
+			// At most half the token's life, or a token that lives less than the margin would be renewed on every request.
+			if (tokens.refresh_token && left < Math.min(RENEW_BEFORE_MS, life / 2)) await this.renew(name, loaded);
+			return loaded.record.tokens?.access_token ?? tokens.access_token;
+		});
+	}
+
+	// Called when the server refused `refused` as an access token. Returns true when a different token is now stored.
+	async oauthRenew(name: string, refused: string | undefined): Promise<boolean> {
+		return this.exclusive(name, async () => {
+			const loaded = await this.oauthLoad(name);
+			const tokens = loaded?.record.tokens;
+			if (!loaded || !tokens) return false;
+			// Another request renewed the token while this one was waiting.
+			if (tokens.access_token !== refused) return true;
+			if (tokens.refresh_token) return this.renew(name, loaded);
+			// A refused token that cannot be renewed is of no use. The page then shows the server as signed out.
+			delete loaded.record.tokens;
+			await this.oauthSave(name, loaded.record);
+			return false;
+		});
+	}
+
+	// Exchanges the refresh token for new tokens. Call it inside exclusive().
+	private async renew(name: string, loaded: OAuthLoaded): Promise<boolean> {
+		const provider = new StoredProvider(name, loaded.record, { clientId: loaded.clientId, interactive: false });
+		try {
+			return (await auth(provider, { serverUrl: loaded.url, fetchFn: guardedFetch })) === "AUTHORIZED";
+		} catch (error) {
+			if (!(error instanceof NeedsSignIn)) console.error(JSON.stringify({ oauth: "renewing failed", server: name, error: describeFailure(error) }));
+			return false;
+		} finally {
+			await this.oauthSave(name, loaded.record);
+		}
+	}
+
+	private async oauthLoad(name: string): Promise<OAuthLoaded | undefined> {
+		const [server] = this.sql.exec<{ url: string }>("SELECT url FROM mcp_servers WHERE name = ?", name).toArray();
+		if (!server) return undefined;
+		const [row] = this.sql.exec<OAuthRow>("SELECT client_id, scope, sealed FROM mcp_oauth WHERE name = ?", name).toArray();
+		const record: OAuthRecord = row ? JSON.parse(await unseal(this.env.MCP_KEY, `oauth:${name}`, row.sealed)) : { clients: {} };
+		return { url: server.url, clientId: row?.client_id ?? null, scope: row?.scope ?? null, record };
+	}
+
+	private async oauthSave(name: string, record: OAuthRecord): Promise<void> {
+		const sealed = await seal(this.env.MCP_KEY, `oauth:${name}`, JSON.stringify(record));
+		this.sql.exec("INSERT INTO mcp_oauth (name, sealed) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET sealed = excluded.sealed", name, sealed);
+	}
+
+	// Runs the tasks of one MCP server one at a time, in the order they were requested.
+	private exclusive<T>(name: string, task: () => Promise<T>): Promise<T> {
+		const result = (this.queues.get(name) ?? Promise.resolve()).then(task, task);
+		this.queues.set(name, result.catch(() => undefined));
+		return result;
 	}
 }

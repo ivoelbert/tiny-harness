@@ -1,6 +1,7 @@
 // The Worker: checks the caller's key and routes API requests to the registry and the session Durable Objects.
 // Files in public/ are served before this code runs, and they hold no secrets.
 import { validName, validateServer } from "./mcp";
+import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { EFFORTS, MODELS, type Message } from "./session";
 
 export { AnthropicEgress, McpEgress } from "./egress";
@@ -34,6 +35,10 @@ export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
 		const url = new URL(request.url);
 		const [root, collection, id, action, extra] = url.pathname.split("/").filter(Boolean);
+		// Public: how the harness describes itself to OAuth providers that take a URL as the client ID.
+		if (url.pathname === CLIENT_DOCUMENT_PATH && request.method === "GET") {
+			return Response.json(clientDocument(url.origin), { headers: { "cache-control": "public, max-age=3600" } });
+		}
 		if (root !== "api") return new Response("Not found\n", { status: 404 });
 		if (!(await authorized(request, env))) return json({ error: "Unauthorized" }, 401);
 		const registry = env.REGISTRY.getByName("main");
@@ -53,6 +58,23 @@ export default {
 				return json({ deleted: id });
 			}
 			return json({ error: "Not found" }, 404);
+		}
+		// OAuth sign-in to an MCP server. It starts and ends in the owner's browser, and both ends need the key:
+		// the provider sends the browser to a static page, which passes what it received to "finish".
+		if (collection === "mcp" && id && method === "POST" && !extra && validName(id)) {
+			if (action === "signin") {
+				const started = await registry.oauthStart(id, url.origin);
+				return json(started, "url" in started ? 200 : 400);
+			}
+			if (action === "signout") {
+				await registry.oauthSignOut(id);
+				return json({ signedOut: id });
+			}
+		}
+		if (collection === "oauth" && id === "finish" && method === "POST" && !action) {
+			const { query } = ((await request.json().catch(() => null)) ?? {}) as { query?: unknown };
+			const finished = await registry.oauthFinish(typeof query === "string" ? query.slice(0, 8192) : "");
+			return json(finished, "server" in finished ? 200 : 400);
 		}
 		if (collection !== "sessions" || extra) return json({ error: "Not found" }, 404);
 		if (!id) {

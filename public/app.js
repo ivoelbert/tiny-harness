@@ -110,6 +110,14 @@ async function start() {
 	$("app").hidden = false;
 	renderSessions();
 	await openSession(sessions.some((session) => session.id === location.hash.slice(1)) ? location.hash.slice(1) : null);
+	// Coming back from a provider's sign-in page: show the result where the sign-in started.
+	const notice = sessionStorage.getItem("mcpNotice");
+	if (notice) {
+		sessionStorage.removeItem("mcpNotice");
+		renderServers();
+		$("mcp-notice").textContent = notice;
+		$("mcp").showModal();
+	}
 }
 
 // ---- Sessions ----
@@ -374,7 +382,33 @@ function renderServers() {
 			const item = el("li");
 			const text = el("div");
 			text.append(el("strong", "", server.name), el("small", "", server.url));
-			text.append(el("small", "", `${server.headerNames.length ? `Credential in ${server.headerNames.join(", ")}` : "No credential"} · ${server.tools ? `Tools: ${server.tools.join(", ")}` : "All tools"}`));
+			const signedIn = server.oauth.signedIn;
+			const facts = [
+				signedIn ? `Signed in through ${hostOf(server.oauth.issuer)}` : server.headerNames.length ? `Credential in ${server.headerNames.join(", ")}` : "Not signed in",
+				server.oauth.clientId ? "Your OAuth app" : null,
+				server.tools ? `Tools: ${server.tools.join(", ")}` : "All tools",
+			];
+			text.append(el("small", "", facts.filter(Boolean).join(" · ")));
+			const sign = el("button", "quiet", signedIn ? "Sign out" : "Sign in");
+			sign.type = "button";
+			sign.addEventListener("click", async () => {
+				$("mcp-error").textContent = "";
+				$("mcp-notice").textContent = "";
+				sign.disabled = true;
+				try {
+					if (signedIn) {
+						await api("POST", `/mcp/${server.name}/signout`);
+						await loadServers();
+					} else {
+						// The Worker answers with the provider's sign-in page. The provider sends the browser back to /oauth/callback.
+						const { url } = await api("POST", `/mcp/${server.name}/signin`);
+						if (new URL(url).protocol === "https:") location.assign(url);
+					}
+				} catch (error) {
+					sign.disabled = false;
+					$("mcp-error").textContent = error.message;
+				}
+			});
 			const remove = el("button", "quiet", "Remove");
 			remove.type = "button";
 			remove.addEventListener("click", async () => {
@@ -382,11 +416,19 @@ function renderServers() {
 				await api("DELETE", `/mcp/${server.name}`);
 				await loadServers();
 			});
-			item.append(text, remove);
+			item.append(text, sign, remove);
 			return item;
 		}),
 	);
 }
+
+const hostOf = (address) => {
+	try {
+		return new URL(address).host;
+	} catch {
+		return "the provider";
+	}
+};
 
 async function loadServers() {
 	servers = await api("GET", "/mcp");
@@ -397,8 +439,10 @@ async function loadServers() {
 $("open-mcp").addEventListener("click", () => {
 	renderServers();
 	$("mcp-error").textContent = "";
+	$("mcp-notice").textContent = "";
 	$("mcp").showModal();
 });
+$("callback-url").textContent = `${location.origin}/oauth/callback`;
 $("close-mcp").addEventListener("click", () => $("mcp").close());
 $("mcp-form").addEventListener("submit", async (event) => {
 	event.preventDefault();
@@ -410,6 +454,7 @@ $("mcp-form").addEventListener("submit", async (event) => {
 			url: form.get("url"),
 			headers: value ? { [String(form.get("header")).trim() || "Authorization"]: value } : {},
 			tools: tools.length ? tools : null,
+			oauth: { clientId: form.get("clientId"), clientSecret: form.get("clientSecret"), scope: form.get("scope") },
 		});
 		event.target.reset();
 		$("mcp-error").textContent = "";

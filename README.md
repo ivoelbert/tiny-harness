@@ -46,7 +46,31 @@ How credentials stay safe (`McpEgress` in `src/egress.ts`, `src/mcp.ts`, `src/va
 - **Off by default**: a server is reachable only in sessions where you switch it on, and you can limit it to a list of tools.
 - **Logged**: every tool call is written to the session's event log by the Worker, with its arguments, whatever command made it.
 
-Limits: servers that need an OAuth sign-in are not supported yet, only servers that take a credential in a header (or none). There is no per-call approval: a switched-on server can be called by anything running in the container, so give each credential the narrowest permissions that do the job.
+Limit: there is no per-call approval. A switched-on server can be called by anything running in the container, so give each credential, and each sign-in's scopes, the narrowest permissions that do the job.
+
+### Signing in with OAuth
+
+Most hosted MCP servers want an OAuth sign-in instead of a pasted token. Save the server with its URL only, then press **Sign in** next to it. Your browser goes to the provider, you approve, and the provider sends you back. The Worker runs the flow with the MCP SDK's client code (`src/oauth.ts`, `Registry` in `src/registry.ts`): it finds the server's authorization server from the server's own metadata, uses PKCE (S256), checks the issuer, and renews access tokens with the refresh token, shortly before they end or once after the server refuses one.
+
+How the harness introduces itself depends on what the provider accepts:
+
+| The provider accepts | What you do | Examples |
+|---|---|---|
+| A client ID metadata document | Nothing. The harness publishes one at `/oauth/client.json` | Linear, Notion, Sentry |
+| Dynamic client registration | Nothing. The harness registers itself once | Cloudflare |
+| Only clients registered by hand | Register an OAuth app with the provider, with the callback URL `https://<your harness>/oauth/callback`, and enter its client ID and secret under "Your own OAuth app" | GitHub |
+
+For GitHub's server (`https://api.githubcopilot.com/mcp/`), create the app at <https://github.com/settings/developers>. Without a scope list of your own, the harness asks for every scope the server lists; enter `repo`, for example, to ask for less.
+
+What keeps a sign-in safe:
+
+- **Tokens never enter the container.** Access tokens, refresh tokens, and your app's client secret are sealed like header credentials, added to requests by the Worker, and scrubbed from answers. No route returns them.
+- **Only you can start or finish one.** The provider sends your browser to a static page, `/oauth/callback`, which passes the result to the API with your key. A link to that page opened by someone else, or with a made-up `state`, does nothing.
+- **One use, ten minutes.** A sign-in's `state` and PKCE verifier work once and for ten minutes. The provider's error text is never shown, because anyone can put text in a link.
+- **Public HTTPS only.** An MCP server chooses the addresses of its metadata and its authorization server, so the Worker contacts them only at public HTTPS addresses and follows no redirect.
+- **The agent cannot sign in.** When a sign-in is missing or has ended, the gateway answers 401 and tells the agent to ask you.
+
+Saving a server again, or pressing Sign out, forgets its tokens. Sign out does not revoke them at the provider; do that in the provider's settings.
 
 ## Set up
 
@@ -84,11 +108,15 @@ Every route needs `authorization: Bearer <ADMIN_KEY>`.
 | `POST /api/sessions/<id>/stop` | Stop the running turn |
 | `GET /api/sessions/<id>/stream?after=<seq>` | Server-sent events: stored events after `seq`, then live ones |
 | `PUT /api/sessions/<id>/mcp` | Switch MCP servers on for the session: `{"servers": ["github"]}` |
-| `GET /api/mcp`, `PUT /api/mcp/<name>`, `DELETE /api/mcp/<name>` | List, connect (`{"url", "headers", "tools"}`), remove MCP servers |
+| `GET /api/mcp`, `PUT /api/mcp/<name>`, `DELETE /api/mcp/<name>` | List, connect (`{"url", "headers", "tools", "oauth": {"clientId", "clientSecret", "scope"}}`), remove MCP servers |
+| `POST /api/mcp/<name>/signin`, `POST /api/mcp/<name>/signout` | Start an OAuth sign-in (answers `{"url"}` for the browser to visit); forget its tokens |
+| `POST /api/oauth/finish` | Finish a sign-in with the query string the provider sent back: `{"query"}`. The page at `/oauth/callback` calls it |
+
+`GET /oauth/client.json` needs no key: providers fetch it to learn who is asking.
 
 ## Develop
 
 ```sh
 npm run check   # types
-npm test        # unit tests: request policy, event reader, MCP validation and sealing, Markdown
+npm test        # unit tests: request policy, event reader, MCP validation and sealing, OAuth state and addresses, Markdown
 ```

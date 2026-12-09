@@ -12,10 +12,21 @@
 
 export const MCP_HOST = "mcp.internal";
 
-// What the owner enters. Every header value is treated as a secret.
-export type McpServerInput = { url: string; headers: Record<string, string>; tools: string[] | null };
+// Optional OAuth settings. A client ID and secret are for providers, such as GitHub, where the owner has to
+// register the harness as a client by hand. `scope` replaces the scopes the server asks for.
+export type McpOAuthInput = { clientId: string | null; clientSecret: string | null; scope: string | null };
+// What the owner enters. Every header value and the client secret are treated as secrets.
+export type McpServerInput = { url: string; headers: Record<string, string>; tools: string[] | null; oauth: McpOAuthInput };
 // What the page may see.
-export type McpServerInfo = { name: string; url: string; headerNames: string[]; tools: string[] | null };
+export type McpServerInfo = {
+	name: string;
+	url: string;
+	headerNames: string[];
+	tools: string[] | null;
+	oauth: { clientId: string | null; scope: string | null; signedIn: boolean; issuer: string | null };
+};
+// What the gateway works with.
+export type McpServerOpen = { url: string; headers: Record<string, string>; tools: string[] | null; signedIn: boolean };
 
 const NAME = /^[a-z][a-z0-9-]{0,31}$/;
 const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
@@ -28,7 +39,7 @@ export function validateServer(name: string, input: unknown): { ok: true; server
 	const deny = (reason: string) => ({ ok: false as const, reason });
 	if (!validName(name)) return deny("the name must be 1 to 32 lowercase letters, digits, or hyphens, starting with a letter");
 	if (typeof input !== "object" || input === null || Array.isArray(input)) return deny("send a JSON object with url, headers, and optionally tools");
-	const { url, headers = {}, tools = null } = input as Record<string, unknown>;
+	const { url, headers = {}, tools = null, oauth = null } = input as Record<string, unknown>;
 
 	let parsed: URL;
 	try {
@@ -36,12 +47,9 @@ export function validateServer(name: string, input: unknown): { ok: true; server
 	} catch {
 		return deny("url is not a URL");
 	}
-	// The credential goes to this address on every call, so it must be a public HTTPS address.
-	if (parsed.protocol !== "https:") return deny("url must start with https://");
-	if (parsed.username || parsed.password) return deny("url must not contain a user name or password");
-	const host = parsed.hostname;
-	if (/^[\d.]+$/.test(host) || host.includes(":") || !host.includes(".")) return deny("url must use a domain name, not an IP address or a local name");
-	if (/(^|\.)(localhost|local|internal|lan|home\.arpa)$/i.test(host)) return deny("url must not point to a local network name");
+	// The credential goes to this address on every call.
+	const problem = publicHttpsProblem(parsed);
+	if (problem) return deny(`url ${problem}`);
 	parsed.hash = "";
 
 	if (typeof headers !== "object" || headers === null || Array.isArray(headers)) return deny("headers must be an object of header names and values");
@@ -56,7 +64,28 @@ export function validateServer(name: string, input: unknown): { ok: true; server
 	if (tools !== null && !(Array.isArray(tools) && tools.length <= 200 && tools.every((tool) => typeof tool === "string" && tool !== ""))) {
 		return deny("tools must be a list of tool names, or null to allow every tool");
 	}
-	return { ok: true, server: { url: parsed.toString(), headers: headers as Record<string, string>, tools: tools as string[] | null } };
+
+	if (typeof oauth !== "object" || Array.isArray(oauth)) return deny("oauth must be an object with clientId, clientSecret, and scope");
+	const settings: McpOAuthInput = { clientId: null, clientSecret: null, scope: null };
+	for (const key of ["clientId", "clientSecret", "scope"] as const) {
+		const value = (oauth as Record<string, unknown> | null)?.[key];
+		if (value == null || value === "") continue;
+		if (typeof value !== "string" || value.length > 2048 || /[\r\n\0]/.test(value)) return deny(`oauth.${key} must be one line of text`);
+		settings[key] = value.trim();
+	}
+	if (settings.clientSecret && !settings.clientId) return deny("an OAuth client secret needs its client ID");
+	return { ok: true, server: { url: parsed.toString(), headers: headers as Record<string, string>, tools: tools as string[] | null, oauth: settings } };
+}
+
+// Says what is wrong with an address that a credential would be sent to, or undefined when it is a public
+// HTTPS address. The wording completes a sentence such as "url ...".
+export function publicHttpsProblem(url: URL): string | undefined {
+	if (url.protocol !== "https:") return "must start with https://";
+	if (url.username || url.password) return "must not contain a user name or password";
+	const host = url.hostname;
+	if (/^[\d.]+$/.test(host) || host.includes(":") || !host.includes(".")) return "must use a domain name, not an IP address or a local name";
+	if (/(^|\.)(localhost|local|internal|lan|home\.arpa)$/i.test(host)) return "must not point to a local network name";
+	return undefined;
 }
 
 // Replaces every stored header value that appears in `text`, so a server that echoes what it was sent
