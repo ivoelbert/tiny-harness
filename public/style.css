@@ -290,7 +290,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
 .tool-title.mono { font: 12.5px var(--mono); }
 .tool-title { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; color: var(--ink); }
 .tool-cmd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--mono); color: var(--ink-3); }
-.tool-meta { flex: none; font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.tool-meta { flex: none; display: flex; align-items: center; font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .tool.failed .tool-meta { color: var(--danger); }
 .tool-chev { color: var(--ink-3); transition: transform 0.2s var(--ease); }
 .tool.open .tool-chev { transform: rotate(90deg); }
@@ -313,7 +313,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
 .picture img { display: block; max-width: 100%; max-height: 240px; }
 .picture img.tiny { width: 48px; height: 48px; object-fit: contain; image-rendering: pixelated; }
 .spinner {
-	width: 14px; height: 14px; flex: none; border-radius: 50%; border: 1.75px solid var(--line-strong); border-top-color: var(--accent);
+	display: inline-block; width: 14px; height: 14px; flex: none; border-radius: 50%; border: 1.75px solid var(--line-strong); border-top-color: var(--accent);
 	animation: spin 0.7s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
