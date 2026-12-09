@@ -42,16 +42,24 @@ const IDEAS = [
 let key = localStorage.getItem("key") ?? "";
 let sessions = [];
 let servers = [];
-// The open session: its ID, the last stored event shown, and the request that carries its event stream.
-// `mcpOff` is the connections switched off, which a new session keeps until it is created.
-let current = { id: null, lastSeq: 0, stream: null, running: false, mcpOff: [] };
-// Tool calls waiting for their result, by tool_use ID.
-const pendingTools = new Map();
+// A session as the page shows it: its ID, the last stored event shown, the request that carries its event stream,
+// and its transcript element. `mcpOff` is the connections switched off, which a new session keeps until it is
+// created. `pending` holds tool calls waiting for their result, by tool_use ID. `startedAt` is when the running
+// turn started, for the timer next to the status. A session is `ready` once its history is drawn: until then its
+// transcript is built off the page, so it appears complete in one step instead of piece by piece.
+const blankSession = (id) => {
+	const log = el("div", "transcript");
+	// A finished entrance animation is removed, so it does not play again when the transcript is shown again.
+	log.addEventListener("animationend", (event) => event.target.classList.remove("enter", "reveal"));
+	return { id, lastSeq: 0, stream: null, running: false, mcpOff: [], log, pending: new Map(), startedAt: 0, ready: !id, usage: null };
+};
+let current = blankSession(null);
+// Sessions opened in this tab, most recent last, so going back to one shows it at once and reads only newer events.
+const opened = new Map();
+const OPENED_LIMIT = 12;
 let liveText = "";
 // True from pressing Send until the Worker has answered, so an older "nothing is running" does not hide the Stop button.
 let sending = false;
-// When the running turn started, for the timer next to the status.
-let turnStartedAt = 0;
 let timer;
 let model = localStorage.getItem("model") ?? "opus";
 let effort = localStorage.getItem("effort") ?? "high";
@@ -181,7 +189,8 @@ function signOut(message = "") {
 	localStorage.removeItem("key");
 	key = "";
 	current.stream?.abort();
-	current = { id: null, lastSeq: 0, stream: null, running: false, mcpOff: [] };
+	current = blankSession(null);
+	opened.clear();
 	clearInterval(timer);
 	$("app").hidden = true;
 	$("signin").hidden = false;
@@ -261,7 +270,7 @@ function renderSessions() {
 		const time = el("time", "", name === "Today" ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : date.toLocaleDateString(undefined, { month: "short", day: "numeric" }));
 		time.dateTime = date.toISOString();
 		button.append(el("span", "session-title", titleText(session.title)));
-		if (session.id === current.id && current.running) button.append(el("span", "live"));
+		if (session.id === current.id && current.running && current.ready) button.append(el("span", "live"));
 		else button.append(time);
 		button.addEventListener("click", (event) => {
 			if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -278,32 +287,34 @@ function renderSessions() {
 // moves on by itself, and "none" when the address already names the session, as after Back.
 async function openSession(id, { history: how = "replace" } = {}) {
 	current.stream?.abort();
-	// A new session keeps the connections chosen for the page it replaces only if it has no ID yet.
-	const session = (current = { id, lastSeq: 0, stream: null, running: false, mcpOff: [] });
-	pendingTools.clear();
-	$("transcript").replaceChildren();
-	$("transcript").classList.toggle("replaying", Boolean(id));
+	const session = (current = opened.get(id) ?? blankSession(id));
+	if (id) {
+		opened.delete(id);
+		opened.set(id, session);
+		if (opened.size > OPENED_LIMIT) opened.delete(opened.keys().next().value);
+	}
+	following = true;
+	mount(session.ready ? session.log : loader);
 	setLive("", "");
 	$("app").classList.remove("menu-open");
 	if (how === "push" && location.pathname !== pathOf(id)) history.pushState(null, "", pathOf(id));
 	else if (how !== "none") history.replaceState(null, "", pathOf(id));
 	$("title").textContent = titleText(sessions.find((candidate) => candidate.id === id)?.title);
-	following = true;
 	document.title = id ? `${$("title").textContent} · tiny-harness` : "tiny-harness";
 	$("session-menu-button").hidden = !id;
 	$("welcome").hidden = Boolean(id);
-	setRunning(false);
+	paintRunning();
 	renderSessions();
 	renderSessionMcp();
 	if (matchMedia("(hover: hover)").matches) $("input").focus();
 	if (!id) return;
+	void follow(session);
 	try {
 		const view = await api("GET", `/sessions/${id}`);
 		if (current !== session) return;
 		session.mcpOff = view.mcpOff ?? [];
 		renderSessionMcp();
 	} catch {}
-	void follow(session);
 }
 
 $("new").addEventListener("click", () => openSession(null, { history: "push" }));
@@ -330,6 +341,7 @@ $("delete").addEventListener("click", async () => {
 		return toast(error.message, "alert");
 	}
 	sessions = sessions.filter((session) => session.id !== id);
+	opened.delete(id);
 	await openSession(null);
 	toast("Session deleted");
 });
@@ -427,7 +439,12 @@ $("composer").addEventListener("submit", async (event) => {
 			const chosen = current.mcpOff;
 			const session = await api("POST", "/sessions");
 			sessions.unshift(session);
-			await openSession(session.id);
+			// The page already shows this session, so it keeps its transcript and only starts reading its events.
+			current.id = session.id;
+			opened.set(session.id, current);
+			history.replaceState(null, "", pathOf(session.id));
+			$("session-menu-button").hidden = false;
+			void follow(current);
 			if (chosen.length > 0) current.mcpOff = (await api("PUT", `/sessions/${session.id}/mcp`, { off: chosen })).off;
 			renderSessionMcp();
 			setRunning(true, "Starting the container");
@@ -466,6 +483,16 @@ function setStatus(text) {
 function setRunning(running, label = "Working") {
 	const changed = current.running !== running;
 	current.running = running;
+	if (running) current.startedAt ||= Date.now();
+	else current.startedAt = 0;
+	if (!current.ready) return;
+	paintRunning(label);
+	if (changed) renderSessions();
+}
+
+// Shows whether the open session is running: Stop or Send, and the status line with its timer.
+function paintRunning(label = "Working") {
+	const running = current.running && current.ready;
 	$("send").hidden = running;
 	$("stop").hidden = !running;
 	$("stop").disabled = false;
@@ -473,16 +500,13 @@ function setRunning(running, label = "Working") {
 	$("live-dot").hidden = !running;
 	if (running) setStatus(label);
 	clearInterval(timer);
-	if (running) {
-		// -1 means a replayed turn whose first timestamped event has not arrived yet.
-		turnStartedAt ||= Date.now();
-		const tick = () => {
-			$("status-time").textContent = turnStartedAt > 0 ? duration(Date.now() - turnStartedAt) : "";
-		};
-		tick();
-		timer = setInterval(tick, 1000);
-	} else turnStartedAt = 0;
-	if (changed) renderSessions();
+	if (!running) return;
+	// -1 means a replayed turn whose first timestamped event has not arrived yet.
+	const tick = () => {
+		$("status-time").textContent = current.startedAt > 0 ? duration(Date.now() - current.startedAt) : "";
+	};
+	tick();
+	timer = setInterval(tick, 1000);
 }
 
 // ---- Showing events ----
@@ -492,12 +516,16 @@ const nearBottom = (margin = 80) => scroller.scrollHeight - scroller.scrollTop -
 const toBottom = () => {
 	scroller.scrollTop = scroller.scrollHeight;
 };
-// Keeps the newest output in view unless the reader has scrolled up.
+// Keeps the newest output in view unless the reader has scrolled up. Only output that arrives while the reader
+// watches animates in; history drawn off the page does not.
 function append(parent, ...nodes) {
+	if (!current.ready) return parent.append(...nodes);
 	const pinned = nearBottom();
+	if (parent === current.log) for (const node of nodes) node.classList.add("enter");
 	parent.append(...nodes);
 	if (pinned) toBottom();
 }
+
 // Whether the view follows the newest output. Content that grows later, such as a picture that finishes
 // loading, keeps a following view at the bottom. Only scrolling up stops following, because a scroll event
 // can arrive after the content already grew.
@@ -518,6 +546,38 @@ new ResizeObserver(() => {
 	updateScrollUi();
 }).observe($("column"));
 $("to-bottom").addEventListener("click", () => scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" }));
+
+// Shown in place of a transcript while its history loads. It fades in only when loading takes long enough to notice.
+const loader = el("div", "transcript loading");
+loader.setAttribute("aria-label", "Loading the session");
+loader.append(el("div", "bone user-bone"), el("div", "bone"), el("div", "bone"), el("div", "bone short"));
+
+// Puts a transcript in the column and shows its newest part.
+function mount(node) {
+	const shown = $("column").querySelector(":scope > .transcript");
+	if (shown !== node) shown.replaceWith(node);
+	// An entrance cut short when the transcript was last taken off the page would otherwise play again.
+	node.classList.remove("reveal");
+	for (const entering of node.querySelectorAll(".enter")) entering.classList.remove("enter");
+	toBottom();
+	lastTop = scroller.scrollTop;
+	updateScrollUi();
+}
+
+// Shows a session whose history is drawn: once the newest pictures are decoded, so none of them grows the page
+// after it appears, and at most a moment later.
+async function reveal(session) {
+	const pictures = [...session.log.querySelectorAll("img")].slice(-6);
+	await Promise.race([Promise.all(pictures.map((image) => image.decode().catch(() => {}))), new Promise((resolve) => setTimeout(resolve, 800))]);
+	if (current !== session) return;
+	session.ready = true;
+	following = true;
+	mount(session.log);
+	session.log.classList.add("reveal");
+	paintRunning();
+	renderSessions();
+	if (session.usage) showUsage(session.usage);
+}
 
 // Gives each code block in a rendered reply a header with its language and a copy button.
 function decorateCode(container) {
@@ -553,13 +613,13 @@ function note(text, iconName, className = "") {
 	const node = el("p", `note ${className}`.trim());
 	if (iconName) node.append(icon(iconName));
 	node.append(el("span", "", text));
-	append($("transcript"), node);
+	append(current.log, node);
 }
 
 function problem(text) {
 	const node = el("div", "problem");
 	node.append(icon("alert"), el("span", "", text));
-	append($("transcript"), node);
+	append(current.log, node);
 }
 
 function setLive(kind, text) {
@@ -575,10 +635,10 @@ const textOf = (content) => (typeof content === "string" ? content : (content ??
 
 // A run of commands shares one card. A reply or note between them starts a new card.
 function stepsCard() {
-	const last = $("transcript").lastElementChild;
+	const last = current.log.lastElementChild;
 	if (last?.classList.contains("steps")) return last;
 	const steps = el("div", "steps");
-	append($("transcript"), steps);
+	append(current.log, steps);
 	return steps;
 }
 
@@ -586,13 +646,13 @@ function showAssistantBlock(block, at) {
 	if (block.type === "text" && block.text.trim()) {
 		const message = el("div", "assistant");
 		renderReply(message, block.text);
-		append($("transcript"), message);
+		append(current.log, message);
 	} else if (block.type === "thinking" && block.thinking?.trim()) {
 		const details = el("details", "thinking");
 		const summary = el("summary");
 		summary.append(icon("chevron-right", "icon-sm"), el("span", "", "Thought"));
 		details.append(summary, el("div", "", block.thinking));
-		append($("transcript"), details);
+		append(current.log, details);
 	} else if (block.type === "tool_use") {
 		const command = block.input?.command;
 		const description = block.input?.description;
@@ -602,7 +662,7 @@ function showAssistantBlock(block, at) {
 		tool.dataset.started = String(at);
 		if (current.running) tool.querySelector(".tool-meta").append(el("span", "spinner"));
 		tool.querySelector(".tool-body > div").append(el("pre", "cmd", command ?? `${block.name} ${JSON.stringify(block.input)}`));
-		pendingTools.set(block.id, tool);
+		current.pending.set(block.id, tool);
 		append(stepsCard(), tool);
 		if (current.running) setStatus(description || "Running a command");
 	}
@@ -683,9 +743,9 @@ const isPicture = (part) =>
 	part?.type === "image" && part.source?.type === "base64" && PICTURE_TYPES.includes(part.source.media_type) && typeof part.source.data === "string" && /^[A-Za-z0-9+/]+=*$/.test(part.source.data);
 
 function showToolResult(block, at) {
-	const tool = pendingTools.get(block.tool_use_id);
+	const tool = current.pending.get(block.tool_use_id);
 	if (!tool) return;
-	pendingTools.delete(block.tool_use_id);
+	current.pending.delete(block.tool_use_id);
 	const parts = Array.isArray(block.content) ? block.content : [];
 	const pictures = parts.filter(isPicture);
 	const output = (typeof block.content === "string" ? block.content : textOf(parts.filter((part) => !pictures.includes(part)))).replace(/\n+$/, "");
@@ -722,7 +782,7 @@ function showToolResult(block, at) {
 			});
 			strip.append(button);
 		}
-		const pinned = nearBottom();
+		const pinned = current.ready && nearBottom();
 		tool.append(strip);
 		if (pinned) toBottom();
 	}
@@ -731,8 +791,8 @@ function showToolResult(block, at) {
 
 // A command that never got a result, because the turn ended first.
 function settlePending() {
-	for (const tool of pendingTools.values()) tool.querySelector(".tool-meta").replaceChildren("No result");
-	pendingTools.clear();
+	for (const tool of current.pending.values()) tool.querySelector(".tool-meta").replaceChildren("No result");
+	current.pending.clear();
 }
 
 const WINDOW_NAMES = { five_hour: "5-hour limit", seven_day: "Weekly limit", seven_day_opus: "Weekly, Opus", seven_day_sonnet: "Weekly, Sonnet" };
@@ -768,17 +828,17 @@ const EFFORT_NAMES = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra
 function show(event) {
 	const at = timeOf(event);
 	// The first timestamped event of a turn sets when it started, so a reloaded page shows the right time.
-	if (current.running && Number.isFinite(at) && turnStartedAt === -1) turnStartedAt = at;
+	if (current.running && Number.isFinite(at) && current.startedAt === -1) current.startedAt = at;
 	switch (event.type) {
 		case "harness.user": {
 			$("welcome").hidden = true;
 			const turn = el("div", "turn-start");
 			turn.append(el("div", "user", event.text));
 			if (event.model) turn.append(el("div", "turn-meta", `${MODEL_NAMES[event.model] ?? event.model} · ${EFFORT_NAMES[event.effort] ?? event.effort} effort`));
-			append($("transcript"), turn);
-			toBottom();
+			append(current.log, turn);
+			if (current.ready) toBottom();
 			// A turn runs from the user's message to its turn_end event.
-			turnStartedAt = sending ? Date.now() : -1;
+			current.startedAt = sending ? Date.now() : -1;
 			setRunning(true);
 			break;
 		}
@@ -796,7 +856,8 @@ function show(event) {
 			break;
 		}
 		case "rate_limit_event":
-			showUsage(event.rate_limit_info);
+			if (current.ready) showUsage(event.rate_limit_info);
+			else current.usage = event.rate_limit_info;
 			break;
 		case "system":
 			if (event.subtype === "compact_boundary") note("Earlier conversation summarized to save room", "compress", "divider");
@@ -807,7 +868,7 @@ function show(event) {
 			else if (typeof event.duration_ms === "number") {
 				const end = el("p", "turn-end");
 				end.append(icon("check"), el("span", "", [duration(event.duration_ms), event.num_turns > 1 ? plural(event.num_turns, "step") : ""].filter(Boolean).join(" · ")));
-				append($("transcript"), end);
+				append(current.log, end);
 			}
 			break;
 		case "harness.mcp":
@@ -823,15 +884,15 @@ function show(event) {
 			if (event.stopped) {
 				const end = el("p", "turn-end stopped");
 				end.append(icon("stop"), el("span", "", "Stopped"));
-				append($("transcript"), end);
+				append(current.log, end);
 			} else if (event.error) problem(event.error);
 			else if (event.exitCode !== 0) problem(`The turn ended with exit code ${event.exitCode}.`);
 			break;
 		case "harness.caught_up":
-			$("transcript").classList.remove("replaying");
-			toBottom();
 			if (!sending) setRunning(event.running);
 			if (!event.running) settlePending();
+			if (current.ready) toBottom();
+			else void reveal(current);
 			break;
 	}
 }

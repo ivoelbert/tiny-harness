@@ -222,9 +222,22 @@ main { position: relative; display: flex; flex-direction: column; min-width: 0; 
 
 /* ---- Transcript ---- */
 
-#transcript > * { animation: appear 0.35s var(--ease-out) both; }
-#transcript.replaying > * { animation: none; }
+.transcript > .enter { animation: appear 0.35s var(--ease-out) both; }
+.transcript.reveal { animation: fade 0.2s var(--ease-out) both; }
 @keyframes appear { from { opacity: 0; transform: translateY(4px); } }
+@keyframes fade { from { opacity: 0; } }
+
+/* Loading a session: quiet placeholder lines that appear only when loading takes long enough to notice. */
+.transcript.loading { display: grid; gap: 12px; padding-top: 8px; animation: fade 0.4s var(--ease-out) 0.4s both; }
+.bone {
+	height: 10px; width: 92%; border-radius: 5px;
+	background: linear-gradient(90deg, var(--fill) 30%, var(--fill-strong) 50%, var(--fill) 70%) 0 0 / 300% 100%;
+	animation: bone 1.6s linear infinite;
+}
+.bone:nth-child(3) { width: 78%; }
+.bone.short { width: 46%; }
+.bone.user-bone { justify-self: end; width: min(48%, 320px); height: 38px; border-radius: 16px 16px 5px 16px; margin-bottom: 18px; }
+@keyframes bone { from { background-position: 100% 0; } to { background-position: 0 0; } }
 
 .turn-start { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin: 28px 0 22px; }
 .turn-start:first-child { margin-top: 8px; }
