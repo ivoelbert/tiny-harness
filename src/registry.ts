@@ -87,6 +87,11 @@ export class Registry extends DurableObject<Env> {
 
 	// ---- MCP servers ----
 
+	// The servers a session can use: the user's own, and the built-in ones the user connected.
+	async mcpUsable(apps: OAuthApps): Promise<string[]> {
+		return (await this.mcpList(apps)).filter((server) => !server.builtin || server.oauth.signedIn).map((server) => server.name);
+	}
+
 	// The built-in servers, whether or not anyone connected them, then the user's own servers by name.
 	async mcpList(apps: OAuthApps): Promise<McpServerInfo[]> {
 		const rows = this.sql.exec<McpRow>("SELECT name, title, url, header_names, tools FROM mcp_servers ORDER BY name").toArray();

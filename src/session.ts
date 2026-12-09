@@ -165,7 +165,7 @@ export class Session extends DurableObject<Env> {
 			stopping: this.turn?.stopping ?? false,
 			container: this.container.running,
 			lastSeq: this.lastSeq(),
-			mcp: this.mcpServers(),
+			mcpOff: this.mcpOff(),
 			snapshot: this.snapshotId(),
 			problems: this.problems,
 		};
@@ -176,13 +176,14 @@ export class Session extends DurableObject<Env> {
 		return this.kv.get<ContainerSnapshot>("snapshot")?.id;
 	}
 
-	// The MCP servers switched on for this session. The gateway asks on every request, so a change applies at once.
-	mcpServers(): string[] {
-		return this.kv.get<string[]>("mcp") ?? [];
+	// The MCP servers switched off for this session. Every other connected server is available, including ones
+	// connected later. The gateway asks on every request, so a change applies at once.
+	mcpOff(): string[] {
+		return this.kv.get<string[]>("mcp-off") ?? [];
 	}
 
-	setMcpServers(names: string[]): void {
-		this.kv.put("mcp", names);
+	setMcpOff(names: string[]): void {
+		this.kv.put("mcp-off", names);
 	}
 
 	// Called by the MCP gateway for every tool call, so the log shows what was called even when the

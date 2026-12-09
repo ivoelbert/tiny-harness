@@ -43,8 +43,8 @@ let key = localStorage.getItem("key") ?? "";
 let sessions = [];
 let servers = [];
 // The open session: its ID, the last stored event shown, and the request that carries its event stream.
-// `mcp` is the servers switched on, which a new session keeps until it is created.
-let current = { id: null, lastSeq: 0, stream: null, running: false, mcp: [] };
+// `mcpOff` is the connections switched off, which a new session keeps until it is created.
+let current = { id: null, lastSeq: 0, stream: null, running: false, mcpOff: [] };
 // Tool calls waiting for their result, by tool_use ID.
 const pendingTools = new Map();
 let liveText = "";
@@ -180,7 +180,7 @@ function signOut(message = "") {
 	localStorage.removeItem("key");
 	key = "";
 	current.stream?.abort();
-	current = { id: null, lastSeq: 0, stream: null, running: false, mcp: [] };
+	current = { id: null, lastSeq: 0, stream: null, running: false, mcpOff: [] };
 	clearInterval(timer);
 	$("app").hidden = true;
 	$("signin").hidden = false;
@@ -267,7 +267,7 @@ function renderSessions() {
 async function openSession(id) {
 	current.stream?.abort();
 	// A new session keeps the connections chosen for the page it replaces only if it has no ID yet.
-	const session = (current = { id, lastSeq: 0, stream: null, running: false, mcp: [] });
+	const session = (current = { id, lastSeq: 0, stream: null, running: false, mcpOff: [] });
 	pendingTools.clear();
 	$("transcript").replaceChildren();
 	$("transcript").classList.toggle("replaying", Boolean(id));
@@ -287,7 +287,7 @@ async function openSession(id) {
 	try {
 		const view = await api("GET", `/sessions/${id}`);
 		if (current !== session) return;
-		session.mcp = view.mcp ?? [];
+		session.mcpOff = view.mcpOff ?? [];
 		renderSessionMcp();
 	} catch {}
 	void follow(session);
@@ -410,11 +410,11 @@ $("composer").addEventListener("submit", async (event) => {
 	input.dispatchEvent(new Event("input"));
 	try {
 		if (!current.id) {
-			const chosen = current.mcp;
+			const chosen = current.mcpOff;
 			const session = await api("POST", "/sessions");
 			sessions.unshift(session);
 			await openSession(session.id);
-			if (chosen.length > 0) current.mcp = (await api("PUT", `/sessions/${session.id}/mcp`, { servers: chosen })).mcp;
+			if (chosen.length > 0) current.mcpOff = (await api("PUT", `/sessions/${session.id}/mcp`, { off: chosen })).off;
 			renderSessionMcp();
 			setRunning(true, "Starting the container");
 		}
@@ -777,33 +777,39 @@ function show(event) {
 
 const titleOf = (server) => server.builtin?.title ?? server.title ?? server.name;
 
+// A server's mark: its logo when the sprite has one, otherwise its first letter.
+function markOf(server, className = "mark") {
+	const mark = el("span", className);
+	mark.append(MARKS[server.name] ? icon(MARKS[server.name]) : titleOf(server).slice(0, 1).toUpperCase());
+	return mark;
+}
+
+// The connections chip in the composer, and its menu of switches. Every connection is on unless switched off here.
 function renderSessionMcp() {
-	// A built-in server appears here once it is connected.
+	// A built-in server can be used once it is connected.
 	const usable = servers.filter((server) => !server.builtin || server.oauth.signedIn);
-	$("session-mcp").replaceChildren(
+	const on = usable.filter((server) => !current.mcpOff.includes(server.name));
+	const button = $("mcp-button");
+	button.hidden = usable.length === 0;
+	button.classList.toggle("none", on.length === 0);
+	const shown = on.length > 3 ? on.slice(0, 2) : on;
+	$("mcp-marks").replaceChildren(...shown.map((server) => markOf(server)), ...(on.length > 3 ? [el("span", "mark more", `+${on.length - 2}`)] : []));
+	$("mcp-label").textContent =
+		on.length === 0 ? "No connections" : on.length === usable.length ? (usable.length === 1 ? titleOf(usable[0]) : `${usable.length} connections`) : `${on.length} of ${usable.length}`;
+	button.title = on.length === 0 ? "The agent can use no connections in this session" : `The agent can use ${on.map(titleOf).join(", ")} in this session`;
+
+	$("mcp-options").replaceChildren(
 		...usable.map((server) => {
-			const button = el("button", "toggle");
-			button.type = "button";
-			const on = current.mcp.includes(server.name);
-			button.setAttribute("aria-pressed", String(on));
-			button.title = on ? `The agent can use ${titleOf(server)} in this session` : `Let the agent use ${titleOf(server)} in this session`;
-			button.append(el("span", "toggle-dot"), el("span", "", titleOf(server)));
-			button.addEventListener("click", async () => {
-				const session = current;
-				const names = on ? session.mcp.filter((name) => name !== server.name) : [...session.mcp, server.name];
-				session.mcp = names;
-				renderSessionMcp();
-				// A new session applies its choice when it is created.
-				if (!session.id) return;
-				try {
-					session.mcp = (await api("PUT", `/sessions/${session.id}/mcp`, { servers: names })).mcp;
-				} catch (error) {
-					session.mcp = on ? [...names, server.name] : names.filter((name) => name !== server.name);
-					toast(error.message, "alert");
-				}
-				if (current === session) renderSessionMcp();
-			});
-			return button;
+			const enabled = on.includes(server);
+			const item = el("button", `menu-item${enabled ? "" : " off"}`);
+			item.type = "button";
+			item.setAttribute("role", "switch");
+			item.setAttribute("aria-checked", String(enabled));
+			const text = el("span", "option-text");
+			text.append(el("span", "", titleOf(server)));
+			item.append(markOf(server), text, el("span", "switch"));
+			item.addEventListener("click", () => setConnection(server.name, !enabled));
+			return item;
 		}),
 	);
 	$("open-mcp").querySelector(".side-count")?.remove();
@@ -818,6 +824,22 @@ const clearMessages = () => {
 };
 
 // A button that starts a sign-in at the server's provider, or forgets the sign-in.
+// Switches a connection on or off for the open session. A new session applies its choice when it is created.
+async function setConnection(name, enabled) {
+	const session = current;
+	const before = session.mcpOff;
+	session.mcpOff = enabled ? before.filter((other) => other !== name) : [...before, name];
+	renderSessionMcp();
+	if (!session.id) return;
+	try {
+		session.mcpOff = (await api("PUT", `/sessions/${session.id}/mcp`, { off: session.mcpOff })).off;
+	} catch (error) {
+		session.mcpOff = before;
+		toast(error.message, "alert");
+	}
+	if (current === session) renderSessionMcp();
+}
+
 function signButton(server, labels) {
 	const signedIn = server.oauth.signedIn;
 	const button = el("button", `btn ${signedIn ? "btn-ghost" : "btn-secondary"}`, signedIn ? labels.out : labels.in);
@@ -850,8 +872,7 @@ function renderServers() {
 		...servers.map((server) => {
 			const item = el("li");
 			const signedIn = server.oauth.signedIn;
-			const mark = el("span", "server-mark");
-			mark.append(MARKS[server.name] ? icon(MARKS[server.name]) : titleOf(server).slice(0, 1).toUpperCase());
+			const mark = markOf(server, "server-mark");
 			const text = el("div", "server-text");
 			const name = el("div", "server-name", titleOf(server));
 			if (signedIn) name.append(el("span", "badge badge-ok", "Connected"));
@@ -861,7 +882,7 @@ function renderServers() {
 				// A built-in server: one button, and nothing to fill in.
 				const { ready } = server.builtin;
 				item.className = "builtin";
-				if (signedIn) text.append(el("span", "server-sub", "Switch it on per session, next to the model."));
+				if (signedIn) text.append(el("span", "server-sub", "Available in every session"));
 				else if (ready) text.append(el("span", "server-sub", "Sign in once with OAuth"));
 				else {
 					const sub = el("span", "server-sub wrap", "Not set up on this deployment yet. Whoever runs it sets it up once with ");
@@ -960,6 +981,11 @@ $("open-mcp").addEventListener("click", () => {
 	openConnections();
 });
 $("close-mcp").addEventListener("click", () => $("mcp").close());
+anchorPopover($("mcp-menu"), $("mcp-button"));
+$("manage-mcp").addEventListener("click", () => {
+	$("mcp-menu").hidePopover();
+	openConnections();
+});
 $("mcp-form").addEventListener("submit", async (event) => {
 	event.preventDefault();
 	const form = new FormData(event.target);

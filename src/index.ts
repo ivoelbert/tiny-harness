@@ -141,12 +141,12 @@ export default {
 		}
 		if (action === "stop" && method === "POST") return json(await session.stop());
 		if (action === "mcp" && method === "PUT") {
-			const { servers } = ((await request.json().catch(() => null)) ?? {}) as { servers?: unknown };
-			// A built-in server can be switched on once the user has connected it.
-			const known = (await registry.mcpList(appsOf(env))).filter((server) => !server.builtin || server.oauth.signedIn).map((server) => server.name);
-			if (!Array.isArray(servers) || !servers.every((name) => known.includes(name))) return json({ error: `Send {"servers": [...]} with names from: ${known.join(", ") || "none connected"}.` }, 400);
-			await session.setMcpServers([...new Set(servers as string[])]);
-			return json({ mcp: servers });
+			// The servers to switch off. A name may outlive its server, so any valid name is kept.
+			const { off } = ((await request.json().catch(() => null)) ?? {}) as { off?: unknown };
+			if (!Array.isArray(off) || off.length > 100 || !off.every((name) => typeof name === "string" && validName(name))) return json({ error: 'Send {"off": [...]} with the names of the servers to switch off.' }, 400);
+			const names = [...new Set(off as string[])];
+			await session.setMcpOff(names);
+			return json({ off: names });
 		}
 		if (action === "stream" && method === "GET") return session.fetch(request);
 		return json({ error: "Not found" }, 404);

@@ -377,15 +377,30 @@ pre code { background: none; padding: 0; font-size: inherit; }
 .chip .icon { width: 14px; height: 14px; color: var(--ink-3); }
 .chip-sep { width: 1px; height: 12px; background: var(--line-strong); }
 .chip-dim { color: var(--ink-3); font-weight: 400; }
-#session-mcp { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-.toggle {
-	display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px 0 8px; border-radius: 8px; flex: none;
-	font-size: 12.5px; font-weight: 500; color: var(--ink-3); transition: background-color 0.12s, color 0.12s;
+/* The connections a session can use: overlapping marks of the ones that are on. */
+.marks { display: flex; align-items: center; }
+.marks:empty { display: none; }
+.mark {
+	display: grid; place-items: center; width: 18px; height: 18px; flex: none; border-radius: 6px;
+	background: var(--fill-strong); color: var(--ink); box-shadow: 0 0 0 2px var(--surface);
+	font-size: 9.5px; font-weight: 600; line-height: 1;
 }
-.toggle:hover { background: var(--fill); color: var(--ink-2); }
-.toggle-dot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink-3); transition: background-color 0.2s, border-color 0.2s, box-shadow 0.2s; }
-.toggle[aria-pressed="true"] { color: var(--ink); }
-.toggle[aria-pressed="true"] .toggle-dot { background: var(--ok); border-color: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+.mark + .mark { margin-left: -5px; }
+.mark .icon { width: 11px; height: 11px; color: inherit; }
+.mark.more { background: var(--fill); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+#mcp-button.none { color: var(--ink-3); }
+.menu-item .mark { width: 22px; height: 22px; border-radius: 7px; font-size: 11px; box-shadow: none; }
+.menu-item .mark .icon { width: 13px; height: 13px; }
+.menu-item.off .option-text { color: var(--ink-3); }
+.menu-item.off .mark { opacity: 0.55; }
+
+.switch { position: relative; width: 28px; height: 16px; flex: none; border-radius: 999px; background: var(--line-strong); transition: background-color 0.2s var(--ease); }
+.switch::after {
+	content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%;
+	background: #fff; box-shadow: 0 1px 2px oklch(0 0 0 / 0.25); transition: transform 0.22s var(--ease-out);
+}
+[aria-checked="true"] > .switch { background: var(--ok); }
+[aria-checked="true"] > .switch::after { transform: translateX(12px); }
 .round-btn {
 	display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px;
 	background: var(--primary); color: var(--on-primary); box-shadow: var(--shadow-sm);

@@ -137,7 +137,11 @@
 						<span id="effort-label" class="chip-dim">High</span>
 						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
 					</button>
-					<div id="session-mcp" role="group" aria-label="Connections this session can use"></div>
+					<button id="mcp-button" type="button" class="chip" popovertarget="mcp-menu" aria-haspopup="menu" hidden>
+						<span id="mcp-marks" class="marks" aria-hidden="true"></span>
+						<span id="mcp-label"></span>
+						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+					</button>
 					<span class="grow"></span>
 					<button id="stop" type="button" class="round-btn stop" aria-label="Stop" hidden>
 						<svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg>
@@ -160,11 +164,22 @@
 	<p id="effort-hint" class="menu-hint"></p>
 </div>
 
+<div id="mcp-menu" class="menu menu-wide" popover>
+	<p class="menu-label">Connections in this session</p>
+	<div id="mcp-options"></div>
+	<p class="menu-hint">Every session can use your connections. Switch one off when a session works with content you don't trust.</p>
+	<div class="menu-sep"></div>
+	<button id="manage-mcp" type="button" class="menu-item">
+		<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>
+		<span>Manage connections</span>
+	</button>
+</div>
+
 <dialog id="mcp" class="sheet" aria-labelledby="mcp-title">
 	<header class="sheet-head">
 		<div>
 			<h2 id="mcp-title">Connections</h2>
-			<p class="sheet-lede">MCP servers the agent can call from its shell at <code>mcp.internal</code>, in sessions where you switch them on. Credentials are encrypted, added outside the container, and never shown again.</p>
+			<p class="sheet-lede">MCP servers the agent can call from its shell at <code>mcp.internal</code>. Every session can use them unless you switch one off in it. Credentials are encrypted, added outside the container, and never shown again.</p>
 		</div>
 		<button type="button" id="close-mcp" class="icon-btn" aria-label="Close">
 			<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>

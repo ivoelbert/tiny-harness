@@ -33,7 +33,7 @@ What this does not protect: the files in a session. The agent can send anything 
 You can connect remote MCP servers (Streamable HTTP), but the model never gets them as tools. Its only tool stays the shell. The Worker is the MCP client, and the container reaches it at `http://mcp.internal`:
 
 ```sh
-curl -s http://mcp.internal/                      # the servers switched on for this session, and how to use them
+curl -s http://mcp.internal/                      # the servers this session can use, and how to use them
 curl -s http://mcp.internal/github                # a server's tools: name and one-sentence summary
 curl -s http://mcp.internal/github/get_me         # one tool: full description and input schema
 curl -s http://mcp.internal/github/get_me -d '{}' # call it; the body is the tool's arguments as JSON
@@ -47,10 +47,10 @@ How credentials stay safe (`McpEgress` in `src/egress.ts`, `src/mcp.ts`, `src/va
 - **Added outside the container**: the handler adds the credential to requests it sends itself. Nothing from the container's request reaches the MCP server except a tool name and its JSON arguments; headers the container sends are dropped.
 - **Fixed destination**: a credential is sent only to the HTTPS URL you stored. Redirects are not followed.
 - **Scrubbed answers**: stored credential values are removed from everything returned to the container, in case a server echoes them.
-- **Off by default**: a server is reachable only in sessions where you switch it on, and you can limit it to a list of tools.
+- **Per session**: every session can reach your connected servers, including ones you connect later, unless you switch a server off in that session. You can also limit a server to a list of tools.
 - **Logged**: every tool call is written to the session's event log by the Worker, with its arguments, whatever command made it.
 
-Limit: there is no per-call approval. A switched-on server can be called by anything running in the container, so give each credential, and each sign-in's scopes, the narrowest permissions that do the job.
+Limit: there is no per-call approval. A server a session can reach can be called by anything running in its container, including commands steered by a web page or file the agent read, so give each credential, and each sign-in's scopes, the narrowest permissions that do the job.
 
 ### Connecting with OAuth
 
@@ -133,9 +133,9 @@ Every route needs `authorization: Bearer <ADMIN_KEY>`.
 | `POST /api/sessions/<id>/messages` | Start a turn: `{"text", "model", "effort"}`. `model` is `opus`, `fable`, or `sonnet`; `effort` is `low`, `medium`, `high`, `xhigh`, or `max` |
 | `POST /api/sessions/<id>/stop` | Stop the running turn |
 | `GET /api/sessions/<id>/stream?after=<seq>` | Server-sent events: stored events after `seq`, then live ones |
-| `PUT /api/sessions/<id>/mcp` | Switch MCP servers on for the session: `{"servers": ["github"]}` |
+| `PUT /api/sessions/<id>/mcp` | Switch MCP servers off for the session: `{"off": ["github"]}`. The others stay available |
 | `GET /api/mcp` | The built-in MCP servers and your own, with whether each is connected |
-| `PUT /api/mcp/<name>`, `DELETE /api/mcp/<name>` | Add a server of your own (`{"url", "headers", "tools"}`); remove one |
+| `PUT /api/mcp/<name>`, `DELETE /api/mcp/<key>` | Add a server of your own under any name, such as `GlideOS` (`{"url", "headers", "tools"}`), which the agent calls by a key made from it (`glideos`); remove one by its key |
 | `POST /api/mcp/<name>/signin`, `POST /api/mcp/<name>/signout` | Connect a server with OAuth (answers `{"url"}` for the browser to visit); forget its tokens |
 | `POST /api/snapshots/cleanup` | Delete the snapshots no session needs, now. Answers how many were deleted and how many bytes that freed |
 | `POST /api/oauth/finish` | Finish a sign-in with the query string the provider sent back: `{"query"}`. The page at `/oauth/callback` calls it |

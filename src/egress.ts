@@ -55,7 +55,10 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string }> {
 		const method = request.method;
 		if (!route || (method !== "GET" && method !== "POST")) return reply(404, { error: `No such address. GET ${ROOT}/ explains what exists.` });
 
-		const enabled = await session.mcpServers();
+		// Every connected server, except those switched off for this session.
+		const registry = this.env.REGISTRY.getByName("main");
+		const [usable, off] = await Promise.all([registry.mcpUsable(appsOf(this.env)), session.mcpOff()]);
+		const enabled = usable.filter((name) => !off.includes(name));
 		if (!route.server) {
 			return reply(200, {
 				servers: enabled.map((name) => ({ name, tools: `${ROOT}/${name}` })),
@@ -66,15 +69,14 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string }> {
 					"A call answers with the tool's result as JSON: content, structuredContent when the tool has one, and isError. The HTTP status is 200 when the tool succeeded and 422 when it reported an error.",
 					"The harness adds each server's credential outside this container. No token is available here, and none is needed.",
 				],
-				...(enabled.length === 0 ? { note: "No MCP server is switched on for this session. The user switches servers on in the session's settings." } : {}),
+				...(enabled.length === 0 ? { note: "No MCP server is available in this session. The user connects servers in the harness's Connections, and can switch them off per session." } : {}),
 			});
 		}
 
 		// A server answers to the name its owner gave it in any spelling, such as GlideOS for glideos.
 		const name = toKey(route.server);
-		const registry = this.env.REGISTRY.getByName("main");
 		const found = enabled.includes(name) ? await registry.mcpOpen(name) : undefined;
-		if (!found) return reply(404, { error: `No MCP server named ${JSON.stringify(name)} is switched on for this session. Switched on: ${enabled.join(", ") || "none"}.` });
+		if (!found) return reply(404, { error: `No MCP server named ${JSON.stringify(name)} is available in this session. Available: ${enabled.join(", ") || "none"}.` });
 		const allowed = (tool: string) => found.tools === null || found.tools.includes(tool);
 
 		// Everything that must not reach the container: the stored header values, and each OAuth token this request used.
