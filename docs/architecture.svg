@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1096 596" width="1096" height="596" role="img" aria-labelledby="t d">
+<title id="t">tiny-harness architecture</title>
+<desc id="d">Your browser talks to a Cloudflare Worker. The Worker holds every credential. Each session has a Durable Object and a Linux container that runs Claude Code with one tool, the shell. The container sends model requests without a token to a gateway in the Worker, which adds your Claude subscription token and forwards them to Anthropic. The shell calls MCP servers through a second gateway in the Worker, which adds your credential or OAuth token. OAuth sign-ins run between your browser, the Worker's registry, and the provider. The container reaches the open internet directly, without any credential.</desc>
+<style>
+	svg { --bg: #fbfaf8; --line: #dedbd4; --text: #1d1c1a; --muted: #6f6c66; --hot: #b4532a; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+	@media (prefers-color-scheme: dark) { svg { --bg: #17181a; --line: #34373b; --text: #e7e5e1; --muted: #9a9892; --hot: #e58a5f; } }
+	.bg { fill: var(--bg); }
+	text { font-size: 13px; fill: var(--text); }
+	.title { font-size: 14px; font-weight: 600; }
+	.sub, .lbl { font-size: 11px; fill: var(--muted); }
+	.lbl { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; }
+	.node { fill: var(--bg); stroke: var(--line); }
+	.boundary { fill: none; stroke: var(--line); stroke-dasharray: 4 3; }
+	.edge { fill: none; }
+	.dim { stroke: var(--muted); stroke-width: 1; }
+	.hot { stroke: var(--hot); stroke-width: 2; }
+	.m-dim { fill: var(--muted); }
+	.m-hot { fill: var(--hot); }
+</style>
+<defs>
+	<marker id="m-dim" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path class="m-dim" d="M0,0L6,3L0,6z"/></marker>
+	<marker id="m-hot" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path class="m-hot" d="M0,0L6,3L0,6z"/></marker>
+</defs>
+<rect class="bg" width="1096" height="596" rx="10"/>
+<g class="cap">
+<text class="title" x="16" y="36">Every credential stays in the Worker. The container holds none.</text>
+<path class="edge hot" d="M16,60H44" marker-end="url(#m-hot)"/>
+<text class="sub" x="54" y="64">A request the Worker adds a credential to, outside the container</text>
+</g>
+<rect class="boundary" x="268.5" y="112.5" width="463" height="353" rx="9"/><text class="sub" x="281" y="134">Cloudflare Worker, on your own account</text>
+<rect class="boundary" x="846.5" y="112.5" width="233" height="353" rx="9"/><text class="sub" x="859" y="134">Session container, one per session</text>
+<path class="edge dim" d="M168,291H286" marker-end="url(#m-dim)" marker-start="url(#m-dim)"/>
+<path class="edge dim" d="M460,291H540" marker-end="url(#m-dim)" marker-start="url(#m-dim)"/>
+<path class="edge dim" d="M714,291H864" marker-end="url(#m-dim)" marker-start="url(#m-dim)"/>
+<path class="edge dim" d="M373,320V374" marker-end="url(#m-dim)"/>
+<path class="edge dim" d="M460,403H540" marker-end="url(#m-dim)"/>
+<path class="edge dim" d="M91,320V374" marker-end="url(#m-dim)" marker-start="url(#m-dim)"/>
+<path class="edge dim" d="M286,403H168" marker-end="url(#m-dim)" marker-start="url(#m-dim)"/>
+<path class="edge dim" d="M963,320V374" marker-end="url(#m-dim)"/>
+<path class="edge dim" d="M963,432V524" marker-end="url(#m-dim)"/>
+<path class="edge hot" d="M864,179H714" marker-end="url(#m-hot)"/>
+<path class="edge hot" d="M627,150V72" marker-end="url(#m-hot)"/>
+<path class="edge hot" d="M864,403H714" marker-end="url(#m-hot)"/>
+<path class="edge hot" d="M627,432V524" marker-end="url(#m-hot)"/>
+<rect class="node" x="16.5" y="264.5" width="149" height="53" rx="6"/><text x="28" y="287">Your browser</text><text class="sub" x="28" y="304">signed in with your key</text>
+<rect class="node" x="16.5" y="376.5" width="149" height="53" rx="6"/><text x="28" y="399">OAuth provider</text><text class="sub" x="28" y="416">GitHub, Linear, Notion…</text>
+<rect class="node" x="288.5" y="264.5" width="169" height="53" rx="6"/><text x="300" y="287">API routes</text><text class="sub" x="300" y="304">check your key</text>
+<rect class="node" x="288.5" y="376.5" width="169" height="53" rx="6"/><text x="300" y="399">Registry</text><text class="sub" x="300" y="416">sealed credentials, tokens</text>
+<rect class="node" x="542.5" y="152.5" width="169" height="53" rx="6"/><text x="554" y="175">Anthropic gateway</text><text class="sub" x="554" y="192">http://anthropic.internal</text>
+<rect class="node" x="542.5" y="264.5" width="169" height="53" rx="6"/><text x="554" y="287">Session object</text><text class="sub" x="554" y="304">event log, snapshot ID</text>
+<rect class="node" x="542.5" y="376.5" width="169" height="53" rx="6"/><text x="554" y="399">MCP gateway</text><text class="sub" x="554" y="416">http://mcp.internal</text>
+<rect class="node" x="866.5" y="152.5" width="193" height="165" rx="6"/><text x="878" y="175">Claude Code</text><text class="sub" x="878" y="192">the stock CLI;</text><text class="sub" x="878" y="207">its only tool is the shell</text>
+<rect class="node" x="866.5" y="376.5" width="193" height="53" rx="6"/><text x="878" y="399">Shell and files</text><text class="sub" x="878" y="416">no credential in here</text>
+<rect class="node" x="542.5" y="16.5" width="169" height="53" rx="6"/><text x="554" y="39">Anthropic API</text><text class="sub" x="554" y="56">billed to your Claude plan</text>
+<rect class="node" x="542.5" y="526.5" width="169" height="53" rx="6"/><text x="554" y="549">MCP servers</text><text class="sub" x="554" y="566">GitHub, Linear, your own</text>
+<rect class="node" x="866.5" y="526.5" width="193" height="53" rx="6"/><text x="878" y="549">Open internet</text><text class="sub" x="878" y="566">anything the agent fetches</text>
+<text class="lbl" x="227" y="283" text-anchor="middle">messages,</text>
+<text class="lbl" x="227" y="305" text-anchor="middle">live events</text>
+<text class="lbl" x="500" y="283" text-anchor="middle">turns, events</text>
+<text class="lbl" x="789" y="283" text-anchor="middle">runs turns,</text>
+<text class="lbl" x="789" y="305" text-anchor="middle">reads events</text>
+<text class="lbl" x="382" y="351" text-anchor="start">servers and sign-ins</text>
+<text class="lbl" x="500" y="395" text-anchor="middle">unsealed</text>
+<text class="lbl" x="500" y="417" text-anchor="middle">credential</text>
+<text class="lbl" x="100" y="344" text-anchor="start">you approve,</text>
+<text class="lbl" x="100" y="358" text-anchor="start">return with a code</text>
+<text class="lbl" x="227" y="395" text-anchor="middle">code exchange,</text>
+<text class="lbl" x="227" y="417" text-anchor="middle">token renewal</text>
+<text class="lbl" x="972" y="351" text-anchor="start">runs commands</text>
+<text class="lbl" x="972" y="492" text-anchor="start">direct, without</text>
+<text class="lbl" x="972" y="506" text-anchor="start">any credential</text>
+<text class="lbl" x="789" y="171" text-anchor="middle">model requests,</text>
+<text class="lbl" x="789" y="193" text-anchor="middle">no token</text>
+<text class="lbl" x="637" y="87" text-anchor="start">same requests, with your</text>
+<text class="lbl" x="637" y="101" text-anchor="start">Claude subscription token</text>
+<text class="lbl" x="789" y="395" text-anchor="middle">tool name,</text>
+<text class="lbl" x="789" y="417" text-anchor="middle">JSON arguments</text>
+<text class="lbl" x="637" y="492" text-anchor="start">same call, with your</text>
+<text class="lbl" x="637" y="506" text-anchor="start">credential or token</text>
+</svg>

@@ -6,6 +6,8 @@ It is built for one person: whoever holds the key is the owner.
 
 ## How it works
 
+![tiny-harness architecture: your browser talks to a Cloudflare Worker that holds every credential; each session's container runs Claude Code and reaches Anthropic and MCP servers only through gateways in the Worker](docs/architecture.svg)
+
 - **Worker** (`src/index.ts`): checks the key and routes requests. It serves the page from `public/`.
 - **Session** (`src/session.ts`): one Durable Object per session. It owns the session's container and its event log (SQLite), and streams events to the page.
 - **Container** (`Dockerfile`): Debian with Node, Python, git, and Claude Code. No harness code runs in it.
