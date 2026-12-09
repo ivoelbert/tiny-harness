@@ -361,10 +361,11 @@ pre code { background: none; padding: 0; font-size: inherit; }
 	background: var(--danger-soft); color: var(--danger); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .problem .icon { margin-top: 2px; }
-.turn-end { display: flex; align-items: center; gap: 6px; margin: -2px 0 14px; font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.turn-end { display: flex; align-items: center; gap: 6px; margin: -2px 0 14px; font-size: 11.5px; line-height: 16px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .turn-end .icon { width: 13px; height: 13px; color: var(--ok); }
 .turn-end.stopped .icon { color: var(--ink-3); }
 
+/* As tall as the line that ends a turn, which takes its place, so the page does not move when a turn ends. */
 #status { display: flex; align-items: center; gap: 10px; height: 28px; font-size: 13px; color: var(--ink-2); }
 #status-time { color: var(--ink-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 .pulse { position: relative; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }

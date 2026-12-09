@@ -884,6 +884,8 @@ function show(event) {
 			else if (event.subtype === "status" && event.status === "compacting" && current.running) setStatus("Summarizing the conversation so far");
 			break;
 		case "result":
+			// The turn's result takes the status line's place in the same frame. The turn itself ends a moment later.
+			if (current.ready) $("status").hidden = true;
 			if (event.is_error && event.result) problem(String(event.result));
 			else if (typeof event.duration_ms === "number") {
 				const end = el("p", "turn-end");
