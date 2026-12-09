@@ -179,7 +179,7 @@ const duration = (ms) => {
 const shortDuration = (ms) => (ms < 1000 ? `${Math.max(1, Math.round(ms / 100)) / 10}s` : ms < 10_000 ? `${(ms / 1000).toFixed(1)}s` : duration(ms));
 // Claude Code stamps messages with `timestamp` and its other events with `written_at`.
 const timeOf = (event) => Date.parse(event.timestamp ?? event.written_at ?? "");
-// The Worker keeps the first 80 characters of the first message as a session's title.
+// A title of 80 characters may be the start of the first message, which the Worker keeps when naming fails.
 const titleText = (title) => (!title ? "New session" : title.length >= 80 ? `${title}…` : title);
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -256,6 +256,8 @@ function groupOf(time) {
 }
 
 function renderSessions() {
+	// The list is drawn again when a session's name or state changes, which would end a rename in progress.
+	if (renaming) return;
 	const nodes = [];
 	let group = "";
 	for (const session of sessions) {
@@ -272,9 +274,11 @@ function renderSessions() {
 		button.append(el("span", `session-title${session.id === renamed ? " renamed" : ""}`, titleText(session.title)));
 		if (session.id === current.id && current.running && current.ready) button.append(el("span", "live"));
 		else button.append(time);
+		button.addEventListener("contextmenu", (event) => openContextMenu(event, button, session.id));
 		button.addEventListener("click", (event) => {
 			if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 			event.preventDefault();
+			if (event.target.closest(".rename-field")) return;
 			void openSession(session.id, { history: "push" });
 		});
 		nodes.push(button);
@@ -290,6 +294,7 @@ function showTitle(title) {
 	const listed = sessions.find((session) => session.id === current.id);
 	if (!listed || listed.title === title) return;
 	listed.title = title;
+	if (renaming) return;
 	$("title").textContent = titleText(title);
 	document.title = `${$("title").textContent} · tiny-harness`;
 	if (current.ready) {
@@ -357,13 +362,50 @@ $("scrim").addEventListener("click", () => $("app").classList.remove("menu-open"
 document.addEventListener("keydown", (event) => {
 	if (event.key === "Escape") $("app").classList.remove("menu-open");
 });
+// ---- Renaming and deleting ----
+
+// The session menu acts on the open session from the header's button, and on any session from a right-click on
+// its entry in the list. Both show the same items.
+const contextMenu = $("session-menu").cloneNode(true);
+contextMenu.id = "session-context";
+document.body.append(contextMenu);
+let contextFor = null;
 anchorPopover($("session-menu"), $("session-menu-button"), "end");
-$("delete").addEventListener("click", async () => {
-	$("session-menu").hidePopover();
-	if (!current.id) return;
-	const id = current.id;
+for (const [menu, target, inList] of [[$("session-menu"), () => current.id, false], [contextMenu, () => contextFor, true]]) {
+	menu.addEventListener("click", (event) => {
+		const item = event.target.closest("[data-action]");
+		if (!item) return;
+		menu.hidePopover();
+		const id = target();
+		if (!id) return;
+		if (item.dataset.action === "rename") renameSession(id, inList);
+		else void deleteSession(id);
+	});
+}
+contextMenu.addEventListener("toggle", (event) => {
+	if (event.newState === "closed") document.querySelector(".session.menu-target")?.classList.remove("menu-target");
+});
+
+function openContextMenu(event, entry, id) {
+	event.preventDefault();
+	contextFor = id;
+	if (contextMenu.matches(":popover-open")) contextMenu.hidePopover();
+	document.querySelector(".session.menu-target")?.classList.remove("menu-target");
+	entry.classList.add("menu-target");
+	// The menu key and Shift+F10 open it below the entry instead of at the pointer.
+	const rect = entry.getBoundingClientRect();
+	const x = event.clientX || rect.left + 10;
+	const y = event.clientY || rect.bottom + 4;
+	contextMenu.showPopover();
+	Object.assign(contextMenu.style, {
+		left: `${Math.max(8, Math.min(x, innerWidth - 8 - contextMenu.offsetWidth))}px`,
+		top: `${Math.max(8, Math.min(y, innerHeight - 8 - contextMenu.offsetHeight))}px`,
+	});
+}
+
+async function deleteSession(id) {
 	const ok = await confirmAction({ title: "Delete this session?", text: "Its container, its files, and its conversation are deleted. This cannot be undone.", ok: "Delete session" });
-	if (!ok || current.id !== id) return;
+	if (!ok) return;
 	try {
 		await api("DELETE", `/sessions/${id}`);
 	} catch (error) {
@@ -371,9 +413,68 @@ $("delete").addEventListener("click", async () => {
 	}
 	sessions = sessions.filter((session) => session.id !== id);
 	opened.delete(id);
-	await openSession(null);
+	if (current.id === id) await openSession(null);
+	else renderSessions();
 	toast("Session deleted");
-});
+}
+
+// Turns a session's name into a text field where the menu was opened: its entry in the list, or the header.
+// Enter or leaving the field saves, and Escape keeps the old name.
+let renaming = false;
+function renameSession(id, inList) {
+	const listed = sessions.find((session) => session.id === id);
+	if (!listed || renaming) return;
+	const holder = inList ? document.querySelector(`.session[href="${pathOf(id)}"] .session-title`) : $("title");
+	if (!holder) return;
+	renaming = true;
+	const field = el("input", "rename-field");
+	field.value = listed.title;
+	field.placeholder = "New session";
+	field.maxLength = 80;
+	field.spellcheck = false;
+	field.setAttribute("aria-label", "Session name");
+	holder.replaceChildren(field);
+	holder.classList.add("renaming");
+	field.focus();
+	field.select();
+	let done = false;
+	const finish = async (save) => {
+		if (done) return;
+		done = true;
+		renaming = false;
+		holder.classList.remove("renaming");
+		const before = listed.title;
+		const title = field.value.trim().replace(/\s+/g, " ");
+		const changed = save && title !== "" && title !== before;
+		if (changed) listed.title = title;
+		const shown = () => {
+			if (id === current.id) {
+				$("title").textContent = titleText(listed.title);
+				document.title = `${$("title").textContent} · tiny-harness`;
+			}
+			renderSessions();
+		};
+		shown();
+		if (!changed) return;
+		try {
+			await api("PATCH", `/sessions/${id}`, { title });
+		} catch (error) {
+			listed.title = before;
+			shown();
+			toast(error.message, "alert");
+		}
+	};
+	field.addEventListener("keydown", (event) => {
+		if (event.key === "Enter" && !event.isComposing) {
+			event.preventDefault();
+			void finish(true);
+		} else if (event.key === "Escape") {
+			event.stopPropagation();
+			void finish(false);
+		}
+	});
+	field.addEventListener("blur", () => void finish(true));
+}
 
 // ---- Composer ----
 

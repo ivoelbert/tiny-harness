@@ -130,6 +130,7 @@ Every route needs `authorization: Bearer <ADMIN_KEY>`.
 |---|---|
 | `GET /api/sessions`, `POST /api/sessions` | List sessions, create one |
 | `GET /api/sessions/<id>`, `DELETE /api/sessions/<id>` | A session's state; delete it with its container |
+| `PATCH /api/sessions/<id>` | Rename a session: `{"title"}`. A session is named by Haiku from its first message until then |
 | `POST /api/sessions/<id>/messages` | Start a turn: `{"text", "model", "effort"}`. `model` is `opus`, `fable`, or `sonnet`; `effort` is `low`, `medium`, `high`, `xhigh`, or `max` |
 | `POST /api/sessions/<id>/stop` | Stop the running turn |
 | `GET /api/sessions/<id>/stream?after=<seq>` | Server-sent events: stored events after `seq`, then live ones |

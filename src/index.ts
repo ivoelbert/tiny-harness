@@ -5,7 +5,7 @@ import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { EFFORTS, MODELS, type Message } from "./session";
 import { cleanUp, type CleanupReport } from "./snapshots";
-import { nameFor } from "./title";
+import { TITLE_LENGTH, nameFor } from "./title";
 
 export { AnthropicEgress, McpEgress } from "./egress";
 export { Registry } from "./registry";
@@ -133,6 +133,15 @@ export default {
 		const session = env.SESSION.getByName(id);
 
 		if (!action && method === "GET") return json(await session.view());
+		if (!action && method === "PATCH") {
+			const { title } = ((await request.json().catch(() => null)) ?? {}) as { title?: unknown };
+			const name = typeof title === "string" ? title.trim().replace(/\s+/g, " ") : "";
+			if (!name || name.length > TITLE_LENGTH) return json({ error: `Send {"title": "..."} with a name of 1 to ${TITLE_LENGTH} characters.` }, 400);
+			await registry.rename(id, name);
+			// Other open pages learn the name from the session's stream.
+			await session.announceTitle(name);
+			return json({ title: name });
+		}
 		if (!action && method === "DELETE") {
 			await session.erase();
 			await registry.remove(id);

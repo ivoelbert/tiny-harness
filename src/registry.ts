@@ -79,6 +79,10 @@ export class Registry extends DurableObject<Env> {
 		return this.sql.exec<{ title: string }>("SELECT title FROM sessions WHERE id = ?", id).one().title === "";
 	}
 
+	rename(id: string, title: string): void {
+		this.sql.exec("UPDATE sessions SET title = ? WHERE id = ?", title, id);
+	}
+
 	// Names a session that has no name yet, and says whether it did.
 	setTitle(id: string, title: string): boolean {
 		return this.sql.exec("UPDATE sessions SET title = ? WHERE id = ? AND title = ''", title, id).rowsWritten > 0;
