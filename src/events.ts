@@ -54,7 +54,30 @@ export function toStored(event: Record<string, unknown>): string {
 	if (event.type === "system" && event.subtype === "init") {
 		return JSON.stringify(Object.fromEntries(INIT_FIELDS.filter((key) => key in event).map((key) => [key, event[key]])));
 	}
-	const json = JSON.stringify(event);
+	// Claude Code sends a tool's output twice: in message.content, as the model receives it, and raw in
+	// tool_use_result. For a picture the raw copy is the larger one, so only the model's copy is kept.
+	const { tool_use_result: _raw, ...kept } = event;
+	const json = JSON.stringify(kept);
 	if (json.length <= MAX_STORED_BYTES) return json;
+	if (event.type === "user") {
+		const trimmed = JSON.stringify({ ...kept, message: withoutLargeResults(kept.message) });
+		if (trimmed.length <= MAX_STORED_BYTES) return trimmed;
+	}
 	return JSON.stringify({ type: "harness.notice", message: `An event of type ${String(event.type)} was too large to keep (${json.length} characters).` });
+}
+
+// Replaces what each tool returned with a line saying what it was, so the tool call still shows a result.
+function withoutLargeResults(message: unknown): unknown {
+	const content = (message as { content?: unknown } | null)?.content;
+	if (!Array.isArray(content)) return message;
+	return {
+		...(message as object),
+		content: content.map((block) => {
+			if (block?.type !== "tool_result") return block;
+			const size = `${(JSON.stringify(block.content ?? "").length / 1_000_000).toFixed(1)} MB`;
+			const picture = Array.isArray(block.content) && block.content.some((part: { type?: unknown }) => part?.type === "image");
+			const text = picture ? `The agent saw a picture here. It is too large to keep in this log (${size}).` : `This output is too large to keep in this log (${size}).`;
+			return { ...block, content: [{ type: "text", text }] };
+		}),
+	};
 }

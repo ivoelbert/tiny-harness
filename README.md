@@ -14,6 +14,7 @@ It is built for one person: whoever holds the key is the owner.
 - **Turn**: one run of `claude -p --tools Bash` in the container, detached, writing JSON events to a file. The Session follows that file, so a turn keeps running when you close the page or the Worker is redeployed.
 - **Persistence**: after every turn the container's disk is saved as a snapshot. A container with no turn for 10 minutes is stopped, and the next message restores the snapshot. Files and the conversation come back; processes do not.
 - **Compaction**: Claude Code summarizes a conversation by itself when it nears the model's context window. The page shows when that happened.
+- **Pictures**: the agent sees a picture by printing it. When a command prints one `data:image/png;base64,...` string on a single line and nothing else, Claude Code gives the model the picture instead of the text, so no second tool is needed. The system prompt (`src/prompt.ts`) tells the agent, and the page shows the picture under the command.
 
 ## Security model
 
@@ -21,7 +22,7 @@ The container is treated as untrusted: the agent runs any command in it and it h
 
 - **Claude token**: Claude Code in the container talks to `http://anthropic.internal`, which exists only as a handler in the Worker (`AnthropicEgress`). The handler adds the subscription token and forwards to `api.anthropic.com`. It allows only `POST /v1/messages`, and refuses requests that would make Anthropic's servers contact an address the container picks: `mcp_servers`, server-side tools such as web fetch, and content sourced from a URL (`src/policy.ts`).
 - **MCP credentials**: see below.
-- **Page**: it loads nothing from other sites (enforced by a Content-Security-Policy in `public/_headers`) and renders the agent's Markdown with `textContent` only.
+- **Page**: it loads nothing from other sites (enforced by a Content-Security-Policy in `public/_headers`) and renders the agent's Markdown with `textContent` only. The one thing it draws from a session is a picture a command returned, as PNG, JPEG, GIF, or WebP data inside the page.
 - **Sign-in**: one long random key, `ADMIN_KEY`, sent as a bearer token. The page keeps it in the browser's local storage. Putting [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) in front of the Worker is a good addition.
 
 What this does not protect: the files in a session. The agent can send anything in its container anywhere, so do not put secrets there.

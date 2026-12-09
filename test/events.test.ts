@@ -47,3 +47,25 @@ test("toStored trims the init event and replaces oversized events", () => {
 	const huge = JSON.parse(toStored({ type: "user", blob: "x".repeat(1_200_000) }));
 	assert.equal(huge.type, "harness.notice");
 });
+
+// The shape Claude Code gives a Bash result that is a picture: the picture the model receives in
+// message.content, and the command's raw output again in tool_use_result.
+const pictureResult = (data: string, raw: string) => ({
+	type: "user",
+	message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data } }] }] },
+	tool_use_result: { stdout: `data:image/png;base64,${raw}`, stderr: "", isImage: true },
+});
+
+test("toStored keeps a picture whose raw copy alone would make the event too large", () => {
+	const stored = JSON.parse(toStored(pictureResult("A".repeat(600_000), "B".repeat(900_000))));
+	assert.equal(stored.type, "user");
+	assert.equal(stored.message.content[0].content[0].source.data.length, 600_000);
+	assert.equal("tool_use_result" in stored, false);
+});
+
+test("toStored keeps the tool result's place when the picture itself is too large", () => {
+	const stored = JSON.parse(toStored(pictureResult("A".repeat(2_600_000), "B".repeat(3_600_000))));
+	assert.equal(stored.type, "user");
+	assert.equal(stored.message.content[0].tool_use_id, "toolu_1");
+	assert.deepEqual(stored.message.content[0].content, [{ type: "text", text: "The agent saw a picture here. It is too large to keep in this log (2.6 MB)." }]);
+});

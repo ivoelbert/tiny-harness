@@ -285,15 +285,32 @@ function showAssistantBlock(block) {
 	}
 }
 
+// A picture a command returned to the agent. Only the formats Claude Code produces are drawn, as data in the page.
+const PICTURE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const isPicture = (part) =>
+	part?.type === "image" && part.source?.type === "base64" && PICTURE_TYPES.includes(part.source.media_type) && typeof part.source.data === "string" && /^[A-Za-z0-9+/]+=*$/.test(part.source.data);
+
 function showToolResult(block) {
 	const tool = pendingTools.get(block.tool_use_id);
 	if (!tool) return;
 	pendingTools.delete(block.tool_use_id);
-	const output = textOf(block.content).replace(/\n+$/, "");
+	const parts = Array.isArray(block.content) ? block.content : [];
+	const pictures = parts.filter(isPicture);
+	const output = (typeof block.content === "string" ? block.content : textOf(parts.filter((part) => !pictures.includes(part)))).replace(/\n+$/, "");
 	const lines = output === "" ? 0 : output.split("\n").length;
+	const sizes = [
+		...(pictures.length > 0 ? [`${pictures.length} ${pictures.length === 1 ? "picture" : "pictures"}`] : []),
+		...(lines > 0 ? [`${lines} ${lines === 1 ? "line" : "lines"}`] : []),
+	];
 	const details = el("details");
-	details.open = lines > 0 && lines <= 12;
-	details.append(el("summary", "", `${block.is_error ? "Failed" : "Output"}${lines === 0 ? ": none" : `: ${lines} ${lines === 1 ? "line" : "lines"}`}`));
+	details.open = pictures.length > 0 || (lines > 0 && lines <= 12);
+	details.append(el("summary", "", `${block.is_error ? "Failed" : "Output"}: ${sizes.join(", ") || "none"}`));
+	for (const picture of pictures) {
+		const image = el("img");
+		image.alt = "Picture the agent received from this command";
+		image.src = `data:${picture.source.media_type};base64,${picture.source.data}`;
+		details.append(image);
+	}
 	if (lines > 0) details.append(el("pre", "", output));
 	if (block.is_error) tool.classList.add("failed");
 	append(tool, details);
