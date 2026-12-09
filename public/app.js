@@ -329,6 +329,8 @@ const updateSend = () => {
 input.addEventListener("input", () => {
 	input.style.height = "auto";
 	input.style.height = `${input.scrollHeight}px`;
+	// The box scrolls only once it reaches its maximum height, so a short message shows no scrollbar.
+	input.classList.toggle("full", input.scrollHeight > input.clientHeight);
 	updateSend();
 });
 input.addEventListener("keydown", (event) => {

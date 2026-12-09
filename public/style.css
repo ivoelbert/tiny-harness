@@ -66,7 +66,7 @@ button:disabled { cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 a { color: inherit; }
 h1, h2, h3, h4, h5, h6 { text-wrap: balance; }
-code, pre, kbd { font-family: var(--mono); }
+code, pre { font-family: var(--mono); }
 
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
@@ -120,10 +120,6 @@ input:focus, textarea:focus { outline: none; border-color: color-mix(in oklch, v
 .field-optional { color: var(--ink-3); font-weight: 400; margin-left: 4px; }
 .field-help { margin: 0; color: var(--ink-3); font-size: 12.5px; }
 
-kbd {
-	display: inline-block; min-width: 18px; padding: 0 4px; border: 1px solid var(--line); border-bottom-width: 2px;
-	border-radius: 5px; background: var(--bg); color: var(--ink-2); font: 500 10.5px/16px var(--sans); text-align: center;
-}
 
 /* ---- Sign in, and the page an OAuth provider sends the browser back to ---- */
 
@@ -369,8 +365,9 @@ pre code { background: none; padding: 0; font-size: inherit; }
 	transition: border-color 0.2s, box-shadow 0.2s;
 }
 #composer:focus-within { border-color: color-mix(in oklch, var(--accent) 45%, var(--line-strong)); box-shadow: var(--shadow-md), var(--focus); }
-#input { border: 0; background: none; padding: 4px 4px 6px 0; min-height: 30px; max-height: 40dvh; resize: none; font-size: 14.5px; line-height: 1.55; box-shadow: none; }
+#input { border: 0; background: none; padding: 4px 4px 6px 0; min-height: 30px; overflow-y: hidden; max-height: 40dvh; resize: none; font-size: 14.5px; line-height: 1.55; box-shadow: none; }
 #input:focus { box-shadow: none; }
+#input.full { overflow-y: auto; }
 .composer-row { display: flex; align-items: center; gap: 6px; margin-left: -4px; min-width: 0; }
 .chip {
 	display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: 8px; flex: none;
@@ -389,9 +386,6 @@ pre code { background: none; padding: 0; font-size: inherit; }
 .toggle-dot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink-3); transition: background-color 0.2s, border-color 0.2s, box-shadow 0.2s; }
 .toggle[aria-pressed="true"] { color: var(--ink); }
 .toggle[aria-pressed="true"] .toggle-dot { background: var(--ok); border-color: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
-.kbd-hint { display: flex; align-items: center; gap: 4px; margin-right: 6px; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; opacity: 0; transition: opacity 0.2s; }
-.kbd-hint kbd { margin-left: 4px; }
-#composer:focus-within .kbd-hint { opacity: 1; }
 .round-btn {
 	display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px;
 	background: var(--primary); color: var(--on-primary); box-shadow: var(--shadow-sm);
@@ -532,7 +526,6 @@ dialog:not([open])::backdrop { opacity: 0; }
 	#column { padding: 12px 16px 24px; }
 	#dock { padding: 0 10px calc(10px + env(safe-area-inset-bottom)); }
 	#composer { border-radius: 16px; }
-	.kbd-hint { display: none; }
 	/* iOS zooms into a field whose text is smaller than 16px. */
 	#input, input:not([type="checkbox"]) { font-size: 16px; }
 	.user { max-width: 90%; }
