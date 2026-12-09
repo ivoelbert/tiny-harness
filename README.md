@@ -12,7 +12,7 @@ It is built for one person: whoever holds the key is the owner.
 - **Session** (`src/session.ts`): one Durable Object per session. It owns the session's container and its event log (SQLite), and streams events to the page.
 - **Container** (`Dockerfile`): Debian with Node, Python, git, Claude Code, and Playwright with Chromium. No harness code runs in it.
 - **Turn**: one run of `claude -p --tools Bash` in the container, detached, writing JSON events to a file. The Session follows that file, so a turn keeps running when you close the page or the Worker is redeployed.
-- **Persistence**: after every turn the container's disk is saved as a snapshot. A container with no turn for 10 minutes is stopped, and the next message restores the snapshot. Files and the conversation come back; processes do not.
+- **Persistence**: after every turn the container's disk is saved as a snapshot. A container with no turn for 10 minutes is stopped, and the next message restores the snapshot. Files and the conversation come back; processes do not. Cloudflare keeps every snapshot for 30 days. The Worker deletes the ones no session needs any more every 30 minutes, if you gave it a token for that (see Set up).
 - **Compaction**: Claude Code summarizes a conversation by itself when it nears the model's context window. The page shows when that happened.
 - **Pictures**: the agent sees a picture by printing it. When a command prints one `data:image/png;base64,...` string on a single line and nothing else, Claude Code gives the model the picture instead of the text, so no second tool is needed. The system prompt (`src/prompt.ts`) tells the agent, and the page shows the picture under the command.
 
@@ -22,6 +22,7 @@ The container is treated as untrusted: the agent runs any command in it and it h
 
 - **Claude token**: Claude Code in the container talks to `http://anthropic.internal`, which exists only as a handler in the Worker (`AnthropicEgress`). The handler adds the subscription token and forwards to `api.anthropic.com`. It allows only `POST /v1/messages`, and refuses requests that would make Anthropic's servers contact an address the container picks: `mcp_servers`, server-side tools such as web fetch, and content sourced from a URL (`src/policy.ts`).
 - **MCP credentials**: see below.
+- **Cloudflare token** (optional): deleting old snapshots needs a Cloudflare API token, because a Worker cannot delete a snapshot itself. It is a Worker secret (`SNAPSHOT_API_TOKEN`) and is sent only to `api.cloudflare.com`, to list and delete snapshots. Give it the Containers Edit permission and nothing else. The cleanup deletes only snapshots of this harness that are older than 15 minutes and that no session's current snapshot is built on.
 - **Page**: it loads nothing from other sites (enforced by a Content-Security-Policy in `public/_headers`) and renders the agent's Markdown with `textContent` only. The one thing it draws from a session is a picture a command returned, as PNG, JPEG, GIF, or WebP data inside the page.
 - **Sign-in**: one long random key, `ADMIN_KEY`, sent as a bearer token. The page keeps it in the browser's local storage. Putting [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) in front of the Worker is a good addition.
 
@@ -110,6 +111,15 @@ GitHub signs in only apps that were registered with it, so the GitHub button say
 
 The button works a few seconds later. The harness asks GitHub for the `repo` scope. `npm run oauth-app github remove` deletes the app's secrets again.
 
+### Deleting old snapshots, once per deployment
+
+A session's disk is saved after every turn, and each save stays at Cloudflare for 30 days. To have the harness delete the saves no session needs any more:
+
+1. Create an API token at <https://dash.cloudflare.com/profile/api-tokens> (Custom token) with one permission: Account, Containers, Edit.
+2. Run `npm run snapshot-cleanup` and enter your account ID and the token. The token is not shown, and both are stored as Worker secrets (`SNAPSHOT_ACCOUNT_ID`, `SNAPSHOT_API_TOKEN`).
+
+The cleanup then runs every 30 minutes, and `POST /api/snapshots/cleanup` runs it at once. `npm run snapshot-cleanup remove` deletes the secrets again.
+
 `wrangler dev` needs a kernel with TPROXY for the container's outbound handlers, so test on Cloudflare if your machine lacks it.
 
 ## API
@@ -127,6 +137,7 @@ Every route needs `authorization: Bearer <ADMIN_KEY>`.
 | `GET /api/mcp` | The built-in MCP servers and your own, with whether each is connected |
 | `PUT /api/mcp/<name>`, `DELETE /api/mcp/<name>` | Add a server of your own (`{"url", "headers", "tools"}`); remove one |
 | `POST /api/mcp/<name>/signin`, `POST /api/mcp/<name>/signout` | Connect a server with OAuth (answers `{"url"}` for the browser to visit); forget its tokens |
+| `POST /api/snapshots/cleanup` | Delete the snapshots no session needs, now. Answers how many were deleted and how many bytes that freed |
 | `POST /api/oauth/finish` | Finish a sign-in with the query string the provider sent back: `{"query"}`. The page at `/oauth/callback` calls it |
 
 `GET /oauth/client.json` needs no key: providers fetch it to learn who is asking.
@@ -135,5 +146,5 @@ Every route needs `authorization: Bearer <ADMIN_KEY>`.
 
 ```sh
 npm run check   # types
-npm test        # unit tests: request policy, event reader, MCP validation and sealing, the built-in servers, OAuth state and addresses, Markdown
+npm test        # unit tests: request policy, event reader, MCP validation and sealing, the built-in servers, OAuth state and addresses, Markdown, snapshot cleanup
 ```

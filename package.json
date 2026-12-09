@@ -7,7 +7,8 @@
 		"types": "wrangler types",
 		"check": "wrangler types && tsc --noEmit",
 		"test": "node --test test/",
-		"oauth-app": "node scripts/oauth-app.mjs"
+		"oauth-app": "node scripts/oauth-app.mjs",
+		"snapshot-cleanup": "node scripts/snapshot-cleanup.mjs"
 	},
 	"devDependencies": {
 		"typescript": "^5.9.0",

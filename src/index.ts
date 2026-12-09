@@ -4,6 +4,7 @@ import { appsOf } from "./catalog";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { EFFORTS, MODELS, type Message } from "./session";
+import { cleanUp, type CleanupReport } from "./snapshots";
 
 export { AnthropicEgress, McpEgress } from "./egress";
 export { Registry } from "./registry";
@@ -32,7 +33,29 @@ function parseMessage(body: unknown): Message | undefined {
 	return { text, model: model as Message["model"], effort: effort as Message["effort"] };
 }
 
+// Deletes the snapshots no session needs, when the deployment has an API token for it (`npm run snapshot-cleanup`).
+// Without the token it does nothing and answers undefined.
+async function cleanUpSnapshots(env: Env): Promise<CleanupReport | undefined> {
+	const { SNAPSHOT_API_TOKEN: token, SNAPSHOT_ACCOUNT_ID: accountId } = env as { SNAPSHOT_API_TOKEN?: string; SNAPSHOT_ACCOUNT_ID?: string };
+	if (!token || !accountId) return undefined;
+	return cleanUp({ accountId, token }, async () => {
+		const sessions = await env.REGISTRY.getByName("main").list();
+		// A session that cannot answer stops the cleanup: deleting without knowing its snapshot could delete its disk.
+		const current = await Promise.all(sessions.map((session) => env.SESSION.getByName(session.id).snapshotId()));
+		return current.filter((id) => id !== undefined);
+	});
+}
+
 export default {
+	async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+		ctx.waitUntil(
+			cleanUpSnapshots(env).then(
+				(report) => report && console.log("snapshot cleanup", JSON.stringify(report)),
+				(error) => console.error("snapshot cleanup failed:", String(error)),
+			),
+		);
+	},
+
 	async fetch(request: Request, env: Env): Promise<Response> {
 		const url = new URL(request.url);
 		const [root, collection, id, action, extra] = url.pathname.split("/").filter(Boolean);
@@ -76,6 +99,15 @@ export default {
 			const { query } = ((await request.json().catch(() => null)) ?? {}) as { query?: unknown };
 			const finished = await registry.oauthFinish(typeof query === "string" ? query.slice(0, 8192) : "", appsOf(env));
 			return json(finished, "server" in finished ? 200 : 400);
+		}
+		// Runs the snapshot cleanup now. It also runs by itself every 30 minutes.
+		if (collection === "snapshots" && id === "cleanup" && method === "POST" && !action) {
+			try {
+				const report = await cleanUpSnapshots(env);
+				return report ? json(report) : json({ error: "Snapshot cleanup is not set up. Whoever deploys tiny-harness runs `npm run snapshot-cleanup` once." }, 409);
+			} catch (error) {
+				return json({ error: error instanceof Error ? error.message : String(error) }, 502);
+			}
 		}
 		if (collection !== "sessions" || extra) return json({ error: "Not found" }, 404);
 		if (!id) {

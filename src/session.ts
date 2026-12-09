@@ -166,8 +166,14 @@ export class Session extends DurableObject<Env> {
 			container: this.container.running,
 			lastSeq: this.lastSeq(),
 			mcp: this.mcpServers(),
+			snapshot: this.snapshotId(),
 			problems: this.problems,
 		};
+	}
+
+	// The saved disk the next start restores, if there is one. Snapshot cleanup must never delete it.
+	snapshotId(): string | undefined {
+		return this.kv.get<ContainerSnapshot>("snapshot")?.id;
 	}
 
 	// The MCP servers switched on for this session. The gateway asks on every request, so a change applies at once.

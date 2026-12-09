@@ -9,6 +9,8 @@
 	"secrets": { "required": ["CLAUDE_TOKEN", "ADMIN_KEY", "MCP_KEY"] },
 	// The page. Requests that match no file reach the Worker.
 	"assets": { "directory": "./public" },
+	// Every 30 minutes the Worker deletes container snapshots that no session needs, if `npm run snapshot-cleanup` gave it a token.
+	"triggers": { "crons": ["*/30 * * * *"] },
 	"containers": [
 		{
 			"class_name": "Session",
