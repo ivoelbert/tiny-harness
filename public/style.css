@@ -377,20 +377,15 @@ pre code { background: none; padding: 0; font-size: inherit; }
 .chip .icon { width: 14px; height: 14px; color: var(--ink-3); }
 .chip-sep { width: 1px; height: 12px; background: var(--line-strong); }
 .chip-dim { color: var(--ink-3); font-weight: 400; }
-/* The connections a session can use: overlapping marks of the ones that are on. */
-.marks { display: flex; align-items: center; }
-.marks:empty { display: none; }
+/* A connection in the session's menu: its mark, its name, and a switch. */
 .mark {
-	display: grid; place-items: center; width: 18px; height: 18px; flex: none; border-radius: 6px;
-	background: var(--fill-strong); color: var(--ink); box-shadow: 0 0 0 2px var(--surface);
-	font-size: 9.5px; font-weight: 600; line-height: 1;
+	display: grid; place-items: center; width: 22px; height: 22px; flex: none; border-radius: 7px;
+	background: var(--fill-strong); color: var(--ink); font-size: 11px; font-weight: 600; line-height: 1;
+	transition: opacity 0.2s;
 }
-.mark + .mark { margin-left: -5px; }
-.mark .icon { width: 11px; height: 11px; color: inherit; }
-.mark.more { background: var(--fill); color: var(--ink-2); font-variant-numeric: tabular-nums; }
-#mcp-button.none { color: var(--ink-3); }
-.menu-item .mark { width: 22px; height: 22px; border-radius: 7px; font-size: 11px; box-shadow: none; }
-.menu-item .mark .icon { width: 13px; height: 13px; }
+.mark .icon { width: 13px; height: 13px; color: inherit; }
+#mcp-label { font-variant-numeric: tabular-nums; }
+#mcp-button.none #mcp-label { color: var(--ink-3); font-weight: 400; }
 .menu-item.off .option-text { color: var(--ink-3); }
 .menu-item.off .mark { opacity: 0.55; }
 
@@ -425,7 +420,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
 @starting-style { .menu:popover-open { opacity: 0; transform: translateY(4px) scale(0.98); } }
 .menu.above:not(:popover-open) { transform: translateY(-4px) scale(0.98); }
 @starting-style { .menu.above:popover-open { transform: translateY(-4px) scale(0.98); } }
-.menu-wide { width: 288px; }
+.menu-wide { width: 288px; max-width: calc(100vw - 16px); }
 .menu-label { margin: 0; padding: 8px 9px 5px; font-size: 11.5px; font-weight: 500; color: var(--ink-3); }
 .menu-sep { height: 1px; margin: 5px -5px; background: var(--line); }
 .menu-item {

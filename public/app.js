@@ -147,7 +147,8 @@ function anchorPopover(popover, button, align = "start") {
 		Object.assign(popover.style, {
 			top: above ? "auto" : `${rect.bottom + 6}px`,
 			bottom: above ? `${innerHeight - rect.top + 6}px` : "auto",
-			left: align === "start" ? `${Math.max(8, rect.left)}px` : "auto",
+			// A menu that would run past the right edge moves left. Its width is the one its stylesheet sets.
+			left: align === "start" ? `${Math.max(8, Math.min(rect.left, innerWidth - 8 - (parseFloat(getComputedStyle(popover).width) || 0)))}px` : "auto",
 			right: align === "end" ? `${Math.max(8, innerWidth - rect.right)}px` : "auto",
 		});
 	});
@@ -792,10 +793,8 @@ function renderSessionMcp() {
 	const button = $("mcp-button");
 	button.hidden = usable.length === 0;
 	button.classList.toggle("none", on.length === 0);
-	const shown = on.length > 3 ? on.slice(0, 2) : on;
-	$("mcp-marks").replaceChildren(...shown.map((server) => markOf(server)), ...(on.length > 3 ? [el("span", "mark more", `+${on.length - 2}`)] : []));
 	$("mcp-label").textContent =
-		on.length === 0 ? "No connections" : on.length === usable.length ? (usable.length === 1 ? titleOf(usable[0]) : `${usable.length} connections`) : `${on.length} of ${usable.length}`;
+		on.length === 0 ? "Connections off" : on.length === usable.length ? (usable.length === 1 ? titleOf(usable[0]) : `${usable.length} connections`) : `${on.length} of ${usable.length} connections`;
 	button.title = on.length === 0 ? "The agent can use no connections in this session" : `The agent can use ${on.map(titleOf).join(", ")} in this session`;
 
 	$("mcp-options").replaceChildren(
@@ -825,19 +824,23 @@ const clearMessages = () => {
 
 // A button that starts a sign-in at the server's provider, or forgets the sign-in.
 // Switches a connection on or off for the open session. A new session applies its choice when it is created.
-async function setConnection(name, enabled) {
+// Saves run one at a time and each sends the latest choice, so quick changes reach the Worker in order.
+let savingConnections = Promise.resolve();
+function setConnection(name, enabled) {
 	const session = current;
 	const before = session.mcpOff;
 	session.mcpOff = enabled ? before.filter((other) => other !== name) : [...before, name];
 	renderSessionMcp();
 	if (!session.id) return;
-	try {
-		session.mcpOff = (await api("PUT", `/sessions/${session.id}/mcp`, { off: session.mcpOff })).off;
-	} catch (error) {
-		session.mcpOff = before;
-		toast(error.message, "alert");
-	}
-	if (current === session) renderSessionMcp();
+	savingConnections = savingConnections.then(async () => {
+		try {
+			await api("PUT", `/sessions/${session.id}/mcp`, { off: session.mcpOff });
+		} catch (error) {
+			session.mcpOff = before;
+			toast(error.message, "alert");
+			if (current === session) renderSessionMcp();
+		}
+	});
 }
 
 function signButton(server, labels) {
