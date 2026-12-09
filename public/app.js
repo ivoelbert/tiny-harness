@@ -214,7 +214,9 @@ async function start() {
 	$("app").hidden = false;
 	showUsage(JSON.parse(localStorage.getItem("usage") ?? "null"));
 	renderSessions();
-	await openSession(sessions.some((session) => session.id === location.hash.slice(1)) ? location.hash.slice(1) : null);
+	// Links from before sessions had their own path put the ID after "#".
+	const linked = idFromPath() ?? (location.hash.slice(1) || null);
+	await openSession(sessions.some((session) => session.id === linked) ? linked : null);
 	// Coming back from a provider's sign-in page: show the result where the sign-in started.
 	const notice = sessionStorage.getItem("mcpNotice");
 	if (notice) {
@@ -224,10 +226,12 @@ async function start() {
 	}
 }
 
-// A link to a session that is followed while the page is open changes only the part of the address after "#".
-window.addEventListener("hashchange", () => {
-	const id = location.hash.slice(1);
-	if (!$("app").hidden && id !== (current.id ?? "") && sessions.some((session) => session.id === id)) void openSession(id);
+// A session's address is /s/<id>. Back and forward move between the sessions opened in this tab.
+const pathOf = (id) => (id ? `/s/${id}` : "/");
+const idFromPath = () => /^\/s\/([^/]+)$/.exec(location.pathname)?.[1] ?? null;
+window.addEventListener("popstate", () => {
+	const id = idFromPath();
+	if (!$("app").hidden && id !== current.id) void openSession(id && sessions.some((session) => session.id === id) ? id : null, { history: "none" });
 });
 
 // ---- Sessions ----
@@ -249,23 +253,30 @@ function renderSessions() {
 		const name = groupOf(session.updatedAt);
 		if (name !== group) nodes.push(el("p", "group-label", (group = name)));
 		const date = new Date(session.updatedAt);
-		const button = el("button", "session");
-		button.type = "button";
+		// A link, so it can open in another tab. A plain click switches here.
+		const button = el("a", "session");
+		button.href = pathOf(session.id);
 		button.title = titleText(session.title);
-		button.setAttribute("aria-current", String(session.id === current.id));
+		if (session.id === current.id) button.setAttribute("aria-current", "page");
 		const time = el("time", "", name === "Today" ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : date.toLocaleDateString(undefined, { month: "short", day: "numeric" }));
 		time.dateTime = date.toISOString();
 		button.append(el("span", "session-title", titleText(session.title)));
 		if (session.id === current.id && current.running) button.append(el("span", "live"));
 		else button.append(time);
-		button.addEventListener("click", () => openSession(session.id));
+		button.addEventListener("click", (event) => {
+			if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+			event.preventDefault();
+			void openSession(session.id, { history: "push" });
+		});
 		nodes.push(button);
 	}
 	if (sessions.length === 0) nodes.push(el("p", "sessions-empty", "Your sessions appear here."));
 	$("sessions").replaceChildren(...nodes);
 }
 
-async function openSession(id) {
+// `history` says how the address changes: "push" for a session the person chose, "replace" when the page
+// moves on by itself, and "none" when the address already names the session, as after Back.
+async function openSession(id, { history: how = "replace" } = {}) {
 	current.stream?.abort();
 	// A new session keeps the connections chosen for the page it replaces only if it has no ID yet.
 	const session = (current = { id, lastSeq: 0, stream: null, running: false, mcpOff: [] });
@@ -274,7 +285,8 @@ async function openSession(id) {
 	$("transcript").classList.toggle("replaying", Boolean(id));
 	setLive("", "");
 	$("app").classList.remove("menu-open");
-	history.replaceState(null, "", id ? `#${id}` : location.pathname);
+	if (how === "push" && location.pathname !== pathOf(id)) history.pushState(null, "", pathOf(id));
+	else if (how !== "none") history.replaceState(null, "", pathOf(id));
 	$("title").textContent = titleText(sessions.find((candidate) => candidate.id === id)?.title);
 	following = true;
 	document.title = id ? `${$("title").textContent} · tiny-harness` : "tiny-harness";
@@ -294,10 +306,11 @@ async function openSession(id) {
 	void follow(session);
 }
 
-$("new").addEventListener("click", () => openSession(null));
+$("new").addEventListener("click", () => openSession(null, { history: "push" }));
 document.querySelector(".brand").addEventListener("click", (event) => {
+	if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 	event.preventDefault();
-	void openSession(null);
+	void openSession(null, { history: "push" });
 });
 $("menu").addEventListener("click", () => $("app").classList.toggle("menu-open"));
 $("scrim").addEventListener("click", () => $("app").classList.remove("menu-open"));
@@ -584,32 +597,84 @@ function showAssistantBlock(block, at) {
 		const command = block.input?.command;
 		const description = block.input?.description;
 		const firstLine = (command ?? block.name).split("\n")[0];
-		const tool = el("div", "tool");
+		const tool = stepRow(icon("terminal"), description ? description + (block.input.run_in_background ? " (background)" : "") : firstLine, description ? firstLine : undefined);
+		if (!description) tool.querySelector(".tool-title").classList.add("mono");
 		tool.dataset.started = String(at);
-		const head = el("button", "tool-head");
-		head.type = "button";
-		head.setAttribute("aria-expanded", "false");
-		const mark = el("span", "tool-icon");
-		mark.append(icon("terminal"));
-		const text = el("span", "tool-text");
-		text.append(el("span", description ? "tool-title" : "tool-title mono", description ? description + (block.input.run_in_background ? " (background)" : "") : firstLine));
-		if (description) text.append(el("span", "tool-cmd", firstLine));
-		const meta = el("span", "tool-meta");
-		if (current.running) meta.append(el("span", "spinner"));
-		head.append(mark, text, meta, icon("chevron-right", "tool-chev"));
-		const body = el("div", "tool-body");
-		const inner = el("div");
-		inner.append(el("pre", "cmd", command ?? `${block.name} ${JSON.stringify(block.input)}`));
-		body.append(inner);
-		head.addEventListener("click", () => {
-			const open = tool.classList.toggle("open");
-			head.setAttribute("aria-expanded", String(open));
-		});
-		tool.append(head, body);
+		if (current.running) tool.querySelector(".tool-meta").append(el("span", "spinner"));
+		tool.querySelector(".tool-body > div").append(el("pre", "cmd", command ?? `${block.name} ${JSON.stringify(block.input)}`));
 		pendingTools.set(block.id, tool);
 		append(stepsCard(), tool);
 		if (current.running) setStatus(description || "Running a command");
 	}
+}
+
+// One row of a steps card: a mark, a title, an optional dim detail, facts on the right, and a body it opens to.
+function stepRow(mark, title, detail, className = "") {
+	const row = el("div", `tool ${className}`.trim());
+	const head = el("button", "tool-head");
+	head.type = "button";
+	head.setAttribute("aria-expanded", "false");
+	const box = el("span", "tool-icon");
+	box.append(mark);
+	const text = el("span", "tool-text");
+	text.append(el("span", "tool-title", title));
+	if (detail !== undefined) text.append(el("span", "tool-cmd", detail));
+	head.append(box, text, el("span", "tool-meta"), icon("chevron-right", "tool-chev"));
+	const body = el("div", "tool-body");
+	body.append(el("div"));
+	head.addEventListener("click", () => {
+		const open = row.classList.toggle("open");
+		head.setAttribute("aria-expanded", String(open));
+	});
+	row.append(head, body);
+	return row;
+}
+
+// Calls the agent made to an MCP server. Calls in a row to the same server share one row of the steps card,
+// which says which tools were called and opens to list each call.
+function showMcpCall(event) {
+	const card = stepsCard();
+	let group = card.lastElementChild;
+	if (!group?.classList.contains("mcp-group") || group.dataset.server !== event.server) {
+		const server = servers.find((candidate) => candidate.name === event.server);
+		const mark = MARKS[event.server] ? icon(MARKS[event.server]) : el("span", "letter", (server ? titleOf(server) : event.server).slice(0, 1).toUpperCase());
+		group = stepRow(mark, server ? titleOf(server) : event.server, "", "mcp-group");
+		group.dataset.server = event.server;
+		group.calls = [];
+		group.querySelector(".tool-body > div").append(el("div", "calls"));
+		append(card, group);
+	}
+	group.calls.push(event);
+	const { calls } = group;
+	// "file_read ×6, file_list", in the order the tools were first called.
+	const counts = new Map();
+	for (const call of calls) counts.set(call.tool, (counts.get(call.tool) ?? 0) + 1);
+	group.querySelector(".tool-cmd").textContent = [...counts].map(([tool, n]) => (n > 1 ? `${tool} ×${n}` : tool)).join(", ");
+	const failed = calls.filter((call) => !call.ok).length;
+	const facts = [calls.length === 1 ? shortDuration(event.ms) : plural(calls.length, "call")];
+	if (failed > 0) facts.push(`${failed} failed`);
+	group.querySelector(".tool-meta").textContent = facts.join(" · ");
+	group.classList.toggle("failed", failed > 0);
+
+	const row = el("div", `call${event.ok ? "" : " failed"}`);
+	row.append(icon(event.ok ? "check" : "x", "call-status"), el("span", "call-tool", event.tool));
+	const args = (event.arguments ?? "").trim();
+	const argsNode = el("span", "call-args");
+	argsNode.title = args;
+	// An object of arguments reads as its keys and values. Anything else, such as text cut at 2,000 characters, shows as sent.
+	let parsed;
+	try {
+		parsed = JSON.parse(args);
+	} catch {}
+	if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+		Object.entries(parsed).forEach(([key, value], index) => {
+			if (index > 0) argsNode.append("  ");
+			argsNode.append(el("span", "call-key", key), " ", typeof value === "string" ? value : JSON.stringify(value));
+		});
+	} else argsNode.textContent = args;
+	row.append(argsNode, el("span", "call-ms", shortDuration(event.ms)));
+	if (!event.ok && event.error) row.append(el("span", "call-error", event.error));
+	group.querySelector(".calls").append(row);
 }
 
 // A picture a command returned to the agent. Only the formats Claude Code produces are drawn, as data in the page.
@@ -745,12 +810,9 @@ function show(event) {
 				append($("transcript"), end);
 			}
 			break;
-		case "harness.mcp": {
-			const node = el("p", `note mcp${event.ok ? "" : " failed"}`);
-			node.append(icon(event.ok ? "plug" : "alert"), el("span", "tag", event.server), el("span", "", `${event.tool} · ${event.ok ? `${event.ms} ms` : "failed"}`));
-			append($("transcript"), node);
+		case "harness.mcp":
+			showMcpCall(event);
 			break;
-		}
 		case "harness.notice":
 			note(event.message, "info");
 			break;

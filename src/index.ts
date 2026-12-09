@@ -63,6 +63,10 @@ export default {
 		if (url.pathname === CLIENT_DOCUMENT_PATH && request.method === "GET") {
 			return Response.json(clientDocument(url.origin), { headers: { "cache-control": "public, max-age=3600" } });
 		}
+		// A session's address is the page itself; the page opens the session named in the path.
+		if (root === "s" && collection && !id && (request.method === "GET" || request.method === "HEAD")) {
+			return env.ASSETS.fetch(new Request(new URL("/", url), request));
+		}
 		if (root !== "api") return new Response("Not found\n", { status: 404 });
 		if (!(await authorized(request, env))) return json({ error: "Unauthorized" }, 401);
 		const registry = env.REGISTRY.getByName("main");

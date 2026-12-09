@@ -162,11 +162,11 @@ input:focus, textarea:focus { outline: none; border-color: color-mix(in oklch, v
 .group-label { margin: 0; padding: 16px 10px 6px; font-size: 11.5px; font-weight: 500; color: var(--ink-3); }
 .session {
 	position: relative; display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 10px;
-	border-radius: 8px; color: var(--ink-2); font-size: 13.5px; text-align: left;
+	border-radius: 8px; color: var(--ink-2); font-size: 13.5px; text-align: left; text-decoration: none;
 	transition: background-color 0.12s, color 0.12s;
 }
 .session:hover { background: var(--fill); color: var(--ink); }
-.session[aria-current="true"] { background: var(--raised); color: var(--ink); box-shadow: var(--shadow-sm), 0 0 0 1px var(--line); }
+.session[aria-current="page"] { background: var(--raised); color: var(--ink); box-shadow: var(--shadow-sm), 0 0 0 1px var(--line); }
 .session-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session time { flex: none; font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .session .live { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); animation: breathe 1.8s ease-in-out infinite; }
@@ -306,6 +306,19 @@ pre code { background: none; padding: 0; font-size: inherit; }
 .tool-body .out { border-top: 1px solid var(--line); }
 .tool-body .out.empty { color: var(--ink-3); font-style: italic; font-family: var(--sans); }
 .tool.failed .tool-body .out { color: var(--danger); }
+/* A run of calls to one MCP server. */
+.mcp-group .tool-icon { color: var(--ink); }
+.mcp-group.failed .tool-icon { color: var(--ink); background: var(--fill); }
+.tool-icon .letter { font-size: 10.5px; font-weight: 600; line-height: 1; }
+.calls { max-height: 440px; overflow-y: auto; padding: 6px 0 8px; border-top: 1px solid var(--line); }
+.call { display: grid; grid-template-columns: 14px auto minmax(0, 1fr) auto; align-items: center; column-gap: 10px; min-height: 28px; padding: 0 14px 0 45px; font: 12px var(--mono); }
+.call-status { width: 13px; height: 13px; stroke-width: 2.2; color: var(--ok); }
+.call.failed .call-status { color: var(--danger); }
+.call-tool { color: var(--ink); }
+.call-key { color: var(--ink-3); }
+.call-args { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.call-ms { color: var(--ink-3); font-family: var(--sans); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.call-error { grid-column: 2 / -1; padding-bottom: 6px; color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--sans); }
 .pictures { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 12px 12px 42px; }
 .picture { display: block; padding: 0; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: var(--code-bg); transition: border-color 0.15s, transform 0.2s var(--ease); cursor: zoom-in; }
 .picture:hover { border-color: var(--line-strong); }
@@ -330,9 +343,6 @@ pre code { background: none; padding: 0; font-size: inherit; }
 .note { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; font-size: 12.5px; color: var(--ink-3); }
 .note .icon { width: 14px; height: 14px; }
 .note.divider::before, .note.divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
-.note.mcp { font-family: var(--mono); font-size: 11.5px; }
-.note.mcp .tag { padding: 1px 7px; border-radius: 999px; background: var(--fill); color: var(--ink-2); font-family: var(--sans); font-weight: 500; }
-.note.mcp.failed { color: var(--danger); }
 .problem {
 	display: flex; gap: 10px; margin: 0 0 14px; padding: 10px 12px; border-radius: 10px;
 	background: var(--danger-soft); color: var(--danger); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere;
@@ -546,6 +556,9 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.tool-cmd { display: none; }
 	.tool-title { max-width: none; flex: 1; }
 	.tool-body pre, .pictures { padding-left: 14px; }
+	.mcp-group .tool-title { flex: none; }
+	.mcp-group .tool-cmd { display: block; }
+	.call { padding-left: 14px; }
 	#welcome { padding-top: 8vh; }
 	.form-grid { grid-template-columns: 1fr; }
 	.sheet-head { padding: 18px 12px 12px 18px; }

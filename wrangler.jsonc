@@ -7,8 +7,8 @@
 	// CLAUDE_TOKEN: the subscription token from `claude setup-token`. ADMIN_KEY: the key the page signs in with.
 	// MCP_KEY: 64 hex characters (`openssl rand -hex 32`) that encrypt the credentials of MCP servers.
 	"secrets": { "required": ["CLAUDE_TOKEN", "ADMIN_KEY", "MCP_KEY"] },
-	// The page. Requests that match no file reach the Worker.
-	"assets": { "directory": "./public" },
+	// The page. Requests that match no file reach the Worker, which serves the page for a session's address, /s/<id>.
+	"assets": { "directory": "./public", "binding": "ASSETS" },
 	// Every 30 minutes the Worker deletes container snapshots that no session needs, if `npm run snapshot-cleanup` gave it a token.
 	"triggers": { "crons": ["*/30 * * * *"] },
 	"containers": [
