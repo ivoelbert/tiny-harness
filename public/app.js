@@ -170,6 +170,8 @@ const duration = (ms) => {
 const shortDuration = (ms) => (ms < 1000 ? `${Math.max(1, Math.round(ms / 100)) / 10}s` : ms < 10_000 ? `${(ms / 1000).toFixed(1)}s` : duration(ms));
 // Claude Code stamps messages with `timestamp` and its other events with `written_at`.
 const timeOf = (event) => Date.parse(event.timestamp ?? event.written_at ?? "");
+// The Worker keeps the first 80 characters of the first message as a session's title.
+const titleText = (title) => (!title ? "New session" : title.length >= 80 ? `${title}…` : title);
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 // ---- Sign in ----
@@ -248,11 +250,11 @@ function renderSessions() {
 		const date = new Date(session.updatedAt);
 		const button = el("button", "session");
 		button.type = "button";
-		button.title = session.title || "New session";
+		button.title = titleText(session.title);
 		button.setAttribute("aria-current", String(session.id === current.id));
 		const time = el("time", "", name === "Today" ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : date.toLocaleDateString(undefined, { month: "short", day: "numeric" }));
 		time.dateTime = date.toISOString();
-		button.append(el("span", "session-title", session.title || "New session"));
+		button.append(el("span", "session-title", titleText(session.title)));
 		if (session.id === current.id && current.running) button.append(el("span", "live"));
 		else button.append(time);
 		button.addEventListener("click", () => openSession(session.id));
@@ -272,7 +274,8 @@ async function openSession(id) {
 	setLive("", "");
 	$("app").classList.remove("menu-open");
 	history.replaceState(null, "", id ? `#${id}` : location.pathname);
-	$("title").textContent = sessions.find((candidate) => candidate.id === id)?.title || "New session";
+	$("title").textContent = titleText(sessions.find((candidate) => candidate.id === id)?.title);
+	following = true;
 	document.title = id ? `${$("title").textContent} · tiny-harness` : "tiny-harness";
 	$("session-menu-button").hidden = !id;
 	$("welcome").hidden = Boolean(id);
@@ -419,7 +422,7 @@ $("composer").addEventListener("submit", async (event) => {
 		if (session && !session.title) session.title = text.trim().replace(/\s+/g, " ").slice(0, 80);
 		if (session) session.updatedAt = Date.now();
 		sessions.sort((a, b) => b.updatedAt - a.updatedAt);
-		$("title").textContent = session?.title ?? "";
+		$("title").textContent = titleText(session?.title);
 		document.title = `${$("title").textContent} · tiny-harness`;
 		renderSessions();
 	} catch (error) {
@@ -479,10 +482,25 @@ function append(parent, ...nodes) {
 	parent.append(...nodes);
 	if (pinned) toBottom();
 }
-scroller.addEventListener("scroll", () => {
+// Whether the view follows the newest output. Content that grows later, such as a picture that finishes
+// loading, keeps a following view at the bottom. Only scrolling up stops following, because a scroll event
+// can arrive after the content already grew.
+let following = true;
+let lastTop = 0;
+const updateScrollUi = () => {
 	$("bar").classList.toggle("scrolled", scroller.scrollTop > 4);
 	$("to-bottom").hidden = nearBottom(240);
+};
+scroller.addEventListener("scroll", () => {
+	if (nearBottom()) following = true;
+	else if (scroller.scrollTop < lastTop - 2) following = false;
+	lastTop = scroller.scrollTop;
+	updateScrollUi();
 }, { passive: true });
+new ResizeObserver(() => {
+	if (following) toBottom();
+	updateScrollUi();
+}).observe($("column"));
 $("to-bottom").addEventListener("click", () => scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" }));
 
 // Gives each code block in a rendered reply a header with its language and a copy button.
