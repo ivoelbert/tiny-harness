@@ -431,9 +431,10 @@ $("composer").addEventListener("submit", async (event) => {
 	if (!text.trim() || current.running) return;
 	sending = true;
 	setRunning(true, "Starting");
-	// The message leaves the composer at once, and comes back if it could not be sent.
+	// The message moves from the composer to the conversation at once, and comes back if it could not be sent.
 	input.value = "";
 	input.dispatchEvent(new Event("input"));
+	const sent = (current.sent = { text, node: showUserMessage(text, model, effort) });
 	try {
 		if (!current.id) {
 			const chosen = current.mcpOff;
@@ -449,8 +450,8 @@ $("composer").addEventListener("submit", async (event) => {
 			renderSessionMcp();
 			setRunning(true, "Starting the container");
 		}
-		const sent = await api("POST", `/sessions/${current.id}/messages`, { text, model, effort });
-		if (!sent.accepted) throw new Error(sent.reason);
+		const answer = await api("POST", `/sessions/${current.id}/messages`, { text, model, effort });
+		if (!answer.accepted) throw new Error(answer.reason);
 		const session = sessions.find((candidate) => candidate.id === current.id);
 		if (session && !session.title) session.title = text.trim().replace(/\s+/g, " ").slice(0, 80);
 		if (session) session.updatedAt = Date.now();
@@ -460,6 +461,10 @@ $("composer").addEventListener("submit", async (event) => {
 		renderSessions();
 	} catch (error) {
 		setRunning(false);
+		if (current.sent === sent) {
+			sent.node.remove();
+			current.sent = null;
+		}
 		if (!input.value) {
 			input.value = text;
 			input.dispatchEvent(new Event("input"));
@@ -642,11 +647,22 @@ function stepsCard() {
 	return steps;
 }
 
-function showAssistantBlock(block, at) {
+function showUserMessage(text, modelName, effortName) {
+	$("welcome").hidden = true;
+	const turn = el("div", "turn-start");
+	turn.append(el("div", "user", text));
+	if (modelName) turn.append(el("div", "turn-meta", `${MODEL_NAMES[modelName] ?? modelName} · ${EFFORT_NAMES[effortName] ?? effortName} effort`));
+	append(current.log, turn);
+	if (current.ready) toBottom();
+	return turn;
+}
+
+function showAssistantBlock(block, at, streamed) {
 	if (block.type === "text" && block.text.trim()) {
 		const message = el("div", "assistant");
 		renderReply(message, block.text);
 		append(current.log, message);
+		if (streamed) message.classList.remove("enter");
 	} else if (block.type === "thinking" && block.thinking?.trim()) {
 		const details = el("details", "thinking");
 		const summary = el("summary");
@@ -831,21 +847,25 @@ function show(event) {
 	if (current.running && Number.isFinite(at) && current.startedAt === -1) current.startedAt = at;
 	switch (event.type) {
 		case "harness.user": {
-			$("welcome").hidden = true;
-			const turn = el("div", "turn-start");
-			turn.append(el("div", "user", event.text));
-			if (event.model) turn.append(el("div", "turn-meta", `${MODEL_NAMES[event.model] ?? event.model} · ${EFFORT_NAMES[event.effort] ?? event.effort} effort`));
-			append(current.log, turn);
-			if (current.ready) toBottom();
+			// The message the person just sent is already on the page.
+			const shown = current.sent;
+			current.sent = null;
+			if (shown?.text !== event.text) {
+				shown?.node.remove();
+				showUserMessage(event.text, event.model, event.effort);
+			}
 			// A turn runs from the user's message to its turn_end event.
 			current.startedAt = sending ? Date.now() : -1;
 			setRunning(true);
 			break;
 		}
-		case "assistant":
+		case "assistant": {
+			// A reply that streamed in is already on the page, so its final copy replaces it without an entrance.
+			const streamed = liveText.trim() !== "";
 			setLive("", "");
-			for (const block of event.message?.content ?? []) showAssistantBlock(block, at);
+			for (const block of event.message?.content ?? []) showAssistantBlock(block, at, streamed);
 			break;
+		}
 		case "user":
 			for (const block of Array.isArray(event.message?.content) ? event.message.content : []) if (block.type === "tool_result") showToolResult(block, at);
 			break;
