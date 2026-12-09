@@ -71,11 +71,18 @@ export default {
 		// MCP servers. GET lists the built-in servers and the user's own. A credential goes in with PUT and no route returns it.
 		if (collection === "mcp" && !action) {
 			if (!id && method === "GET") return json(await registry.mcpList(appsOf(env)));
+			// The path holds the name the owner gave the server, such as GlideOS; it is stored under a key derived from it.
 			if (id && method === "PUT") {
-				const checked = validateServer(id, await request.json().catch(() => null));
+				let title: string;
+				try {
+					title = decodeURIComponent(id);
+				} catch {
+					return json({ error: "The server was not saved: the name is not valid text." }, 400);
+				}
+				const checked = validateServer(title, await request.json().catch(() => null));
 				if (!checked.ok) return json({ error: `The server was not saved: ${checked.reason}.` }, 400);
-				await registry.mcpPut(id, checked.server);
-				return json({ saved: id });
+				await registry.mcpPut(checked.key, checked.title, checked.server);
+				return json({ saved: checked.key, title: checked.title });
 			}
 			if (id && method === "DELETE" && validName(id)) {
 				await registry.mcpRemove(id);

@@ -3,7 +3,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { Client, SdkHttpError, StreamableHTTPClientTransport, UnauthorizedError, type AuthProvider } from "@modelcontextprotocol/client";
 import { appsOf, catalogEntry } from "./catalog";
-import { MCP_HOST, parseRoute, redact, summary } from "./mcp";
+import { MCP_HOST, parseRoute, redact, summary, toKey } from "./mcp";
 import { checkModelRequest } from "./policy";
 
 export const ANTHROPIC_HOST = "anthropic.internal";
@@ -70,7 +70,8 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string }> {
 			});
 		}
 
-		const name = route.server;
+		// A server answers to the name its owner gave it in any spelling, such as GlideOS for glideos.
+		const name = toKey(route.server);
 		const registry = this.env.REGISTRY.getByName("main");
 		const found = enabled.includes(name) ? await registry.mcpOpen(name) : undefined;
 		if (!found) return reply(404, { error: `No MCP server named ${JSON.stringify(name)} is switched on for this session. Switched on: ${enabled.join(", ") || "none"}.` });

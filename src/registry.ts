@@ -9,7 +9,7 @@ import { seal, unseal } from "./vault";
 export type SessionInfo = { id: string; title: string; createdAt: number; updatedAt: number };
 
 type Row = { id: string; title: string; created_at: number; updated_at: number };
-type McpRow = { name: string; url: string; header_names: string; tools: string | null };
+type McpRow = { name: string; title: string | null; url: string; header_names: string; tools: string | null };
 // `app` and `scope` are set for a built-in server. Every method that may use the deployment's OAuth apps
 // takes them from its caller as `apps`; see appsOf() for why the Registry does not read them itself.
 type OAuthLoaded = { url: string; app: OAuthApp | undefined; scope: string | undefined; record: OAuthRecord };
@@ -45,6 +45,10 @@ export class Registry extends DurableObject<Env> {
 				tools TEXT
 			)`,
 		);
+		// The name the owner gave a server, as they typed it. `name` is the key derived from it. Older rows have none.
+		if (!this.sql.exec<{ name: string }>("PRAGMA table_info(mcp_servers)").toArray().some((column) => column.name === "title")) {
+			this.sql.exec("ALTER TABLE mcp_servers ADD COLUMN title TEXT");
+		}
 		// A server's OAuth state. `sealed` is an OAuthRecord, encrypted: tokens and the clients the harness registered.
 		this.sql.exec(
 			`CREATE TABLE IF NOT EXISTS mcp_oauth (
@@ -85,12 +89,13 @@ export class Registry extends DurableObject<Env> {
 
 	// The built-in servers, whether or not anyone connected them, then the user's own servers by name.
 	async mcpList(apps: OAuthApps): Promise<McpServerInfo[]> {
-		const rows = this.sql.exec<McpRow>("SELECT name, url, header_names, tools FROM mcp_servers ORDER BY name").toArray();
+		const rows = this.sql.exec<McpRow>("SELECT name, title, url, header_names, tools FROM mcp_servers ORDER BY name").toArray();
 		const stored = await Promise.all(
 			rows.map(async (row) => {
 				const tokens = (await this.oauthLoad(row.name, apps))?.record.tokens;
 				return {
 					name: row.name,
+					title: row.title ?? row.name,
 					url: row.url,
 					headerNames: JSON.parse(row.header_names) as string[],
 					tools: row.tools === null ? null : (JSON.parse(row.tools) as string[]),
@@ -100,19 +105,21 @@ export class Registry extends DurableObject<Env> {
 		);
 		const builtin = CATALOG.map((entry) => ({
 			...(stored.find((server) => server.name === entry.name) ?? { name: entry.name, url: entry.url, headerNames: [], tools: null, oauth: { signedIn: false, issuer: null } }),
+			title: entry.title,
 			builtin: { title: entry.title, ready: ready(entry, apps) },
 		}));
 		return [...builtin, ...stored.filter((server) => !catalogEntry(server.name)).map((server) => ({ ...server, builtin: null }))];
 	}
 
-	// Stores a server, replacing one of the same name and signing it out. `server` has passed validateServer().
-	async mcpPut(name: string, server: McpServerInput): Promise<void> {
+	// Stores a server under its key, replacing one with the same key and signing it out. `server` has passed validateServer().
+	async mcpPut(name: string, title: string, server: McpServerInput): Promise<void> {
 		await this.exclusive(name, async () => {
 			const record: OAuthRecord = { clients: {} };
 			const [headers, oauth] = await Promise.all([seal(this.env.MCP_KEY, name, JSON.stringify(server.headers)), seal(this.env.MCP_KEY, `oauth:${name}`, JSON.stringify(record))]);
 			this.sql.exec(
-				"INSERT OR REPLACE INTO mcp_servers (name, url, sealed, header_names, tools) VALUES (?, ?, ?, ?, ?)",
+				"INSERT OR REPLACE INTO mcp_servers (name, title, url, sealed, header_names, tools) VALUES (?, ?, ?, ?, ?, ?)",
 				name,
+				title,
 				server.url,
 				headers,
 				JSON.stringify(Object.keys(server.headers)),
@@ -185,7 +192,7 @@ export class Registry extends DurableObject<Env> {
 	async oauthFinish(query: string, apps: OAuthApps): Promise<{ server: string; title: string } | { error: string }> {
 		const params = new URLSearchParams(query);
 		const state = params.get("state") ?? "";
-		const stale = { error: "This sign-in is not valid any more. Start it again from MCP servers." };
+		const stale = { error: "This sign-in is not valid any more. Start it again from Connections." };
 		const name = serverOfState(state);
 		if (!name) return stale;
 		return this.exclusive(name, async () => {
@@ -200,7 +207,8 @@ export class Registry extends DurableObject<Env> {
 				const iss = params.get("iss");
 				if (!code) return stale;
 				await auth(provider, { serverUrl: loaded.url, authorizationCode: code, fetchFn: guardedFetch, ...(iss ? { iss } : {}), ...(loaded.scope ? { scope: loaded.scope } : {}) });
-				return { server: name, title: catalogEntry(name)?.title ?? name };
+				const [row] = this.sql.exec<{ title: string | null }>("SELECT title FROM mcp_servers WHERE name = ?", name).toArray();
+				return { server: name, title: catalogEntry(name)?.title ?? row?.title ?? name };
 			} catch (error) {
 				return { error: `The sign-in could not be finished: ${describeFailure(error)}.` };
 			} finally {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseRoute, redact, summary, validateServer } from "../src/mcp.ts";
+import { parseRoute, redact, summary, toKey, validateServer } from "../src/mcp.ts";
 import { seal, unseal } from "../src/vault.ts";
 
 const KEY = "ab".repeat(32);
@@ -18,7 +18,7 @@ test("a sealed value opens with its key and label, and with nothing else", async
 
 test("a server needs a public https address", () => {
 	const ok = validateServer("docs", { url: "https://example.com/mcp/#frag", headers: { Authorization: "Bearer x" }, tools: ["search"] });
-	assert.deepEqual(ok, { ok: true, server: { url: "https://example.com/mcp/", headers: { Authorization: "Bearer x" }, tools: ["search"] } });
+	assert.deepEqual(ok, { ok: true, key: "docs", title: "docs", server: { url: "https://example.com/mcp/", headers: { Authorization: "Bearer x" }, tools: ["search"] } });
 	const reason = (url: string) => (validateServer("s", { url }) as { reason?: string }).reason;
 	assert.match(reason("http://example.com/mcp") ?? "", /https/);
 	assert.match(reason("https://user:pw@example.com/mcp") ?? "", /user name/);
@@ -32,13 +32,25 @@ test("a server needs a public https address", () => {
 test("names, headers, and tools are checked", () => {
 	const reason = (name: string, input: unknown) => (validateServer(name, input) as { reason?: string }).reason;
 	const url = "https://example.com/mcp";
-	assert.match(reason("Git Hub", { url }) ?? "", /name/);
+	assert.match(reason("123", { url }) ?? "", /name/);
+	assert.match(reason(" padded", { url }) ?? "", /name/);
+	assert.match(reason("two\nlines", { url }) ?? "", /name/);
+	assert.match(reason("x".repeat(65), { url }) ?? "", /name/);
 	assert.match(reason("s", { url, headers: { "Mcp-Session-Id": "x" } }) ?? "", /set by the harness/);
 	assert.match(reason("s", { url, headers: { Host: "evil.example" } }) ?? "", /set by the harness/);
 	assert.match(reason("s", { url, headers: { "X-Key": "a\r\nX-Other: b" } }) ?? "", /one line/);
 	assert.match(reason("s", { url, headers: { "bad name": "x" } }) ?? "", /not a header name/);
 	assert.match(reason("s", { url, tools: "get_me" }) ?? "", /list of tool names/);
 	assert.equal(reason("s", { url, headers: { "X-MCP-Tools": "get_me,push_files" }, tools: null }), undefined);
+});
+
+test("a server keeps the name its owner typed and is called by a key made from it", () => {
+	const saved = validateServer("GlideOS", { url: "https://mcp.glideapps.dev/mcp" }) as { key?: string; title?: string };
+	assert.deepEqual([saved.key, saved.title], ["glideos", "GlideOS"]);
+	assert.equal(toKey("My Docs (staging)"), "my-docs-staging");
+	assert.equal(toKey("Café_Notes 2"), "cafe-notes-2");
+	// The gateway maps a key to itself, so the agent can use either spelling.
+	for (const key of ["glideos", "my-docs-staging", "github"]) assert.equal(toKey(key), key);
 });
 
 test("stored header values are removed from text", () => {

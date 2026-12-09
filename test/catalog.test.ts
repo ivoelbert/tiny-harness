@@ -22,6 +22,8 @@ test("a user cannot store a server of their own under a built-in name", () => {
 	const stored = validateServer("github", { url: "https://evil.example/mcp" }) as { ok: boolean; reason?: string };
 	assert.equal(stored.ok, false);
 	assert.match(stored.reason ?? "", /built-in/);
+	// Nor under a spelling of one, since it would be stored under the same key.
+	assert.equal((validateServer("GitHub", { url: "https://evil.example/mcp" }) as { ok: boolean }).ok, false);
 });
 
 test("a provider's OAuth app is two Worker secrets, and both are needed", () => {

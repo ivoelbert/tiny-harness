@@ -775,7 +775,7 @@ function show(event) {
 
 // ---- MCP servers ----
 
-const titleOf = (server) => server.builtin?.title ?? server.name;
+const titleOf = (server) => server.builtin?.title ?? server.title ?? server.name;
 
 function renderSessionMcp() {
 	// A built-in server appears here once it is connected.
@@ -878,19 +878,21 @@ function renderServers() {
 				signedIn ? `Signed in through ${hostOf(server.oauth.issuer)}` : server.headerNames.length ? `Token in ${server.headerNames.join(", ")}` : "Not signed in",
 				server.tools ? `Tools: ${server.tools.join(", ")}` : "All tools",
 			];
-			text.append(el("span", "server-sub", server.url), el("span", "server-sub", facts.join(" · ")));
+			const address = el("span", "server-sub");
+			address.append(el("code", "", `mcp.internal/${server.name}`), ` · ${hostOf(server.url)}`);
+			text.append(address, el("span", "server-sub", facts.join(" · ")));
 			const remove = el("button", "icon-btn", undefined);
 			remove.type = "button";
-			remove.setAttribute("aria-label", `Remove ${server.name}`);
+			remove.setAttribute("aria-label", `Remove ${titleOf(server)}`);
 			remove.title = "Remove";
 			remove.append(icon("trash"));
 			remove.addEventListener("click", async () => {
-				const ok = await confirmAction({ title: `Remove ${server.name}?`, text: "Its stored credential is deleted, and sessions can no longer use it.", ok: "Remove" });
+				const ok = await confirmAction({ title: `Remove ${titleOf(server)}?`, text: "Its stored credential is deleted, and sessions can no longer use it.", ok: "Remove" });
 				if (!ok) return;
 				try {
 					await api("DELETE", `/mcp/${server.name}`);
 					await loadServers();
-					toast(`${server.name} removed`);
+					toast(`${titleOf(server)} removed`);
 				} catch (error) {
 					say($("mcp-error"), error.message, "alert");
 				}
@@ -905,13 +907,14 @@ function renderServers() {
 // The built-in servers that have a mark in the sprite. Others show their first letter.
 const MARKS = { github: "github" };
 
-// A server's name is part of the address the agent calls, so it is lowercase letters, digits, and hyphens.
-const toName = (text) => text.toLowerCase().replace(/[\s_.]+/g, "-").replace(/[^a-z0-9-]/g, "").replace(/^[^a-z]+/, "").slice(0, 32);
-// A name from a server's address: its most specific part that is not a generic word, as "glideapps" in mcp.glideapps.dev.
+// The address key the Worker derives from a server's name, as toKey() in src/mcp.ts does: "GlideOS" becomes glideos.
+const toKey = (title) =>
+	title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+/, "").slice(0, 32).replace(/-+$/, "");
+// A name from a server's address: its most specific part that is not a generic word, as "Glideapps" for mcp.glideapps.dev.
 function nameFromUrl(address) {
 	try {
-		const labels = new URL(address).hostname.split(".").slice(0, -1).filter((label) => !["mcp", "www", "api"].includes(label));
-		return toName(labels.at(-1) ?? "");
+		const label = new URL(address).hostname.split(".").slice(0, -1).filter((part) => !["mcp", "www", "api"].includes(part)).at(-1) ?? "";
+		return label.charAt(0).toUpperCase() + label.slice(1);
 	} catch {
 		return "";
 	}
@@ -921,11 +924,9 @@ const urlInput = $("mcp-form").elements.url;
 // True once the person typed a name, so the address no longer fills it in.
 let nameTyped = false;
 const showAddress = () => {
-	$("mcp-address-name").textContent = nameInput.value || "example";
+	$("mcp-address-name").textContent = toKey(nameInput.value) || "example";
 };
 nameInput.addEventListener("input", () => {
-	const name = toName(nameInput.value);
-	if (name !== nameInput.value) nameInput.value = name;
 	nameTyped = nameInput.value !== "";
 	showAddress();
 });
@@ -967,7 +968,8 @@ $("mcp-form").addEventListener("submit", async (event) => {
 	const button = event.target.querySelector("button:not([type])");
 	button.disabled = true;
 	try {
-		await api("PUT", `/mcp/${form.get("name")}`, {
+		const title = String(form.get("name")).trim();
+		await api("PUT", `/mcp/${encodeURIComponent(title)}`, {
 			url: form.get("url"),
 			headers: value ? { [String(form.get("header")).trim() || "Authorization"]: value } : {},
 			tools: tools.length ? tools : null,
@@ -978,7 +980,7 @@ $("mcp-form").addEventListener("submit", async (event) => {
 		$("mcp-add").open = false;
 		clearMessages();
 		await loadServers();
-		say($("mcp-notice"), `${form.get("name")} saved`, "check");
+		say($("mcp-notice"), `${title} saved`, "check");
 	} catch (error) {
 		say($("mcp-error"), error.message, "alert");
 	} finally {

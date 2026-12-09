@@ -17,10 +17,12 @@ export const MCP_HOST = "mcp.internal";
 
 // What a user enters for a server of their own. Every header value is treated as a secret.
 export type McpServerInput = { url: string; headers: Record<string, string>; tools: string[] | null };
-// What the page may see. `builtin` is set for a server of the catalog; `ready` is false while the
-// deployment lacks the OAuth app that server's provider requires.
+// What the page may see. `name` is the key the agent calls the server by, and `title` the name its owner gave it.
+// `builtin` is set for a server of the catalog; `ready` is false while the deployment lacks the OAuth app
+// that server's provider requires.
 export type McpServerInfo = {
 	name: string;
+	title: string;
 	url: string;
 	headerNames: string[];
 	tools: string[] | null;
@@ -37,9 +39,25 @@ const RESERVED_HEADER = /^(host|content-length|content-type|accept|connection|tr
 
 export const validName = (name: string) => NAME.test(name);
 
-export function validateServer(name: string, input: unknown): { ok: true; server: McpServerInput } | { ok: false; reason: string } {
+// The key a server is stored and called by, from the name its owner gave it: lowercase letters, digits, and
+// hyphens, so it fits in an address. "GlideOS" is called at mcp.internal/glideos. A key maps to itself.
+export const toKey = (title: string) =>
+	title
+		.normalize("NFKD")
+		.replace(/[\u0300-\u036f]/g, "")
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^[^a-z]+/, "")
+		.slice(0, 32)
+		.replace(/-+$/, "");
+
+// One line of up to 64 characters, with no spaces around it.
+const TITLE = /^\S(.{0,62}\S)?$/u;
+
+export function validateServer(title: string, input: unknown): { ok: true; key: string; title: string; server: McpServerInput } | { ok: false; reason: string } {
 	const deny = (reason: string) => ({ ok: false as const, reason });
-	if (!validName(name)) return deny("the name must be 1 to 32 lowercase letters, digits, or hyphens, starting with a letter");
+	const name = toKey(title);
+	if (!TITLE.test(title) || /\p{Cc}/u.test(title) || !validName(name)) return deny("the name must be one line of up to 64 characters, with at least one letter");
 	if (typeof input !== "object" || input === null || Array.isArray(input)) return deny("send a JSON object with url, headers, and optionally tools");
 	// A built-in server's address is the harness's to choose: the deployment's OAuth app is used there.
 	if (catalogEntry(name)) return deny(`${name} is a built-in server. Connect it with its button instead`);
@@ -69,7 +87,7 @@ export function validateServer(name: string, input: unknown): { ok: true; server
 		return deny("tools must be a list of tool names, or null to allow every tool");
 	}
 
-	return { ok: true, server: { url: parsed.toString(), headers: headers as Record<string, string>, tools: tools as string[] | null } };
+	return { ok: true, key: name, title, server: { url: parsed.toString(), headers: headers as Record<string, string>, tools: tools as string[] | null } };
 }
 
 // Says what is wrong with an address that a credential would be sent to, or undefined when it is a public
