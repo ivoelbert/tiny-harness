@@ -56,8 +56,8 @@ Limit: there is no per-call approval. A switched-on server can be called by anyt
 
 Most hosted MCP servers want an OAuth sign-in instead of a pasted token. A user never fills anything in for that:
 
-- **Built-in servers** (GitHub, Linear, Notion, Sentry; the list is `src/catalog.ts`) each have a **Connect** button under "MCP servers". The browser goes to the provider, the user approves, and the provider sends them back.
-- **Any other server**: "Add another server" takes its URL, and **Sign in** does the rest if the server uses OAuth.
+- **Built-in servers** (GitHub, Linear, Notion, Sentry; the list is `src/catalog.ts`) each have a **Connect** button under "Connections". The browser goes to the provider, the user approves, and the provider sends them back.
+- **Any other server**: "Add a server" takes its URL, and **Sign in** does the rest if the server uses OAuth.
 
 The Worker runs the flow with the MCP SDK's client code (`src/oauth.ts`, `Registry` in `src/registry.ts`): it finds the server's authorization server from the server's own metadata, uses PKCE (S256), checks the issuer, and renews access tokens with the refresh token, shortly before they end or once after the server refuses one.
 

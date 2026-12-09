@@ -6,15 +6,19 @@ const query = location.search.slice(1);
 // The code must not stay in the address bar or the history.
 history.replaceState(null, "", location.pathname);
 
+// Shows why the sign-in did not finish, and the way back.
 const say = (text) => {
 	document.getElementById("message").textContent = text;
+	document.getElementById("spinner").hidden = true;
+	document.getElementById("back").hidden = false;
+	document.querySelector("h1").textContent = "The connection did not finish";
 };
 
 const key = localStorage.getItem("key");
 if (!query) {
 	say("There is no sign-in to finish here.");
 } else if (!key) {
-	say("This browser is not signed in to tiny-harness. Sign in, then start the sign-in again from MCP servers.");
+	say("This browser is not signed in to tiny-harness. Sign in, then start it again from Connections.");
 } else {
 	try {
 		const response = await fetch("/api/oauth/finish", {
@@ -30,6 +34,6 @@ if (!query) {
 			say(result.error ?? "The sign-in could not be finished.");
 		}
 	} catch {
-		say("The sign-in could not be finished, because tiny-harness did not answer. Start it again from MCP servers.");
+		say("The sign-in could not be finished, because tiny-harness did not answer. Start it again from Connections.");
 	}
 }

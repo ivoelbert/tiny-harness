@@ -169,6 +169,7 @@ function renderBlocks(parent, blocks) {
 	for (const block of blocks) {
 		if (block.type === "code") {
 			const pre = element("pre");
+			if (block.lang) pre.dataset.lang = block.lang;
 			pre.append(element("code", block.text));
 			parent.append(pre);
 		} else if (block.type === "heading") {

@@ -9,18 +9,54 @@ const el = (tag, className, text) => {
 	if (text !== undefined) node.textContent = text;
 	return node;
 };
+const SVG = "http://www.w3.org/2000/svg";
+// An icon from the sprite in index.html.
+function icon(name, className = "") {
+	const svg = document.createElementNS(SVG, "svg");
+	svg.setAttribute("class", `icon ${className}`.trim());
+	svg.setAttribute("aria-hidden", "true");
+	const use = document.createElementNS(SVG, "use");
+	use.setAttribute("href", `#i-${name}`);
+	svg.append(use);
+	return svg;
+}
+
+const MODELS = [
+	{ value: "opus", label: "Opus", hint: "Strong all-rounder for long tasks" },
+	{ value: "fable", label: "Fable", hint: "Deepest reasoning, slower" },
+	{ value: "sonnet", label: "Sonnet", hint: "Faster, for everyday work" },
+];
+const EFFORTS = [
+	{ value: "low", label: "Low", hint: "Quick answers with little thinking." },
+	{ value: "medium", label: "Med", hint: "Some thinking before each step." },
+	{ value: "high", label: "High", hint: "Thorough. A good default." },
+	{ value: "xhigh", label: "XHigh", hint: "More thinking for hard problems." },
+	{ value: "max", label: "Max", hint: "As much thinking as it needs. Slowest." },
+];
+const IDEAS = [
+	"Build a tiny web page and show me a screenshot",
+	"Clone a GitHub repo and run its tests",
+	"Write a Python script that charts some data",
+];
 
 let key = localStorage.getItem("key") ?? "";
 let sessions = [];
 let servers = [];
 // The open session: its ID, the last stored event shown, and the request that carries its event stream.
+// `mcp` is the servers switched on, which a new session keeps until it is created.
 let current = { id: null, lastSeq: 0, stream: null, running: false, mcp: [] };
 // Tool calls waiting for their result, by tool_use ID.
 const pendingTools = new Map();
 let liveText = "";
-let liveKind = "";
 // True from pressing Send until the Worker has answered, so an older "nothing is running" does not hide the Stop button.
 let sending = false;
+// When the running turn started, for the timer next to the status.
+let turnStartedAt = 0;
+let timer;
+let model = localStorage.getItem("model") ?? "opus";
+let effort = localStorage.getItem("effort") ?? "high";
+if (!MODELS.some((option) => option.value === model)) model = "opus";
+if (!EFFORTS.some((option) => option.value === effort)) effort = "high";
 
 // ---- Talking to the Worker ----
 
@@ -77,6 +113,65 @@ async function follow(session) {
 	}
 }
 
+// ---- Small pieces of interface ----
+
+let toastTimer;
+function toast(text, iconName = "check") {
+	const node = $("toast");
+	node.replaceChildren(icon(iconName), el("span", "", text));
+	node.classList.add("show");
+	clearTimeout(toastTimer);
+	toastTimer = setTimeout(() => node.classList.remove("show"), 2600);
+}
+
+// An in-page replacement for confirm(). Resolves true when the person confirms.
+function confirmAction({ title, text, ok }) {
+	const dialog = $("confirm");
+	$("confirm-title").textContent = title;
+	$("confirm-text").textContent = text;
+	$("confirm-ok").textContent = ok;
+	dialog.returnValue = "";
+	dialog.showModal();
+	$("confirm-ok").focus();
+	return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true }));
+}
+
+// Places a popover next to the button that opens it: above when the button is in the lower half of the window.
+function anchorPopover(popover, button, align = "start") {
+	popover.addEventListener("beforetoggle", (event) => {
+		if (event.newState !== "open") return button.setAttribute("aria-expanded", "false");
+		button.setAttribute("aria-expanded", "true");
+		const rect = button.getBoundingClientRect();
+		const above = rect.top > innerHeight / 2;
+		popover.classList.toggle("above", above);
+		Object.assign(popover.style, {
+			top: above ? "auto" : `${rect.bottom + 6}px`,
+			bottom: above ? `${innerHeight - rect.top + 6}px` : "auto",
+			left: align === "start" ? `${Math.max(8, rect.left)}px` : "auto",
+			right: align === "end" ? `${Math.max(8, innerWidth - rect.right)}px` : "auto",
+		});
+	});
+}
+
+// Closes dialogs when the backdrop around them is clicked.
+for (const dialog of document.querySelectorAll("dialog")) {
+	dialog.addEventListener("click", (event) => {
+		if (event.target === dialog) dialog.close();
+	});
+}
+
+const duration = (ms) => {
+	const seconds = Math.max(0, Math.round(ms / 1000));
+	if (seconds < 60) return `${seconds}s`;
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
+	return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+};
+const shortDuration = (ms) => (ms < 1000 ? `${Math.max(1, Math.round(ms / 100)) / 10}s` : ms < 10_000 ? `${(ms / 1000).toFixed(1)}s` : duration(ms));
+// Claude Code stamps messages with `timestamp` and its other events with `written_at`.
+const timeOf = (event) => Date.parse(event.timestamp ?? event.written_at ?? "");
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
 // ---- Sign in ----
 
 function signOut(message = "") {
@@ -84,9 +179,15 @@ function signOut(message = "") {
 	key = "";
 	current.stream?.abort();
 	current = { id: null, lastSeq: 0, stream: null, running: false, mcp: [] };
+	clearInterval(timer);
 	$("app").hidden = true;
 	$("signin").hidden = false;
 	$("signin-error").textContent = message;
+	if (message) {
+		$("signin").classList.remove("shake");
+		void $("signin").offsetWidth;
+		$("signin").classList.add("shake");
+	}
 	$("key").focus();
 }
 
@@ -108,15 +209,15 @@ async function start() {
 	localStorage.setItem("key", key);
 	$("signin").hidden = true;
 	$("app").hidden = false;
+	showUsage(JSON.parse(localStorage.getItem("usage") ?? "null"));
 	renderSessions();
 	await openSession(sessions.some((session) => session.id === location.hash.slice(1)) ? location.hash.slice(1) : null);
 	// Coming back from a provider's sign-in page: show the result where the sign-in started.
 	const notice = sessionStorage.getItem("mcpNotice");
 	if (notice) {
 		sessionStorage.removeItem("mcpNotice");
-		renderServers();
-		$("mcp-notice").textContent = notice;
-		$("mcp").showModal();
+		openConnections();
+		$("mcp-notice").replaceChildren(icon("check"), el("span", "", notice));
 	}
 }
 
@@ -128,34 +229,57 @@ window.addEventListener("hashchange", () => {
 
 // ---- Sessions ----
 
+function groupOf(time) {
+	const day = new Date();
+	day.setHours(0, 0, 0, 0);
+	const start = day.getTime();
+	if (time >= start) return "Today";
+	if (time >= start - 86_400_000) return "Yesterday";
+	if (time >= start - 6 * 86_400_000) return "Previous 7 days";
+	return "Older";
+}
+
 function renderSessions() {
-	$("sessions").replaceChildren(
-		...sessions.map((session) => {
-			const button = el("button", "session", session.title || "New session");
-			button.type = "button";
-			button.setAttribute("aria-current", String(session.id === current.id));
-			button.append(el("small", "", new Date(session.updatedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })));
-			button.addEventListener("click", () => openSession(session.id));
-			return button;
-		}),
-	);
+	const nodes = [];
+	let group = "";
+	for (const session of sessions) {
+		const name = groupOf(session.updatedAt);
+		if (name !== group) nodes.push(el("p", "group-label", (group = name)));
+		const date = new Date(session.updatedAt);
+		const button = el("button", "session");
+		button.type = "button";
+		button.title = session.title || "New session";
+		button.setAttribute("aria-current", String(session.id === current.id));
+		const time = el("time", "", name === "Today" ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : date.toLocaleDateString(undefined, { month: "short", day: "numeric" }));
+		time.dateTime = date.toISOString();
+		button.append(el("span", "session-title", session.title || "New session"));
+		if (session.id === current.id && current.running) button.append(el("span", "live"));
+		else button.append(time);
+		button.addEventListener("click", () => openSession(session.id));
+		nodes.push(button);
+	}
+	if (sessions.length === 0) nodes.push(el("p", "sessions-empty", "Your sessions appear here."));
+	$("sessions").replaceChildren(...nodes);
 }
 
 async function openSession(id) {
 	current.stream?.abort();
+	// A new session keeps the connections chosen for the page it replaces only if it has no ID yet.
 	const session = (current = { id, lastSeq: 0, stream: null, running: false, mcp: [] });
 	pendingTools.clear();
 	$("transcript").replaceChildren();
+	$("transcript").classList.toggle("replaying", Boolean(id));
 	setLive("", "");
 	$("app").classList.remove("menu-open");
 	history.replaceState(null, "", id ? `#${id}` : location.pathname);
 	$("title").textContent = sessions.find((candidate) => candidate.id === id)?.title || "New session";
-	$("delete").hidden = !id;
-	if (!id) $("transcript").append(el("p", "empty", "Send a message to start a session. Each session gets its own Linux container."));
+	document.title = id ? `${$("title").textContent} · tiny-harness` : "tiny-harness";
+	$("session-menu-button").hidden = !id;
+	$("welcome").hidden = Boolean(id);
 	setRunning(false);
 	renderSessions();
 	renderSessionMcp();
-	$("input").focus();
+	if (matchMedia("(hover: hover)").matches) $("input").focus();
 	if (!id) return;
 	try {
 		const view = await api("GET", `/sessions/${id}`);
@@ -167,25 +291,42 @@ async function openSession(id) {
 }
 
 $("new").addEventListener("click", () => openSession(null));
+document.querySelector(".brand").addEventListener("click", (event) => {
+	event.preventDefault();
+	void openSession(null);
+});
 $("menu").addEventListener("click", () => $("app").classList.toggle("menu-open"));
+$("scrim").addEventListener("click", () => $("app").classList.remove("menu-open"));
+document.addEventListener("keydown", (event) => {
+	if (event.key === "Escape") $("app").classList.remove("menu-open");
+});
+anchorPopover($("session-menu"), $("session-menu-button"), "end");
 $("delete").addEventListener("click", async () => {
-	if (!current.id || !confirm("Delete this session, its container, and its files?")) return;
+	$("session-menu").hidePopover();
+	if (!current.id) return;
 	const id = current.id;
-	await api("DELETE", `/sessions/${id}`);
+	const ok = await confirmAction({ title: "Delete this session?", text: "Its container, its files, and its conversation are deleted. This cannot be undone.", ok: "Delete session" });
+	if (!ok || current.id !== id) return;
+	try {
+		await api("DELETE", `/sessions/${id}`);
+	} catch (error) {
+		return toast(error.message, "alert");
+	}
 	sessions = sessions.filter((session) => session.id !== id);
 	await openSession(null);
+	toast("Session deleted");
 });
 
 // ---- Composer ----
 
 const input = $("input");
-for (const name of ["model", "effort"]) {
-	$(name).value = localStorage.getItem(name) ?? $(name).value;
-	$(name).addEventListener("change", () => localStorage.setItem(name, $(name).value));
-}
+const updateSend = () => {
+	$("send").disabled = !input.value.trim();
+};
 input.addEventListener("input", () => {
 	input.style.height = "auto";
-	input.style.height = `${input.scrollHeight + 2}px`;
+	input.style.height = `${input.scrollHeight}px`;
+	updateSend();
 });
 input.addEventListener("keydown", (event) => {
 	if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -194,32 +335,100 @@ input.addEventListener("keydown", (event) => {
 	}
 });
 
+$("ideas").replaceChildren(
+	...IDEAS.map((text) => {
+		const button = el("button", "idea");
+		button.type = "button";
+		button.append(icon("spark"), el("span", "", text));
+		button.addEventListener("click", () => {
+			input.value = text;
+			input.dispatchEvent(new Event("input"));
+			input.focus();
+		});
+		return button;
+	}),
+);
+
+// The model and effort menu.
+function renderModelMenu() {
+	const chosenModel = MODELS.find((option) => option.value === model);
+	const chosenEffort = EFFORTS.find((option) => option.value === effort);
+	$("model-label").textContent = chosenModel.label;
+	$("effort-label").textContent = chosenEffort.label === "Med" ? "Medium" : chosenEffort.label;
+	$("model-options").replaceChildren(
+		...MODELS.map((option) => {
+			const item = el("button", "menu-item");
+			item.type = "button";
+			item.setAttribute("role", "radio");
+			item.setAttribute("aria-checked", String(option.value === model));
+			const text = el("span", "option-text");
+			text.append(el("span", "", option.label), el("small", "", option.hint));
+			item.append(text, icon("check", "option-check"));
+			item.addEventListener("click", () => {
+				model = option.value;
+				localStorage.setItem("model", model);
+				renderModelMenu();
+			});
+			return item;
+		}),
+	);
+	$("effort-options").replaceChildren(
+		...EFFORTS.map((option) => {
+			const item = el("button", "", option.label);
+			item.type = "button";
+			item.setAttribute("role", "radio");
+			item.setAttribute("aria-checked", String(option.value === effort));
+			item.addEventListener("click", () => {
+				effort = option.value;
+				localStorage.setItem("effort", effort);
+				renderModelMenu();
+			});
+			return item;
+		}),
+	);
+	$("effort-hint").textContent = chosenEffort.hint;
+}
+renderModelMenu();
+anchorPopover($("model-menu"), $("model-button"));
+$("model-menu").addEventListener("toggle", (event) => {
+	if (event.newState === "closed" && matchMedia("(hover: hover)").matches) input.focus();
+});
+
 $("composer").addEventListener("submit", async (event) => {
 	event.preventDefault();
 	const text = input.value;
 	if (!text.trim() || current.running) return;
 	sending = true;
 	setRunning(true, "Starting");
+	// The message leaves the composer at once, and comes back if it could not be sent.
+	input.value = "";
+	input.dispatchEvent(new Event("input"));
 	try {
 		if (!current.id) {
+			const chosen = current.mcp;
 			const session = await api("POST", "/sessions");
 			sessions.unshift(session);
 			await openSession(session.id);
+			if (chosen.length > 0) current.mcp = (await api("PUT", `/sessions/${session.id}/mcp`, { servers: chosen })).mcp;
+			renderSessionMcp();
 			setRunning(true, "Starting the container");
 		}
-		const sent = await api("POST", `/sessions/${current.id}/messages`, { text, model: $("model").value, effort: $("effort").value });
+		const sent = await api("POST", `/sessions/${current.id}/messages`, { text, model, effort });
 		if (!sent.accepted) throw new Error(sent.reason);
-		input.value = "";
-		input.dispatchEvent(new Event("input"));
 		const session = sessions.find((candidate) => candidate.id === current.id);
 		if (session && !session.title) session.title = text.trim().replace(/\s+/g, " ").slice(0, 80);
 		if (session) session.updatedAt = Date.now();
 		sessions.sort((a, b) => b.updatedAt - a.updatedAt);
 		$("title").textContent = session?.title ?? "";
+		document.title = `${$("title").textContent} · tiny-harness`;
 		renderSessions();
 	} catch (error) {
 		setRunning(false);
-		$("status").textContent = error.message;
+		if (!input.value) {
+			input.value = text;
+			input.dispatchEvent(new Event("input"));
+		}
+		toast(error.message, "alert");
 	} finally {
 		sending = false;
 	}
@@ -227,61 +436,158 @@ $("composer").addEventListener("submit", async (event) => {
 
 $("stop").addEventListener("click", async () => {
 	$("stop").disabled = true;
-	$("status").textContent = "Stopping";
+	setStatus("Stopping");
 	await api("POST", `/sessions/${current.id}/stop`).catch(() => {});
 });
 
+function setStatus(text) {
+	$("status-text").textContent = text;
+}
+
 function setRunning(running, label = "Working") {
+	const changed = current.running !== running;
 	current.running = running;
 	$("send").hidden = running;
 	$("stop").hidden = !running;
 	$("stop").disabled = false;
-	$("status").textContent = running ? label : "";
-	$("status").classList.toggle("working", running);
+	$("status").hidden = !running;
+	$("live-dot").hidden = !running;
+	if (running) setStatus(label);
+	clearInterval(timer);
+	if (running) {
+		// -1 means a replayed turn whose first timestamped event has not arrived yet.
+		turnStartedAt ||= Date.now();
+		const tick = () => {
+			$("status-time").textContent = turnStartedAt > 0 ? duration(Date.now() - turnStartedAt) : "";
+		};
+		tick();
+		timer = setInterval(tick, 1000);
+	} else turnStartedAt = 0;
+	if (changed) renderSessions();
 }
 
 // ---- Showing events ----
 
 const scroller = $("scroll");
+const nearBottom = (margin = 80) => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < margin;
+const toBottom = () => {
+	scroller.scrollTop = scroller.scrollHeight;
+};
 // Keeps the newest output in view unless the reader has scrolled up.
 function append(parent, ...nodes) {
-	const pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+	const pinned = nearBottom();
 	parent.append(...nodes);
-	if (pinned) scroller.scrollTop = scroller.scrollHeight;
+	if (pinned) toBottom();
+}
+scroller.addEventListener("scroll", () => {
+	$("bar").classList.toggle("scrolled", scroller.scrollTop > 4);
+	$("to-bottom").hidden = nearBottom(240);
+}, { passive: true });
+$("to-bottom").addEventListener("click", () => scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" }));
+
+// Gives each code block in a rendered reply a header with its language and a copy button.
+function decorateCode(container) {
+	for (const pre of container.querySelectorAll(":scope > pre, blockquote > pre")) {
+		const box = el("div", "code");
+		const head = el("div", "code-head");
+		const lang = pre.dataset.lang;
+		head.append(el("span", "", lang || "text"), el("span", "grow"));
+		const copy = el("button", "copy");
+		copy.type = "button";
+		copy.append(icon("copy"), el("span", "", "Copy"));
+		copy.addEventListener("click", async () => {
+			await navigator.clipboard.writeText(pre.textContent);
+			copy.classList.add("done");
+			copy.replaceChildren(icon("check"), el("span", "", "Copied"));
+			setTimeout(() => {
+				copy.classList.remove("done");
+				copy.replaceChildren(icon("copy"), el("span", "", "Copy"));
+			}, 1600);
+		});
+		head.append(copy);
+		pre.replaceWith(box);
+		box.append(head, pre);
+	}
 }
 
-function note(text, className = "") {
-	append($("transcript"), el("p", `note ${className}`, text));
+function renderReply(node, text) {
+	render(node, text);
+	decorateCode(node);
+}
+
+function note(text, iconName, className = "") {
+	const node = el("p", `note ${className}`.trim());
+	if (iconName) node.append(icon(iconName));
+	node.append(el("span", "", text));
+	append($("transcript"), node);
+}
+
+function problem(text) {
+	const node = el("div", "problem");
+	node.append(icon("alert"), el("span", "", text));
+	append($("transcript"), node);
 }
 
 function setLive(kind, text) {
-	liveKind = kind;
 	liveText = text;
 	const live = $("live");
-	if (kind === "text") render(live, text);
+	if (kind === "text") renderReply(live, text);
 	else live.replaceChildren();
-	if (kind && current.running) $("status").textContent = { text: "Writing", thinking: "Thinking", tool_use: "Writing a command" }[kind] ?? "Working";
-	if (kind === "text") scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight < scroller.scrollTop + 200 ? scroller.scrollHeight : scroller.scrollTop;
+	if (kind && current.running) setStatus({ text: "Writing", thinking: "Thinking", tool_use: "Writing a command" }[kind] ?? "Working");
+	if (kind === "text" && nearBottom(200)) toBottom();
 }
 
 const textOf = (content) => (typeof content === "string" ? content : (content ?? []).map((block) => block.text ?? `[${block.type}]`).join("\n"));
 
-function showAssistantBlock(block) {
+// A run of commands shares one card. A reply or note between them starts a new card.
+function stepsCard() {
+	const last = $("transcript").lastElementChild;
+	if (last?.classList.contains("steps")) return last;
+	const steps = el("div", "steps");
+	append($("transcript"), steps);
+	return steps;
+}
+
+function showAssistantBlock(block, at) {
 	if (block.type === "text" && block.text.trim()) {
 		const message = el("div", "assistant");
-		render(message, block.text);
+		renderReply(message, block.text);
 		append($("transcript"), message);
 	} else if (block.type === "thinking" && block.thinking?.trim()) {
 		const details = el("details", "thinking");
-		details.append(el("summary", "", "Thought"), el("div", "", block.thinking));
+		const summary = el("summary");
+		summary.append(icon("chevron-right", "icon-sm"), el("span", "", "Thought"));
+		details.append(summary, el("div", "", block.thinking));
 		append($("transcript"), details);
 	} else if (block.type === "tool_use") {
-		const tool = el("div", "tool");
 		const command = block.input?.command;
-		if (block.input?.description) tool.append(el("div", "label", block.input.description + (block.input.run_in_background ? " (in the background)" : "")));
-		tool.append(el("pre", command === undefined ? "" : "command", command ?? `${block.name} ${JSON.stringify(block.input)}`));
+		const description = block.input?.description;
+		const firstLine = (command ?? block.name).split("\n")[0];
+		const tool = el("div", "tool");
+		tool.dataset.started = String(at);
+		const head = el("button", "tool-head");
+		head.type = "button";
+		head.setAttribute("aria-expanded", "false");
+		const mark = el("span", "tool-icon");
+		mark.append(icon("terminal"));
+		const text = el("span", "tool-text");
+		text.append(el("span", description ? "tool-title" : "tool-title mono", description ? description + (block.input.run_in_background ? " (background)" : "") : firstLine));
+		if (description) text.append(el("span", "tool-cmd", firstLine));
+		const meta = el("span", "tool-meta");
+		if (current.running) meta.append(el("span", "spinner"));
+		head.append(mark, text, meta, icon("chevron-right", "tool-chev"));
+		const body = el("div", "tool-body");
+		const inner = el("div");
+		inner.append(el("pre", "cmd", command ?? `${block.name} ${JSON.stringify(block.input)}`));
+		body.append(inner);
+		head.addEventListener("click", () => {
+			const open = tool.classList.toggle("open");
+			head.setAttribute("aria-expanded", String(open));
+		});
+		tool.append(head, body);
 		pendingTools.set(block.id, tool);
-		append($("transcript"), tool);
+		append(stepsCard(), tool);
+		if (current.running) setStatus(description || "Running a command");
 	}
 }
 
@@ -290,7 +596,7 @@ const PICTURE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const isPicture = (part) =>
 	part?.type === "image" && part.source?.type === "base64" && PICTURE_TYPES.includes(part.source.media_type) && typeof part.source.data === "string" && /^[A-Za-z0-9+/]+=*$/.test(part.source.data);
 
-function showToolResult(block) {
+function showToolResult(block, at) {
 	const tool = pendingTools.get(block.tool_use_id);
 	if (!tool) return;
 	pendingTools.delete(block.tool_use_id);
@@ -298,47 +604,104 @@ function showToolResult(block) {
 	const pictures = parts.filter(isPicture);
 	const output = (typeof block.content === "string" ? block.content : textOf(parts.filter((part) => !pictures.includes(part)))).replace(/\n+$/, "");
 	const lines = output === "" ? 0 : output.split("\n").length;
-	const sizes = [
-		...(pictures.length > 0 ? [`${pictures.length} ${pictures.length === 1 ? "picture" : "pictures"}`] : []),
-		...(lines > 0 ? [`${lines} ${lines === 1 ? "line" : "lines"}`] : []),
-	];
-	const details = el("details");
-	details.open = pictures.length > 0 || (lines > 0 && lines <= 12);
-	details.append(el("summary", "", `${block.is_error ? "Failed" : "Output"}: ${sizes.join(", ") || "none"}`));
-	for (const picture of pictures) {
-		const image = el("img");
-		image.alt = "Picture the agent received from this command";
-		image.src = `data:${picture.source.media_type};base64,${picture.source.data}`;
-		details.append(image);
+	const facts = [];
+	if (block.is_error) facts.push("Failed");
+	if (pictures.length > 0) facts.push(plural(pictures.length, "picture"));
+	if (lines > 0) facts.push(plural(lines, "line"));
+	const started = Number(tool.dataset.started);
+	if (Number.isFinite(started) && Number.isFinite(at) && at >= started) facts.push(shortDuration(at - started));
+	tool.querySelector(".tool-meta").replaceChildren(facts.join(" · ") || "No output");
+	const inner = tool.querySelector(".tool-body > div");
+	if (lines > 0) inner.append(el("pre", "out", output));
+	else if (pictures.length === 0) inner.append(el("pre", "out empty", "The command printed nothing."));
+	if (block.is_error) {
+		tool.classList.add("failed");
+		tool.querySelector(".tool-icon").replaceChildren(icon("x"));
 	}
-	if (lines > 0) details.append(el("pre", "", output));
-	if (block.is_error) tool.classList.add("failed");
-	append(tool, details);
+	if (pictures.length > 0) {
+		const strip = el("div", "pictures");
+		for (const picture of pictures) {
+			const button = el("button", "picture");
+			button.type = "button";
+			button.setAttribute("aria-label", "Open the picture");
+			const image = el("img");
+			image.alt = "Picture the agent received from this command";
+			image.src = `data:${picture.source.media_type};base64,${picture.source.data}`;
+			// A picture of a few pixels is drawn larger, with sharp edges, so it can be seen at all.
+			image.addEventListener("load", () => image.classList.toggle("tiny", image.naturalWidth < 48 && image.naturalHeight < 48), { once: true });
+			button.append(image);
+			button.addEventListener("click", () => {
+				$("viewer-img").src = image.src;
+				$("viewer").showModal();
+			});
+			strip.append(button);
+		}
+		const pinned = nearBottom();
+		tool.append(strip);
+		if (pinned) toBottom();
+	}
+	if (current.running) setStatus("Working");
 }
 
-const WINDOW_NAMES = { five_hour: "5 h", seven_day: "7 d", seven_day_opus: "7 d Opus", seven_day_sonnet: "7 d Sonnet" };
+// A command that never got a result, because the turn ended first.
+function settlePending() {
+	for (const tool of pendingTools.values()) tool.querySelector(".tool-meta").replaceChildren("No result");
+	pendingTools.clear();
+}
+
+const WINDOW_NAMES = { five_hour: "5-hour limit", seven_day: "Weekly limit", seven_day_opus: "Weekly, Opus", seven_day_sonnet: "Weekly, Sonnet" };
 function showUsage(info) {
 	const windows = Object.entries(info?.unifiedWindows ?? {}).filter(([, window]) => typeof window.utilization === "number");
 	if (windows.length === 0) return;
-	$("usage").textContent = "Plan used: " + windows.map(([name, window]) => `${WINDOW_NAMES[name] ?? name} ${Math.round(window.utilization * 100)}%`).join(" · ");
+	localStorage.setItem("usage", JSON.stringify({ unifiedWindows: info.unifiedWindows }));
+	const usage = $("usage");
+	usage.hidden = false;
+	usage.title = "How much of your Claude plan's limits is used";
+	usage.replaceChildren(
+		...windows.map(([name, window]) => {
+			const percent = Math.round(window.utilization * 100);
+			const meter = el("div", `meter${percent >= 95 ? " full" : percent >= 75 ? " warn" : ""}`);
+			const track = el("div", "meter-track");
+			const fill = el("div", "meter-fill");
+			track.append(fill);
+			track.setAttribute("role", "meter");
+			track.setAttribute("aria-valuenow", String(percent));
+			track.setAttribute("aria-label", WINDOW_NAMES[name] ?? name);
+			meter.append(el("span", "", WINDOW_NAMES[name] ?? name), el("span", "meter-value", `${percent}%`), track);
+			requestAnimationFrame(() => {
+				fill.style.width = `${Math.min(100, percent)}%`;
+			});
+			return meter;
+		}),
+	);
 }
 
+const MODEL_NAMES = Object.fromEntries(MODELS.map((option) => [option.value, option.label]));
+const EFFORT_NAMES = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+
 function show(event) {
+	const at = timeOf(event);
+	// The first timestamped event of a turn sets when it started, so a reloaded page shows the right time.
+	if (current.running && Number.isFinite(at) && turnStartedAt === -1) turnStartedAt = at;
 	switch (event.type) {
-		case "harness.user":
-			$("transcript").querySelector(".empty")?.remove();
-			append($("transcript"), el("div", "user", event.text));
-			scroller.scrollTop = scroller.scrollHeight;
+		case "harness.user": {
+			$("welcome").hidden = true;
+			const turn = el("div", "turn-start");
+			turn.append(el("div", "user", event.text));
+			if (event.model) turn.append(el("div", "turn-meta", `${MODEL_NAMES[event.model] ?? event.model} · ${EFFORT_NAMES[event.effort] ?? event.effort} effort`));
+			append($("transcript"), turn);
+			toBottom();
 			// A turn runs from the user's message to its turn_end event.
+			turnStartedAt = sending ? Date.now() : -1;
 			setRunning(true);
 			break;
+		}
 		case "assistant":
 			setLive("", "");
-			for (const block of event.message?.content ?? []) showAssistantBlock(block);
-			if (current.running) $("status").textContent = "Working";
+			for (const block of event.message?.content ?? []) showAssistantBlock(block, at);
 			break;
 		case "user":
-			for (const block of Array.isArray(event.message?.content) ? event.message.content : []) if (block.type === "tool_result") showToolResult(block);
+			for (const block of Array.isArray(event.message?.content) ? event.message.content : []) if (block.type === "tool_result") showToolResult(block, at);
 			break;
 		case "stream_event": {
 			const inner = event.event ?? {};
@@ -350,78 +713,113 @@ function show(event) {
 			showUsage(event.rate_limit_info);
 			break;
 		case "system":
-			if (event.subtype === "compact_boundary") note("The conversation grew long, so Claude Code summarized the earlier part of it.");
-			else if (event.subtype === "status" && event.status === "compacting" && current.running) $("status").textContent = "Summarizing the conversation so far";
+			if (event.subtype === "compact_boundary") note("Earlier conversation summarized to save room", "compress", "divider");
+			else if (event.subtype === "status" && event.status === "compacting" && current.running) setStatus("Summarizing the conversation so far");
 			break;
 		case "result":
-			if (event.is_error && event.result) note(String(event.result), "problem");
+			if (event.is_error && event.result) problem(String(event.result));
+			else if (typeof event.duration_ms === "number") {
+				const end = el("p", "turn-end");
+				end.append(icon("check"), el("span", "", [duration(event.duration_ms), event.num_turns > 1 ? plural(event.num_turns, "step") : ""].filter(Boolean).join(" · ")));
+				append($("transcript"), end);
+			}
 			break;
-		case "harness.mcp":
-			note(`MCP ${event.server} · ${event.tool} · ${event.ok ? "ok" : "failed"} · ${event.ms} ms`, "mcp");
+		case "harness.mcp": {
+			const node = el("p", `note mcp${event.ok ? "" : " failed"}`);
+			node.append(icon(event.ok ? "plug" : "alert"), el("span", "tag", event.server), el("span", "", `${event.tool} · ${event.ok ? `${event.ms} ms` : "failed"}`));
+			append($("transcript"), node);
 			break;
+		}
 		case "harness.notice":
-			note(event.message);
+			note(event.message, "info");
 			break;
 		case "harness.turn_end":
 			setLive("", "");
+			settlePending();
 			setRunning(false);
-			if (event.stopped) note("Stopped.");
-			else if (event.error) note(event.error, "problem");
-			else if (event.exitCode !== 0) note(`The turn ended with exit code ${event.exitCode}.`, "problem");
+			if (event.stopped) {
+				const end = el("p", "turn-end stopped");
+				end.append(icon("stop"), el("span", "", "Stopped"));
+				append($("transcript"), end);
+			} else if (event.error) problem(event.error);
+			else if (event.exitCode !== 0) problem(`The turn ended with exit code ${event.exitCode}.`);
 			break;
 		case "harness.caught_up":
+			$("transcript").classList.remove("replaying");
+			toBottom();
 			if (!sending) setRunning(event.running);
+			if (!event.running) settlePending();
 			break;
 	}
 }
 
 // ---- MCP servers ----
 
+const titleOf = (server) => server.builtin?.title ?? server.name;
+
 function renderSessionMcp() {
+	// A built-in server appears here once it is connected.
+	const usable = servers.filter((server) => !server.builtin || server.oauth.signedIn);
 	$("session-mcp").replaceChildren(
-		// A built-in server appears here once it is connected.
-		...(current.id ? servers.filter((server) => !server.builtin || server.oauth.signedIn) : []).map((server) => {
-			const title = server.builtin?.title ?? server.name;
-			const label = el("label");
-			label.title = `Let the agent in this session use the MCP server ${title}`;
-			const box = el("input");
-			box.type = "checkbox";
-			box.checked = current.mcp.includes(server.name);
-			box.addEventListener("change", async () => {
-				const names = box.checked ? [...current.mcp, server.name] : current.mcp.filter((name) => name !== server.name);
+		...usable.map((server) => {
+			const button = el("button", "toggle");
+			button.type = "button";
+			const on = current.mcp.includes(server.name);
+			button.setAttribute("aria-pressed", String(on));
+			button.title = on ? `The agent can use ${titleOf(server)} in this session` : `Let the agent use ${titleOf(server)} in this session`;
+			button.append(el("span", "toggle-dot"), el("span", "", titleOf(server)));
+			button.addEventListener("click", async () => {
+				const session = current;
+				const names = on ? session.mcp.filter((name) => name !== server.name) : [...session.mcp, server.name];
+				session.mcp = names;
+				renderSessionMcp();
+				// A new session applies its choice when it is created.
+				if (!session.id) return;
 				try {
-					current.mcp = (await api("PUT", `/sessions/${current.id}/mcp`, { servers: names })).mcp;
-				} catch {
-					box.checked = !box.checked;
+					session.mcp = (await api("PUT", `/sessions/${session.id}/mcp`, { servers: names })).mcp;
+				} catch (error) {
+					session.mcp = on ? [...names, server.name] : names.filter((name) => name !== server.name);
+					toast(error.message, "alert");
 				}
+				if (current === session) renderSessionMcp();
 			});
-			label.append(box, title);
-			return label;
+			return button;
 		}),
 	);
+	$("open-mcp").querySelector(".side-count")?.remove();
+	const connected = servers.filter((server) => server.oauth.signedIn || !server.builtin).length;
+	if (connected > 0) $("open-mcp").append(el("span", "side-count", String(connected)));
 }
+
+const say = (node, text, iconName) => node.replaceChildren(...(text ? [icon(iconName), el("span", "", text)] : []));
+const clearMessages = () => {
+	say($("mcp-error"), "");
+	say($("mcp-notice"), "");
+};
 
 // A button that starts a sign-in at the server's provider, or forgets the sign-in.
 function signButton(server, labels) {
 	const signedIn = server.oauth.signedIn;
-	const button = el("button", signedIn || !labels.primary ? "quiet" : "", signedIn ? labels.out : labels.in);
+	const button = el("button", `btn ${signedIn ? "btn-ghost" : "btn-secondary"}`, signedIn ? labels.out : labels.in);
 	button.type = "button";
 	button.addEventListener("click", async () => {
-		$("mcp-error").textContent = "";
-		$("mcp-notice").textContent = "";
+		clearMessages();
 		button.disabled = true;
 		try {
 			if (signedIn) {
 				await api("POST", `/mcp/${server.name}/signout`);
 				await loadServers();
+				toast(`${titleOf(server)} disconnected`);
 			} else {
 				// The Worker answers with the provider's sign-in page. The provider sends the browser back to /oauth/callback.
+				button.replaceChildren(el("span", "spinner"), el("span", "", "Opening"));
 				const { url } = await api("POST", `/mcp/${server.name}/signin`);
 				if (new URL(url).protocol === "https:") location.assign(url);
 			}
 		} catch (error) {
 			button.disabled = false;
-			$("mcp-error").textContent = error.message;
+			button.textContent = signedIn ? labels.out : labels.in;
+			say($("mcp-error"), error.message, "alert");
 		}
 	});
 	return button;
@@ -431,35 +829,53 @@ function renderServers() {
 	$("mcp-list").replaceChildren(
 		...servers.map((server) => {
 			const item = el("li");
-			const text = el("div");
 			const signedIn = server.oauth.signedIn;
+			const mark = el("span", "server-mark", titleOf(server).slice(0, 1).toUpperCase());
+			const text = el("div", "server-text");
+			const name = el("div", "server-name", titleOf(server));
+			if (signedIn) name.append(el("span", "badge badge-ok", "Connected"));
+			text.append(name);
+			const actions = el("div", "server-actions");
 			if (server.builtin) {
 				// A built-in server: one button, and nothing to fill in.
-				const { title, ready } = server.builtin;
+				const { ready } = server.builtin;
 				item.className = "builtin";
-				text.append(el("strong", "", title));
-				if (signedIn) text.append(el("small", "", "Connected"));
-				else if (ready) text.append(el("small", "", "Not connected"));
-				else text.append(el("small", "wrap", `Not available yet. Whoever runs this tiny-harness sets ${title} up once, in a terminal: npm run oauth-app ${server.name}`));
-				const connect = signButton(server, { in: "Connect", out: "Disconnect", primary: true });
+				if (signedIn) text.append(el("span", "server-sub", "Switch it on per session, next to the model."));
+				else if (ready) text.append(el("span", "server-sub", "Sign in once with OAuth"));
+				else {
+					const sub = el("span", "server-sub wrap", "Not set up on this deployment yet. Whoever runs it sets it up once with ");
+					sub.append(el("code", "", `npm run oauth-app ${server.name}`));
+					text.append(sub);
+				}
+				const connect = signButton(server, { in: "Connect", out: "Disconnect" });
 				connect.disabled = !signedIn && !ready;
-				item.append(text, connect);
+				actions.append(connect);
+				item.append(mark, text, actions);
 				return item;
 			}
-			text.append(el("strong", "", server.name), el("small", "", server.url));
 			const facts = [
-				signedIn ? `Signed in through ${hostOf(server.oauth.issuer)}` : server.headerNames.length ? `Credential in ${server.headerNames.join(", ")}` : "Not signed in",
+				signedIn ? `Signed in through ${hostOf(server.oauth.issuer)}` : server.headerNames.length ? `Token in ${server.headerNames.join(", ")}` : "Not signed in",
 				server.tools ? `Tools: ${server.tools.join(", ")}` : "All tools",
 			];
-			text.append(el("small", "", facts.join(" · ")));
-			const remove = el("button", "quiet", "Remove");
+			text.append(el("span", "server-sub", server.url), el("span", "server-sub", facts.join(" · ")));
+			const remove = el("button", "icon-btn", undefined);
 			remove.type = "button";
+			remove.setAttribute("aria-label", `Remove ${server.name}`);
+			remove.title = "Remove";
+			remove.append(icon("trash"));
 			remove.addEventListener("click", async () => {
-				if (!confirm(`Remove ${server.name} and its stored credential?`)) return;
-				await api("DELETE", `/mcp/${server.name}`);
-				await loadServers();
+				const ok = await confirmAction({ title: `Remove ${server.name}?`, text: "Its stored credential is deleted, and sessions can no longer use it.", ok: "Remove" });
+				if (!ok) return;
+				try {
+					await api("DELETE", `/mcp/${server.name}`);
+					await loadServers();
+					toast(`${server.name} removed`);
+				} catch (error) {
+					say($("mcp-error"), error.message, "alert");
+				}
 			});
-			item.append(text, signButton(server, { in: "Sign in", out: "Sign out", primary: false }), remove);
+			actions.append(signButton(server, { in: "Sign in", out: "Sign out" }), remove);
+			item.append(mark, text, actions);
 			return item;
 		}),
 	);
@@ -479,11 +895,14 @@ async function loadServers() {
 	renderSessionMcp();
 }
 
-$("open-mcp").addEventListener("click", () => {
+function openConnections() {
 	renderServers();
-	$("mcp-error").textContent = "";
-	$("mcp-notice").textContent = "";
+	clearMessages();
 	$("mcp").showModal();
+}
+$("open-mcp").addEventListener("click", () => {
+	$("app").classList.remove("menu-open");
+	openConnections();
 });
 $("close-mcp").addEventListener("click", () => $("mcp").close());
 $("mcp-form").addEventListener("submit", async (event) => {
@@ -491,6 +910,8 @@ $("mcp-form").addEventListener("submit", async (event) => {
 	const form = new FormData(event.target);
 	const tools = String(form.get("tools")).split(",").map((tool) => tool.trim()).filter(Boolean);
 	const value = String(form.get("value"));
+	const button = event.target.querySelector("button:not([type])");
+	button.disabled = true;
 	try {
 		await api("PUT", `/mcp/${form.get("name")}`, {
 			url: form.get("url"),
@@ -498,11 +919,17 @@ $("mcp-form").addEventListener("submit", async (event) => {
 			tools: tools.length ? tools : null,
 		});
 		event.target.reset();
-		$("mcp-error").textContent = "";
+		$("mcp-add").open = false;
+		clearMessages();
 		await loadServers();
+		say($("mcp-notice"), `${form.get("name")} saved`, "check");
 	} catch (error) {
-		$("mcp-error").textContent = error.message;
+		say($("mcp-error"), error.message, "alert");
+	} finally {
+		button.disabled = false;
 	}
 });
+
+$("viewer").addEventListener("click", () => $("viewer").close());
 
 void start();

@@ -4,15 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Signing in · tiny-harness</title>
+<meta name="color-scheme" content="light dark">
+<title>Connecting · tiny-harness</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/oauth-callback.js"></script>
 </head>
 <body>
-<div id="callback">
-	<h1>tiny-harness</h1>
-	<p id="message" role="status">Finishing the sign-in…</p>
-	<p><a href="/">Back to tiny-harness</a></p>
-</div>
+<svg class="sprite" aria-hidden="true">
+	<symbol id="i-logo" viewBox="0 0 24 24"><rect class="logo-tile" x="1.5" y="1.5" width="21" height="21" rx="6.5"/><path class="logo-prompt" d="m7.25 8.75 3.25 3.25-3.25 3.25"/><path class="logo-cursor" d="M12.75 15.5h4"/></symbol>
+</svg>
+<main class="gate">
+	<div class="gate-card">
+		<svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
+		<h1>Finishing the connection</h1>
+		<p class="gate-status" role="status"><span id="spinner" class="spinner" aria-hidden="true"></span><span id="message">Handing the sign-in to tiny-harness…</span></p>
+		<a id="back" class="btn btn-secondary" href="/" hidden>Back to tiny-harness</a>
+	</div>
+</main>
 </body>
 </html>

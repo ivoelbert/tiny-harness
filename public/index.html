@@ -2,100 +2,242 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fcfbfa">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#161514">
 <title>tiny-harness</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
 
-<form id="signin" hidden>
-	<h1>tiny-harness</h1>
-	<label for="key">Key</label>
-	<input id="key" type="password" autocomplete="current-password" required>
-	<button>Sign in</button>
-	<p id="signin-error" class="error" role="alert"></p>
+<svg class="sprite" aria-hidden="true">
+	<symbol id="i-logo" viewBox="0 0 24 24"><rect class="logo-tile" x="1.5" y="1.5" width="21" height="21" rx="6.5"/><path class="logo-prompt" d="m7.25 8.75 3.25 3.25-3.25 3.25"/><path class="logo-cursor" d="M12.75 15.5h4"/></symbol>
+	<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+	<symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+	<symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14M18 13l-6 6-6-6"/></symbol>
+	<symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2.5" fill="currentColor" stroke="none"/></symbol>
+	<symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+	<symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m10 7 5 5-5 5"/></symbol>
+	<symbol id="i-terminal" viewBox="0 0 24 24"><path d="m5 7 5 5-5 5M12.5 17.5H19"/></symbol>
+	<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M5.5 7l1 12a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2l1-12M9 7V4.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V7"/></symbol>
+	<symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.25" fill="currentColor"/><circle cx="12" cy="12" r="1.25" fill="currentColor"/><circle cx="18.5" cy="12" r="1.25" fill="currentColor"/></symbol>
+	<symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-10 0V7ZM12 16v5"/></symbol>
+	<symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></symbol>
+	<symbol id="i-x" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></symbol>
+	<symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+	<symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 8v4.5M12 16h.01"/></symbol>
+	<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/></symbol>
+	<symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="12" height="12" rx="2.5"/><path d="M15.5 8.5V6a2.5 2.5 0 0 0-2.5-2.5H6A2.5 2.5 0 0 0 3.5 6v7A2.5 2.5 0 0 0 6 15.5h2.5"/></symbol>
+	<symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 20H6.5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2H10M15 16l4-4-4-4M19 12H9.5"/></symbol>
+	<symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5c.6 4.4 2.6 6.4 7 7-4.4.6-6.4 2.6-7 7-.6-4.4-2.6-6.4-7-7 4.4-.6 6.4-2.6 7-7Z"/></symbol>
+	<symbol id="i-compress" viewBox="0 0 24 24"><path d="M5 14h5v5M19 10h-5V5M14 10l6-6M4 20l6-6"/></symbol>
+	<symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+	<symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4.5 17a8.5 8.5 0 1 1 15 0M12 14l3.5-4.5"/><circle cx="12" cy="14.5" r="1.25" fill="currentColor"/></symbol>
+	<symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13M17 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h4"/></symbol>
+</svg>
+
+<form id="signin" class="gate" hidden>
+	<div class="gate-card">
+		<svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
+		<h1>tiny-harness</h1>
+		<p class="gate-lede">Claude Code in containers on your own Cloudflare account.</p>
+		<label class="field" for="key">
+			<span class="field-label">Access key</span>
+			<span class="input-wrap">
+				<input id="key" type="password" autocomplete="current-password" spellcheck="false" placeholder="Paste your ADMIN_KEY" required>
+			</span>
+		</label>
+		<button class="btn btn-primary btn-block">Continue</button>
+		<p id="signin-error" class="gate-error" role="alert"></p>
+	</div>
 </form>
 
 <div id="app" hidden>
-	<aside id="sidebar">
-		<header>
-			<strong>tiny-harness</strong>
-			<button id="new" type="button">New session</button>
-		</header>
-		<nav id="sessions" aria-label="Sessions"></nav>
-		<footer>
-			<button id="open-mcp" type="button" class="quiet">MCP servers</button>
-			<button id="signout" type="button" class="quiet">Sign out</button>
-		</footer>
-	</aside>
-
-	<main>
-		<header id="bar">
-			<button id="menu" type="button" class="quiet" aria-label="Show sessions">☰</button>
-			<h1 id="title">New session</h1>
-			<span id="usage" title="How much of your Claude plan's limits is used"></span>
-			<div id="session-mcp"></div>
-			<button id="delete" type="button" class="quiet" hidden>Delete</button>
-		</header>
-		<div id="scroll">
-			<div id="transcript"></div>
-			<div id="live" class="assistant"></div>
-			<p id="status" role="status"></p>
+	<aside id="sidebar" aria-label="Sessions">
+		<div class="side-top">
+			<a class="brand" href="#" aria-label="tiny-harness, new session">
+				<svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
+				<span>tiny-harness</span>
+			</a>
+			<button id="new" type="button" class="btn btn-new">
+				<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+				<span>New session</span>
+			</button>
 		</div>
-		<form id="composer">
-			<textarea id="input" rows="1" placeholder="Message the agent" aria-label="Message"></textarea>
-			<div class="row">
-				<select id="model" aria-label="Model">
-					<option value="opus">Opus</option>
-					<option value="fable">Fable</option>
-					<option value="sonnet">Sonnet</option>
-				</select>
-				<select id="effort" aria-label="Effort">
-					<option value="low">Low effort</option>
-					<option value="medium">Medium effort</option>
-					<option value="high" selected>High effort</option>
-					<option value="xhigh">Extra high effort</option>
-					<option value="max">Max effort</option>
-				</select>
-				<span class="grow"></span>
-				<button id="stop" type="button" class="danger" hidden>Stop</button>
-				<button id="send">Send</button>
+		<nav id="sessions" aria-label="Sessions"></nav>
+		<div class="side-bottom">
+			<div id="usage" hidden></div>
+			<div class="side-actions">
+				<button id="open-mcp" type="button" class="side-link">
+					<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>
+					<span>Connections</span>
+				</button>
+				<button id="signout" type="button" class="icon-btn" aria-label="Sign out" data-tip="Sign out">
+					<svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>
+				</button>
 			</div>
-		</form>
+		</div>
+	</aside>
+	<div id="scrim" aria-hidden="true"></div>
+
+	<main id="main">
+		<header id="bar">
+			<button id="menu" type="button" class="icon-btn" aria-label="Show sessions">
+				<svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg>
+			</button>
+			<h1 id="title">New session</h1>
+			<span id="live-dot" hidden aria-hidden="true"></span>
+			<span class="grow"></span>
+			<button id="session-menu-button" type="button" class="icon-btn" aria-label="Session options" popovertarget="session-menu" hidden>
+				<svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>
+			</button>
+		</header>
+		<div id="session-menu" class="menu" popover>
+			<button id="delete" type="button" class="menu-item danger">
+				<svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>
+				<span>Delete session</span>
+			</button>
+		</div>
+
+		<div id="scroll">
+			<div id="column">
+				<section id="welcome" hidden>
+					<svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
+					<h2>What should the agent work on?</h2>
+					<p>Each session is its own Linux machine with Node, Python, git, and Chromium. Its files are kept between turns.</p>
+					<div id="ideas" class="ideas"></div>
+				</section>
+				<div id="transcript"></div>
+				<div id="live" class="assistant"></div>
+				<div id="status" role="status" hidden>
+					<span class="pulse" aria-hidden="true"></span>
+					<span id="status-text" class="shimmer">Working</span>
+					<span id="status-time"></span>
+				</div>
+			</div>
+		</div>
+
+		<div id="dock">
+			<button id="to-bottom" type="button" class="icon-btn floating" aria-label="Scroll to the newest" hidden>
+				<svg class="icon" aria-hidden="true"><use href="#i-arrow-down"/></svg>
+			</button>
+			<form id="composer">
+				<textarea id="input" rows="1" placeholder="Ask the agent to build, fix, or explore something" aria-label="Message"></textarea>
+				<div class="composer-row">
+					<button id="model-button" type="button" class="chip" popovertarget="model-menu" aria-haspopup="menu">
+						<svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>
+						<span id="model-label">Opus</span>
+						<span class="chip-sep" aria-hidden="true"></span>
+						<span id="effort-label" class="chip-dim">High</span>
+						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+					</button>
+					<div id="session-mcp" role="group" aria-label="Connections this session can use"></div>
+					<span class="grow"></span>
+					<span class="kbd-hint" aria-hidden="true"><kbd>↵</kbd> send <kbd>⇧↵</kbd> new line</span>
+					<button id="stop" type="button" class="round-btn stop" aria-label="Stop" hidden>
+						<svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg>
+					</button>
+					<button id="send" class="round-btn" aria-label="Send" disabled>
+						<svg class="icon" aria-hidden="true"><use href="#i-arrow-up"/></svg>
+					</button>
+				</div>
+			</form>
+		</div>
 	</main>
 </div>
 
-<dialog id="mcp">
-	<h2>MCP servers</h2>
-	<p class="hint">The agent reaches a server only from its shell, at <code>http://mcp.internal</code>, and only in sessions where you switch the server on. Your sign-ins and credentials are encrypted, are added to requests outside the agent's container, and cannot be read back.</p>
-	<p id="mcp-notice" role="status"></p>
-	<ul id="mcp-list"></ul>
-	<details id="mcp-add">
-		<summary>Add another server</summary>
-		<form id="mcp-form">
-			<label>Name <input name="name" required pattern="[a-z][a-z0-9-]{0,31}" placeholder="docs" autocomplete="off"></label>
-			<label>URL <input name="url" type="url" required placeholder="https://example.com/mcp" autocomplete="off"></label>
-			<label>Allowed tools <input name="tools" placeholder="All tools, or names separated by commas" autocomplete="off"></label>
-			<p class="hint">A server that uses OAuth needs nothing more: save it, then press Sign in.</p>
-			<details>
-				<summary>Credential in a header, for servers that take a token instead</summary>
-				<label>Header <input name="header" value="Authorization" autocomplete="off"></label>
-				<label>Value <input name="value" type="password" placeholder="Bearer …" autocomplete="off"></label>
-			</details>
-			<div class="row">
-				<span class="grow"></span>
-				<button>Save</button>
-			</div>
-		</form>
-	</details>
-	<p id="mcp-error" class="error" role="alert"></p>
-	<div class="row">
-		<span class="grow"></span>
-		<button type="button" id="close-mcp" class="quiet">Close</button>
+<div id="model-menu" class="menu menu-wide" popover>
+	<p class="menu-label">Model</p>
+	<div id="model-options" role="radiogroup" aria-label="Model"></div>
+	<div class="menu-sep"></div>
+	<p class="menu-label">Effort</p>
+	<div id="effort-options" class="segmented" role="radiogroup" aria-label="Effort"></div>
+	<p id="effort-hint" class="menu-hint"></p>
+</div>
+
+<dialog id="mcp" class="sheet" aria-labelledby="mcp-title">
+	<header class="sheet-head">
+		<div>
+			<h2 id="mcp-title">Connections</h2>
+			<p class="sheet-lede">MCP servers the agent can call from its shell at <code>mcp.internal</code>, in sessions where you switch them on. Credentials are encrypted, added outside the container, and never shown again.</p>
+		</div>
+		<button type="button" id="close-mcp" class="icon-btn" aria-label="Close">
+			<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+		</button>
+	</header>
+	<div class="sheet-body">
+		<p id="mcp-notice" class="banner banner-ok" role="status"></p>
+		<p id="mcp-error" class="banner banner-error" role="alert"></p>
+		<ul id="mcp-list"></ul>
+		<details id="mcp-add">
+			<summary>
+				<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+				<span>Add a server</span>
+			</summary>
+			<form id="mcp-form">
+				<div class="form-grid">
+					<label class="field">
+						<span class="field-label">Name</span>
+						<input name="name" required pattern="[a-z][a-z0-9-]{0,31}" placeholder="docs" autocomplete="off" spellcheck="false">
+					</label>
+					<label class="field">
+						<span class="field-label">URL</span>
+						<input name="url" type="url" required placeholder="https://example.com/mcp" autocomplete="off" spellcheck="false">
+					</label>
+				</div>
+				<label class="field">
+					<span class="field-label">Allowed tools <span class="field-optional">Optional</span></span>
+					<input name="tools" placeholder="All tools, or names separated by commas" autocomplete="off" spellcheck="false">
+				</label>
+				<details class="sub">
+					<summary>
+						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+						<span>Use a token in a header instead of OAuth</span>
+					</summary>
+					<div class="form-grid">
+						<label class="field">
+							<span class="field-label">Header</span>
+							<input name="header" value="Authorization" autocomplete="off" spellcheck="false">
+						</label>
+						<label class="field">
+							<span class="field-label">Value</span>
+							<input name="value" type="password" placeholder="Bearer …" autocomplete="off">
+						</label>
+					</div>
+				</details>
+				<div class="form-foot">
+					<p class="field-help">A server that uses OAuth needs nothing more. Save it, then sign in.</p>
+					<button class="btn btn-primary">Save server</button>
+				</div>
+			</form>
+		</details>
 	</div>
 </dialog>
+
+<dialog id="confirm" class="sheet sheet-small" aria-labelledby="confirm-title">
+	<form method="dialog">
+		<h2 id="confirm-title"></h2>
+		<p id="confirm-text" class="sheet-lede"></p>
+		<div class="sheet-actions">
+			<button value="cancel" class="btn btn-ghost">Cancel</button>
+			<button value="ok" id="confirm-ok" class="btn btn-danger">Delete</button>
+		</div>
+	</form>
+</dialog>
+
+<dialog id="viewer" aria-label="Picture">
+	<img id="viewer-img" alt="">
+	<button type="button" id="viewer-close" class="icon-btn floating" aria-label="Close">
+		<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+	</button>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
 
 </body>
 </html>
