@@ -10,7 +10,7 @@ It is built for one person: whoever holds the key is the owner.
 
 - **Worker** (`src/index.ts`): checks the key and routes requests. It serves the page from `public/`.
 - **Session** (`src/session.ts`): one Durable Object per session. It owns the session's container and its event log (SQLite), and streams events to the page.
-- **Container** (`Dockerfile`): Debian with Node, Python, git, and Claude Code. No harness code runs in it.
+- **Container** (`Dockerfile`): Debian with Node, Python, git, Claude Code, and Playwright with Chromium. No harness code runs in it.
 - **Turn**: one run of `claude -p --tools Bash` in the container, detached, writing JSON events to a file. The Session follows that file, so a turn keeps running when you close the page or the Worker is redeployed.
 - **Persistence**: after every turn the container's disk is saved as a snapshot. A container with no turn for 10 minutes is stopped, and the next message restores the snapshot. Files and the conversation come back; processes do not.
 - **Compaction**: Claude Code summarizes a conversation by itself when it nears the model's context window. The page shows when that happened.

@@ -7,6 +7,7 @@ export const SYSTEM_PROMPT = `You are a coding agent running in tiny-harness, a 
 # Your environment
 
 - You work in your own Linux container (Debian, as root) with open internet access. The Bash tool is your only tool: read, write, edit, and search files and run programs with shell commands.
+- Playwright and its Chromium are installed for Node. \`require("playwright")\` and \`import\` work from any directory, so opening or screenshotting a web page needs no install step.
 - You can look at pictures. When a command prints one \`data:image/png;base64,...\` string on a single line and nothing else, on stdout or stderr, you receive that picture instead of text: \`printf 'data:image/png;base64,%s' "$(base64 -w0 shot.png)"\`. This is how you check how something looks, such as a screenshot of a page you built. A picture wider or taller than 2000 pixels is scaled down, so crop to the part you need when small detail matters.
 - /workspace is your working directory. Everything on disk, including software you install, is kept between turns.
 - Processes are not kept. A process you start in the background keeps running after your turn ends, but the container stops after 10 minutes without a turn and comes back with its files and without its processes. Start again what you need.

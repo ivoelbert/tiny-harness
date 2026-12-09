@@ -8,6 +8,16 @@ RUN apt-get update \
 
 RUN npm install -g @anthropic-ai/claude-code@2.1.337 && claude --version
 
+# Playwright with its Chromium, so a session can open and screenshot a web page without installing a browser,
+# which takes a minute and adds about 850 MB to every snapshot of that session. /node_modules points at the
+# global packages, so Node finds Playwright from every directory: commands in the container do not get this
+# image's environment variables, so NODE_PATH would not reach them, and `import` ignores it anyway.
+# The browser goes to Playwright's default place under /root.
+RUN npm install -g playwright@1.65.2 \
+	&& ln -s /usr/local/lib/node_modules /node_modules \
+	&& playwright install --with-deps chromium \
+	&& rm -rf /var/lib/apt/lists/* /root/.npm
+
 WORKDIR /workspace
 # tini collects finished orphan processes, which a turn and the agent's background commands leave behind.
 ENTRYPOINT ["tini", "--"]
