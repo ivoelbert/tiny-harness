@@ -120,6 +120,12 @@ async function start() {
 	}
 }
 
+// A link to a session that is followed while the page is open changes only the part of the address after "#".
+window.addEventListener("hashchange", () => {
+	const id = location.hash.slice(1);
+	if (!$("app").hidden && id !== (current.id ?? "") && sessions.some((session) => session.id === id)) void openSession(id);
+});
+
 // ---- Sessions ----
 
 function renderSessions() {
