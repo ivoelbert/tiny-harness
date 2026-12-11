@@ -358,10 +358,38 @@ $("theme-options").addEventListener("click", (event) => {
 	if (!theme) return;
 	localStorage.setItem("theme", theme);
 	renderThemes(theme);
-	if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) applyTheme(theme);
-	else document.startViewTransition(() => applyTheme(theme));
+	crossfade(() => applyTheme(theme));
 });
 $("close-theme").addEventListener("click", () => $("theme").close());
+function crossfade(change) {
+	if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) change();
+	else document.startViewTransition(change);
+}
+
+// Light and dark, from the account menu: Auto follows the device. The menu stays open, so the person sees the change.
+const APPEARANCES = [
+	{ value: "auto", label: "Auto" },
+	{ value: "light", label: "Light" },
+	{ value: "dark", label: "Dark" },
+];
+function renderAppearance(appearance) {
+	$("appearance-options").replaceChildren(
+		...APPEARANCES.map((option) => {
+			const button = el("button", "", option.label);
+			button.type = "button";
+			button.setAttribute("role", "radio");
+			button.setAttribute("aria-checked", String(option.value === appearance));
+			button.addEventListener("click", () => {
+				if (option.value === "auto") localStorage.removeItem("appearance");
+				else localStorage.setItem("appearance", option.value);
+				renderAppearance(option.value);
+				crossfade(() => applyAppearance(option.value));
+			});
+			return button;
+		}),
+	);
+}
+renderAppearance(document.documentElement.dataset.appearance ?? "auto");
 
 anchorPopover($("account-menu"), $("account-button"));
 $("account-menu").addEventListener("click", (event) => {

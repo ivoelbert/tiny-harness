@@ -50,6 +50,10 @@
 	--logo-rx: 6.5px;
 }
 
+/* Light or dark when the person chose one in the account menu; otherwise both, following the device. */
+:root[data-appearance="light"] { color-scheme: light; }
+:root[data-appearance="dark"] { color-scheme: dark; }
+
 :root {
 	color-scheme: light dark;
 	interpolate-size: allow-keywords;
@@ -790,6 +794,10 @@ pre code { background: none; padding: 0; font-size: inherit; }
 #menu-email { font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-state { font-size: 12px; color: var(--accent); font-weight: 500; }
 .menu-state.on { color: var(--ink-3); font-weight: 400; }
+/* A setting in a menu: its icon and name in an item's place, and its choices at the end of the row. */
+.menu-row { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 2px 3px 2px 9px; font-size: 13.5px; }
+.menu-row .segmented { flex: none; grid-template-columns: repeat(3, 1fr); width: 148px; margin: 0; }
+.menu-row .segmented button { height: 24px; }
 .menu-hint { margin: 0; padding: 8px 9px 6px; font-size: 12px; color: var(--ink-3); min-height: 32px; }
 
 /* ---- Dialogs ---- */
@@ -1499,7 +1507,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 	/* Menus and dialogs: inked edges on a pink plate, and the item under the pointer is pink halftone. */
 	.menu { border: 1.5px solid var(--ink); box-shadow: 4px 4px 0 var(--pink); }
 	.menu-item:hover, .menu-item:focus-visible { background: radial-gradient(circle, color-mix(in oklch, var(--pink) 55%, transparent) 0.9px, transparent 1.15px) 0 0 / 4px 4px, var(--accent-soft); }
-	.menu-item.danger:hover { background: var(--danger-soft); }
+	.menu-item.danger:hover, .menu-item.danger:focus-visible { background: radial-gradient(circle, color-mix(in oklch, var(--danger) 32%, transparent) 0.9px, transparent 1.15px) 0 0 / 4px 4px, var(--danger-soft); }
 	.option-check { color: var(--pink); }
 	dialog { border: 1.5px solid var(--ink); box-shadow: 8px 8px 0 var(--pink); }
 	dialog:not(#viewer) { background: var(--grain) fixed, var(--bg); }
