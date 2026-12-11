@@ -1010,12 +1010,11 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.pv-composer { border: 0; box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-sm); }
 	.pv-send { border-radius: 50%; }
 }
-/* What Bauhaus draws beyond its tokens: the bar of primaries, the red button, the yellow session, the blue message
+/* What Bauhaus draws beyond its tokens: the red button, the yellow session, the blue message
    with its half circle, black edges, and the red circle that sends. */
 .pv[data-theme="bauhaus"] {
 	.pv-side {
 		border-right: 1.5px solid var(--ink);
-		background: linear-gradient(90deg, var(--red) 0 33.34%, var(--yellow) 0 66.67%, var(--blue) 0) top / 100% 3px no-repeat, var(--side);
 	}
 	.pv-new { background: var(--red); box-shadow: none; }
 	.pv-current { background: var(--yellow); box-shadow: none; }
@@ -1236,12 +1235,11 @@ dialog:not([open])::backdrop { opacity: 0; }
 
 /* ---- Bauhaus ---- */
 
-/* A poster from Dessau: a bar of the three primaries under the masthead and over every dialog, the triangle, square,
-   and circle on the welcome, two-pixel black edges, and lowercase headings in a geometric sans. Red squares act, the
+/* A poster from Dessau: the triangle, square, and circle on the welcome, a blue quarter circle cut by the corner of
+   each dialog and of the sign-in page, two-pixel black edges, and lowercase headings in a geometric sans. Red squares act, the
    person speaks in blue, and the agent's work is marked in yellow. Rows keep the default's heights, so the page is as
    dense. */
 [data-theme="bauhaus"] {
-	--stripe: linear-gradient(90deg, var(--red) 0 33.34%, var(--yellow) 0 66.67%, var(--blue) 0);
 	::selection { background: var(--yellow); color: var(--black); }
 
 	/* Type: Jost, and lowercase for the headings the harness writes itself. */
@@ -1258,9 +1256,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.user, .btn, .chip { font-family: var(--geometric); }
 	.btn { font-weight: 600; }
 
-	/* The masthead: the three primaries in a bar under it. */
+	/* The sidebar: a black edge, the red key for a new session, and the open one in yellow. */
 	#sidebar { border-right: 2px solid var(--ink); }
-	.side-top { padding-bottom: 20px; background: var(--stripe) 12px 100% / calc(100% - 24px) 6px no-repeat; }
 	.btn-new { background: var(--red); border: 0; color: #fff; box-shadow: none; }
 	.btn-new:hover { background: color-mix(in oklch, var(--red) 88%, var(--black)); }
 	.btn-new .icon { color: inherit; stroke-width: 2.2; }
@@ -1314,15 +1311,22 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.idea .icon, .idea:hover .icon { color: inherit; }
 	.connect-card { border: 2px solid var(--ink); box-shadow: none; }
 	.claude-mark { background: var(--red); color: #fff; }
-	.gate { background: var(--stripe) top / 100% 8px no-repeat, var(--bg); }
+	.gate { background: radial-gradient(circle at 100% 0, var(--blue) var(--quarter), transparent calc(var(--quarter) + 0.5px)), var(--bg); --quarter: clamp(112px, 22vw, 300px); }
 	#welcome .logo, .gate-card .logo { filter: none; }
 	.gate-card a.provider { border: 2px solid var(--ink); }
 	.gate-card a.provider:hover { background: var(--yellow); color: var(--black); }
 
-	/* Menus and dialogs: black edges, and every dialog carries the bar of primaries along its top. */
+	/* Menus and dialogs: black edges. A dialog you can close has a blue quarter circle cut by its corner, and the close
+	   button sits on it. */
 	.menu { border: 2px solid var(--ink); }
 	dialog { border: 2px solid var(--ink); }
-	dialog:not(#viewer) { background: var(--stripe) top / 100% 6px no-repeat, var(--bg); }
+	.sheet:has([aria-label="Close"])::before {
+		content: ""; position: absolute; top: 0; right: 0; width: 76px; height: 76px;
+		border-bottom-left-radius: 100%; background: var(--blue);
+	}
+	.sheet [aria-label="Close"] { position: relative; color: #fff; }
+	.sheet [aria-label="Close"]:hover { background: transparent; color: var(--yellow); }
+	.sheet [aria-label="Close"]:focus-visible { outline-color: var(--yellow); outline-offset: -2px; }
 	dialog::backdrop { backdrop-filter: none; }
 	.how li::before { background: var(--blue); color: #fff; }
 	.how li.done::before { background: var(--yellow); color: var(--black); }
