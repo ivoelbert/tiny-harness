@@ -357,7 +357,7 @@ $("theme-options").addEventListener("click", (event) => {
 	if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) applyTheme(theme);
 	else document.startViewTransition(() => applyTheme(theme));
 });
-for (const button of $("theme").querySelectorAll("[data-close]")) button.addEventListener("click", () => $("theme").close());
+$("close-theme").addEventListener("click", () => $("theme").close());
 
 anchorPopover($("account-menu"), $("account-button"));
 $("account-menu").addEventListener("click", (event) => {
