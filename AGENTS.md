@@ -20,6 +20,16 @@ The details. Text that turns into a field keeps its exact place. Focus rings are
 
 Look at what you made, in both themes and at phone width, next to the best tools you know. If you would not be proud to show it, it is not done.
 
+# Shipping
+
+Several threads work on this repository at once, each in its own checkout. Production is whatever is on `origin/main`, and nothing else reaches it:
+
+- Never run `wrangler deploy`. A deploy from a checkout replaces production with that checkout, which drops whatever other threads shipped since it last pulled. Pushing to `main` deploys: `.github/workflows/deploy.yml` checks and deploys each push, one at a time.
+- Ship with `git pull --rebase origin main`, then the checks (`npx tsc --noEmit`, `npm test`), then `git push origin HEAD:main`. When the push is refused, another thread shipped first: rebase again, check again, push again. Never force-push `main`.
+- After pushing, watch the Deploy run for your commit (`gh run list --workflow deploy.yml --commit <sha>`). It is shipped when that run passes, not when the push succeeds. When it fails because of your change, fix it.
+- A deploy restarts every session's Durable Object, including those in the middle of a turn. The turn survives and the page reconnects, but ship finished work in one push rather than many small ones.
+- Worker secrets are separate from code and safe to change from any checkout: `npm run sign-in`, `npm run oauth-app`, `npx wrangler secret put`.
+
 # Inspecting sessions
 
 A link to a session, `https://tiny-harness.ivo-elbert1.workers.dev/s/<id>`, is enough to find out what happened in it. Read it through the operator API with the key in `$TINY_HARNESS_OPERATOR_KEY`, sent as `Authorization: Bearer`:

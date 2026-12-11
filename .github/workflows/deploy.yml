@@ -1,0 +1,33 @@
+# Production is whatever is on main. Every push to main is checked and deployed from here, and nothing else
+# deploys, so a deploy can never drop work that another checkout already pushed.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time. A push that lands while one runs waits, then deploys; main only grows, so the
+# newest waiting push contains every older one.
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test
+      # The version's message names the commit, so `wrangler deployments list` shows what is live.
+      - run: npx wrangler deploy --message "${{ github.sha }}"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 044370c7cf0a904fdd78e219cb09df54
