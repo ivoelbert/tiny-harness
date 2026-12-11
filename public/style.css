@@ -4,6 +4,7 @@
 @font-face { font-family: "Geist Mono"; src: url("/fonts/geist-mono.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
 @font-face { font-family: "Newsreader"; src: url("/fonts/newsreader.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
 @font-face { font-family: "Newsreader"; src: url("/fonts/newsreader-italic.woff2") format("woff2"); font-weight: 400 600; font-style: italic; font-display: swap; }
+@font-face { font-family: "Jost"; src: url("/fonts/jost.woff2") format("woff2"); font-weight: 400 800; font-display: swap; }
 
 /* ---- Tokens ---- */
 
@@ -59,6 +60,7 @@
 	--sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 	--mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 	--serif: "Newsreader", Georgia, "Times New Roman", serif;
+	--geometric: "Jost", "Futura", "Century Gothic", var(--sans);
 
 	font: 400 14px/1.5 var(--sans);
 	font-synthesis: none;
@@ -197,6 +199,52 @@
 
 	--round: 1.35;
 	--pill: 999px;
+}
+
+/* Bauhaus: the three primaries and the three shapes. Red squares act, the person is a blue circle, and the agent's
+   work is yellow. Black bars hold it together on unbleached paper, or white bars on black at night. Type is a
+   geometric sans, and headings are lowercase, as Herbert Bayer set them. Its rules beyond the tokens are under
+   "Bauhaus" below. Jost loads only when something uses it. */
+[data-theme="bauhaus"] {
+	--red: oklch(0.585 0.215 29);
+	--yellow: oklch(0.86 0.17 91);
+	--blue: oklch(0.47 0.165 258);
+	--black: oklch(0.16 0.006 80);
+	--bg: light-dark(oklch(0.958 0.013 88), oklch(0.165 0.004 80));
+	--side: light-dark(oklch(0.932 0.016 86), oklch(0.135 0.004 80));
+	--surface: light-dark(oklch(0.975 0.009 88), oklch(0.195 0.005 80));
+	--raised: light-dark(oklch(0.982 0.007 88), oklch(0.215 0.005 80));
+	--fill: light-dark(oklch(0.912 0.018 86), oklch(0.255 0.006 80));
+	--fill-strong: light-dark(oklch(0.87 0.02 84), oklch(0.31 0.007 80));
+	--line: light-dark(oklch(0.86 0.02 84), oklch(0.3 0.006 80));
+	--line-strong: light-dark(oklch(0.7 0.02 80), oklch(0.45 0.008 80));
+	--ink: light-dark(var(--black), oklch(0.955 0.012 88));
+	--ink-2: light-dark(oklch(0.36 0.01 80), oklch(0.8 0.01 86));
+	--ink-3: light-dark(oklch(0.5 0.012 80), oklch(0.62 0.01 84));
+	--accent: var(--red);
+	--accent-soft: oklch(0.585 0.215 29 / 0.14);
+	--ok: light-dark(var(--blue), oklch(0.68 0.13 255));
+	--ok-soft: light-dark(oklch(0.47 0.165 258 / 0.1), oklch(0.68 0.13 255 / 0.15));
+	--danger: light-dark(oklch(0.52 0.2 29), oklch(0.68 0.18 29));
+	--danger-soft: light-dark(oklch(0.52 0.2 29 / 0.09), oklch(0.68 0.18 29 / 0.15));
+	--code-bg: light-dark(oklch(0.935 0.015 87), oklch(0.135 0.004 80));
+	--primary: var(--red);
+	--on-primary: #fff;
+	--scrim: light-dark(oklch(0.16 0.006 80 / 0.4), oklch(0 0 0 / 0.65));
+
+	--shadow-color: light-dark(oklch(0.2 0.02 80 / 0.12), oklch(0 0 0 / 0.5));
+	--shadow-sm: none;
+	--shadow-md: none;
+	--shadow-lg: 0 24px 48px -24px var(--shadow-color);
+	--focus: 0 0 0 2px var(--ink);
+
+	--logo: var(--red);
+	--logo-ink: #fff;
+	--logo-cursor: var(--yellow);
+	--logo-rx: 0px;
+
+	--round: 0;
+	--pill: 0;
 }
 
 /* ---- Base ---- */
@@ -916,6 +964,20 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.pv-composer { border: 0; box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-sm); }
 	.pv-send { border-radius: 50%; }
 }
+/* What Bauhaus draws beyond its tokens: the bar of primaries, the red button, the yellow session, the blue message
+   with its half circle, black edges, and the red circle that sends. */
+.pv[data-theme="bauhaus"] {
+	.pv-side {
+		border-right: 1.5px solid var(--ink);
+		background: linear-gradient(90deg, var(--red) 0 33.34%, var(--yellow) 0 66.67%, var(--blue) 0) top / 100% 3px no-repeat, var(--side);
+	}
+	.pv-new { background: var(--red); box-shadow: none; }
+	.pv-current { background: var(--yellow); box-shadow: none; }
+	.pv-user { border-radius: 7px 0 0 7px; background: var(--blue); }
+	.pv-steps { border: 1.5px solid var(--ink); }
+	.pv-composer { border: 1.5px solid var(--ink); box-shadow: none; }
+	.pv-send { border-radius: 50%; }
+}
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.22s; animation-timing-function: var(--ease); }
 
 /* ---- Volt ---- */
@@ -1187,6 +1249,104 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.server-mark { background: var(--klein); color: #fff; }
 	.server-mark .icon { color: inherit; }
 	#toast { background: var(--klein); color: #fff; }
+}
+
+/* ---- Bauhaus ---- */
+
+/* A poster from Dessau: a bar of the three primaries under the masthead and over every dialog, the triangle, square,
+   and circle on the welcome, two-pixel black edges, and lowercase headings in a geometric sans. Red squares act, the
+   person speaks in blue, and the agent's work is marked in yellow. Rows keep the default's heights, so the page is as
+   dense. */
+[data-theme="bauhaus"] {
+	--stripe: linear-gradient(90deg, var(--red) 0 33.34%, var(--yellow) 0 66.67%, var(--blue) 0);
+	::selection { background: var(--yellow); color: var(--black); }
+
+	/* Type: Jost, and lowercase for the headings the harness writes itself. */
+	.brand { font: 700 17px/1 var(--geometric); letter-spacing: -0.02em; }
+	#bar h1 { font: 600 17px/1.2 var(--geometric); letter-spacing: -0.01em; }
+	#welcome h2 { margin-bottom: 12px; font: 700 50px/1 var(--geometric); letter-spacing: -0.035em; text-transform: lowercase; }
+	.gate-card h1 { font: 700 38px/1.02 var(--geometric); letter-spacing: -0.03em; text-transform: lowercase; }
+	.doc-body h1 { font: 700 46px/1.02 var(--geometric); letter-spacing: -0.035em; text-transform: lowercase; }
+	.doc-body h2, .sheet-head h2, .sheet-small h2, #claude h2 { font-family: var(--geometric); font-size: 21px; font-weight: 700; letter-spacing: -0.02em; text-transform: lowercase; }
+	.group-label, .menu-label { font: 600 13px/1.5 var(--geometric); letter-spacing: 0; color: var(--ink); text-transform: lowercase; }
+	.assistant h3, .assistant h4, .assistant h5, .assistant h6 { font-family: var(--geometric); font-weight: 650; letter-spacing: -0.015em; }
+	.assistant h3 { font-size: 21px; }
+	.assistant h4 { font-size: 17px; }
+	.user, .btn, .chip { font-family: var(--geometric); }
+	.btn { font-weight: 600; }
+
+	/* The masthead: the three primaries in a bar under it. */
+	#sidebar { border-right: 2px solid var(--ink); }
+	.side-top { padding-bottom: 20px; background: var(--stripe) 12px 100% / calc(100% - 24px) 6px no-repeat; }
+	.btn-new { background: var(--red); border: 0; color: #fff; box-shadow: none; }
+	.btn-new:hover { background: color-mix(in oklch, var(--red) 88%, var(--black)); }
+	.btn-new .icon { color: inherit; stroke-width: 2.2; }
+	.session[aria-current="page"] { background: var(--yellow); color: var(--black); box-shadow: none; font-weight: 600; }
+	.session[aria-current="page"] time { color: oklch(0.16 0.006 80 / 0.62); }
+	.side-bottom { border-top: 2px solid var(--ink); }
+	.avatar { border-radius: 50%; background: var(--blue); color: #fff; box-shadow: none; }
+	.meter-track { height: 6px; }
+	.meter-fill { background: var(--ink); }
+	.meter.warn .meter-fill { background: var(--red); }
+	#bar { border-bottom: 2px solid var(--ink); }
+
+	/* Controls: square, edged in black, and the send button is the one red circle. */
+	.btn-secondary, input:not([type="checkbox"], .rename-field), textarea:not(#input) { border: 2px solid var(--ink); box-shadow: none; }
+	.btn-primary:hover:not(:disabled), .round-btn:hover:not(:disabled) { background: color-mix(in oklch, var(--primary) 88%, var(--black)); }
+	.round-btn { border-radius: 50%; }
+	#composer { border: 2px solid var(--ink); box-shadow: none; }
+	#composer:focus-within { border-color: var(--ink); box-shadow: 0 4px 0 var(--blue); }
+	.segmented { background: transparent; box-shadow: inset 0 0 0 2px var(--ink); }
+	.segmented button[aria-checked="true"] { background: var(--ink); color: var(--bg); box-shadow: none; }
+	[aria-checked="true"] > .switch { background: var(--blue); }
+
+	/* The conversation. The person's message is a blue block that ends in a half circle. */
+	.user { padding: 10px 16px 10px 22px; border-radius: 22px 0 0 22px; background: var(--blue); color: #fff; font-size: 15.5px; font-weight: 500; }
+	.user::selection { background: var(--yellow); color: var(--black); }
+	.bone.user-bone { border-radius: 19px 0 0 19px; }
+	.assistant strong { font-weight: 650; }
+	.assistant a { text-decoration-color: var(--red); text-decoration-thickness: 2px; }
+	.assistant a:hover { text-decoration-color: var(--ink); }
+	.assistant blockquote { border-left: 4px solid var(--blue); }
+	.assistant hr { border-top: 3px solid var(--ink); }
+	.steps, .assistant .table, .assistant .code, #mcp-list, .key-card, .picture { border: 2px solid var(--ink); }
+	.assistant th { background: var(--yellow); color: var(--black); border-bottom: 2px solid var(--ink); font-weight: 600; }
+	.code-head { border-bottom: 2px solid var(--ink); }
+	/* Each step is marked by a yellow square; a step that failed turns red. */
+	.tool-icon, .tool.ok .tool-icon, .mcp-group .tool-icon, .mcp-group.failed .tool-icon { background: var(--yellow); color: var(--black); }
+	.tool.failed .tool-icon { background: var(--red); color: #fff; }
+	.thinking div { border-left: 2px solid var(--ink); }
+
+	/* The welcome: the triangle, the square, and the circle. */
+	#welcome .logo { display: none; }
+	#welcome::before {
+		content: ""; width: 108px; height: 28px; margin-bottom: 28px;
+		background:
+			conic-gradient(from 150deg at 50% 0, var(--yellow) 60deg, transparent 0) 0 0 / 32px 28px no-repeat,
+			linear-gradient(var(--red), var(--red)) 42px 0 / 28px 28px no-repeat,
+			radial-gradient(circle closest-side, var(--blue) 97%, transparent) 80px 0 / 28px 28px no-repeat;
+	}
+	.idea { border: 2px solid var(--ink); color: var(--ink); font-family: var(--geometric); font-weight: 500; }
+	.idea:hover { background: var(--yellow); border-color: var(--ink); color: var(--black); }
+	.idea .icon, .idea:hover .icon { color: inherit; }
+	.connect-card { border: 2px solid var(--ink); box-shadow: none; }
+	.claude-mark { background: var(--red); color: #fff; }
+	.gate { background: var(--stripe) top / 100% 8px no-repeat, var(--bg); }
+	#welcome .logo, .gate-card .logo { filter: none; }
+	.gate-card a.provider { border: 2px solid var(--ink); }
+	.gate-card a.provider:hover { background: var(--yellow); color: var(--black); }
+
+	/* Menus and dialogs: black edges, and every dialog carries the bar of primaries along its top. */
+	.menu { border: 2px solid var(--ink); }
+	dialog { border: 2px solid var(--ink); }
+	dialog:not(#viewer) { background: var(--stripe) top / 100% 6px no-repeat, var(--bg); }
+	dialog::backdrop { backdrop-filter: none; }
+	.how li::before { background: var(--blue); color: #fff; }
+	.how li.done::before { background: var(--yellow); color: var(--black); }
+	#mcp-add { border-color: var(--ink); border-width: 2px; }
+	.server-mark { background: var(--yellow); color: var(--black); }
+	.server-mark .icon { color: inherit; }
+	#toast { background: var(--ink); color: var(--bg); }
 }
 
 /* ---- Narrow screens ---- */

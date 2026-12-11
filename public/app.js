@@ -333,6 +333,7 @@ const THEMES = [
 	{ value: "volt", label: "Volt" },
 	{ value: "press", label: "Press" },
 	{ value: "klein", label: "Klein" },
+	{ value: "bauhaus", label: "Bauhaus" },
 ];
 $("theme-options").replaceChildren(
 	...THEMES.map((option) => {
