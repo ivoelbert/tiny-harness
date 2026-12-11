@@ -23,6 +23,10 @@ test("a list starts right after a paragraph, and a table needs its divider", () 
 	assert.equal(table.head.length, 2);
 	assert.deepEqual(table.rows[0][1], [{ type: "code", text: "2" }]);
 	assert.equal(parse("a | b")[0].type, "paragraph");
+	// Models often put a table right under its label, with no blank line.
+	const [label, under] = parse("**Active**\n| Repo | Lang |\n|---|---|\n| x | TS |");
+	assert.deepEqual([label.type, under.type, under.rows.length], ["paragraph", "table", 1]);
+	assert.deepEqual(parse("Use a | b\nor c | d").map((block) => block.type), ["paragraph"]);
 });
 
 test("inline forms", () => {

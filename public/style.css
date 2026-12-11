@@ -277,7 +277,8 @@ main { position: relative; display: flex; flex-direction: column; min-width: 0; 
 .assistant blockquote { border-left: 2px solid var(--line-strong); padding: 2px 0 2px 14px; color: var(--ink-2); }
 .assistant hr { border: 0; border-top: 1px solid var(--line); margin: 24px 0; }
 .assistant .table { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
-.assistant table { border-collapse: collapse; width: 100%; font-size: 13.5px; line-height: 1.5; }
+/* Cells wrap only between words: a column narrower than its longest word makes the box scroll instead. */
+.assistant table { border-collapse: collapse; width: 100%; font-size: 13.5px; line-height: 1.5; overflow-wrap: normal; }
 .assistant th, .assistant td { padding: 8px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
 .assistant tr:last-child td { border-bottom: 0; }
 .assistant th { font-weight: 500; color: var(--ink-2); background: var(--code-bg); font-size: 12.5px; }

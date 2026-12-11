@@ -18,6 +18,8 @@ export function parse(text) {
 	const blocks = [];
 	let i = 0;
 	const startsBlock = (line) => FENCE.test(line) || HEADING.test(line) || RULE.test(line) || ITEM.test(line) || QUOTE.test(line);
+	// A row of cells over a divider, such as "| a | b |" then "|---|---|". It may follow a line of text with no blank line between.
+	const startsTable = (at) => lines[at].includes("|") && at + 1 < lines.length && TABLE_DIVIDER.test(lines[at + 1]) && lines[at + 1].includes("-");
 
 	while (i < lines.length) {
 		const line = lines[i];
@@ -77,7 +79,7 @@ export function parse(text) {
 			blocks.push({ type: "list", ordered, items: items.map(({ depth, text }) => ({ depth, inline: parseInline(text) })) });
 			continue;
 		}
-		if (line.includes("|") && i + 1 < lines.length && TABLE_DIVIDER.test(lines[i + 1]) && lines[i + 1].includes("-")) {
+		if (startsTable(i)) {
 			const head = cells(line).map(parseInline);
 			const rows = [];
 			i += 2;
@@ -86,7 +88,7 @@ export function parse(text) {
 			continue;
 		}
 		const body = [];
-		while (i < lines.length && lines[i].trim() !== "" && !(body.length > 0 && startsBlock(lines[i]))) body.push(lines[i++].trim());
+		while (i < lines.length && lines[i].trim() !== "" && !(body.length > 0 && (startsBlock(lines[i]) || startsTable(i)))) body.push(lines[i++].trim());
 		blocks.push({ type: "paragraph", inline: parseInline(body.join("\n")) });
 	}
 	return blocks;
