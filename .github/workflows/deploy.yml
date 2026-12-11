@@ -24,7 +24,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npx tsc --noEmit
+      # Generates the Worker's types, which are not in the repository, then type-checks.
+      - run: npm run check
       - run: npm test
       # The version's message names the commit, so `wrangler deployments list` shows what is live.
       - run: npx wrangler deploy --message "${{ github.sha }}"
