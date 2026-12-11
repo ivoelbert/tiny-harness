@@ -8,6 +8,7 @@
 		"check": "wrangler types && tsc --noEmit",
 		"test": "node --test test/",
 		"oauth-app": "node scripts/oauth-app.mjs",
+		"sign-in": "node scripts/sign-in.mjs",
 		"snapshot-cleanup": "node scripts/snapshot-cleanup.mjs"
 	},
 	"devDependencies": {

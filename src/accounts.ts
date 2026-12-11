@@ -1,0 +1,53 @@
+// The one Durable Object that knows which accounts exist and which Google and GitHub sign-ins reach each.
+// Everything else about an account, its sessions included, is in the registry named after the account's ID.
+import { DurableObject } from "cloudflare:workers";
+import { mayJoin, type Identity } from "./signin";
+
+export class Accounts extends DurableObject<Env> {
+	private readonly sql: SqlStorage;
+
+	constructor(ctx: DurableObjectState, env: Env) {
+		super(ctx, env);
+		this.sql = ctx.storage.sql;
+		this.sql.exec(
+			`CREATE TABLE IF NOT EXISTS users (
+				id TEXT PRIMARY KEY,
+				email TEXT NOT NULL UNIQUE,
+				created_at INTEGER NOT NULL
+			)`,
+		);
+		this.sql.exec(
+			`CREATE TABLE IF NOT EXISTS identities (
+				provider TEXT NOT NULL,
+				subject TEXT NOT NULL,
+				user_id TEXT NOT NULL,
+				PRIMARY KEY (provider, subject)
+			)`,
+		);
+	}
+
+	// The account a sign-in reaches, created on first sign-in. A Google and a GitHub sign-in with the same verified
+	// email reach the same account.
+	signIn(identity: Identity, allowed: string | undefined): { user: string } | { refused: "not-invited" } {
+		const email = identity.email.toLowerCase();
+		if (!mayJoin(email, allowed)) return { refused: "not-invited" };
+		const [known] = this.sql.exec<{ user_id: string }>("SELECT user_id FROM identities WHERE provider = ? AND subject = ?", identity.provider, identity.subject).toArray();
+		if (known) {
+			// The provider's email can change. The account keeps the first one unless no other account has the new one.
+			this.sql.exec("UPDATE OR IGNORE users SET email = ? WHERE id = ?", email, known.user_id);
+			return { user: known.user_id };
+		}
+		let [user] = this.sql.exec<{ id: string }>("SELECT id FROM users WHERE email = ?", email).toArray();
+		if (!user) {
+			user = { id: crypto.randomUUID() };
+			this.sql.exec("INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)", user.id, email, Date.now());
+		}
+		this.sql.exec("INSERT INTO identities (provider, subject, user_id) VALUES (?, ?, ?)", identity.provider, identity.subject, user.id);
+		return { user: user.id };
+	}
+
+	// Every account, for the snapshot cleanup, which must know every session's current snapshot.
+	users(): string[] {
+		return this.sql.exec<{ id: string }>("SELECT id FROM users").toArray().map((row) => row.id);
+	}
+}

@@ -133,13 +133,57 @@ input:focus, textarea:focus { outline: none; border-color: color-mix(in oklch, v
 .gate-card { width: min(360px, 100%); display: grid; gap: 14px; animation: rise 0.6s var(--ease-out) both; }
 .gate-card .logo { width: 40px; height: 40px; margin-bottom: 8px; filter: drop-shadow(0 6px 14px var(--shadow-color)); }
 .gate-card h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.025em; }
-.gate-lede { margin: -8px 0 12px; color: var(--ink-2); font-size: 14px; }
+.gate-lede { margin: -8px 0 12px; color: var(--ink-2); font-size: 14px; text-wrap: balance; }
 .gate-error { margin: 0; min-height: 20px; color: var(--danger); font-size: 13px; }
 .gate-error:not(:empty) { animation: rise 0.3s var(--ease-out); }
 .gate.shake .gate-card { animation: shake 0.4s var(--ease); }
 .gate-card .spinner { width: 18px; height: 18px; }
 .gate-status { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--ink-2); }
 .gate-card a.btn { text-decoration: none; justify-self: start; }
+.gate-card h1 + .gate-lede { margin-top: -6px; }
+
+/* The ways to sign in: one full-width button each, the provider's mark at the left edge and the words centered. */
+.providers { display: grid; gap: 10px; margin-top: 4px; }
+.gate-card a.provider { position: relative; justify-self: stretch; height: 42px; font-size: 14px; border-radius: 10px; transition: background-color 0.15s, border-color 0.15s, opacity 0.2s var(--ease), transform 0.1s; }
+.provider .icon { position: absolute; left: 14px; width: 18px; height: 18px; }
+.provider:hover { border-color: color-mix(in oklch, var(--ink) 22%, var(--line-strong)); }
+.provider:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--line-strong), var(--focus); }
+/* After a click the browser leaves for the provider. The chosen button shows it is on its way, the others step back. */
+.provider.leaving:not(.chosen) { opacity: 0.4; pointer-events: none; }
+.provider.chosen { pointer-events: none; }
+.provider.chosen .icon { opacity: 0; }
+.provider.chosen::before {
+	content: ""; position: absolute; left: 16px; width: 14px; height: 14px; border-radius: 50%;
+	border: 1.75px solid var(--line-strong); border-top-color: var(--accent); animation: spin 0.7s linear infinite;
+}
+/* Why the last sign-in did not finish: a quiet note above the buttons, so they stay where they always are. */
+.gate-note {
+	display: flex; gap: 9px; margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--fill);
+	color: var(--ink-2); font-size: 13px; line-height: 1.5; text-wrap: pretty; animation: rise 0.3s var(--ease-out);
+}
+.gate-note:empty { display: none; }
+.gate-note .icon { margin-top: 2px; color: var(--ink-3); }
+
+.gate-foot { margin: 6px 0 0; font-size: 12.5px; color: var(--ink-3); }
+.gate-foot a { text-decoration: none; border-radius: 4px; transition: color 0.15s; }
+.gate-foot a:hover { color: var(--ink-2); }
+
+/* ---- Privacy: a page to read, in the app's type and colors ---- */
+
+body.doc { overflow: auto; }
+.doc-top { max-width: 640px; margin: 0 auto; padding: 20px 18px 0; }
+.doc-top .brand:hover { background: var(--fill); }
+.doc-body { max-width: 640px; margin: 0 auto; padding: 48px 24px 96px; font-size: 15px; line-height: 1.65; color: var(--ink-2); text-wrap: pretty; }
+.doc-body h1 { margin: 0; font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -0.03em; color: var(--ink); }
+.doc-date { margin: 6px 0 28px; font-size: 13px; color: var(--ink-3); }
+.doc-body h2 { margin: 40px 0 10px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
+.doc-body p { margin: 0 0 14px; }
+.doc-body ul { margin: 0 0 14px; padding-left: 20px; display: grid; gap: 8px; }
+.doc-body .nowrap { white-space: nowrap; }
+.doc-body li::marker { color: var(--ink-3); }
+.doc-body strong { font-weight: 550; color: var(--ink); }
+.doc-body a { color: var(--ink); text-decoration-color: var(--line-strong); text-underline-offset: 3px; border-radius: 3px; transition: text-decoration-color 0.15s; }
+.doc-body a:hover { text-decoration-color: currentColor; }
 
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 @keyframes shake { 20%, 60% { transform: translateX(-5px); } 40%, 80% { transform: translateX(5px); } }
@@ -185,7 +229,26 @@ input:focus, textarea:focus { outline: none; border-color: color-mix(in oklch, v
 .session .live { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); animation: breathe 1.8s ease-in-out infinite; }
 .sessions-empty { margin: 0; padding: 14px 10px; color: var(--ink-3); font-size: 13px; }
 
-.side-bottom { display: grid; gap: 6px; padding: 10px 12px 12px; border-top: 1px solid var(--line); }
+.side-bottom { display: grid; gap: 4px; padding: 8px 8px 10px; border-top: 1px solid var(--line); }
+.side-bottom > .side-actions { padding: 0 4px; }
+
+/* The account: who is signed in and whether their Claude is connected. It opens the account menu. */
+.account {
+	display: flex; align-items: center; gap: 10px; width: 100%; height: 48px; padding: 0 10px 0 8px; border-radius: 10px; text-align: left;
+	transition: background-color 0.12s;
+}
+.account:hover, .account[aria-expanded="true"] { background: var(--fill); }
+.account > .icon { color: var(--ink-3); }
+.avatar {
+	position: relative; display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 50%; overflow: hidden;
+	background: var(--fill-strong); color: var(--ink-2); font-size: 12.5px; font-weight: 600;
+	box-shadow: 0 0 0 1px light-dark(oklch(0 0 0 / 0.06), oklch(1 0 0 / 0.08)) inset;
+}
+.avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; animation: fade 0.3s var(--ease-out); }
+.account-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+#account-name { font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#account-sub { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+#account-sub.warn::before { content: ""; width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); }
 #usage { display: grid; gap: 10px; padding: 8px 8px 10px; }
 .meter { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; font-size: 12px; color: var(--ink-2); }
 .meter-value { font-variant-numeric: tabular-nums; color: var(--ink-3); }
@@ -476,6 +539,11 @@ pre code { background: none; padding: 0; font-size: inherit; }
 .segmented button { height: 28px; border-radius: 7px; font-size: 12px; font-weight: 500; color: var(--ink-2); transition: background-color 0.15s, color 0.15s, box-shadow 0.15s; }
 .segmented button:hover { color: var(--ink); }
 .segmented button[aria-checked="true"] { background: var(--raised); color: var(--ink); box-shadow: var(--shadow-sm), 0 0 0 0.5px var(--line-strong); }
+.menu-head { display: grid; gap: 1px; padding: 8px 9px 6px; min-width: 0; }
+#menu-name { font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#menu-email { font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-state { font-size: 12px; color: var(--accent); font-weight: 500; }
+.menu-state.on { color: var(--ink-3); font-weight: 400; }
 .menu-hint { margin: 0; padding: 8px 9px 6px; font-size: 12px; color: var(--ink-3); min-height: 32px; }
 
 /* ---- Dialogs ---- */
@@ -502,6 +570,73 @@ dialog:not([open])::backdrop { opacity: 0; }
 .sheet-lede { margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.55; text-wrap: pretty; }
 .sheet-lede code { font-size: 12px; }
 .sheet-body { overflow-y: auto; padding: 4px 24px 24px; }
+
+/* Connecting Claude. */
+.claude-body { padding: 18px 22px 20px; }
+/* The dialog opens with focus on itself, so no control looks chosen before the person picks one. */
+.claude-body:focus { outline: none; }
+.claude-top { display: flex; align-items: flex-start; justify-content: space-between; margin: 0 -8px 14px 0; }
+.claude-mark {
+	display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 10px;
+	background: var(--accent-soft); color: var(--accent);
+}
+.claude-mark .icon { width: 18px; height: 18px; }
+#claude-form, #claude-done { display: grid; gap: 14px; }
+.sheet-small #claude-form { padding: 0; }
+#claude-form[hidden], #claude-done[hidden] { display: none; }
+#claude h2 { margin: 0 0 -8px; font-size: 17px; font-weight: 600; letter-spacing: -0.02em; }
+/* The two steps of connecting Claude: a number in the gutter, a line that says the step, and its control. */
+.how { margin: 4px 0 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 16px; }
+.how li { position: relative; display: grid; gap: 8px; padding-left: 30px; counter-increment: step; }
+.how li::before {
+	content: counter(step); position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+	background: var(--fill); color: var(--ink-2); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+	transition: background-color 0.2s var(--ease), color 0.2s var(--ease);
+}
+.how li.done::before { content: "✓"; background: var(--ok-soft); color: var(--ok); }
+.how-title { font-size: 13px; font-weight: 500; line-height: 20px; color: var(--ink); }
+#claude-form .how input { font-family: var(--mono); font-size: 13px; }
+#claude-form .how input::placeholder { font-family: var(--sans); }
+/* The link to claude.ai: full width, so its label can change while the address is prepared without anything moving. */
+.claude-open { position: relative; width: 100%; height: 38px; text-decoration: none; }
+.claude-open .icon { color: var(--ink-3); }
+.claude-open.busy { pointer-events: none; color: var(--ink-2); }
+.claude-open.busy .icon { opacity: 0; }
+.claude-open.busy::after {
+	content: ""; position: absolute; right: 14px; width: 14px; height: 14px; border-radius: 50%;
+	border: 1.75px solid var(--line-strong); border-top-color: var(--accent); animation: spin 0.7s linear infinite;
+}
+.how li.done .claude-open { color: var(--ink-2); }
+#claude-form input[aria-invalid="true"] { border-color: color-mix(in oklch, var(--danger) 60%, var(--line-strong)); }
+#claude-form input[aria-invalid="true"]:focus { box-shadow: 0 0 0 3px var(--danger-soft); }
+.field-error { margin: -6px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--danger); text-wrap: pretty; }
+.field-error:empty { display: none; }
+.assurance { display: flex; gap: 8px; margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--ink-3); }
+.assurance .icon { margin-top: 1px; }
+#claude .sheet-actions { margin-top: 4px; }
+.sheet-actions-split { align-items: center; }
+.btn-ghost-danger { margin-left: -12px; }
+.btn-ghost-danger:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
+/* While Anthropic checks the key the label gives way to a spinner in the same place, so the button keeps its width. */
+#claude-submit { position: relative; min-width: 92px; }
+#claude-submit.busy span { opacity: 0; }
+#claude-submit.busy:disabled { opacity: 1; }
+#claude-submit.busy::after {
+	content: ""; position: absolute; width: 14px; height: 14px; border-radius: 50%;
+	border: 1.75px solid color-mix(in oklch, var(--on-primary) 35%, transparent); border-top-color: var(--on-primary); animation: spin 0.7s linear infinite;
+}
+.key-card { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); font-size: 13px; }
+.key-card dt { color: var(--ink-3); }
+.key-card dd { margin: 0; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.key-card code { font-size: 12.5px; background: none; padding: 0; }
+
+/* On a new session, until Claude is connected. */
+.connect-card {
+	display: flex; align-items: center; gap: 14px; width: min(480px, 100%); margin-top: 28px; padding: 14px 14px 14px 16px; text-align: left;
+	border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-sm);
+}
+.connect-text { flex: 1; min-width: 0; display: grid; gap: 2px; font-size: 13px; color: var(--ink-2); }
+.connect-text strong { font-size: 14px; font-weight: 500; color: var(--ink); }
 
 .banner { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; padding: 9px 12px; border-radius: 9px; font-size: 13px; }
 .banner:empty { display: none; }
@@ -580,6 +715,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 	#composer { border-radius: 16px; }
 	/* iOS zooms into a field whose text is smaller than 16px. */
 	#input, input:not([type="checkbox"]) { font-size: 16px; }
+	#claude-form .how input { font-size: 16px; }
 	.user { max-width: 90%; }
 	.tool-cmd { display: none; }
 	.tool-title { max-width: none; flex: 1; }
@@ -589,6 +725,9 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.call { padding-left: 14px; }
 	#welcome { padding-top: 8vh; }
 	.form-grid { grid-template-columns: 1fr; }
+	.connect-card { flex-wrap: wrap; }
+	.connect-card .btn { width: 100%; }
+	.sheet-actions-split { flex-wrap: wrap; }
 	.sheet-head { padding: 18px 12px 12px 18px; }
 	.sheet-body { padding: 4px 18px 18px; }
 	#mcp-list li { flex-wrap: wrap; }

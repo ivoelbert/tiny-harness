@@ -4,9 +4,11 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2026-12-01",
 	"observability": { "enabled": true },
-	// CLAUDE_TOKEN: the subscription token from `claude setup-token`. ADMIN_KEY: the key the page signs in with.
-	// MCP_KEY: 64 hex characters (`openssl rand -hex 32`) that encrypt the credentials of MCP servers.
-	"secrets": { "required": ["CLAUDE_TOKEN", "ADMIN_KEY", "MCP_KEY"] },
+	// MCP_KEY: 64 hex characters (`openssl rand -hex 32`) that encrypt every stored credential and the sign-in cookie.
+	// People sign in with Google or GitHub, once `npm run sign-in <provider>` has stored the deployment's app.
+	// Each person connects their own Claude plan in the page. Optional: ALLOWED_EMAILS limits who can sign up
+	// (see src/signin.ts).
+	"secrets": { "required": ["MCP_KEY"] },
 	// The page. Requests that match no file reach the Worker, which serves the page for a session's address, /s/<id>.
 	"assets": { "directory": "./public", "binding": "ASSETS" },
 	// Every 30 minutes the Worker deletes container snapshots that no session needs, if `npm run snapshot-cleanup` gave it a token.
@@ -16,16 +18,26 @@
 			"class_name": "Session",
 			"scheduling_policy": "durable_object",
 			"images": { "base": { "dockerfile": "./Dockerfile" } }
+		},
+		// One per account, only while it connects its Claude plan. See src/login.ts.
+		{
+			"class_name": "ClaudeLogin",
+			"scheduling_policy": "durable_object",
+			"images": { "login": { "dockerfile": "./Dockerfile.login" } }
 		}
 	],
 	"durable_objects": {
 		"bindings": [
 			{ "name": "SESSION", "class_name": "Session" },
-			{ "name": "REGISTRY", "class_name": "Registry" }
+			{ "name": "REGISTRY", "class_name": "Registry" },
+			{ "name": "ACCOUNTS", "class_name": "Accounts" },
+			{ "name": "CLAUDE_LOGIN", "class_name": "ClaudeLogin" }
 		]
 	},
 	"exports": {
 		"Session": { "type": "durable-object", "storage": "sqlite" },
-		"Registry": { "type": "durable-object", "storage": "sqlite" }
+		"Registry": { "type": "durable-object", "storage": "sqlite" },
+		"Accounts": { "type": "durable-object", "storage": "sqlite" },
+		"ClaudeLogin": { "type": "durable-object", "storage": "sqlite" }
 	}
 }

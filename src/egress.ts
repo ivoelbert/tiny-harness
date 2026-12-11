@@ -3,13 +3,14 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { Client, SdkHttpError, StreamableHTTPClientTransport, UnauthorizedError, type AuthProvider } from "@modelcontextprotocol/client";
 import { appsOf, catalogEntry } from "./catalog";
+import { authorize, claudeFor } from "./claude";
 import { MCP_HOST, parseRoute, redact, summary, toKey } from "./mcp";
 import { checkModelRequest } from "./policy";
 
 export const ANTHROPIC_HOST = "anthropic.internal";
 
-// Receives what Claude Code sends to http://anthropic.internal and adds the subscription token.
-export class AnthropicEgress extends WorkerEntrypoint<Env> {
+// Receives what Claude Code sends to http://anthropic.internal and adds the session owner's Claude credential.
+export class AnthropicEgress extends WorkerEntrypoint<Env, { user?: string }> {
 	async fetch(request: Request): Promise<Response> {
 		const url = new URL(request.url);
 		const text = request.method === "POST" ? await request.text() : "";
@@ -28,12 +29,23 @@ export class AnthropicEgress extends WorkerEntrypoint<Env> {
 			);
 		}
 
+		const user = this.ctx.props?.user;
+		const token = user && (await claudeFor(this.env, user));
+		if (!token) {
+			return Response.json(
+				{ type: "error", error: { type: "authentication_error", message: "No Claude plan is connected. The user connects Claude in tiny-harness; nothing in this container can." } },
+				{ status: 401 },
+			);
+		}
 		const headers = new Headers(request.headers);
 		headers.delete("host");
-		headers.delete("x-api-key");
-		headers.set("authorization", `Bearer ${this.env.CLAUDE_TOKEN}`);
+		authorize(headers, token);
 		// The destination is fixed. Only the query string comes from the container.
-		return fetch(`https://api.anthropic.com/v1/messages${url.search}`, { method: "POST", headers, body: text, redirect: "manual" });
+		const response = await fetch(`https://api.anthropic.com/v1/messages${url.search}`, { method: "POST", headers, body: text, redirect: "manual" });
+		// Anthropic no longer accepts the account's token, for example because the person revoked it. The page
+		// then asks them to connect Claude again, once, instead of every turn failing without a word.
+		if (response.status === 401) this.ctx.waitUntil(this.env.REGISTRY.getByName(user).claudeEnded());
+		return response;
 	}
 }
 
@@ -44,19 +56,20 @@ const ROOT = `http://${MCP_HOST}`;
 // Receives what a session's container sends to http://mcp.internal. This handler is the MCP client:
 // it holds the credentials, and the container sees only the three plain operations described in mcp.ts.
 // Nothing from the container's request reaches an MCP server except a tool name and its JSON arguments.
-export class McpEgress extends WorkerEntrypoint<Env, { session?: string }> {
+export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: string }> {
 	async fetch(request: Request): Promise<Response> {
 		const url = new URL(request.url);
 		if (url.protocol !== "http:" || url.hostname !== MCP_HOST) return reply(404, { error: `Use ${ROOT}/.` });
 		const sessionId = this.ctx.props?.session;
-		if (!sessionId) return reply(503, { error: "The MCP gateway lost track of this session. It works again after the container restarts." });
+		const user = this.ctx.props?.user;
+		if (!sessionId || !user) return reply(503, { error: "The MCP gateway lost track of this session. It works again after the container restarts." });
 		const session = this.env.SESSION.get(this.env.SESSION.idFromString(sessionId));
 		const route = parseRoute(url.pathname);
 		const method = request.method;
 		if (!route || (method !== "GET" && method !== "POST")) return reply(404, { error: `No such address. GET ${ROOT}/ explains what exists.` });
 
 		// Every connected server, except those switched off for this session.
-		const registry = this.env.REGISTRY.getByName("main");
+		const registry = this.env.REGISTRY.getByName(user);
 		const [usable, off] = await Promise.all([registry.mcpUsable(appsOf(this.env)), session.mcpOff()]);
 		const enabled = usable.filter((name) => !off.includes(name));
 		if (!route.server) {
@@ -134,7 +147,9 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string }> {
 				);
 			try {
 				const result = await withClient(server, (client) => client.callTool({ name: toolName, arguments: args as Record<string, unknown> }, { timeout: CALL_TIMEOUT_MS }));
-				record(!result.isError);
+				// A tool that failed says why in its text, such as a 502 from the API behind it. The transcript shows the first line.
+				const why = result.isError ? (result.content as { type?: string; text?: string }[] | undefined)?.find((block) => block.type === "text")?.text?.split("\n")[0].slice(0, 300) : undefined;
+				record(!result.isError, why);
 				return reply(result.isError ? 422 : 200, { isError: Boolean(result.isError), content: result.content, structuredContent: result.structuredContent }, secrets);
 			} catch (error) {
 				// The transcript shows this line to the user.

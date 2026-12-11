@@ -1,4 +1,5 @@
-// Names a session from its first message with a quick Haiku call, using the same subscription token as the agent.
+// Names a session from its first message with a quick Haiku call, using the same Claude credential as the agent.
+import { authorize } from "./claude";
 
 const MODEL = "claude-haiku-4-5";
 const TIMEOUT_MS = 10_000;
@@ -11,13 +12,15 @@ const fallbackTitle = (text: string) => text.trim().replace(/\s+/g, " ").slice(0
 
 export async function nameFor(token: string, text: string): Promise<string> {
 	try {
+		const headers = new Headers({ "anthropic-version": "2023-06-01", "anthropic-beta": "oauth-2025-04-20", "content-type": "application/json" });
+		authorize(headers, token);
 		const response = await fetch("https://api.anthropic.com/v1/messages", {
 			method: "POST",
-			headers: { authorization: `Bearer ${token}`, "anthropic-version": "2023-06-01", "anthropic-beta": "oauth-2025-04-20", "content-type": "application/json" },
+			headers,
 			body: JSON.stringify({
 				model: MODEL,
 				max_tokens: 40,
-				// A subscription token works only for requests that identify as Claude Code.
+				// A Claude plan's token works only for requests that identify as Claude Code.
 				system: [
 					{ type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." },
 					{ type: "text", text: INSTRUCTIONS },

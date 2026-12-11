@@ -1,30 +1,58 @@
-// The Worker: checks the caller's key and routes API requests to the registry and the session Durable Objects.
-// Files in public/ are served before this code runs, and they hold no secrets.
+// The Worker: signs people in with Google or GitHub, and routes API requests to the account's registry and its
+// session Durable Objects. Files in public/ are served before this code runs, and they hold no secrets.
 import { appsOf } from "./catalog";
+import { claudeFor, looksLikeCode } from "./claude";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { EFFORTS, MODELS, type Message } from "./session";
+import {
+	PROVIDERS,
+	appsFor,
+	avatarAllowed,
+	beginSignIn,
+	clearFlowCookie,
+	clearSessionCookie,
+	finishSignIn,
+	isProvider,
+	safeNext,
+	sameText,
+	sessionCookie,
+	sessionOf,
+	type Refusal,
+} from "./signin";
 import { cleanUp, type CleanupReport } from "./snapshots";
 import { TITLE_LENGTH, nameFor } from "./title";
 
+export { Accounts } from "./accounts";
 export { AnthropicEgress, McpEgress } from "./egress";
+export { ClaudeLogin } from "./login";
 export { Registry } from "./registry";
 export { Session } from "./session";
 
 const MAX_MESSAGE_CHARS = 1_000_000;
 
-const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { "cache-control": "no-store" } });
+const json = (value: unknown, status = 200, headers: Record<string, string> = {}) => Response.json(value, { status, headers: { "cache-control": "no-store", ...headers } });
 
-// Compares digests so the comparison takes the same time whatever the caller sent.
-async function authorized(request: Request, env: Env): Promise<boolean> {
-	if (!env.ADMIN_KEY) return false;
-	const encoder = new TextEncoder();
-	const [given, expected] = await Promise.all([
-		crypto.subtle.digest("SHA-256", encoder.encode(request.headers.get("authorization") ?? "")),
-		crypto.subtle.digest("SHA-256", encoder.encode(`Bearer ${env.ADMIN_KEY}`)),
-	]);
-	return crypto.subtle.timingSafeEqual(given, expected);
+const redirect = (location: string, cookies: string[] = []) => {
+	const headers = new Headers({ location, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+	for (const cookie of cookies) headers.append("set-cookie", cookie);
+	return new Response(null, { status: 302, headers });
+};
+
+// The account of the browser that sent the request, from its session cookie.
+async function signedInUser(request: Request, env: Env): Promise<string | undefined> {
+	const session = sessionOf(request);
+	if (!session) return undefined;
+	const { ALLOWED_EMAILS: allowed } = env as { ALLOWED_EMAILS?: string };
+	return (await env.REGISTRY.getByName(session.user).authenticate(session.secret, allowed)) ? session.user : undefined;
 }
+
+// A request that changes something must come from this site's own page. The cookie is SameSite=Lax, which already
+// keeps other sites' forms from sending it; this also refuses a request whose Origin says it came from elsewhere.
+const sameOrigin = (request: Request, url: URL) => {
+	const origin = request.headers.get("origin");
+	return origin === null || origin === url.origin;
+};
 
 function parseMessage(body: unknown): Message | undefined {
 	if (typeof body !== "object" || body === null) return undefined;
@@ -40,11 +68,109 @@ async function cleanUpSnapshots(env: Env): Promise<CleanupReport | undefined> {
 	const { SNAPSHOT_API_TOKEN: token, SNAPSHOT_ACCOUNT_ID: accountId } = env as { SNAPSHOT_API_TOKEN?: string; SNAPSHOT_ACCOUNT_ID?: string };
 	if (!token || !accountId) return undefined;
 	return cleanUp({ accountId, token }, async () => {
-		const sessions = await env.REGISTRY.getByName("main").list();
+		const lists = await Promise.all((await env.ACCOUNTS.getByName("main").users()).map((user) => env.REGISTRY.getByName(user).list()));
 		// A session that cannot answer stops the cleanup: deleting without knowing its snapshot could delete its disk.
-		const current = await Promise.all(sessions.map((session) => env.SESSION.getByName(session.id).snapshotId()));
+		const current = await Promise.all(lists.flat().map((session) => env.SESSION.getByName(session.id).snapshotId()));
 		return current.filter((id) => id !== undefined);
 	});
+}
+
+// Browser sign-in: /auth/providers, /auth/<provider>, /auth/<provider>/callback, /auth/signout, /auth/avatar.
+async function handleAuth(request: Request, env: Env, url: URL, step: string | undefined, sub: string | undefined): Promise<Response> {
+	const apps = appsFor(env);
+	const key = env.MCP_KEY;
+	if (step === "providers" && !sub) {
+		return json({ providers: (Object.keys(PROVIDERS) as (keyof typeof PROVIDERS)[]).filter((provider) => apps[provider]).map((provider) => ({ id: provider, title: PROVIDERS[provider].title })) });
+	}
+	if (step === "signout" && !sub && request.method === "POST") {
+		if (!sameOrigin(request, url)) return json({ error: "Forbidden" }, 403);
+		const session = sessionOf(request);
+		if (session) await env.REGISTRY.getByName(session.user).signOut(session.secret);
+		return json({ signedOut: true }, 200, { "set-cookie": clearSessionCookie() });
+	}
+	// The account's picture, fetched here because the page loads nothing from other sites.
+	if (step === "avatar" && !sub) {
+		const user = await signedInUser(request, env);
+		const avatar = user && (await env.REGISTRY.getByName(user).profile())?.avatar;
+		if (!avatar || !avatarAllowed(avatar)) return new Response(null, { status: 404 });
+		const response = await fetch(avatar, { redirect: "manual", cf: { cacheTtl: 86_400 } }).catch(() => undefined);
+		const type = response?.headers.get("content-type") ?? "";
+		if (!response?.ok || !/^image\/(png|jpeg|gif|webp)$/.test(type)) return new Response(null, { status: 404 });
+		return new Response(response.body, { headers: { "content-type": type, "cache-control": "private, max-age=86400" } });
+	}
+	if (!isProvider(step) || request.method !== "GET") return new Response("Not found\n", { status: 404 });
+	const provider = step;
+	const app = apps[provider];
+	if (!app) return redirect(`/signin?error=unavailable`);
+	if (!sub) {
+		const started = await beginSignIn(provider, app, url.origin, url.searchParams.get("next") ?? "/", key);
+		return redirect(started.url, [started.cookie]);
+	}
+	if (sub !== "callback") return new Response("Not found\n", { status: 404 });
+	const finished = await finishSignIn(provider, app, request, key);
+	const back = (refused: Refusal, next: string) => redirect(`/signin?${new URLSearchParams({ error: refused, ...(next !== "/" ? { next } : {}) })}`, [clearFlowCookie()]);
+	if ("refused" in finished) return back(finished.refused, finished.next);
+	// ALLOWED_EMAILS is an optional variable of the Worker; see mayJoin().
+	const { ALLOWED_EMAILS: allowed } = env as { ALLOWED_EMAILS?: string };
+	const account = await env.ACCOUNTS.getByName("main").signIn(finished.identity, allowed);
+	if ("refused" in account) return back(account.refused, finished.next);
+	const secret = await env.REGISTRY.getByName(account.user).signedIn(finished.identity);
+	return redirect(safeNext(finished.next), [clearFlowCookie(), sessionCookie(account.user, secret)]);
+}
+
+// The operator API: whoever runs the harness reads any session, its log, and its machine, to find what went
+// wrong in it. It answers only to OPERATOR_KEY, a Worker secret, and to anyone else as if it did not exist. It
+// returns no credential: none is ever in a session's log or machine.
+async function handleOps(request: Request, env: Env, url: URL, collection?: string, id?: string, action?: string, extra?: string): Promise<Response> {
+	const key = (env as { OPERATOR_KEY?: string }).OPERATOR_KEY;
+	const given = /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
+	if (!key || !sameText(given, key)) return new Response("Not found\n", { status: 404 });
+	console.log(JSON.stringify({ ops: request.method, path: url.pathname }));
+	const method = request.method;
+	if (collection !== "sessions" || extra) return json({ error: "Not found" }, 404);
+
+	// Every account's sessions, the most recently used first.
+	if (!id && method === "GET") {
+		const users = await env.ACCOUNTS.getByName("main").users();
+		const lists = await Promise.all(
+			users.map(async (user) => {
+				const registry = env.REGISTRY.getByName(user);
+				const [profile, sessions] = await Promise.all([registry.profile(), registry.list()]);
+				return sessions.map((session) => ({ ...session, account: { id: user, email: profile?.email ?? null } }));
+			}),
+		);
+		return json(lists.flat().sort((a, b) => b.updatedAt - a.updatedAt));
+	}
+	if (!id) return json({ error: "Not found" }, 404);
+	const session = env.SESSION.getByName(id);
+	const state = await session.diagnosis();
+	if (!state.owner) return json({ error: "No such session." }, 404);
+
+	if (!action && method === "GET") {
+		const registry = env.REGISTRY.getByName(state.owner);
+		const [profile, sessions, claude] = await Promise.all([registry.profile(), registry.list(), registry.claudeInfo()]);
+		return json({ id, ...sessions.find((entry) => entry.id === id), account: { id: state.owner, ...profile, claude: claude ?? null }, ...state });
+	}
+	// The stored log, as the page replays it: GET .../events?after=<seq>&limit=<n>.
+	if (action === "events" && method === "GET") {
+		const after = Number(url.searchParams.get("after")) || 0;
+		const limit = Math.min(1000, Number(url.searchParams.get("limit")) || 200);
+		return json(await session.events(after, limit));
+	}
+	// A command in the session's machine: POST .../shell with {"command", "timeoutMs"}.
+	if (action === "shell" && method === "POST") {
+		const { command, timeoutMs } = ((await request.json().catch(() => null)) ?? {}) as { command?: unknown; timeoutMs?: unknown };
+		if (typeof command !== "string" || command === "") return json({ error: "Send JSON with command, and optionally timeoutMs." }, 400);
+		const limit = Math.min(600_000, typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : 60_000);
+		try {
+			const { exitCode, text } = await session.shell(command, limit);
+			const MAX = 2_000_000;
+			return json({ exitCode, output: text.slice(-MAX), truncated: text.length > MAX });
+		} catch (error) {
+			return json({ error: error instanceof Error ? error.message : String(error) }, 502);
+		}
+	}
+	return json({ error: "Not found" }, 404);
 }
 
 export default {
@@ -64,19 +190,57 @@ export default {
 		if (url.pathname === CLIENT_DOCUMENT_PATH && request.method === "GET") {
 			return Response.json(clientDocument(url.origin), { headers: { "cache-control": "public, max-age=3600" } });
 		}
-		// A session's address is the page itself; the page opens the session named in the path.
-		if (root === "s" && collection && !id && (request.method === "GET" || request.method === "HEAD")) {
+		if (root === "auth") return handleAuth(request, env, url, collection, id);
+		if (root === "ops") return handleOps(request, env, url, collection, id, action, extra);
+		// A session's address and the sign-in page are the page itself; the page decides what to show.
+		if (((root === "s" && collection && !id) || (root === "signin" && !collection)) && (request.method === "GET" || request.method === "HEAD")) {
 			return env.ASSETS.fetch(new Request(new URL("/", url), request));
 		}
 		if (root !== "api") return new Response("Not found\n", { status: 404 });
-		if (!(await authorized(request, env))) return json({ error: "Unauthorized" }, 401);
-		const registry = env.REGISTRY.getByName("main");
+		const user = await signedInUser(request, env);
+		if (!user) return json({ error: "Sign in to continue." }, 401);
+		if (request.method !== "GET" && !sameOrigin(request, url)) return json({ error: "Forbidden" }, 403);
+		const registry = env.REGISTRY.getByName(user);
 		const method = request.method;
+
+		// Who is signed in, and their Claude connection: "connected", "ended" (Anthropic refused it, or it expired),
+		// or null.
+		if (collection === "me" && !id && method === "GET") {
+			const [profile, info] = await Promise.all([registry.profile(), registry.claudeInfo()]);
+			const ended = info && (info.endedAt !== undefined || info.expiresAt <= Date.now());
+			const claude = info ? { state: ended ? "ended" : "connected", connectedAt: info.connectedAt, expiresAt: info.expiresAt } : null;
+			return json({ profile: profile ?? null, claude });
+		}
+
+		// Connecting the account's Claude plan through Claude Code's own sign-in (src/login.ts). POST starts it and
+		// answers the claude.ai address to open; POST .../code hands over the code claude.ai showed.
+		if (collection === "claude") {
+			const login = env.CLAUDE_LOGIN.getByName(user);
+			if (!id && method === "POST") return json(await login.open());
+			if (id === "code" && !action && method === "POST") {
+				const { code } = ((await request.json().catch(() => null)) ?? {}) as { code?: unknown };
+				const text = typeof code === "string" ? code.trim() : "";
+				if (!looksLikeCode(text)) return json({ step: "refused", reason: "code" });
+				const step = await login.paste(text);
+				if (step.step !== "connected") return json(step);
+				const info = await registry.claudeSet(step.token, step.expiresAt);
+				return json({ step: "connected", claude: { state: "connected", ...info } });
+			}
+			if (!id && method === "DELETE") {
+				await Promise.all([registry.claudeRemove(), login.cancel()]);
+				return json({ removed: true });
+			}
+			if (id === "cancel" && !action && method === "POST") {
+				await login.cancel();
+				return json({ cancelled: true });
+			}
+			return json({ error: "Not found" }, 404);
+		}
 
 		// MCP servers. GET lists the built-in servers and the user's own. A credential goes in with PUT and no route returns it.
 		if (collection === "mcp" && !action) {
 			if (!id && method === "GET") return json(await registry.mcpList(appsOf(env)));
-			// The path holds the name the owner gave the server, such as GlideOS; it is stored under a key derived from it.
+			// The path holds the name the user gave the server, such as GlideOS; it is stored under a key derived from it.
 			if (id && method === "PUT") {
 				let title: string;
 				try {
@@ -95,8 +259,8 @@ export default {
 			}
 			return json({ error: "Not found" }, 404);
 		}
-		// OAuth sign-in to an MCP server. It starts and ends in the owner's browser, and both ends need the key:
-		// the provider sends the browser to a static page, which passes what it received to "finish".
+		// OAuth sign-in to an MCP server. It starts and ends in the user's browser, and both ends need the session
+		// cookie: the provider sends the browser to a static page, which passes what it received to "finish".
 		if (collection === "mcp" && id && method === "POST" && !extra && validName(id)) {
 			if (action === "signin") {
 				const started = await registry.oauthStart(id, url.origin, appsOf(env));
@@ -112,23 +276,19 @@ export default {
 			const finished = await registry.oauthFinish(typeof query === "string" ? query.slice(0, 8192) : "", appsOf(env));
 			return json(finished, "server" in finished ? 200 : 400);
 		}
-		// Runs the snapshot cleanup now. It also runs by itself every 30 minutes.
-		if (collection === "snapshots" && id === "cleanup" && method === "POST" && !action) {
-			try {
-				const report = await cleanUpSnapshots(env);
-				return report ? json(report) : json({ error: "Snapshot cleanup is not set up. Whoever deploys tiny-harness runs `npm run snapshot-cleanup` once." }, 409);
-			} catch (error) {
-				return json({ error: error instanceof Error ? error.message : String(error) }, 502);
-			}
-		}
 		if (collection !== "sessions" || extra) return json({ error: "Not found" }, 404);
 		if (!id) {
 			if (method === "GET") return json(await registry.list());
-			if (method === "POST") return json(await registry.create(), 201);
+			if (method === "POST") {
+				const created = await registry.create();
+				await env.SESSION.getByName(created.id).setOwner(user);
+				return json(created, 201);
+			}
 			return json({ error: "Method not allowed" }, 405);
 		}
 
-		// Only sessions the registry created exist, so a made-up ID never starts a Durable Object.
+		// Only sessions this account's registry created exist for it, so another account's ID, or a made-up one,
+		// never reaches a Durable Object.
 		if (!(await registry.has(id))) return json({ error: "No such session" }, 404);
 		const session = env.SESSION.getByName(id);
 
@@ -150,12 +310,14 @@ export default {
 		if (action === "messages" && method === "POST") {
 			const message = parseMessage(await request.json().catch(() => null));
 			if (!message) return json({ error: `Send JSON with text, and optionally model (${MODELS.join(", ")}) and effort (${EFFORTS.join(", ")}).` }, 400);
+			const token = await claudeFor(env, user);
+			if (!token) return json({ error: "Connect Claude to send a message.", code: "claude-missing" }, 409);
 			// The first message names the session, alongside starting the turn, which can take a while.
 			// The name reaches the page as an event in the session's stream.
 			if (await registry.touch(id)) {
 				ctx.waitUntil(
 					(async () => {
-						const title = await nameFor(env.CLAUDE_TOKEN, message.text);
+						const title = await nameFor(token, message.text);
 						if (await registry.setTitle(id, title)) await session.announceTitle(title);
 					})(),
 				);

@@ -1,14 +1,17 @@
 # tiny-harness
 
-A very small cloud harness for coding agents. Each session is one Linux container on Cloudflare that runs the stock [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI with a single tool, the shell. A Worker serves a web page where you start sessions, send messages, and watch the agent work. It runs on your Claude subscription and entirely on your own Cloudflare account.
+A very small cloud harness for coding agents. Each session is one Linux container on Cloudflare that runs the stock [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI with a single tool, the shell. A Worker serves a web page where you start sessions, send messages, and watch the agent work. It runs entirely on your own Cloudflare account.
 
-It is built for one person: whoever holds the key is the owner.
+People sign in with Google or GitHub, and each person connects their own Claude Pro or Max plan, once. Sessions draw on that plan the way Claude Code on their own computer would. Each account has its own sessions and MCP connections.
 
 ## How it works
 
 ![tiny-harness architecture: your browser talks to a Cloudflare Worker that holds every credential; each session's container runs Claude Code and reaches Anthropic and MCP servers only through gateways in the Worker](docs/architecture.svg)
 
-- **Worker** (`src/index.ts`): checks the key and routes requests. It serves the page from `public/`.
+- **Worker** (`src/index.ts`): signs people in (`src/signin.ts`) and routes requests.
+- **Accounts** (`src/accounts.ts`): one Durable Object that maps Google and GitHub sign-ins to accounts. A sign-in with the same verified email reaches the same account from either provider.
+- **Claude login** (`src/login.ts`, `Dockerfile.login`): a small machine per account, only while it connects its plan. It runs the stock `claude setup-token` and passes the claude.ai address to the page and the code back.
+- **Registry** (`src/registry.ts`): one Durable Object per account, with its profile, browser sign-ins, Claude connection, sessions, and MCP servers. It serves the page from `public/`.
 - **Session** (`src/session.ts`): one Durable Object per session. It owns the session's container and its event log (SQLite), and streams events to the page.
 - **Container** (`Dockerfile`): Debian with Node, Python, git, Claude Code, and Playwright with Chromium. No harness code runs in it.
 - **Turn**: one run of `claude -p --tools Bash` in the container, detached, writing JSON events to a file. The Session follows that file, so a turn keeps running when you close the page or the Worker is redeployed.
@@ -20,11 +23,14 @@ It is built for one person: whoever holds the key is the owner.
 
 The container is treated as untrusted: the agent runs any command in it and it has open internet access, so anything in it could be read and sent elsewhere. Therefore it holds no credential.
 
-- **Claude token**: Claude Code in the container talks to `http://anthropic.internal`, which exists only as a handler in the Worker (`AnthropicEgress`). The handler adds the subscription token and forwards to `api.anthropic.com`. It allows only `POST /v1/messages`, and refuses requests that would make Anthropic's servers contact an address the container picks: `mcp_servers`, server-side tools such as web fetch, and content sourced from a URL (`src/policy.ts`).
+- **Claude plan**: connecting runs Claude Code's own sign-in, `claude setup-token`, unmodified. The person approves on claude.ai and pastes back the code it shows; tiny-harness never sees their password. The year-long token Claude Code prints is sealed like an MCP credential, no route returns it, and the login machine is deleted right after. If Anthropic stops accepting it, the page asks the person to reconnect. Claude Code in the container talks to `http://anthropic.internal`, which exists only as a handler in the Worker (`AnthropicEgress`). The handler adds the plan token of the session's owner and forwards to `api.anthropic.com`. It allows only `POST /v1/messages`, and refuses requests that would make Anthropic's servers contact an address the container picks: `mcp_servers`, server-side tools such as web fetch, and content sourced from a URL (`src/policy.ts`).
 - **MCP credentials**: see below.
 - **Cloudflare token** (optional): deleting old snapshots needs a Cloudflare API token, because a Worker cannot delete a snapshot itself. It is a Worker secret (`SNAPSHOT_API_TOKEN`) and is sent only to `api.cloudflare.com`, to list and delete snapshots. Give it the Containers Edit permission and nothing else. The cleanup deletes only snapshots of this harness that are older than 15 minutes and that no session's current snapshot is built on.
 - **Page**: it loads nothing from other sites (enforced by a Content-Security-Policy in `public/_headers`) and renders the agent's Markdown with `textContent` only. The one thing it draws from a session is a picture a command returned, as PNG, JPEG, GIF, or WebP data inside the page.
-- **Sign-in**: one long random key, `ADMIN_KEY`, sent as a bearer token. The page keeps it in the browser's local storage. Putting [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) in front of the Worker is a good addition.
+- **Sign-in**: Google or GitHub, run by the Worker with PKCE and a sealed, ten-minute cookie that ties the provider's answer to the browser that asked. An account needs a verified email. The browser then holds an `HttpOnly`, `Secure`, `SameSite=Lax` cookie for 90 days; only its hash is stored, and signing out deletes it. Requests that change something must come from the page's own origin. `ALLOWED_EMAILS` makes the deployment invite-only.
+- **Accounts are separate**: a session is found only through its owner's registry, so another account's session ID answers 404, and a session's gateways use only its owner's Claude plan and MCP servers.
+
+Anthropic's terms ([authentication and credential use](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)) allow a platform to host the unmodified Claude Code binary for people who sign in with their own plan, and require that sign-in to go through Anthropic's own flow. tiny-harness offers no Claude sign-in of its own, runs only stock Claude Code against the token, and sends that token only to `api.anthropic.com`. Read the terms yourself before you run a deployment for other people.
 
 What this does not protect: the files in a session. The agent can send anything in its container anywhere, so do not put secrets there.
 
@@ -73,7 +79,7 @@ What keeps a sign-in safe:
 
 - **Tokens never enter the container.** Access and refresh tokens are sealed like header credentials, added to requests by the Worker, and scrubbed from answers. No route returns them.
 - **The deployment's OAuth app is not in the page or the database.** Its client ID and secret are Worker secrets. They are used only for the built-in server they belong to, at the address `src/catalog.ts` gives it, and a user cannot store a server of their own under a built-in name.
-- **Only you can start or finish one.** The provider sends your browser to a static page, `/oauth/callback`, which passes the result to the API with your key. A link to that page opened by someone else, or with a made-up `state`, does nothing.
+- **Only you can start or finish one.** The provider sends your browser to a static page, `/oauth/callback`, which passes the result to the API with your sign-in cookie. A link to that page opened by someone else, or with a made-up `state`, does nothing.
 - **One use, ten minutes.** A sign-in's `state` and PKCE verifier work once and for ten minutes. The provider's error text is never shown, because anyone can put text in a link.
 - **Public HTTPS only.** An MCP server chooses the addresses of its metadata and its authorization server, so the Worker contacts them only at public HTTPS addresses and follows no redirect.
 - **The agent cannot sign in.** When a sign-in is missing or has ended, the gateway answers 401 and tells the agent to ask you.
@@ -82,25 +88,24 @@ Disconnect and Sign out forget the tokens. They do not revoke them at the provid
 
 ## Set up
 
-You need a Cloudflare account on the Workers Paid plan, Docker running locally, Node 24 or later, and a Claude subscription.
+You need a Cloudflare account on the Workers Paid plan, Docker running locally, and Node 24 or later.
 
 ```sh
 npm install
-
-# The subscription token. Run this where Claude Code is installed and copy the token it prints.
-claude setup-token
-
-# The Worker's three secrets, in a file that git ignores.
-cat > .env.secrets <<EOF
-CLAUDE_TOKEN=<the token from claude setup-token>
-ADMIN_KEY=$(openssl rand -hex 32)
-MCP_KEY=$(openssl rand -hex 32)
-EOF
-
+echo "MCP_KEY=$(openssl rand -hex 32)" > .env.secrets
 npx wrangler deploy --secrets-file .env.secrets
 ```
 
-Open the Worker's URL and sign in with `ADMIN_KEY`. Later deploys are `npx wrangler deploy`. A deploy does not stop running containers; a session picks up a new image the next time its container starts from the image, which is only for new sessions.
+Then offer at least one way to sign in. Each runs once per deployment and asks for an OAuth app you register with the provider:
+
+```sh
+npm run sign-in google   # redirect URI: <your address>/auth/google/callback
+npm run sign-in github   # callback URL: <your address>/auth/github/callback
+```
+
+Optional: `ALLOWED_EMAILS` limits who may sign in, such as `ana@example.com, @acme.dev`. Empty lets anyone with a verified email in. Store it as a secret, `npx wrangler secret put ALLOWED_EMAILS`, so the list stays out of the repository; putting it again replaces the whole list. Taking someone off ends their sign-ins at once.
+
+Later deploys are `npx wrangler deploy`. A deploy does not stop running containers; a session picks up a new image the next time its container starts from the image, which is only for new sessions.
 
 ### GitHub, once per deployment
 
@@ -118,16 +123,20 @@ A session's disk is saved after every turn, and each save stays at Cloudflare fo
 1. Create an API token at <https://dash.cloudflare.com/profile/api-tokens> (Custom token) with one permission: Account, Containers, Edit.
 2. Run `npm run snapshot-cleanup` and enter your account ID and the token. The token is not shown, and both are stored as Worker secrets (`SNAPSHOT_ACCOUNT_ID`, `SNAPSHOT_API_TOKEN`).
 
-The cleanup then runs every 30 minutes, and `POST /api/snapshots/cleanup` runs it at once. `npm run snapshot-cleanup remove` deletes the secrets again.
+The cleanup then runs every 30 minutes. `npm run snapshot-cleanup remove` deletes the secrets again.
 
 `wrangler dev` needs a kernel with TPROXY for the container's outbound handlers, so test on Cloudflare if your machine lacks it.
 
 ## API
 
-Every route needs `authorization: Bearer <ADMIN_KEY>`.
+Every `/api` route needs the sign-in cookie, and requests that change something need the page's own `Origin`.
 
 | Route | What it does |
 |---|---|
+| `GET /api/me` | Who is signed in, and their Claude connection (never the key) |
+| `POST /api/claude` | Start connecting the account's Claude plan. Answers `{"step": "open", "url"}`, the claude.ai address to open |
+| `POST /api/claude/code` | Hand over the code claude.ai showed (`{"code"}`). Answers `{"step": "connected"}`, or `{"step": "refused", "reason", "again"}` with a fresh address |
+| `DELETE /api/claude` | Disconnect the plan |
 | `GET /api/sessions`, `POST /api/sessions` | List sessions, create one |
 | `GET /api/sessions/<id>`, `DELETE /api/sessions/<id>` | A session's state; delete it with its container |
 | `PATCH /api/sessions/<id>` | Rename a session: `{"title"}`. A session is named by Haiku from its first message until then |
@@ -138,10 +147,13 @@ Every route needs `authorization: Bearer <ADMIN_KEY>`.
 | `GET /api/mcp` | The built-in MCP servers and your own, with whether each is connected |
 | `PUT /api/mcp/<name>`, `DELETE /api/mcp/<key>` | Add a server of your own under any name, such as `GlideOS` (`{"url", "headers", "tools"}`), which the agent calls by a key made from it (`glideos`); remove one by its key |
 | `POST /api/mcp/<name>/signin`, `POST /api/mcp/<name>/signout` | Connect a server with OAuth (answers `{"url"}` for the browser to visit); forget its tokens |
-| `POST /api/snapshots/cleanup` | Delete the snapshots no session needs, now. Answers how many were deleted and how many bytes that freed |
 | `POST /api/oauth/finish` | Finish a sign-in with the query string the provider sent back: `{"query"}`. The page at `/oauth/callback` calls it |
 
-`GET /oauth/client.json` needs no key: providers fetch it to learn who is asking.
+`GET /oauth/client.json` needs no sign-in: providers fetch it to learn who is asking. Signing in is under `/auth`: `/auth/<provider>`, its `/callback`, `/auth/providers`, and `POST /auth/signout`.
+
+### Operator API
+
+Whoever runs the harness reads any session under `/ops`, with `Authorization: Bearer <OPERATOR_KEY>`, a Worker secret. Without the secret, or with another key, `/ops` answers 404. It lists sessions, shows one session's state and stored log, and runs a command in its machine; AGENTS.md lists the routes. It returns no credential, because none is in a session's log or machine. Each request is logged.
 
 ## Develop
 

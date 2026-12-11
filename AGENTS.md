@@ -1,3 +1,7 @@
+# Product
+
+tiny-harness is for people who pay for a Claude plan. Each person signs in with Google or GitHub and connects their own Claude Pro or Max plan once, through Claude Code's own sign-in, and every session then runs on that plan. Do not replace that with Anthropic API keys or any other pay-per-token setup: nobody would use a harness at API prices. Keep within Anthropic's terms for hosted Claude Code: run the stock CLI, offer no Claude sign-in of our own, and send a plan's token only to Anthropic.
+
 # Design
 
 tiny-harness has to be a delightful tool. Hold everything a person sees here, the page in `public/` and every word the harness shows them, to the standard of the best software you have used: simple, professional, and immaculate in its use of color, space, density, and motion. Polish is the product here. A change that works but looks or feels rough is not finished.
@@ -15,3 +19,14 @@ Motion. Motion explains a change and then gets out of the way: short, soft, and 
 The details. Text that turns into a field keeps its exact place. Focus rings are whole, never clipped. Truncation is deliberate. Empty, loading, failed, long, and narrow states get the same care as the common one. When you notice something slightly off, that is exactly what this project exists to fix.
 
 Look at what you made, in both themes and at phone width, next to the best tools you know. If you would not be proud to show it, it is not done.
+
+# Inspecting sessions
+
+A link to a session, `https://tiny-harness.ivo-elbert1.workers.dev/s/<id>`, is enough to find out what happened in it. Read it through the operator API with the key in `$TINY_HARNESS_OPERATOR_KEY`, sent as `Authorization: Bearer`:
+
+- `GET /ops/sessions`: every account's sessions, the most recently used first.
+- `GET /ops/sessions/<id>`: its account, title, turn, machine, saved snapshot, and the problems its Durable Object hit since it last started.
+- `GET /ops/sessions/<id>/events?after=<seq>&limit=<n>`: its stored log, exactly what the page replays, up to 1000 events per request.
+- `POST /ops/sessions/<id>/shell` with `{"command", "timeoutMs"}`: runs a command as root in `/workspace` of its machine. Claude Code's own transcript is under `~/.claude/projects`. A stopped machine starts from its snapshot, and is stopped again unsaved after 10 minutes unless a turn runs, so reading changes nothing. Change files there only when the user asks you to.
+
+The Worker's logs are in Workers Observability, which `$HARNESS_CF_API_TOKEN` can query.

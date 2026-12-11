@@ -132,6 +132,7 @@ export class Session extends DurableObject<Env> {
 
 			const n = (this.kv.get<number>("turns") ?? 0) + 1;
 			this.kv.put("turns", n);
+			this.kv.delete("inspectOnly");
 			this.append({ type: "harness.user", turn: n, text: message.text, model: message.model, effort: message.effort });
 			try {
 				await this.ensureContainer();
@@ -190,6 +191,56 @@ export class Session extends DurableObject<Env> {
 	// command that made the call hid it.
 	async recordMcp(call: { server: string; tool: string; ok: boolean; ms: number; arguments: string; error?: string }): Promise<void> {
 		this.append({ type: "harness.mcp", ...call });
+	}
+
+	// The account the session belongs to. The Worker sets it when it creates the session.
+	owner(): string | undefined {
+		return this.kv.get<string>("owner");
+	}
+
+	setOwner(user: string): void {
+		this.kv.put("owner", user);
+	}
+
+	// ---- Called by the operator API (/ops), for whoever runs the harness to find what went wrong ----
+
+	// Everything the session keeps about itself, besides the event log.
+	diagnosis() {
+		const log = this.sql.exec<{ count: number; first: number | null; last: number | null }>("SELECT COUNT(*) AS count, MIN(at) AS first, MAX(at) AS last FROM events").one();
+		return {
+			owner: this.owner(),
+			turns: this.kv.get<number>("turns") ?? 0,
+			turn: this.turn ?? null,
+			container: this.container.running,
+			idleSince: this.kv.get<number>("idleSince") ?? null,
+			claudeSession: this.kv.get<string>("claudeSession") ?? null,
+			snapshot: this.kv.get<ContainerSnapshot>("snapshot") ?? null,
+			mcpOff: this.mcpOff(),
+			log: { events: log.count, lastSeq: this.lastSeq(), first: log.first, last: log.last },
+			problems: this.problems,
+		};
+	}
+
+	events(after: number, limit: number): { seq: number; at: number; event: unknown }[] {
+		return this.sql
+			.exec<{ seq: number; at: number; json: string }>("SELECT seq, at, json FROM events WHERE seq > ? ORDER BY seq LIMIT ?", after, limit)
+			.toArray()
+			.map((row) => ({ seq: row.seq, at: row.at, event: JSON.parse(row.json) }));
+	}
+
+	// Runs a command in the session's machine, as its turns do. A stopped machine starts from the last saved state
+	// and, unless a turn runs meanwhile, is stopped again later without being saved, so looking around never
+	// changes what the next turn starts from.
+	async shell(command: string, timeoutMs: number): Promise<{ exitCode: number; text: string }> {
+		if (!this.owner()) throw new Error("No such session.");
+		await this.exclusive(async () => {
+			if (this.container.running) return;
+			await this.ensureContainer();
+			this.kv.put("inspectOnly", true);
+			this.kv.put("idleSince", Date.now());
+			if (!this.turn) await this.ctx.storage.setAlarm(Date.now() + IDLE_STOP_MS);
+		});
+		return this.run(command, [], { cwd: "/workspace", timeoutMs });
 	}
 
 	// Tells the page the session's name, which arrives after its first message.
@@ -265,7 +316,8 @@ export class Session extends DurableObject<Env> {
 		}
 		await this.exclusive(async () => {
 			if (this.turn || !this.container.running) return;
-			await this.snapshot();
+			if (!this.kv.get<boolean>("inspectOnly")) await this.snapshot();
+			this.kv.delete("inspectOnly");
 			await this.container.destroy();
 		});
 	}
@@ -367,8 +419,9 @@ export class Session extends DurableObject<Env> {
 	}
 
 	private async intercept(): Promise<void> {
-		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: {} }));
-		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props: { session: this.ctx.id.toString() } }));
+		const user = this.owner();
+		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user } }));
+		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props: { session: this.ctx.id.toString(), user } }));
 	}
 
 	// Starts the container from the last saved state, or from the image for a new session.

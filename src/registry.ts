@@ -1,12 +1,19 @@
-// The one Durable Object that knows which sessions exist and which MCP servers the owner connected.
+// One account's Durable Object, named after the account's ID: who the person is, their browser sign-ins, their
+// Claude connection, their sessions, and the MCP servers they connected.
 import { DurableObject } from "cloudflare:workers";
 import { auth } from "@modelcontextprotocol/client";
 import { CATALOG, catalogEntry, ready, type CatalogEntry, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
+import { SESSION_MS, mayJoin, randomToken, sha256, type Identity } from "./signin";
 import { seal, unseal } from "./vault";
 
 export type SessionInfo = { id: string; title: string; createdAt: number; updatedAt: number };
+export type Profile = { name: string; email: string; provider: Identity["provider"]; avatar: string | null };
+// The account's Claude connection, as the page may see it. `endedAt` is set once Anthropic refused the token,
+// such as after the person revoked it, so the page asks them to connect again.
+export type ClaudeInfo = { connectedAt: number; expiresAt: number; endedAt?: number };
+type StoredClaude = ClaudeInfo & { sealed: string };
 
 type Row = { id: string; title: string; created_at: number; updated_at: number };
 type McpRow = { name: string; title: string | null; url: string; header_names: string; tools: string | null };
@@ -54,7 +61,74 @@ export class Registry extends DurableObject<Env> {
 				sealed TEXT NOT NULL
 			)`,
 		);
+		// The browsers signed in to this account, by the hash of the secret in their cookie.
+		this.sql.exec(
+			`CREATE TABLE IF NOT EXISTS logins (
+				hash TEXT PRIMARY KEY,
+				created_at INTEGER NOT NULL
+			)`,
+		);
 	}
+
+	// ---- The account ----
+
+	// Records who signed in and returns the secret for the browser's cookie.
+	async signedIn(identity: Identity): Promise<string> {
+		const profile: Profile = { name: identity.name, email: identity.email, provider: identity.provider, avatar: identity.avatar };
+		this.ctx.storage.kv.put("profile", profile);
+		const secret = randomToken();
+		this.sql.exec("DELETE FROM logins WHERE created_at < ?", Date.now() - SESSION_MS);
+		this.sql.exec("INSERT INTO logins (hash, created_at) VALUES (?, ?)", await sha256(secret), Date.now());
+		return secret;
+	}
+
+	// A sign-in counts while it is fresh and the account is still invited, so taking someone off the invite list
+	// ends their sign-ins at once instead of when their cookie runs out.
+	async authenticate(secret: string, allowed: string | undefined): Promise<boolean> {
+		const [login] = this.sql.exec<{ created_at: number }>("SELECT created_at FROM logins WHERE hash = ?", await sha256(secret)).toArray();
+		const email = this.profile()?.email;
+		return Boolean(login) && Date.now() - login.created_at < SESSION_MS && email !== undefined && mayJoin(email, allowed);
+	}
+
+	async signOut(secret: string): Promise<void> {
+		this.sql.exec("DELETE FROM logins WHERE hash = ?", await sha256(secret));
+	}
+
+	profile(): Profile | undefined {
+		return this.ctx.storage.kv.get<Profile>("profile");
+	}
+
+	claudeInfo(): ClaudeInfo | undefined {
+		const stored = this.ctx.storage.kv.get<StoredClaude>("claude");
+		return stored && { connectedAt: stored.connectedAt, expiresAt: stored.expiresAt, ...(stored.endedAt ? { endedAt: stored.endedAt } : {}) };
+	}
+
+	// `token` came from Claude Code's setup-token, through ClaudeLogin.
+	async claudeSet(token: string, expiresAt: number): Promise<ClaudeInfo> {
+		const info = { connectedAt: Date.now(), expiresAt };
+		this.ctx.storage.kv.put<StoredClaude>("claude", { ...info, sealed: await seal(this.env.MCP_KEY, "claude", token) });
+		return info;
+	}
+
+	// The token, readable, while it works. Only the Worker's model gateway and the session namer call this;
+	// no route returns it.
+	async claudeToken(): Promise<string | undefined> {
+		const stored = this.ctx.storage.kv.get<StoredClaude>("claude");
+		if (!stored || stored.endedAt || stored.expiresAt <= Date.now()) return undefined;
+		return unseal(this.env.MCP_KEY, "claude", stored.sealed);
+	}
+
+	// Anthropic refused the token. It stays ended until the person connects again.
+	claudeEnded(): void {
+		const stored = this.ctx.storage.kv.get<StoredClaude>("claude");
+		if (stored && !stored.endedAt) this.ctx.storage.kv.put<StoredClaude>("claude", { ...stored, endedAt: Date.now() });
+	}
+
+	claudeRemove(): void {
+		this.ctx.storage.kv.delete("claude");
+	}
+
+	// ---- Sessions ----
 
 	list(): SessionInfo[] {
 		return this.sql

@@ -40,24 +40,22 @@
 	<symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
 	<symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4.5 17a8.5 8.5 0 1 1 15 0M12 14l3.5-4.5"/><circle cx="12" cy="14.5" r="1.25" fill="currentColor"/></symbol>
 	<symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></symbol>
+	<symbol id="i-google" viewBox="0 0 24 24"><path stroke="none" fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path stroke="none" fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/><path stroke="none" fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/><path stroke="none" fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></symbol>
+	<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></symbol>
+	<symbol id="i-selector" viewBox="0 0 24 24"><path d="m8 9.5 4-4 4 4M8 14.5l4 4 4-4"/></symbol>
 	<symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13M17 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h4"/></symbol>
 </svg>
 
-<form id="signin" class="gate" hidden>
+<main id="signin" class="gate" hidden>
 	<div class="gate-card">
 		<svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
-		<h1>tiny-harness</h1>
-		<p class="gate-lede">Claude Code in containers on your own Cloudflare account.</p>
-		<label class="field" for="key">
-			<span class="field-label">Access key</span>
-			<span class="input-wrap">
-				<input id="key" type="password" autocomplete="current-password" spellcheck="false" placeholder="Paste your ADMIN_KEY" required>
-			</span>
-		</label>
-		<button class="btn btn-primary btn-block">Continue</button>
-		<p id="signin-error" class="gate-error" role="alert"></p>
+		<h1>Sign in to tiny-harness</h1>
+		<p class="gate-lede">Claude Code from any browser, on your own Claude plan.</p>
+		<p id="signin-error" class="gate-note" role="alert"></p>
+		<div id="providers" class="providers"></div>
+		<p class="gate-foot"><a href="/privacy">Privacy</a></p>
 	</div>
-</form>
+</main>
 
 <div id="app" hidden>
 	<aside id="sidebar" aria-label="Sessions">
@@ -79,10 +77,15 @@
 					<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>
 					<span>Connections</span>
 				</button>
-				<button id="signout" type="button" class="icon-btn" aria-label="Sign out" data-tip="Sign out">
-					<svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>
-				</button>
 			</div>
+			<button id="account-button" type="button" class="account" popovertarget="account-menu" aria-haspopup="menu">
+				<span class="avatar" aria-hidden="true"><span id="avatar-letter"></span><img id="avatar-img" alt="" hidden></span>
+				<span class="account-text">
+					<span id="account-name"></span>
+					<span id="account-sub"></span>
+				</span>
+				<svg class="icon icon-sm" aria-hidden="true"><use href="#i-selector"/></svg>
+			</button>
 		</div>
 	</aside>
 	<div id="scrim" aria-hidden="true"></div>
@@ -118,6 +121,14 @@
 					<h2>What should the agent work on?</h2>
 					<p>Each session is its own Linux machine with Node, Python, git, and Chromium. Its files are kept between turns.</p>
 					<div id="ideas" class="ideas"></div>
+					<div id="connect-claude" class="connect-card" hidden>
+						<span class="claude-mark" aria-hidden="true"><svg class="icon"><use href="#i-spark"/></svg></span>
+						<span class="connect-text">
+							<strong id="connect-claude-title">Connect your Claude plan</strong>
+							<span id="connect-claude-text">Sessions run on your Pro or Max plan. It takes a minute, once.</span>
+						</span>
+						<button type="button" id="connect-claude-button" class="btn btn-primary">Connect</button>
+					</div>
 				</section>
 				<div class="transcript"></div>
 				<div id="live" class="assistant"></div>
@@ -169,6 +180,76 @@
 	<div id="effort-options" class="segmented" role="radiogroup" aria-label="Effort"></div>
 	<p id="effort-hint" class="menu-hint"></p>
 </div>
+
+<div id="account-menu" class="menu menu-wide" popover>
+	<div class="menu-head">
+		<span id="menu-name"></span>
+		<span id="menu-email"></span>
+	</div>
+	<div class="menu-sep"></div>
+	<button type="button" class="menu-item" data-action="claude">
+		<svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>
+		<span class="option-text">Claude</span>
+		<span id="menu-claude" class="menu-state"></span>
+	</button>
+	<button type="button" class="menu-item" data-action="connections">
+		<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>
+		<span class="option-text">Connections</span>
+	</button>
+	<div class="menu-sep"></div>
+	<button type="button" class="menu-item" data-action="signout">
+		<svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>
+		<span class="option-text">Sign out</span>
+	</button>
+</div>
+
+<dialog id="claude" class="sheet sheet-small" aria-labelledby="claude-title">
+	<div class="claude-body" tabindex="-1" autofocus>
+		<div class="claude-top">
+			<span class="claude-mark" aria-hidden="true"><svg class="icon"><use href="#i-spark"/></svg></span>
+			<button type="button" class="icon-btn" data-close aria-label="Close">
+				<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+			</button>
+		</div>
+		<form id="claude-form">
+			<h2 id="claude-title">Connect your Claude plan</h2>
+			<p id="claude-lede" class="sheet-lede">Sign in to Claude once. Every session then runs on your plan, the way Claude Code does on your own computer.</p>
+			<ol class="how">
+				<li id="claude-step-open">
+					<span class="how-title">Sign in on claude.ai</span>
+					<a id="claude-open" class="btn btn-secondary claude-open busy" target="_blank" rel="noopener noreferrer" aria-disabled="true">
+						<span id="claude-open-label">Preparing sign-in</span>
+						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-external"/></svg>
+					</a>
+				</li>
+				<li>
+					<label class="how-title" for="claude-code">Paste the code Claude shows you</label>
+					<input id="claude-code" name="code" placeholder="Code from claude.ai" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+				</li>
+			</ol>
+			<p id="claude-error" class="field-error" role="alert"></p>
+			<p class="assurance"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-lock"/></svg><span>This is Claude Code's own sign-in. tiny-harness never sees your password, and the connection is encrypted and never placed in a session's machine.</span></p>
+			<div class="sheet-actions">
+				<button type="button" class="btn btn-ghost" data-close>Not now</button>
+				<button id="claude-submit" class="btn btn-primary"><span>Connect</span></button>
+			</div>
+		</form>
+		<div id="claude-done" hidden>
+			<h2>Claude is connected</h2>
+			<p class="sheet-lede">Every session runs on your plan. What the agent does counts toward your plan's limits, as Claude Code on your computer would.</p>
+			<dl class="key-card">
+				<dt>Plan</dt><dd>Your Claude plan</dd>
+				<dt>Connected</dt><dd id="claude-when"></dd>
+				<dt>Good until</dt><dd id="claude-until"></dd>
+			</dl>
+			<div class="sheet-actions sheet-actions-split">
+				<button type="button" id="claude-remove" class="btn btn-ghost btn-ghost-danger">Disconnect</button>
+				<span class="grow"></span>
+				<button type="button" class="btn btn-primary" data-close>Done</button>
+			</div>
+		</div>
+	</div>
+</dialog>
 
 <div id="mcp-menu" class="menu menu-wide" popover>
 	<p class="menu-label">Connections in this session</p>

@@ -1,4 +1,4 @@
-// The page: sign in with the key, list sessions, show one session's events as they arrive, and send messages.
+// The page: sign in with Google or GitHub, connect Claude, list sessions, show one session's events as they arrive, and send messages.
 // Everything shown comes from the session's event log, so a reload or a second device shows the same thing.
 import { render } from "./markdown.js";
 
@@ -39,7 +39,8 @@ const IDEAS = [
 	"Write a Python script that charts some data",
 ];
 
-let key = localStorage.getItem("key") ?? "";
+// Who is signed in, from /api/me: their profile, and their Claude connection or null.
+let me = null;
 let sessions = [];
 let servers = [];
 // A session as the page shows it: its ID, the last stored event shown, the request that carries its event stream,
@@ -71,19 +72,20 @@ if (!EFFORTS.some((option) => option.value === effort)) effort = "high";
 async function api(method, path, body) {
 	const response = await fetch(`/api${path}`, {
 		method,
-		headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+		headers: body === undefined ? {} : { "content-type": "application/json" },
 		body: body === undefined ? undefined : JSON.stringify(body),
 	});
 	if (response.status === 401) {
-		signOut("That key was not accepted.");
-		throw new Error("Unauthorized");
+		// Only someone who was signed in on this page had a sign-in that ended.
+		showSignIn(me ? "expired" : "");
+		throw new Error("Sign in to continue.");
 	}
 	const data = await response.json().catch(() => ({}));
-	if (!response.ok) throw new Error(data.error ?? `The request failed (${response.status}).`);
+	if (!response.ok) throw Object.assign(new Error(data.error ?? `The request failed (${response.status}).`), { code: data.code });
 	return data;
 }
 
-// Reads the session's server-sent events with fetch, because EventSource cannot send the key in a header.
+// Reads the session's server-sent events with fetch, which reports a refused sign-in where EventSource cannot.
 // When the connection ends it opens a new one after the last stored event it received.
 async function follow(session) {
 	let delay = 500;
@@ -91,8 +93,8 @@ async function follow(session) {
 		const abort = new AbortController();
 		session.stream = abort;
 		try {
-			const response = await fetch(`/api/sessions/${session.id}/stream?after=${session.lastSeq}`, { headers: { authorization: `Bearer ${key}` }, signal: abort.signal });
-			if (response.status === 401) return signOut("That key was not accepted.");
+			const response = await fetch(`/api/sessions/${session.id}/stream?after=${session.lastSeq}`, { signal: abort.signal });
+			if (response.status === 401) return showSignIn(me ? "expired" : "");
 			if (response.status === 404) return openSession(null);
 			if (!response.ok) throw new Error(String(response.status));
 			delay = 500;
@@ -185,43 +187,72 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 // ---- Sign in ----
 
-function signOut(message = "") {
-	localStorage.removeItem("key");
-	key = "";
+// What the sign-in page says after a sign-in did not finish. The provider's own words are never shown.
+const SIGN_IN_ERRORS = {
+	cancelled: "The sign-in was cancelled. Choose an account to continue.",
+	expired: "Your sign-in has ended. Sign in again to continue.",
+	"no-email": "That account has no verified email address. Verify one with the provider, or use the other provider.",
+	"not-invited": "tiny-harness is invite-only for now, and that account isn't on the list yet.",
+	unavailable: "That way of signing in is not set up on this tiny-harness.",
+	failed: "The sign-in did not finish. Please try again.",
+};
+
+let providers = null;
+async function showSignIn(reason = "") {
 	current.stream?.abort();
 	current = blankSession(null);
 	opened.clear();
 	clearInterval(timer);
+	me = null;
 	$("app").hidden = true;
 	$("signin").hidden = false;
-	$("signin-error").textContent = message;
-	if (message) {
-		$("signin").classList.remove("shake");
-		void $("signin").offsetWidth;
-		$("signin").classList.add("shake");
-	}
-	$("key").focus();
+	document.title = "Sign in · tiny-harness";
+	const params = new URLSearchParams(location.search);
+	// Where to come back to: the session that was open, or the one a link named.
+	const next = location.pathname.startsWith("/s/") ? location.pathname : params.get("next") ?? "/";
+	if (location.pathname !== "/signin") history.replaceState(null, "", next === "/" ? "/signin" : `/signin?next=${encodeURIComponent(next)}`);
+	$("signin-error").replaceChildren(...(SIGN_IN_ERRORS[reason] ? [icon("info"), el("span", "", SIGN_IN_ERRORS[reason])] : []));
+	providers ??= await fetch("/auth/providers").then((response) => response.json()).then((body) => body.providers, () => []);
+	$("providers").replaceChildren(
+		...providers.map((provider) => {
+			const link = el("a", "btn btn-secondary btn-block provider");
+			link.href = `/auth/${provider.id}${next === "/" ? "" : `?next=${encodeURIComponent(next)}`}`;
+			link.append(icon(provider.id), el("span", "", `Continue with ${provider.title}`));
+			// Leaving for the provider can take a moment; the button says so instead of looking idle.
+			link.addEventListener("click", () => {
+				for (const other of $("providers").children) other.classList.add("leaving");
+				link.classList.add("chosen");
+			});
+			return link;
+		}),
+	);
+	if (providers.length === 0) $("signin-error").replaceChildren(icon("info"), el("span", "", "No way of signing in is set up yet. Whoever runs this tiny-harness adds Google or GitHub with npm run sign-in."));
+}
+// Coming back with Back from a provider's page shows the buttons as they were.
+window.addEventListener("pageshow", (event) => {
+	if (event.persisted) for (const link of $("providers").children) link.classList.remove("leaving", "chosen");
+});
+
+async function signOut() {
+	await fetch("/auth/signout", { method: "POST" }).catch(() => {});
+	localStorage.removeItem(usageKey());
+	location.replace("/signin");
 }
 
-$("signin").addEventListener("submit", async (event) => {
-	event.preventDefault();
-	key = $("key").value.trim();
-	$("key").value = "";
-	await start();
-});
-$("signout").addEventListener("click", () => signOut());
-
 async function start() {
-	if (!key) return signOut();
+	const params = new URLSearchParams(location.search);
+	if (location.pathname === "/signin" && params.has("error")) return showSignIn(params.get("error"));
 	try {
-		[sessions, servers] = await Promise.all([api("GET", "/sessions"), api("GET", "/mcp")]);
+		[me, sessions, servers] = await Promise.all([api("GET", "/me"), api("GET", "/sessions"), api("GET", "/mcp")]);
 	} catch {
 		return;
 	}
-	localStorage.setItem("key", key);
+	if (location.pathname === "/signin") history.replaceState(null, "", "/");
 	$("signin").hidden = true;
 	$("app").hidden = false;
-	showUsage(JSON.parse(localStorage.getItem("usage") ?? "null"));
+	// Before accounts, the last reading was kept under one key for everyone who used this browser.
+	localStorage.removeItem("usage");
+	renderAccount();
 	renderSessions();
 	// Links from before sessions had their own path put the ID after "#".
 	const linked = idFromPath() ?? (location.hash.slice(1) || null);
@@ -234,6 +265,197 @@ async function start() {
 		$("mcp-notice").replaceChildren(icon("check"), el("span", "", notice));
 	}
 }
+
+// ---- The account, and its Claude ----
+
+function renderAccount() {
+	const profile = me.profile ?? { name: "Owner", email: "" };
+	$("account-name").textContent = profile.name;
+	$("menu-name").textContent = profile.name;
+	$("menu-email").textContent = profile.email;
+	$("menu-email").hidden = !profile.email;
+	$("avatar-letter").textContent = profile.name.slice(0, 1).toUpperCase();
+	const img = $("avatar-img");
+	if (profile.avatar && !img.dataset.loaded) {
+		img.onload = () => {
+			img.hidden = false;
+			img.dataset.loaded = "1";
+		};
+		img.src = "/auth/avatar";
+	}
+	const state = me.claude?.state ?? "none";
+	const connected = state === "connected";
+	$("account-sub").textContent = connected ? "Claude plan" : state === "ended" ? "Reconnect Claude" : "Claude not connected";
+	$("account-sub").classList.toggle("warn", !connected);
+	$("menu-claude").textContent = connected ? "Connected" : state === "ended" ? "Reconnect" : "Connect";
+	$("menu-claude").classList.toggle("on", connected);
+	$("connect-claude").hidden = connected;
+	$("ideas").hidden = !connected;
+	$("connect-claude-title").textContent = state === "ended" ? "Reconnect Claude" : "Connect your Claude plan";
+	$("connect-claude-text").textContent = state === "ended" ? "Your Claude connection ended. Sign in again to keep working." : "Sessions run on your Pro or Max plan. It takes a minute, once.";
+	$("connect-claude-button").textContent = state === "ended" ? "Reconnect" : "Connect";
+	// The plan's usage, from the last turn in this browser, while that plan is still the one connected.
+	if (!connected) {
+		localStorage.removeItem(usageKey());
+		$("usage").hidden = true;
+	} else if ($("usage").hidden) showUsage(JSON.parse(localStorage.getItem(usageKey()) ?? "null"));
+}
+
+let meTimer;
+// Asks again who is signed in, as after a turn that failed because Anthropic no longer accepted the plan.
+async function refreshMe() {
+	try {
+		me = await api("GET", "/me");
+		renderAccount();
+	} catch {}
+}
+
+anchorPopover($("account-menu"), $("account-button"));
+$("account-menu").addEventListener("click", (event) => {
+	const item = event.target.closest("[data-action]");
+	if (!item) return;
+	$("account-menu").hidePopover();
+	$("app").classList.remove("menu-open");
+	if (item.dataset.action === "claude") openClaude();
+	else if (item.dataset.action === "connections") openConnections();
+	else void signOut();
+});
+
+const claudeDialog = $("claude");
+const claudeForm = $("claude-form");
+const codeField = $("claude-code");
+const longDate = (time) => new Date(time).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+// What a refused connection means for the person. Claude Code's own wording is not shown: it speaks of a terminal.
+const CLAUDE_REFUSALS = {
+	code: "That code didn't work. Each code works once, for a few minutes. Open claude.ai again for a new one.",
+	policy: "Your Claude organization doesn't allow connecting Claude outside Anthropic's own apps. Ask its admin, or use a personal plan.",
+	"on-hold": "Anthropic has put this Claude account on hold. claude.ai has the details.",
+	failed: "Claude couldn't finish connecting. Open claude.ai again and try once more.",
+};
+
+// The dialog shows the two steps, or the connected plan. Both are in the dialog from the start, so it only swaps them.
+function showClaudeState(connected) {
+	claudeForm.hidden = connected;
+	$("claude-done").hidden = !connected;
+	if (!connected) return;
+	$("claude-when").textContent = longDate(me.claude.connectedAt);
+	$("claude-until").textContent = longDate(me.claude.expiresAt);
+}
+
+// The claude.ai address takes a few seconds to prepare, so the dialog asks for it as soon as it opens.
+// Until it is there the button says so, at the same size.
+function setOpenLink(url) {
+	const link = $("claude-open");
+	link.classList.toggle("busy", !url);
+	link.classList.remove("done");
+	$("claude-step-open").classList.remove("done");
+	if (url) {
+		link.href = url;
+		link.removeAttribute("aria-disabled");
+	} else {
+		link.removeAttribute("href");
+		link.setAttribute("aria-disabled", "true");
+	}
+	$("claude-open-label").textContent = url ? "Open claude.ai" : "Preparing sign-in";
+}
+let preparing = 0;
+async function prepareSignIn() {
+	const attempt = ++preparing;
+	setOpenLink(null);
+	try {
+		const step = await api("POST", "/claude");
+		if (attempt !== preparing) return;
+		if (step.step === "open") setOpenLink(step.url);
+		else showClaudeError(step.reason);
+	} catch (error) {
+		if (attempt === preparing) showClaudeError("failed");
+	}
+}
+function showClaudeError(reason) {
+	$("claude-error").textContent = CLAUDE_REFUSALS[reason] ?? CLAUDE_REFUSALS.failed;
+	if (reason === "code") codeField.setAttribute("aria-invalid", "true");
+}
+function clearClaudeError() {
+	$("claude-error").textContent = "";
+	codeField.removeAttribute("aria-invalid");
+}
+
+function openClaude() {
+	claudeForm.reset();
+	clearClaudeError();
+	const connected = me.claude?.state === "connected";
+	$("claude-title").textContent = me.claude?.state === "ended" ? "Reconnect Claude" : "Connect your Claude plan";
+	$("claude-lede").textContent =
+		me.claude?.state === "ended"
+			? "Your Claude connection ended, so sessions can't run. Sign in again; your sessions and their files are untouched."
+			: "Sign in to Claude once. Every session then runs on your plan, the way Claude Code does on your own computer.";
+	showClaudeState(connected);
+	if (!connected) void prepareSignIn();
+	claudeDialog.showModal();
+	if (connected) $("claude-done").querySelector(".btn-primary").focus();
+}
+for (const button of claudeDialog.querySelectorAll("[data-close]")) button.addEventListener("click", () => claudeDialog.close());
+$("connect-claude-button").addEventListener("click", openClaude);
+// claude.ai opens in a new tab. Step one is done, and the field waits for the code when the person comes back.
+$("claude-open").addEventListener("click", (event) => {
+	if (!$("claude-open").href) return event.preventDefault();
+	$("claude-step-open").classList.add("done");
+	clearClaudeError();
+	codeField.focus();
+});
+codeField.addEventListener("input", clearClaudeError);
+// A pasted code is sent at once; there is nothing else to do with it.
+codeField.addEventListener("paste", () => setTimeout(() => codeField.value.trim().length >= 8 && claudeForm.requestSubmit(), 0));
+claudeForm.addEventListener("submit", async (event) => {
+	event.preventDefault();
+	const button = $("claude-submit");
+	if (button.disabled) return;
+	button.disabled = true;
+	codeField.readOnly = true;
+	// Claude Code takes a few seconds to finish; the button says what is happening only if it takes that long.
+	const slow = setTimeout(() => button.classList.add("busy"), 250);
+	try {
+		const step = await api("POST", "/claude/code", { code: codeField.value.trim() });
+		if (step.step === "connected") {
+			me.claude = step.claude;
+			renderAccount();
+			showClaudeState(true);
+			$("claude-done").querySelector(".btn-primary").focus();
+		} else {
+			showClaudeError(step.reason);
+			// A code works once, so a refused one comes with a fresh sign-in.
+			if (step.again) {
+				preparing++;
+				setOpenLink(step.again);
+				codeField.value = "";
+			}
+		}
+	} catch {
+		showClaudeError("failed");
+	} finally {
+		clearTimeout(slow);
+		button.classList.remove("busy");
+		button.disabled = false;
+		codeField.readOnly = false;
+	}
+});
+$("claude-remove").addEventListener("click", async () => {
+	claudeDialog.close();
+	const ok = await confirmAction({
+		title: "Disconnect Claude?",
+		text: "Sessions stop running on your plan until you connect it again. Your sessions and their files stay. To revoke the connection at Anthropic too, open claude.ai, then Settings, then Claude Code.",
+		ok: "Disconnect",
+	});
+	if (!ok) return;
+	try {
+		await api("DELETE", "/claude");
+		me.claude = null;
+		renderAccount();
+		toast("Claude is disconnected");
+	} catch (error) {
+		toast(error.message, "alert");
+	}
+});
 
 // A session's address is /s/<id>. Back and forward move between the sessions opened in this tab.
 const pathOf = (id) => (id ? `/s/${id}` : "/");
@@ -596,7 +818,11 @@ $("composer").addEventListener("submit", async (event) => {
 			input.value = text;
 			input.dispatchEvent(new Event("input"));
 		}
-		toast(error.message, "alert");
+		if (error.code === "claude-missing") {
+			me.claude = me.claude && { ...me.claude, state: "ended" };
+			renderAccount();
+			openClaude();
+		} else toast(error.message, "alert");
 	} finally {
 		sending = false;
 	}
@@ -939,10 +1165,12 @@ function settlePending() {
 }
 
 const WINDOW_NAMES = { five_hour: "5-hour limit", seven_day: "Weekly limit", seven_day_opus: "Weekly, Opus", seven_day_sonnet: "Weekly, Sonnet" };
+// The last reading is kept per account, so a browser two people use never shows one the other's plan.
+const usageKey = () => `usage:${me?.profile?.email ?? ""}`;
 function showUsage(info) {
 	const windows = Object.entries(info?.unifiedWindows ?? {}).filter(([, window]) => typeof window.utilization === "number");
-	if (windows.length === 0) return;
-	localStorage.setItem("usage", JSON.stringify({ unifiedWindows: info.unifiedWindows }));
+	if (windows.length === 0 || me?.claude?.state !== "connected") return;
+	localStorage.setItem(usageKey(), JSON.stringify({ unifiedWindows: info.unifiedWindows }));
 	const usage = $("usage");
 	usage.hidden = false;
 	usage.title = "How much of your Claude plan's limits is used";
@@ -1039,6 +1267,11 @@ function show(event) {
 				append(current.log, end);
 			} else if (event.error) problem(event.error);
 			else if (event.exitCode !== 0) problem(`The turn ended with exit code ${event.exitCode}.`);
+			// A turn can fail because Anthropic stopped accepting the plan. The account menu then says so.
+			if (event.error || event.exitCode !== 0) {
+				clearTimeout(meTimer);
+				meTimer = setTimeout(refreshMe, 500);
+			}
 			break;
 		case "harness.caught_up":
 			if (!sending) setRunning(event.running);
