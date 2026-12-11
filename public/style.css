@@ -157,6 +157,48 @@
 	--pill: 0;
 }
 
+/* Klein: the color-field theme. One ultramarine and nothing else: a slab of it down the left in both modes, on a cool
+   white wall by day and a midnight one at night. The ink, the code, and what went well are all that blue; only
+   what failed is red. Corners are soft, headlines large and light. Its rules beyond the tokens are under "Klein". */
+[data-theme="klein"] {
+	--klein: oklch(0.44 0.22 265);
+	--bg: light-dark(oklch(0.984 0.006 265), oklch(0.205 0.075 267));
+	--side: var(--klein);
+	--surface: light-dark(#fff, oklch(0.235 0.085 267));
+	--raised: light-dark(#fff, oklch(0.25 0.09 267));
+	--fill: light-dark(oklch(0.952 0.019 265), oklch(1 0 0 / 0.075));
+	--fill-strong: light-dark(oklch(0.915 0.032 265), oklch(1 0 0 / 0.15));
+	--line: light-dark(oklch(0.912 0.026 265), oklch(1 0 0 / 0.1));
+	--line-strong: light-dark(oklch(0.84 0.045 265), oklch(1 0 0 / 0.2));
+	--ink: light-dark(oklch(0.25 0.12 266), oklch(0.985 0.006 265));
+	--ink-2: light-dark(oklch(0.42 0.1 266), oklch(0.985 0.006 265 / 0.8));
+	--ink-3: light-dark(oklch(0.57 0.075 266), oklch(0.985 0.006 265 / 0.62));
+	--accent: light-dark(var(--klein), oklch(0.8 0.11 265));
+	--accent-soft: light-dark(oklch(0.44 0.22 265 / 0.1), oklch(0.8 0.11 265 / 0.18));
+	--ok: var(--accent);
+	--ok-soft: var(--accent-soft);
+	--danger: light-dark(oklch(0.56 0.21 25), oklch(0.75 0.15 22));
+	--danger-soft: light-dark(oklch(0.56 0.21 25 / 0.08), oklch(0.75 0.15 22 / 0.15));
+	--code-bg: light-dark(oklch(0.97 0.012 265), oklch(0.17 0.065 267));
+	--primary: var(--klein);
+	--on-primary: #fff;
+	--scrim: light-dark(oklch(0.25 0.12 266 / 0.32), oklch(0.08 0.04 266 / 0.6));
+
+	--shadow-color: light-dark(oklch(0.35 0.18 266 / 0.12), oklch(0.06 0.04 266 / 0.55));
+	--shadow-sm: 0 1px 2px var(--shadow-color);
+	--shadow-md: 0 1px 2px var(--shadow-color), 0 8px 22px -6px var(--shadow-color), 0 20px 44px -16px var(--shadow-color);
+	--shadow-lg: 0 2px 4px var(--shadow-color), 0 16px 40px -8px var(--shadow-color), 0 40px 80px -20px var(--shadow-color);
+	--focus: 0 0 0 3px var(--accent-soft);
+
+	--logo: var(--klein);
+	--logo-ink: #fff;
+	--logo-cursor: #fff;
+	--logo-rx: 7px;
+
+	--round: 1.35;
+	--pill: 999px;
+}
+
 /* ---- Base ---- */
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -862,6 +904,18 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.pv-steps { border: 0; border-top: 1.5px solid var(--ink); border-bottom: 1px solid var(--ink); background: transparent; }
 	.pv-composer { border-color: var(--ink); box-shadow: none; }
 }
+/* What Klein draws beyond its tokens: the blue slab with its white button, the blue message, and tiles of tint. */
+.pv[data-theme="klein"] {
+	.pv-side { background: var(--klein); border-right: 0; }
+	.pv-logo { background: #fff; }
+	.pv-new { background: #fff; box-shadow: none; border-radius: var(--pill); }
+	.pv-current { background: oklch(1 0 0 / 0.2); box-shadow: none; border-radius: var(--pill); }
+	.pv-row { background: oklch(1 0 0 / 0.45); }
+	.pv-user { height: 6px; margin: 4px 0 7px; background: var(--accent); }
+	.pv-steps { border: 0; background: var(--fill); }
+	.pv-composer { border: 0; box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-sm); }
+	.pv-send { border-radius: 50%; }
+}
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.22s; animation-timing-function: var(--ease); }
 
 /* ---- Volt ---- */
@@ -1043,6 +1097,96 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.menu { border-color: var(--ink); }
 	dialog { border: 3px double var(--ink); }
 	#toast { background: var(--ink); color: var(--bg); }
+}
+
+/* ---- Klein ---- */
+
+/* A color field: the sidebar is one plane of ultramarine with white on it, and the page holds no borders where a
+   plane of tint will do. The person's messages, the tool marks, table heads, and the item under the pointer are
+   the same blue, so the eye reads one color everywhere. Rows keep the default's heights, so the page is as dense. */
+[data-theme="klein"] {
+	::selection { background: var(--klein); color: #fff; }
+
+	/* Type: large and light, like the label on a gallery wall. */
+	.brand { font-size: 15px; font-weight: 600; letter-spacing: -0.035em; }
+	#bar h1 { font-size: 18px; font-weight: 400; letter-spacing: -0.025em; }
+	#welcome h2 { margin-bottom: 12px; font-size: 46px; line-height: 1.02; font-weight: 300; letter-spacing: -0.05em; }
+	.gate-card h1 { font-size: 36px; line-height: 1.05; font-weight: 300; letter-spacing: -0.045em; }
+	.doc-body h1 { font-size: 44px; line-height: 1.05; font-weight: 300; letter-spacing: -0.05em; }
+	.doc-body h2, .sheet-head h2, .sheet-small h2, #claude h2 { font-size: 20px; font-weight: 400; letter-spacing: -0.03em; }
+	.assistant h3 { font-size: 21px; font-weight: 450; letter-spacing: -0.03em; }
+	.assistant h4 { font-size: 17px; font-weight: 500; letter-spacing: -0.02em; }
+
+	/* The slab. Inside it the dark values of the tokens apply, which are white on blue. */
+	#sidebar {
+		color-scheme: dark; color: var(--ink); background: var(--klein); border-right: 0;
+		--logo: #fff; --logo-ink: var(--klein); --logo-cursor: var(--klein);
+	}
+	.btn-new { background: #fff; border: 0; border-radius: var(--pill); color: var(--klein); font-weight: 600; box-shadow: 0 6px 18px -8px oklch(0.15 0.12 266 / 0.6); }
+	.btn-new:hover { background: oklch(0.95 0.03 265); }
+	.btn-new .icon { color: inherit; stroke-width: 2.1; }
+	.session, .side-link, .account { border-radius: var(--pill); }
+	.session[aria-current="page"] { background: oklch(1 0 0 / 0.17); color: #fff; box-shadow: none; }
+	.session[aria-current="page"] time { color: oklch(1 0 0 / 0.75); }
+	.session .live { background: #fff; box-shadow: 0 0 0 3px oklch(1 0 0 / 0.25); }
+	.side-bottom { border-top-color: oklch(1 0 0 / 0.14); }
+	.avatar { background: #fff; color: var(--klein); box-shadow: none; }
+	.meter-fill, .meter.warn .meter-fill { background: #fff; }
+
+	/* Controls: pills, and blue where something is chosen. */
+	.btn, .chip, .round-btn { border-radius: var(--pill); }
+	.btn-secondary { border-color: var(--line-strong); box-shadow: none; }
+	.segmented, .segmented button { border-radius: var(--pill); }
+	.segmented button[aria-checked="true"] { background: var(--klein); color: #fff; box-shadow: none; }
+	#composer { border: 0; box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-md); }
+	#composer:focus-within { box-shadow: 0 0 0 1.5px var(--accent), var(--shadow-md); }
+
+	/* The conversation. */
+	/* The person's words are the headline: large, light, and blue, with no box. */
+	.turn-start { align-items: flex-start; gap: 8px; }
+	.user { max-width: 92%; padding: 0; background: none; color: var(--accent); font-size: 21px; line-height: 1.36; font-weight: 350; letter-spacing: -0.022em; }
+	.turn-meta { padding: 0; }
+	.bone.user-bone { justify-self: start; border-radius: calc(5px * var(--round)); height: 22px; width: min(64%, 440px); }
+	.assistant a { color: var(--accent); text-decoration-color: color-mix(in oklch, var(--accent) 40%, transparent); }
+	.assistant blockquote { border-left: 3px solid var(--klein); }
+	.assistant .table { border: 0; background: var(--fill); }
+	.assistant th { background: var(--klein); color: #fff; border-bottom: 0; }
+	.assistant td { border-bottom-color: var(--bg); }
+	/* Code sits on a panel of deep ultramarine in both modes. */
+	.assistant .code { color-scheme: dark; color: var(--ink); background: var(--code-bg); border: 0; }
+	/* Tool calls: tiles of tint on the page, parted by the page itself, each marked by a blue disc. */
+	.steps { border: 0; background: var(--fill); }
+	.tool + .tool, .tool-body .cmd, .tool-body .out, .calls { border-color: var(--bg); border-top-width: 2px; }
+	.tool-body .cmd { background: transparent; }
+	.tool-head:hover { background: var(--fill); }
+	.tool-icon, .tool.ok .tool-icon, .mcp-group .tool-icon, .mcp-group.failed .tool-icon { border-radius: 50%; background: var(--klein); color: #fff; }
+	.tool.failed .tool-icon { border-radius: 50%; background: var(--danger); color: #fff; }
+	.thinking div { border-left-color: var(--klein); }
+
+	/* The welcome and the sign-in, which is the slab's blue from edge to edge. */
+	.idea { border-color: var(--line-strong); }
+	.idea:hover { background: var(--klein); border-color: var(--klein); color: #fff; }
+	.idea:hover .icon { color: inherit; }
+	.connect-card { border: 0; box-shadow: 0 0 0 1px var(--line), var(--shadow-md); }
+	.claude-mark { background: var(--klein); color: #fff; }
+	.gate { color-scheme: dark; color: var(--ink); background: var(--klein); --logo: #fff; --logo-ink: var(--klein); --logo-cursor: var(--klein); }
+	.gate .logo { filter: none; }
+	.gate-card a.provider { border: 0; border-radius: var(--pill); background: #fff; color: var(--klein); }
+	.gate-card a.provider:hover { background: oklch(0.95 0.03 265); }
+	.gate-note { border-radius: calc(14px * var(--round)); }
+
+	/* Menus and dialogs: soft white planes, and the item under the pointer turns blue. */
+	.menu-item:hover, .menu-item:focus-visible { background: var(--klein); color: #fff; }
+	.menu-item:hover :is(.option-check, small, .menu-state), .menu-item:focus-visible :is(.option-check, small, .menu-state) { color: inherit; }
+	.menu-item:hover .mark, .menu-item:focus-visible .mark { background: oklch(1 0 0 / 0.2); color: #fff; }
+	.menu-item.danger:hover { background: var(--danger); color: #fff; }
+	dialog { border: 0; }
+	.how li::before, .how li.done::before { background: var(--klein); color: #fff; }
+	#mcp-list { border: 0; background: var(--fill); }
+	#mcp-list li + li { border-top: 2px solid var(--bg); }
+	.server-mark { background: var(--klein); color: #fff; }
+	.server-mark .icon { color: inherit; }
+	#toast { background: var(--klein); color: #fff; }
 }
 
 /* ---- Narrow screens ---- */
