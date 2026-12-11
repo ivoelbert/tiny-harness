@@ -337,16 +337,19 @@
 	</div>
 </dialog>
 
-<dialog id="theme" class="sheet sheet-small" aria-labelledby="theme-title">
+<dialog id="theme" class="sheet theme-sheet" aria-labelledby="theme-title">
 	<div class="theme-body" tabindex="-1" autofocus>
-		<div class="theme-top">
+		<header class="theme-head">
 			<h2 id="theme-title">Theme</h2>
-			<button type="button" id="close-theme" class="icon-btn" aria-label="Close">
+			<button type="button" class="icon-btn" data-close aria-label="Close">
 				<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
 			</button>
-		</div>
-		<p class="sheet-lede">Kept in this browser. Light and dark follow your device.</p>
-		<div id="theme-options" class="theme-grid" role="radiogroup" aria-label="Theme"></div>
+		</header>
+		<div id="theme-options" class="theme-stage" role="radiogroup" aria-label="Theme"></div>
+		<footer class="theme-foot">
+			<p>Kept in this browser. Light and dark follow your device.</p>
+			<button type="button" class="btn btn-primary" data-close>Done</button>
+		</footer>
 	</div>
 </dialog>
 <!-- A theme's picture in the picker: an abstract page, drawn with the tokens of the theme its data-theme names. -->
