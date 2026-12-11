@@ -1266,7 +1266,7 @@ function showUsage(info) {
 			track.setAttribute("aria-label", WINDOW_NAMES[name] ?? name);
 			meter.append(el("span", "", WINDOW_NAMES[name] ?? name), el("span", "meter-value", `${percent}%`), track);
 			requestAnimationFrame(() => {
-				fill.style.width = `${Math.min(100, percent)}%`;
+				fill.style.setProperty("--used", String(Math.min(100, percent) / 100));
 			});
 			return meter;
 		}),

@@ -503,7 +503,7 @@ body.doc { overflow: auto; }
 .meter { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; font-size: 12px; color: var(--ink-2); }
 .meter-value { font-variant-numeric: tabular-nums; color: var(--ink-3); }
 .meter-track { grid-column: 1 / -1; height: 4px; border-radius: var(--pill); background: var(--fill-strong); overflow: hidden; }
-.meter-fill { height: 100%; width: 0; border-radius: inherit; background: var(--ink-2); transition: width 0.8s var(--ease-out); }
+.meter-fill { height: 100%; width: calc(var(--used, 0) * 100%); border-radius: inherit; background: var(--ink-2); transition: width 0.8s var(--ease-out); }
 .meter.warn .meter-fill { background: var(--accent); }
 .meter.full .meter-fill { background: var(--danger); }
 .side-actions { display: flex; align-items: center; gap: 4px; }
@@ -1372,10 +1372,16 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.session .live, #live-dot { background: var(--orange); box-shadow: 0 0 0 2px var(--accent-soft), 0 0 8px var(--orange); }
 	.avatar { background: var(--ink); color: var(--bg); box-shadow: none; }
 	/* The weekly limit as a row of LEDs: unlit segments, and lit ones that fill from the left. */
-	.meter-track { height: 8px; border-radius: 0; background: repeating-linear-gradient(90deg, var(--fill-strong) 0 4px, transparent 0 6px); }
-	.meter-fill { border-radius: 0; background: repeating-linear-gradient(90deg, var(--ink) 0 4px, transparent 0 6px); }
-	.meter.warn .meter-fill { background: repeating-linear-gradient(90deg, var(--orange) 0 4px, transparent 0 6px); }
-	.meter.full .meter-fill { background: repeating-linear-gradient(90deg, var(--danger) 0 4px, transparent 0 6px); }
+	/* The weekly limit as a row of LEDs, 4px lit and 2px apart. The meter is as wide as a whole number of them, so the
+	   last one ends under the percentage; its gap hangs past the edge. The fill lights whole LEDs, rounding up. */
+	.meter { width: calc(round(down, 100% + 2px, 6px) - 2px); }
+	.meter-track {
+		height: 8px; margin-right: -2px; border-radius: 0; background: var(--fill-strong);
+		mask: linear-gradient(90deg, #000 4px, transparent 0) 0 0 / 6px 100% repeat-x;
+	}
+	.meter-fill { width: round(up, calc(var(--used, 0) * 100%), 6px); border-radius: 0; background: var(--ink); }
+	.meter.warn .meter-fill { background: var(--orange); }
+	.meter.full .meter-fill { background: var(--danger); }
 
 	/* Keys. */
 	.btn-primary, .round-btn:not(:disabled), .btn-danger { box-shadow: var(--key); }
