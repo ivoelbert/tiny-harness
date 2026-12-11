@@ -312,6 +312,21 @@ async function refreshMe() {
 	} catch {}
 }
 
+// The theme, from theme.js, which applied the stored one before the page painted. Picking one keeps the menu
+// open, so the person sees the whole page change behind it and can switch back.
+function renderThemes(theme) {
+	for (const item of $("theme-options").children) item.setAttribute("aria-checked", String(item.dataset.themeChoice === theme));
+}
+renderThemes(document.documentElement.dataset.theme ?? "warm");
+$("theme-options").addEventListener("click", (event) => {
+	const theme = event.target.closest("[data-theme-choice]")?.dataset.themeChoice;
+	if (!theme) return;
+	localStorage.setItem("theme", theme);
+	renderThemes(theme);
+	if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) applyTheme(theme);
+	else document.startViewTransition(() => applyTheme(theme));
+});
+
 anchorPopover($("account-menu"), $("account-button"));
 $("account-menu").addEventListener("click", (event) => {
 	const item = event.target.closest("[data-action]");

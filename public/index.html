@@ -8,6 +8,7 @@
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fcfbfa">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#161514">
 <title>tiny-harness</title>
+<script src="/theme.js"></script>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
@@ -199,6 +200,20 @@
 		<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>
 		<span class="option-text">Connections</span>
 	</button>
+	<div class="menu-sep"></div>
+	<p class="menu-label">Theme</p>
+	<div id="theme-options" role="radiogroup" aria-label="Theme">
+		<button type="button" class="menu-item" role="radio" data-theme-choice="warm">
+			<span class="swatch" data-theme="warm" aria-hidden="true"></span>
+			<span class="option-text">Warm</span>
+			<svg class="icon option-check" aria-hidden="true"><use href="#i-check"/></svg>
+		</button>
+		<button type="button" class="menu-item" role="radio" data-theme-choice="volt">
+			<span class="swatch" data-theme="volt" aria-hidden="true"></span>
+			<span class="option-text">Volt</span>
+			<svg class="icon option-check" aria-hidden="true"><use href="#i-check"/></svg>
+		</button>
+	</div>
 	<div class="menu-sep"></div>
 	<button type="button" class="menu-item" data-action="signout">
 		<svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>
