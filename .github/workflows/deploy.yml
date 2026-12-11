@@ -18,7 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      # The whole history, to compare this commit with the one that is live.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 26
@@ -28,7 +31,21 @@ jobs:
       - run: npm run check
       - run: npm test
       # The version's message names the commit, so `wrangler deployments list` shows what is live.
-      - run: npx wrangler deploy --message "${{ github.sha }}"
+      # Building and rolling out the two container images takes about 4 minutes; the Worker alone takes
+      # seconds. The images change only with their Dockerfiles and wrangler.jsonc, so a deploy rolls them out
+      # only when those changed since the live commit. When the live commit is unknown, it rolls them out.
+      # Secret changes make deployments of their own and change no image, so they are skipped.
+      - name: Deploy
+        run: |
+          live=$(npx wrangler deployments list --json | jq -r '[.[] | select(.annotations["workers/triggered_by"] != "secret")] | last | .annotations["workers/message"] // ""')
+          rollout=()
+          if [[ $live =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$live^{commit}" 2>/dev/null && git diff --quiet "$live" HEAD -- Dockerfile Dockerfile.login wrangler.jsonc; then
+            echo "The container images are unchanged since $live, so only the Worker is deployed."
+            rollout=(--containers-rollout none)
+          else
+            echo "The container images may have changed since ${live:-an unknown commit}, so they are rebuilt."
+          fi
+          npx wrangler deploy --message "$GITHUB_SHA" "${rollout[@]}"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 044370c7cf0a904fdd78e219cb09df54
