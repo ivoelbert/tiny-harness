@@ -1118,16 +1118,14 @@ function showToolResult(block, at) {
 	const parts = Array.isArray(block.content) ? block.content : [];
 	const pictures = parts.filter(isPicture);
 	const output = (typeof block.content === "string" ? block.content : textOf(parts.filter((part) => !pictures.includes(part)))).replace(/\n+$/, "");
-	const lines = output === "" ? 0 : output.split("\n").length;
 	const facts = [];
 	if (block.is_error) facts.push("Failed");
 	if (pictures.length > 0) facts.push(plural(pictures.length, "picture"));
-	if (lines > 0) facts.push(plural(lines, "line"));
 	const started = Number(tool.dataset.started);
 	if (Number.isFinite(started) && Number.isFinite(at) && at >= started) facts.push(shortDuration(at - started));
-	tool.querySelector(".tool-meta").replaceChildren(facts.join(" · ") || "No output");
+	tool.querySelector(".tool-meta").replaceChildren(facts.join(" · ") || (output === "" && pictures.length === 0 ? "No output" : ""));
 	const inner = tool.querySelector(".tool-body > div");
-	if (lines > 0) inner.append(el("pre", "out", output));
+	if (output !== "") inner.append(el("pre", "out", output));
 	else if (pictures.length === 0) inner.append(el("pre", "out empty", "The command printed nothing."));
 	if (block.is_error) {
 		tool.classList.add("failed");
