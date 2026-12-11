@@ -334,6 +334,7 @@ const THEMES = [
 	{ value: "press", label: "Press" },
 	{ value: "klein", label: "Klein" },
 	{ value: "bauhaus", label: "Bauhaus" },
+	{ value: "panel", label: "Panel" },
 ];
 $("theme-options").replaceChildren(
 	...THEMES.map((option) => {
