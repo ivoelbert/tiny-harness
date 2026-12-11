@@ -628,6 +628,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 .sheet-small h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; letter-spacing: -0.015em; }
 .sheet-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .sheet-head { display: flex; align-items: flex-start; gap: 16px; padding: 22px 16px 16px 24px; }
+.sheet-head > div { flex: 1; min-width: 0; }
 .sheet-head h2 { margin: 0 0 6px; font-size: 17px; font-weight: 600; letter-spacing: -0.02em; }
 .sheet-lede { margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.55; text-wrap: pretty; }
 .sheet-lede code { font-size: 12px; }
@@ -759,17 +760,19 @@ dialog:not([open])::backdrop { opacity: 0; }
 
 [data-tip] { position: relative; }
 
-/* The theme picker: a card per theme. The card's ring uses the page's colors; the preview inside uses its own theme's. */
-.theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 16px; }
-.theme-card { --ring: transparent; display: grid; align-content: start; gap: 10px; text-align: left; border-radius: calc(12px * var(--round)); }
+/* The theme picker: the title and its close button on one line, then a card per theme. The card's ring uses the
+   page's colors; the preview inside uses its own theme's. */
+.theme-body { display: grid; padding: 18px 22px 22px; }
+.theme-body:focus { outline: none; }
+.theme-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 -8px 4px 0; }
+.sheet-small .theme-top h2 { margin: 0; }
+.theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 14px; margin-top: 18px; }
+.theme-card { --ring: transparent; display: grid; gap: 9px; text-align: left; border-radius: calc(12px * var(--round)); }
 .theme-card:hover { --ring: var(--line-strong); }
 .theme-card[aria-checked="true"] { --ring: var(--accent); }
 .theme-card:focus-visible { outline-offset: 4px; }
-.theme-card[aria-checked="true"] .option-check { opacity: 1; }
-.theme-text { display: grid; gap: 1px; padding: 0 2px; }
-.theme-name { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13.5px; font-weight: 500; color: var(--ink); }
-.theme-name .option-check { width: 15px; height: 15px; }
-.theme-text small { font-size: 12.5px; color: var(--ink-3); text-wrap: pretty; }
+.theme-name { padding: 0 2px; font-size: 13px; font-weight: 500; color: var(--ink-2); transition: color 0.15s; }
+.theme-card:hover .theme-name, .theme-card[aria-checked="true"] .theme-name { color: var(--ink); }
 
 /* The preview: a sidebar with the new-session button and the open session, a message, a reply, a tool call, and the composer. */
 .pv {

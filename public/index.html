@@ -337,17 +337,15 @@
 	</div>
 </dialog>
 
-<dialog id="theme" class="sheet" aria-labelledby="theme-title">
-	<header class="sheet-head">
-		<div>
+<dialog id="theme" class="sheet sheet-small" aria-labelledby="theme-title">
+	<div class="theme-body" tabindex="-1" autofocus>
+		<div class="theme-top">
 			<h2 id="theme-title">Theme</h2>
-			<p class="sheet-lede">How tiny-harness looks in this browser. Light and dark follow your device.</p>
+			<button type="button" id="close-theme" class="icon-btn" aria-label="Close">
+				<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+			</button>
 		</div>
-		<button type="button" id="close-theme" class="icon-btn" aria-label="Close">
-			<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
-		</button>
-	</header>
-	<div class="sheet-body">
+		<p class="sheet-lede">Kept in this browser. Light and dark follow your device.</p>
 		<div id="theme-options" class="theme-grid" role="radiogroup" aria-label="Theme"></div>
 	</div>
 </dialog>

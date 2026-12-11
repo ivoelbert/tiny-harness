@@ -315,8 +315,8 @@ async function refreshMe() {
 // The theme, from theme.js, which applied the stored one before the page painted. The picker shows each theme as a
 // small page in its own colors. Picking one leaves the dialog open, so the person sees the page change behind it.
 const THEMES = [
-	{ value: "warm", label: "Warm", hint: "Quiet warm neutrals and soft corners." },
-	{ value: "volt", label: "Volt", hint: "Black, white and acid yellow, with hard edges." },
+	{ value: "warm", label: "Warm" },
+	{ value: "volt", label: "Volt" },
 ];
 $("theme-options").replaceChildren(
 	...THEMES.map((option) => {
@@ -326,11 +326,7 @@ $("theme-options").replaceChildren(
 		card.dataset.themeChoice = option.value;
 		const preview = $("theme-preview").content.firstElementChild.cloneNode(true);
 		preview.dataset.theme = option.value;
-		const name = el("span", "theme-name");
-		name.append(el("span", "", option.label), icon("check", "option-check"));
-		const text = el("span", "theme-text");
-		text.append(name, el("small", "", option.hint));
-		card.append(preview, text);
+		card.append(preview, el("span", "theme-name", option.label));
 		return card;
 	}),
 );
