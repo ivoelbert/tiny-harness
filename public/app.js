@@ -312,10 +312,31 @@ async function refreshMe() {
 	} catch {}
 }
 
-// The theme, from theme.js, which applied the stored one before the page painted. Picking one keeps the menu
-// open, so the person sees the whole page change behind it and can switch back.
+// The theme, from theme.js, which applied the stored one before the page painted. The picker shows each theme as a
+// small page in its own colors. Picking one leaves the dialog open, so the person sees the page change behind it.
+const THEMES = [
+	{ value: "warm", label: "Warm", hint: "Quiet warm neutrals and soft corners." },
+	{ value: "volt", label: "Volt", hint: "Black, white and acid yellow, with hard edges." },
+];
+$("theme-options").replaceChildren(
+	...THEMES.map((option) => {
+		const card = el("button", "theme-card");
+		card.type = "button";
+		card.setAttribute("role", "radio");
+		card.dataset.themeChoice = option.value;
+		const preview = $("theme-preview").content.firstElementChild.cloneNode(true);
+		preview.dataset.theme = option.value;
+		const name = el("span", "theme-name");
+		name.append(el("span", "", option.label), icon("check", "option-check"));
+		const text = el("span", "theme-text");
+		text.append(name, el("small", "", option.hint));
+		card.append(preview, text);
+		return card;
+	}),
+);
 function renderThemes(theme) {
-	for (const item of $("theme-options").children) item.setAttribute("aria-checked", String(item.dataset.themeChoice === theme));
+	$("menu-theme").textContent = THEMES.find((option) => option.value === theme).label;
+	for (const card of $("theme-options").children) card.setAttribute("aria-checked", String(card.dataset.themeChoice === theme));
 }
 renderThemes(document.documentElement.dataset.theme ?? "warm");
 $("theme-options").addEventListener("click", (event) => {
@@ -326,6 +347,7 @@ $("theme-options").addEventListener("click", (event) => {
 	if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) applyTheme(theme);
 	else document.startViewTransition(() => applyTheme(theme));
 });
+$("close-theme").addEventListener("click", () => $("theme").close());
 
 anchorPopover($("account-menu"), $("account-button"));
 $("account-menu").addEventListener("click", (event) => {
@@ -335,6 +357,7 @@ $("account-menu").addEventListener("click", (event) => {
 	$("app").classList.remove("menu-open");
 	if (item.dataset.action === "claude") openClaude();
 	else if (item.dataset.action === "connections") openConnections();
+	else if (item.dataset.action === "theme") $("theme").showModal();
 	else void signOut();
 });
 
