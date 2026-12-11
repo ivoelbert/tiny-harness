@@ -2,9 +2,8 @@
 
 @font-face { font-family: "Geist"; src: url("/fonts/geist.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
 @font-face { font-family: "Geist Mono"; src: url("/fonts/geist-mono.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
-@font-face { font-family: "Newsreader"; src: url("/fonts/newsreader.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
-@font-face { font-family: "Newsreader"; src: url("/fonts/newsreader-italic.woff2") format("woff2"); font-weight: 400 600; font-style: italic; font-display: swap; }
 @font-face { font-family: "Jost"; src: url("/fonts/jost.woff2") format("woff2"); font-weight: 400 800; font-display: swap; }
+@font-face { font-family: "Bricolage Grotesque"; src: url("/fonts/bricolage.woff2") format("woff2"); font-weight: 600 800; font-display: swap; }
 
 /* ---- Tokens ---- */
 
@@ -59,8 +58,8 @@
 	--ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 	--sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 	--mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-	--serif: "Newsreader", Georgia, "Times New Roman", serif;
 	--geometric: "Jost", "Futura", "Century Gothic", var(--sans);
+	--display: "Bricolage Grotesque", var(--sans);
 
 	font: 400 14px/1.5 var(--sans);
 	font-synthesis: none;
@@ -113,47 +112,6 @@
 	--logo-ink: oklch(0.13 0 0);
 	--logo-cursor: oklch(0.13 0 0);
 	--logo-rx: 1.5px;
-
-	--round: 0;
-	--pill: 0;
-}
-
-/* Press: the typographic theme. A broadsheet's newsprint and ink, one press red, square corners, and rules in place
-   of boxes and shadows. Headlines and the agent's replies are set in a serif. Its rules beyond the tokens are under
-   "Press" below. Newsreader loads only when something uses it, so the other themes never download it. */
-[data-theme="press"] {
-	--bg: light-dark(oklch(0.968 0.014 88), oklch(0.165 0.008 60));
-	--side: light-dark(oklch(0.946 0.017 86), oklch(0.14 0.008 60));
-	--surface: light-dark(oklch(0.982 0.01 88), oklch(0.19 0.009 60));
-	--raised: light-dark(oklch(0.986 0.008 88), oklch(0.205 0.009 60));
-	--fill: light-dark(oklch(0.922 0.017 85), oklch(0.235 0.01 60));
-	--fill-strong: light-dark(oklch(0.88 0.02 82), oklch(0.29 0.011 60));
-	--line: light-dark(oklch(0.865 0.02 80), oklch(0.29 0.011 62));
-	--line-strong: light-dark(oklch(0.72 0.022 75), oklch(0.42 0.014 65));
-	--ink: light-dark(oklch(0.17 0.012 60), oklch(0.93 0.02 85));
-	--ink-2: light-dark(oklch(0.37 0.015 60), oklch(0.78 0.018 82));
-	--ink-3: light-dark(oklch(0.52 0.017 62), oklch(0.6 0.016 75));
-	--accent: light-dark(oklch(0.54 0.2 31), oklch(0.68 0.18 33));
-	--accent-soft: light-dark(oklch(0.54 0.2 31 / 0.1), oklch(0.68 0.18 33 / 0.16));
-	--ok: light-dark(oklch(0.5 0.11 150), oklch(0.74 0.12 150));
-	--ok-soft: light-dark(oklch(0.5 0.11 150 / 0.1), oklch(0.74 0.12 150 / 0.13));
-	--danger: light-dark(oklch(0.48 0.18 22), oklch(0.7 0.17 22));
-	--danger-soft: light-dark(oklch(0.48 0.18 22 / 0.08), oklch(0.7 0.17 22 / 0.14));
-	--code-bg: light-dark(oklch(0.944 0.016 86), oklch(0.14 0.008 60));
-	--primary: var(--accent);
-	--on-primary: light-dark(oklch(0.985 0.01 88), oklch(0.14 0.008 60));
-	--scrim: light-dark(oklch(0.2 0.02 60 / 0.35), oklch(0.05 0 0 / 0.6));
-
-	--shadow-color: light-dark(oklch(0.3 0.03 60 / 0.12), oklch(0 0 0 / 0.5));
-	--shadow-sm: none;
-	--shadow-md: 0 14px 30px -18px var(--shadow-color);
-	--shadow-lg: 0 18px 44px -16px var(--shadow-color);
-	--focus: 0 0 0 1px var(--ink);
-
-	--logo: var(--accent);
-	--logo-ink: var(--on-primary);
-	--logo-cursor: var(--on-primary);
-	--logo-rx: 0px;
 
 	--round: 0;
 	--pill: 0;
@@ -289,6 +247,53 @@
 	--logo-rx: 6px;
 
 	--round: 0.85;
+	--pill: 999px;
+}
+
+/* Riso: the print theme, after a zine run on a risograph. Two inks, fluorescent pink and blue, on grainy cream paper
+   by day and black paper at night, and the second ink never quite in register. Its rules beyond the tokens are under
+   "Riso" below. Bricolage Grotesque loads only when something uses it. */
+[data-theme="riso"] {
+	--pink: light-dark(oklch(0.67 0.25 358), oklch(0.73 0.21 358));
+	--blue: light-dark(oklch(0.5 0.15 248), oklch(0.68 0.13 240));
+	--navy: oklch(0.29 0.1 264);
+	--paper: oklch(0.968 0.013 85);
+	--on-blue: light-dark(var(--paper), oklch(0.16 0.02 278));
+	--bg: light-dark(var(--paper), oklch(0.175 0.02 278));
+	--side: light-dark(oklch(0.93 0.05 355), oklch(0.215 0.045 335));
+	--surface: light-dark(oklch(0.98 0.009 85), oklch(0.205 0.022 278));
+	--raised: light-dark(oklch(0.985 0.007 85), oklch(0.225 0.024 278));
+	--fill: light-dark(oklch(0.925 0.02 80), oklch(0.255 0.025 278));
+	--fill-strong: light-dark(oklch(0.885 0.025 80), oklch(0.31 0.028 278));
+	--line: light-dark(oklch(0.87 0.025 80), oklch(0.3 0.025 278));
+	--line-strong: light-dark(oklch(0.74 0.04 265), oklch(0.43 0.03 278));
+	--ink: light-dark(var(--navy), oklch(0.94 0.02 85));
+	--ink-2: light-dark(oklch(0.42 0.08 264), oklch(0.79 0.02 85));
+	--ink-3: light-dark(oklch(0.55 0.06 264), oklch(0.62 0.02 85));
+	--accent: var(--pink);
+	--accent-soft: light-dark(oklch(0.67 0.25 358 / 0.14), oklch(0.73 0.21 358 / 0.18));
+	--ok: var(--blue);
+	--ok-soft: light-dark(oklch(0.5 0.15 248 / 0.12), oklch(0.68 0.13 240 / 0.16));
+	--danger: light-dark(oklch(0.55 0.2 32), oklch(0.72 0.17 35));
+	--danger-soft: light-dark(oklch(0.55 0.2 32 / 0.09), oklch(0.72 0.17 35 / 0.15));
+	--code-bg: light-dark(oklch(0.94 0.025 240), oklch(0.15 0.025 270));
+	--primary: var(--pink);
+	--on-primary: light-dark(var(--navy), oklch(0.16 0.02 278));
+	--scrim: light-dark(oklch(0.29 0.1 264 / 0.3), oklch(0 0 0 / 0.6));
+
+	/* Shadows are the second plate, printed a few pixels off. */
+	--shadow-color: light-dark(oklch(0.29 0.1 264 / 0.12), oklch(0 0 0 / 0.5));
+	--shadow-sm: none;
+	--shadow-md: 3px 3px 0 var(--blue);
+	--shadow-lg: 6px 6px 0 var(--pink);
+	--focus: 0 0 0 3px var(--accent-soft);
+
+	--logo: var(--pink);
+	--logo-ink: var(--navy);
+	--logo-cursor: var(--navy);
+	--logo-rx: 5px;
+
+	--round: 0.6;
 	--pill: 999px;
 }
 
@@ -985,18 +990,6 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.pv-composer { border: 1.5px solid var(--rule); box-shadow: 2px 2px 0 var(--hard); }
 	.pv-send { box-shadow: inset 0 0 0 1px var(--frame); }
 }
-/* What Press draws beyond its tokens: the column rule, the pull quote, and the ruled tool block. */
-.pv[data-theme="press"] {
-	.pv-side { border-right-color: var(--ink); }
-	.pv-new { background: transparent; box-shadow: inset 0 0 0 1px var(--ink); }
-	.pv-current { background: transparent; box-shadow: inset 2px 0 0 var(--accent); }
-	.pv-user {
-		background: linear-gradient(color-mix(in oklch, var(--ink) 40%, transparent), color-mix(in oklch, var(--ink) 40%, transparent)) 6px 50% / calc(100% - 6px) 3px no-repeat;
-		border-left: 2px solid var(--accent);
-	}
-	.pv-steps { border: 0; border-top: 1.5px solid var(--ink); border-bottom: 1px solid var(--ink); background: transparent; }
-	.pv-composer { border-color: var(--ink); box-shadow: none; }
-}
 /* What Klein draws beyond its tokens: the blue slab with its white button, the blue message, and tiles of tint. */
 .pv[data-theme="klein"] {
 	.pv-side { background: var(--klein); border-right: 0; }
@@ -1034,6 +1027,16 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.pv-steps { border-color: var(--line-strong); }
 	.pv-composer { border-color: var(--line-strong); }
 	.pv-send { border-radius: 50%; }
+}
+/* What Riso draws beyond its tokens: the pink sheet, and each shape with its second ink printed a little off. */
+.pv[data-theme="riso"] {
+	.pv-side { border-right: 0; }
+	.pv-logo { box-shadow: 1px 1px 0 var(--blue); }
+	.pv-new { background: var(--pink); box-shadow: 1.5px 1.5px 0 var(--blue); }
+	.pv-current { background: var(--blue); box-shadow: none; }
+	.pv-user { background: var(--pink); box-shadow: 1.5px 1.5px 0 var(--blue); }
+	.pv-steps { border: 1px solid var(--ink); background: transparent; box-shadow: 1.5px 1.5px 0 var(--pink); }
+	.pv-composer { border: 1px solid var(--ink); box-shadow: 2px 2px 0 var(--blue); }
 }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.22s; animation-timing-function: var(--ease); }
 
@@ -1131,91 +1134,6 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.how li.done::before { background: var(--primary); color: var(--on-primary); }
 	#mcp-add { border-color: var(--ink); }
 	#toast { background: var(--primary); color: var(--on-primary); box-shadow: inset 0 0 0 1.5px var(--frame), var(--shadow-md); }
-}
-
-/* ---- Press ---- */
-
-/* A broadsheet: the masthead over a double rule, headlines and replies in a serif, section heads in spaced capitals
-   over a rule, the person's messages as pull quotes, and tool calls between a heavy rule and a light one, the way a
-   paper sets a table. Rows keep the default's heights, so the page is as dense. */
-[data-theme="press"] {
-	::selection { background: color-mix(in oklch, var(--accent) 22%, transparent); }
-
-	/* Type. */
-	.brand { font: 650 20px/1 var(--serif); letter-spacing: -0.025em; }
-	#bar h1 { font: 600 20px/1.2 var(--serif); letter-spacing: -0.015em; }
-	#welcome h2 { margin-bottom: 12px; font: 500 46px/1.02 var(--serif); letter-spacing: -0.03em; }
-	.gate-card h1 { font: 600 34px/1.05 var(--serif); letter-spacing: -0.025em; }
-	.doc-body h1 { font: 600 44px/1.05 var(--serif); letter-spacing: -0.03em; }
-	.doc-body h2, .sheet-head h2, .sheet-small h2, .theme-top h2, #claude h2 { font-family: var(--serif); font-size: 21px; font-weight: 600; letter-spacing: -0.015em; }
-	.group-label, .menu-label, .turn-meta, .assistant th { font: 600 10.5px/1.5 var(--sans); letter-spacing: 0.12em; text-transform: uppercase; }
-	.chip { font-size: 11px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; }
-	.chip-dim { font-weight: 500; }
-
-	/* The masthead and the sections of the list. */
-	#sidebar { border-right-color: var(--ink); }
-	.side-top { gap: 12px; margin: 0 12px; padding: 14px 0 12px; border-bottom: 3px double var(--ink); }
-	.side-top .brand { padding: 0; }
-	.btn-new { background: transparent; border-color: var(--ink); color: var(--ink); box-shadow: none; font-weight: 600; }
-	.btn-new:hover { background: var(--ink); border-color: var(--ink); color: var(--bg); }
-	.btn-new .icon, .btn-new:hover .icon { color: inherit; }
-	.group-label { margin: 0 2px 4px; padding: 16px 8px 5px; color: var(--ink); border-bottom: 1px solid var(--ink); }
-	.session[aria-current="page"] { background: transparent; color: var(--ink); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
-	.session[aria-current="page"]:hover { background: var(--fill); }
-	.side-bottom { border-top-color: var(--ink); }
-	.avatar { border-radius: 0; box-shadow: 0 0 0 1px var(--ink) inset; }
-	.meter-fill { background: var(--ink); }
-	.meter.warn .meter-fill { background: var(--accent); }
-	#bar { border-bottom-color: var(--ink); }
-
-	/* The conversation. */
-	.assistant { font-family: var(--serif); font-size: 16.5px; line-height: 1.58; }
-	.assistant strong { font-weight: 650; }
-	.assistant h3 { font-size: 22px; font-weight: 600; letter-spacing: -0.015em; }
-	.assistant h4 { font-size: 18px; font-weight: 600; }
-	.assistant h5, .assistant h6 { font-size: 16.5px; font-weight: 600; }
-	.assistant a { text-decoration-color: var(--accent); }
-	.assistant blockquote { border-left: 2px solid var(--accent); font-style: italic; }
-	.assistant hr { border-top: 3px double var(--ink); }
-	.assistant table { font-family: var(--sans); }
-	.assistant .table, .assistant .code, .steps, #mcp-list, .connect-card {
-		border: 0; border-top: 2px solid var(--ink); border-bottom: 1px solid var(--ink); background: transparent; box-shadow: none;
-	}
-	.assistant .code { background: var(--code-bg); }
-	.assistant th { background: transparent; color: var(--ink); border-bottom-color: var(--ink); }
-	.user {
-		padding: 1px 0 1px 15px; border-left: 3px solid var(--accent); background: transparent;
-		font: italic 400 18.5px/1.42 var(--serif); letter-spacing: -0.005em;
-	}
-	.turn-meta { padding-right: 0; }
-	/* Without a box around them, tool rows start at the text's edge. */
-	.tool-head { padding: 0 2px 0 0; }
-	.tool-head:hover { background: transparent; }
-	.tool-head:hover .tool-title { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
-	.tool-icon, .tool.ok .tool-icon, .tool.failed .tool-icon, .mcp-group .tool-icon, .mcp-group.failed .tool-icon { background: var(--fill); }
-	.tool.ok .tool-icon { color: var(--ink-2); }
-	.tool-body pre, .pictures { padding-left: 30px; }
-	.call { padding-left: 33px; }
-	.thinking div { border-left-color: var(--ink); }
-
-	/* The composer: a ruled box. */
-	#composer { border-color: var(--ink); box-shadow: none; }
-	#composer:focus-within { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
-	.round-btn:hover:not(:disabled), .btn-primary:hover:not(:disabled) { background: color-mix(in oklch, var(--primary) 86%, var(--ink)); }
-	.btn-secondary, input:not([type="checkbox"]), textarea:not(#input) { border-color: var(--ink); }
-	.segmented button[aria-checked="true"] { background: var(--ink); color: var(--bg); box-shadow: none; }
-
-	/* The welcome. */
-	#welcome .logo, .gate-card .logo { filter: none; }
-	.idea { border-color: var(--ink); color: var(--ink); }
-	.idea:hover { background: var(--ink); border-color: var(--ink); color: var(--bg); }
-	.idea .icon, .idea:hover .icon { color: inherit; }
-	.gate { background: var(--bg); }
-
-	/* Menus and dialogs: ruled, and a dialog framed in a double rule like a boxed story. */
-	.menu { border-color: var(--ink); }
-	dialog { border: 3px double var(--ink); }
-	#toast { background: var(--ink); color: var(--bg); }
 }
 
 /* ---- Klein ---- */
@@ -1497,6 +1415,101 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.server-mark { background: var(--ink); color: var(--bg); }
 	.server-mark .icon { color: inherit; }
 	#toast { background: var(--ink); color: var(--bg); }
+}
+
+/* ---- Riso ---- */
+
+/* A zine off a risograph: grain in the paper, headlines in a condensed grotesque, and everything printed in two inks
+   whose plates are a few pixels apart. The person's messages and what acts are pink with a blue plate behind them,
+   the agent's work is outlined in ink with a pink plate, and table heads and the item under the pointer are pink
+   halftone. Rows keep the default's heights, so the page is as dense. */
+[data-theme="riso"] {
+	--grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.4 0 0 0 0 0.38 0 0 0 0 0.45 0.6 0 0 0 -0.24'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
+	--halftone: radial-gradient(circle, var(--pink) 1.1px, transparent 1.35px) 0 0 / 4px 4px;
+	::selection { background: var(--pink); color: var(--navy); }
+	/* The grain is fixed to the window, so every sheet that shows it lines up with the others. */
+	body, .gate { background: var(--grain) fixed, var(--bg); }
+	#dock::before { background: var(--grain) fixed, var(--bg); mask-image: linear-gradient(transparent, #000); }
+
+	/* Type: a condensed grotesque for what the harness prints large, the headline misregistered in pink. */
+	.brand { font: 800 19px/1 var(--display); letter-spacing: -0.01em; }
+	.brand .logo, #welcome .logo, .gate-card .logo { filter: drop-shadow(2px 1.5px 0 var(--blue)); }
+	#bar h1 { font: 700 19px/1.2 var(--display); }
+	#welcome h2 { margin-bottom: 14px; font: 800 60px/0.95 var(--display); letter-spacing: -0.02em; color: var(--blue); text-shadow: 3px 2px 0 var(--pink); }
+	.gate-card h1 { font: 800 44px/0.98 var(--display); letter-spacing: -0.02em; color: var(--blue); text-shadow: 2.5px 2px 0 var(--pink); }
+	.doc-body h1 { font: 800 52px/0.98 var(--display); letter-spacing: -0.02em; color: var(--blue); text-shadow: 3px 2px 0 var(--pink); }
+	.doc-body h2, .sheet-head h2, .sheet-small h2, #claude h2 { font-family: var(--display); font-size: 22px; font-weight: 700; letter-spacing: -0.005em; }
+	.assistant h3, .assistant h4, .assistant h5, .assistant h6 { font-family: var(--display); font-weight: 700; letter-spacing: 0; }
+	.assistant h3 { font-size: 22px; }
+	.assistant h4 { font-size: 18px; }
+	.group-label, .menu-label { font: 700 12.5px/1.5 var(--display); letter-spacing: 0.03em; color: var(--ink); text-transform: uppercase; }
+
+	/* The sidebar: a sheet of pink paper. */
+	#sidebar { background: var(--grain) fixed, var(--side); border-right: 0; --fill: light-dark(oklch(0.89 0.07 355), oklch(0.27 0.05 335)); }
+	.btn-new { background: var(--pink); border: 0; color: var(--on-primary); box-shadow: 3px 3px 0 var(--blue); font-weight: 600; }
+	.btn-new:hover { background: color-mix(in oklch, var(--pink) 88%, #fff); border: 0; }
+	.btn-new .icon { color: inherit; stroke-width: 2.2; }
+	.session[aria-current="page"] { background: var(--blue); color: var(--on-blue); box-shadow: 2px 2px 0 var(--pink); font-weight: 600; }
+	.session[aria-current="page"] time { color: color-mix(in oklch, var(--on-blue) 72%, transparent); }
+	.session .live { background: var(--pink); box-shadow: none; }
+	.side-bottom { border-top-color: light-dark(oklch(0.85 0.08 355), oklch(0.3 0.05 335)); }
+	.avatar { background: var(--blue); color: var(--on-blue); box-shadow: 2px 2px 0 var(--pink); }
+	/* The weekly limit: blue ink over a halftone. */
+	.meter-track { height: 6px; background: radial-gradient(circle, color-mix(in oklch, var(--ink) 32%, transparent) 1px, transparent 1.3px) 0 50% / 4px 4px; }
+	.meter-fill { background: var(--blue); }
+	.meter.warn .meter-fill { background: var(--pink); }
+
+	/* Controls. */
+	.btn-primary, .round-btn:not(:disabled), .btn-danger { box-shadow: 2px 2px 0 var(--blue); }
+	.btn-primary:hover:not(:disabled), .round-btn:hover:not(:disabled) { background: color-mix(in oklch, var(--pink) 88%, #fff); }
+	.btn-secondary { border: 1.5px solid var(--ink); box-shadow: none; }
+	.round-btn { border-radius: 50%; }
+	.segmented button[aria-checked="true"] { background: var(--blue); color: var(--on-blue); box-shadow: none; }
+	[aria-checked="true"] > .switch { background: var(--blue); }
+	/* The composer: its blue plate turns pink while you write. */
+	#composer { border: 1.5px solid var(--ink); box-shadow: 4px 4px 0 var(--blue); }
+	#composer:focus-within { border-color: var(--ink); box-shadow: 4px 4px 0 var(--pink); }
+
+	/* The conversation. */
+	.user { background: var(--pink); color: var(--on-primary); box-shadow: 3px 3px 0 var(--blue); }
+	.user::selection { background: var(--navy); color: var(--paper); }
+	.assistant a { text-decoration-color: var(--pink); text-decoration-thickness: 2px; }
+	.assistant blockquote { border-left: 3px solid var(--pink); }
+	.assistant hr { border-top: 2px dashed var(--pink); }
+	.steps, .assistant .table, #mcp-list { border: 1.5px solid var(--ink); background: transparent; box-shadow: 3px 3px 0 var(--pink); }
+	.tool + .tool, .tool-body .out, .tool-body .cmd, .calls { border-top: 1px dashed color-mix(in oklch, var(--ink) 35%, transparent); }
+	.tool-icon, .tool.ok .tool-icon { background: var(--blue); color: var(--on-blue); }
+	.mcp-group .tool-icon, .mcp-group.failed .tool-icon { background: var(--pink); color: var(--on-primary); }
+	.tool.failed .tool-icon { background: var(--danger); color: #fff; }
+	.assistant th { background: var(--halftone); color: var(--ink); border-bottom: 1.5px solid var(--ink); font: 700 12.5px/1.5 var(--display); letter-spacing: 0.03em; text-transform: uppercase; }
+	.assistant td { border-bottom: 1px dashed color-mix(in oklch, var(--ink) 30%, transparent); }
+	.assistant .code { border: 1.5px solid var(--ink); }
+	.code-head { border-bottom: 1px dashed color-mix(in oklch, var(--ink) 35%, transparent); }
+	.thinking div { border-left-color: var(--pink); }
+
+	/* The welcome and the sign-in. */
+	.idea { border: 1.5px solid var(--ink); background: transparent; color: var(--ink); }
+	.idea:hover { background: var(--pink); border-color: var(--ink); color: var(--on-primary); }
+	.idea .icon, .idea:hover .icon { color: inherit; }
+	.connect-card { border: 1.5px solid var(--ink); background: transparent; box-shadow: 4px 4px 0 var(--pink); }
+	.claude-mark { background: var(--pink); color: var(--on-primary); box-shadow: 2px 2px 0 var(--blue); }
+	.gate-card a.provider { border: 1.5px solid var(--ink); background: transparent; box-shadow: 3px 3px 0 var(--blue); }
+	.gate-card a.provider:hover { background: var(--pink); color: var(--on-primary); }
+
+	/* Menus and dialogs: inked edges on a pink plate, and the item under the pointer is pink halftone. */
+	.menu { border: 1.5px solid var(--ink); box-shadow: 4px 4px 0 var(--pink); }
+	.menu-item:hover, .menu-item:focus-visible { background: radial-gradient(circle, color-mix(in oklch, var(--pink) 55%, transparent) 0.9px, transparent 1.15px) 0 0 / 4px 4px, var(--accent-soft); }
+	.menu-item.danger:hover { background: var(--danger-soft); }
+	.option-check { color: var(--pink); }
+	dialog { border: 1.5px solid var(--ink); box-shadow: 8px 8px 0 var(--pink); }
+	dialog:not(#viewer) { background: var(--grain) fixed, var(--bg); }
+	dialog::backdrop { backdrop-filter: none; }
+	.how li::before { background: var(--blue); color: var(--on-blue); }
+	.how li.done::before { background: var(--pink); color: var(--on-primary); }
+	#mcp-add { border-color: var(--ink); }
+	.server-mark { background: var(--blue); color: var(--on-blue); }
+	.server-mark .icon { color: inherit; }
+	#toast { background: var(--blue); color: var(--on-blue); box-shadow: 3px 3px 0 var(--pink); }
 }
 
 /* ---- Narrow screens ---- */
