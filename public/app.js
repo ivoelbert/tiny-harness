@@ -85,6 +85,10 @@ async function api(method, path, body) {
 	return data;
 }
 
+// The Worker sends a keep-alive every 5 seconds. A stream that stays silent much longer died without closing,
+// as one can when a deploy restarts the session, so the page drops it and reconnects from its last event.
+const SILENCE_MS = 20_000;
+
 // Reads the session's server-sent events with fetch, which reports a refused sign-in where EventSource cannot.
 // When the connection ends it opens a new one after the last stored event it received.
 async function follow(session) {
@@ -92,6 +96,13 @@ async function follow(session) {
 	while (current === session) {
 		const abort = new AbortController();
 		session.stream = abort;
+		let heard = Date.now();
+		let silent = false;
+		const watchdog = setInterval(() => {
+			if (Date.now() - heard < SILENCE_MS) return;
+			silent = true;
+			abort.abort();
+		}, 5000);
 		try {
 			const response = await fetch(`/api/sessions/${session.id}/stream?after=${session.lastSeq}`, { signal: abort.signal });
 			if (response.status === 401) return showSignIn(me ? "expired" : "");
@@ -103,6 +114,7 @@ async function follow(session) {
 			for (;;) {
 				const { value, done } = await reader.read();
 				if (done) break;
+				heard = Date.now();
 				buffer += value;
 				const frames = buffer.split("\n\n");
 				buffer = frames.pop();
@@ -116,7 +128,9 @@ async function follow(session) {
 				}
 			}
 		} catch (error) {
-			if (abort.signal.aborted) return;
+			if (abort.signal.aborted && !silent) return;
+		} finally {
+			clearInterval(watchdog);
 		}
 		await new Promise((resolve) => setTimeout(resolve, delay));
 		delay = Math.min(delay * 2, 8000);
