@@ -1235,8 +1235,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 
 /* ---- Bauhaus ---- */
 
-/* A poster from Dessau: the triangle, square, and circle on the welcome, a blue quarter circle cut by the corner of
-   each dialog and of the sign-in page, two-pixel black edges, and lowercase headings in a geometric sans. Red squares act, the
+/* A poster from Dessau: the triangle, square, and circle on the welcome, a heavy red bar along the top of each
+   dialog and of the sign-in page, two-pixel black edges, and lowercase headings in a geometric sans. Red squares act, the
    person speaks in blue, and the agent's work is marked in yellow. Rows keep the default's heights, so the page is as
    dense. */
 [data-theme="bauhaus"] {
@@ -1311,22 +1311,17 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.idea .icon, .idea:hover .icon { color: inherit; }
 	.connect-card { border: 2px solid var(--ink); box-shadow: none; }
 	.claude-mark { background: var(--red); color: #fff; }
-	.gate { background: radial-gradient(circle at 100% 0, var(--blue) var(--quarter), transparent calc(var(--quarter) + 0.5px)), var(--bg); --quarter: clamp(112px, 22vw, 300px); }
+	.gate { background: linear-gradient(var(--red), var(--red)) top / 100% 10px no-repeat, var(--bg); }
 	#welcome .logo, .gate-card .logo { filter: none; }
 	.gate-card a.provider { border: 2px solid var(--ink); }
 	.gate-card a.provider:hover { background: var(--yellow); color: var(--black); }
 
-	/* Menus and dialogs: black edges. A dialog you can close has a blue quarter circle cut by its corner, and the close
-	   button sits on it. */
+	/* Menus and dialogs: black edges, and a dialog's top edge is a heavy red bar. The frame is one image, red across
+	   the top 10px and black below, so the bar runs square to both corners where a red top border would meet the
+	   black sides at a slant. */
 	.menu { border: 2px solid var(--ink); }
 	dialog { border: 2px solid var(--ink); }
-	.sheet:has([aria-label="Close"])::before {
-		content: ""; position: absolute; top: 0; right: 0; width: 76px; height: 76px;
-		border-bottom-left-radius: 100%; background: var(--blue);
-	}
-	.sheet [aria-label="Close"] { position: relative; color: #fff; }
-	.sheet [aria-label="Close"]:hover { background: transparent; color: var(--yellow); }
-	.sheet [aria-label="Close"]:focus-visible { outline-color: var(--yellow); outline-offset: -2px; }
+	dialog:not(#viewer) { border-top-width: 10px; border-image: linear-gradient(var(--red) 10px, var(--ink) 0) 10 2 2; }
 	dialog::backdrop { backdrop-filter: none; }
 	.how li::before { background: var(--blue); color: #fff; }
 	.how li.done::before { background: var(--yellow); color: var(--black); }
