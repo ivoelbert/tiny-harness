@@ -2,6 +2,8 @@
 
 @font-face { font-family: "Geist"; src: url("/fonts/geist.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
 @font-face { font-family: "Geist Mono"; src: url("/fonts/geist-mono.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Newsreader"; src: url("/fonts/newsreader.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: "Newsreader"; src: url("/fonts/newsreader-italic.woff2") format("woff2"); font-weight: 400 600; font-style: italic; font-display: swap; }
 
 /* ---- Tokens ---- */
 
@@ -56,6 +58,7 @@
 	--ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 	--sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 	--mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+	--serif: "Newsreader", Georgia, "Times New Roman", serif;
 
 	font: 400 14px/1.5 var(--sans);
 	font-synthesis: none;
@@ -108,6 +111,47 @@
 	--logo-ink: oklch(0.13 0 0);
 	--logo-cursor: oklch(0.13 0 0);
 	--logo-rx: 1.5px;
+
+	--round: 0;
+	--pill: 0;
+}
+
+/* Press: the typographic theme. A broadsheet's newsprint and ink, one press red, square corners, and rules in place
+   of boxes and shadows. Headlines and the agent's replies are set in a serif. Its rules beyond the tokens are under
+   "Press" below. Newsreader loads only when something uses it, so the other themes never download it. */
+[data-theme="press"] {
+	--bg: light-dark(oklch(0.968 0.014 88), oklch(0.165 0.008 60));
+	--side: light-dark(oklch(0.946 0.017 86), oklch(0.14 0.008 60));
+	--surface: light-dark(oklch(0.982 0.01 88), oklch(0.19 0.009 60));
+	--raised: light-dark(oklch(0.986 0.008 88), oklch(0.205 0.009 60));
+	--fill: light-dark(oklch(0.922 0.017 85), oklch(0.235 0.01 60));
+	--fill-strong: light-dark(oklch(0.88 0.02 82), oklch(0.29 0.011 60));
+	--line: light-dark(oklch(0.865 0.02 80), oklch(0.29 0.011 62));
+	--line-strong: light-dark(oklch(0.72 0.022 75), oklch(0.42 0.014 65));
+	--ink: light-dark(oklch(0.17 0.012 60), oklch(0.93 0.02 85));
+	--ink-2: light-dark(oklch(0.37 0.015 60), oklch(0.78 0.018 82));
+	--ink-3: light-dark(oklch(0.52 0.017 62), oklch(0.6 0.016 75));
+	--accent: light-dark(oklch(0.54 0.2 31), oklch(0.68 0.18 33));
+	--accent-soft: light-dark(oklch(0.54 0.2 31 / 0.1), oklch(0.68 0.18 33 / 0.16));
+	--ok: light-dark(oklch(0.5 0.11 150), oklch(0.74 0.12 150));
+	--ok-soft: light-dark(oklch(0.5 0.11 150 / 0.1), oklch(0.74 0.12 150 / 0.13));
+	--danger: light-dark(oklch(0.48 0.18 22), oklch(0.7 0.17 22));
+	--danger-soft: light-dark(oklch(0.48 0.18 22 / 0.08), oklch(0.7 0.17 22 / 0.14));
+	--code-bg: light-dark(oklch(0.944 0.016 86), oklch(0.14 0.008 60));
+	--primary: var(--accent);
+	--on-primary: light-dark(oklch(0.985 0.01 88), oklch(0.14 0.008 60));
+	--scrim: light-dark(oklch(0.2 0.02 60 / 0.35), oklch(0.05 0 0 / 0.6));
+
+	--shadow-color: light-dark(oklch(0.3 0.03 60 / 0.12), oklch(0 0 0 / 0.5));
+	--shadow-sm: none;
+	--shadow-md: 0 14px 30px -18px var(--shadow-color);
+	--shadow-lg: 0 18px 44px -16px var(--shadow-color);
+	--focus: 0 0 0 1px var(--ink);
+
+	--logo: var(--accent);
+	--logo-ink: var(--on-primary);
+	--logo-cursor: var(--on-primary);
+	--logo-rx: 0px;
 
 	--round: 0;
 	--pill: 0;
@@ -806,6 +850,18 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.pv-composer { border: 1.5px solid var(--rule); box-shadow: 2px 2px 0 var(--hard); }
 	.pv-send { box-shadow: inset 0 0 0 1px var(--frame); }
 }
+/* What Press draws beyond its tokens: the column rule, the pull quote, and the ruled tool block. */
+.pv[data-theme="press"] {
+	.pv-side { border-right-color: var(--ink); }
+	.pv-new { background: transparent; box-shadow: inset 0 0 0 1px var(--ink); }
+	.pv-current { background: transparent; box-shadow: inset 2px 0 0 var(--accent); }
+	.pv-user {
+		background: linear-gradient(color-mix(in oklch, var(--ink) 40%, transparent), color-mix(in oklch, var(--ink) 40%, transparent)) 6px 50% / calc(100% - 6px) 3px no-repeat;
+		border-left: 2px solid var(--accent);
+	}
+	.pv-steps { border: 0; border-top: 1.5px solid var(--ink); border-bottom: 1px solid var(--ink); background: transparent; }
+	.pv-composer { border-color: var(--ink); box-shadow: none; }
+}
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.22s; animation-timing-function: var(--ease); }
 
 /* ---- Volt ---- */
@@ -902,6 +958,91 @@ dialog:not([open])::backdrop { opacity: 0; }
 	.how li.done::before { background: var(--primary); color: var(--on-primary); }
 	#mcp-add { border-color: var(--ink); }
 	#toast { background: var(--primary); color: var(--on-primary); box-shadow: inset 0 0 0 1.5px var(--frame), var(--shadow-md); }
+}
+
+/* ---- Press ---- */
+
+/* A broadsheet: the masthead over a double rule, headlines and replies in a serif, section heads in spaced capitals
+   over a rule, the person's messages as pull quotes, and tool calls between a heavy rule and a light one, the way a
+   paper sets a table. Rows keep the default's heights, so the page is as dense. */
+[data-theme="press"] {
+	::selection { background: color-mix(in oklch, var(--accent) 22%, transparent); }
+
+	/* Type. */
+	.brand { font: 650 20px/1 var(--serif); letter-spacing: -0.025em; }
+	#bar h1 { font: 600 20px/1.2 var(--serif); letter-spacing: -0.015em; }
+	#welcome h2 { margin-bottom: 12px; font: 500 46px/1.02 var(--serif); letter-spacing: -0.03em; }
+	.gate-card h1 { font: 600 34px/1.05 var(--serif); letter-spacing: -0.025em; }
+	.doc-body h1 { font: 600 44px/1.05 var(--serif); letter-spacing: -0.03em; }
+	.doc-body h2, .sheet-head h2, .sheet-small h2, .theme-top h2, #claude h2 { font-family: var(--serif); font-size: 21px; font-weight: 600; letter-spacing: -0.015em; }
+	.group-label, .menu-label, .turn-meta, .assistant th { font: 600 10.5px/1.5 var(--sans); letter-spacing: 0.12em; text-transform: uppercase; }
+	.chip { font-size: 11px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; }
+	.chip-dim { font-weight: 500; }
+
+	/* The masthead and the sections of the list. */
+	#sidebar { border-right-color: var(--ink); }
+	.side-top { gap: 12px; margin: 0 12px; padding: 14px 0 12px; border-bottom: 3px double var(--ink); }
+	.side-top .brand { padding: 0; }
+	.btn-new { background: transparent; border-color: var(--ink); color: var(--ink); box-shadow: none; font-weight: 600; }
+	.btn-new:hover { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+	.btn-new .icon, .btn-new:hover .icon { color: inherit; }
+	.group-label { margin: 0 2px 4px; padding: 16px 8px 5px; color: var(--ink); border-bottom: 1px solid var(--ink); }
+	.session[aria-current="page"] { background: transparent; color: var(--ink); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+	.session[aria-current="page"]:hover { background: var(--fill); }
+	.side-bottom { border-top-color: var(--ink); }
+	.avatar { border-radius: 0; box-shadow: 0 0 0 1px var(--ink) inset; }
+	.meter-fill { background: var(--ink); }
+	.meter.warn .meter-fill { background: var(--accent); }
+	#bar { border-bottom-color: var(--ink); }
+
+	/* The conversation. */
+	.assistant { font-family: var(--serif); font-size: 16.5px; line-height: 1.58; }
+	.assistant strong { font-weight: 650; }
+	.assistant h3 { font-size: 22px; font-weight: 600; letter-spacing: -0.015em; }
+	.assistant h4 { font-size: 18px; font-weight: 600; }
+	.assistant h5, .assistant h6 { font-size: 16.5px; font-weight: 600; }
+	.assistant a { text-decoration-color: var(--accent); }
+	.assistant blockquote { border-left: 2px solid var(--accent); font-style: italic; }
+	.assistant hr { border-top: 3px double var(--ink); }
+	.assistant table { font-family: var(--sans); }
+	.assistant .table, .assistant .code, .steps, #mcp-list, .connect-card {
+		border: 0; border-top: 2px solid var(--ink); border-bottom: 1px solid var(--ink); background: transparent; box-shadow: none;
+	}
+	.assistant .code { background: var(--code-bg); }
+	.assistant th { background: transparent; color: var(--ink); border-bottom-color: var(--ink); }
+	.user {
+		padding: 1px 0 1px 15px; border-left: 3px solid var(--accent); background: transparent;
+		font: italic 400 18.5px/1.42 var(--serif); letter-spacing: -0.005em;
+	}
+	.turn-meta { padding-right: 0; }
+	/* Without a box around them, tool rows start at the text's edge. */
+	.tool-head { padding: 0 2px 0 0; }
+	.tool-head:hover { background: transparent; }
+	.tool-head:hover .tool-title { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+	.tool-icon, .tool.ok .tool-icon, .tool.failed .tool-icon, .mcp-group .tool-icon, .mcp-group.failed .tool-icon { background: var(--fill); }
+	.tool.ok .tool-icon { color: var(--ink-2); }
+	.tool-body pre, .pictures { padding-left: 30px; }
+	.call { padding-left: 33px; }
+	.thinking div { border-left-color: var(--ink); }
+
+	/* The composer: a ruled box. */
+	#composer { border-color: var(--ink); box-shadow: none; }
+	#composer:focus-within { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+	.round-btn:hover:not(:disabled), .btn-primary:hover:not(:disabled) { background: color-mix(in oklch, var(--primary) 86%, var(--ink)); }
+	.btn-secondary, input:not([type="checkbox"]), textarea:not(#input) { border-color: var(--ink); }
+	.segmented button[aria-checked="true"] { background: var(--ink); color: var(--bg); box-shadow: none; }
+
+	/* The welcome. */
+	#welcome .logo, .gate-card .logo { filter: none; }
+	.idea { border-color: var(--ink); color: var(--ink); }
+	.idea:hover { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+	.idea .icon, .idea:hover .icon { color: inherit; }
+	.gate { background: var(--bg); }
+
+	/* Menus and dialogs: ruled, and a dialog framed in a double rule like a boxed story. */
+	.menu { border-color: var(--ink); }
+	dialog { border: 3px double var(--ink); }
+	#toast { background: var(--ink); color: var(--bg); }
 }
 
 /* ---- Narrow screens ---- */

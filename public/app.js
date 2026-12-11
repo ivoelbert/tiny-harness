@@ -331,6 +331,7 @@ async function refreshMe() {
 const THEMES = [
 	{ value: "warm", label: "Warm" },
 	{ value: "volt", label: "Volt" },
+	{ value: "press", label: "Press" },
 ];
 $("theme-options").replaceChildren(
 	...THEMES.map((option) => {
