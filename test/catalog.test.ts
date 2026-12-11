@@ -35,7 +35,7 @@ test("a provider's OAuth app is two Worker secrets, and both are needed", () => 
 	assert.equal(ready(github, appsOf(APP)), true);
 	// A provider that registers clients itself needs nothing from the deployment, and never gets its secrets.
 	assert.equal(ready(selfRegistering, {}), true);
-	assert.deepEqual(appsOf({ OAUTH_LINEAR_CLIENT_ID: "x", OAUTH_LINEAR_CLIENT_SECRET: "y", ADMIN_KEY: "k" }), {});
+	assert.deepEqual(appsOf({ OAUTH_LINEAR_CLIENT_ID: "x", OAUTH_LINEAR_CLIENT_SECRET: "y", MCP_KEY: "k" }), {});
 });
 
 test("a sign-in uses the deployment's app when there is one, and the client document otherwise", () => {
