@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CATALOG, appSecretNames, appsOf, catalogEntry, ready } from "../src/catalog.ts";
+import { CATALOG, appSecretNames, appsOf, catalogEntry, ready, urlFor, urlsOf } from "../src/catalog.ts";
 import { publicHttpsProblem, validName, validateServer } from "../src/mcp.ts";
 import { NeedsSignIn, StoredProvider } from "../src/oauth.ts";
 
@@ -9,12 +9,36 @@ const github = catalogEntry("github")!;
 const selfRegistering = { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp" };
 const APP = { OAUTH_GITHUB_CLIENT_ID: "Ov23abc", OAUTH_GITHUB_CLIENT_SECRET: "shh" };
 
-test("every built-in server has a usable name and a public https address", () => {
+test("every built-in server has a usable name and only public https addresses", () => {
 	for (const entry of CATALOG) {
 		assert.ok(validName(entry.name), entry.name);
-		assert.equal(publicHttpsProblem(new URL(entry.url)), undefined, entry.name);
+		const urls = urlsOf(entry);
+		assert.ok(urls.length > 0, entry.name);
+		for (const url of urls) assert.equal(publicHttpsProblem(new URL(url)), undefined, url);
+		// Two regions at one address could not be told apart once stored.
+		assert.equal(new Set(urls).size, urls.length, entry.name);
+		if (entry.regions) assert.equal(new Set(entry.regions.map((region) => region.id)).size, entry.regions.length, entry.name);
 	}
 	assert.equal(new Set(CATALOG.map((entry) => entry.name)).size, CATALOG.length);
+});
+
+test("a sign-in connects the region the user chose, and only a region of the catalog", () => {
+	const datadog = catalogEntry("datadog")!;
+	assert.equal(urlFor(datadog, "us5"), "https://mcp.us5.datadoghq.com/api/unstable/mcp-server/mcp");
+	assert.equal(urlFor(datadog, "eu1"), "https://mcp.datadoghq.eu/api/unstable/mcp-server/mcp");
+	assert.equal(urlFor(datadog, undefined), undefined);
+	assert.equal(urlFor(datadog, "https://evil.example/mcp"), undefined);
+	// A provider with one address ignores a region.
+	assert.equal(urlFor(github, "eu"), github.url);
+});
+
+test("the Slack app's manifest grants exactly the scopes a sign-in asks for", () => {
+	// Slack refuses a sign-in that asks for a scope the app lacks, and its MCP server refuses apps without MCP.
+	const slack = catalogEntry("slack")!;
+	const manifest = slack.app!.manifest!("https://harness.example") as { oauth_config: { redirect_urls: string[]; scopes: { user: string[] } }; settings: { is_mcp_enabled: boolean } };
+	assert.deepEqual(manifest.oauth_config.scopes.user, slack.scope!.split(" "));
+	assert.deepEqual(manifest.oauth_config.redirect_urls, ["https://harness.example/oauth/callback"]);
+	assert.equal(manifest.settings.is_mcp_enabled, true);
 });
 
 test("a user cannot store a server of their own under a built-in name", () => {

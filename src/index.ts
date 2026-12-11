@@ -263,7 +263,8 @@ export default {
 		// cookie: the provider sends the browser to a static page, which passes what it received to "finish".
 		if (collection === "mcp" && id && method === "POST" && !extra && validName(id)) {
 			if (action === "signin") {
-				const started = await registry.oauthStart(id, url.origin, appsOf(env));
+				const { region } = ((await request.json().catch(() => null)) ?? {}) as { region?: unknown };
+				const started = await registry.oauthStart(id, url.origin, appsOf(env), typeof region === "string" ? region : undefined);
 				return json(started, "url" in started ? 200 : 400);
 			}
 			if (action === "signout") {

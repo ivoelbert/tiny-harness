@@ -2,7 +2,7 @@
 // Claude connection, their sessions, and the MCP servers they connected.
 import { DurableObject } from "cloudflare:workers";
 import { auth } from "@modelcontextprotocol/client";
-import { CATALOG, catalogEntry, ready, type CatalogEntry, type OAuthApp, type OAuthApps } from "./catalog";
+import { CATALOG, catalogEntry, ready, urlFor, urlsOf, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
 import { SESSION_MS, mayJoin, randomToken, sha256, type Identity } from "./signin";
@@ -190,9 +190,9 @@ export class Registry extends DurableObject<Env> {
 			}),
 		);
 		const builtin = CATALOG.map((entry) => ({
-			...(stored.find((server) => server.name === entry.name) ?? { name: entry.name, url: entry.url, headerNames: [], tools: null, oauth: { signedIn: false, issuer: null } }),
+			...(stored.find((server) => server.name === entry.name) ?? { name: entry.name, url: entry.url ?? "", headerNames: [], tools: null, oauth: { signedIn: false, issuer: null } }),
 			title: entry.title,
-			builtin: { title: entry.title, ready: ready(entry, apps) },
+			builtin: { title: entry.title, ready: ready(entry, apps), regions: entry.regions ?? null },
 		}));
 		return [...builtin, ...stored.filter((server) => !catalogEntry(server.name)).map((server) => ({ ...server, builtin: null }))];
 	}
@@ -239,14 +239,17 @@ export class Registry extends DurableObject<Env> {
 
 	// Starts a sign-in and returns the address of the provider's page for the owner's browser.
 	// `origin` is the harness's own public address, where the provider sends the browser back to.
-	async oauthStart(name: string, origin: string, apps: OAuthApps): Promise<{ url: string } | { error: string }> {
+	// `region` picks the server of a built-in provider that runs one per region.
+	async oauthStart(name: string, origin: string, apps: OAuthApps, region?: string): Promise<{ url: string } | { error: string }> {
 		return this.exclusive(name, async () => {
 			const entry = catalogEntry(name);
 			if (entry) {
 				if (!ready(entry, apps)) {
 					return { error: `${entry.title} is not set up on this tiny-harness yet. Whoever runs it has to register an OAuth app with ${entry.title} and store it with: npm run oauth-app ${name}` };
 				}
-				await this.builtinPut(entry);
+				const url = urlFor(entry, region);
+				if (!url) return { error: `Choose where you use ${entry.title}, then connect again.` };
+				await this.builtinPut(entry.name, url);
 			}
 			const loaded = await this.oauthLoad(name, apps);
 			if (!loaded) return { error: `No MCP server is named ${name}.` };
@@ -365,19 +368,20 @@ export class Registry extends DurableObject<Env> {
 		if (!server) return undefined;
 		const [row] = this.sql.exec<{ sealed: string }>("SELECT sealed FROM mcp_oauth WHERE name = ?", name).toArray();
 		const record: OAuthRecord = row ? JSON.parse(await unseal(this.env.MCP_KEY, `oauth:${name}`, row.sealed)) : { clients: {} };
-		// The deployment's OAuth app is used only at the address the catalog gives its server.
+		// The deployment's OAuth app is used only at an address the catalog gives its server.
 		const entry = catalogEntry(name);
-		const builtin = entry?.url === server.url ? entry : undefined;
+		const builtin = entry && urlsOf(entry).includes(server.url) ? entry : undefined;
 		return { url: server.url, app: builtin && apps[builtin.name], scope: builtin?.scope, record };
 	}
 
-	// A built-in server is stored when a user first connects it. Call it inside exclusive().
-	private async builtinPut(entry: CatalogEntry): Promise<void> {
-		const [row] = this.sql.exec<{ url: string }>("SELECT url FROM mcp_servers WHERE name = ?", entry.name).toArray();
-		if (row?.url === entry.url) return;
-		const headers = await seal(this.env.MCP_KEY, entry.name, "{}");
-		this.sql.exec("INSERT OR REPLACE INTO mcp_servers (name, url, sealed, header_names, tools) VALUES (?, ?, ?, '[]', NULL)", entry.name, entry.url, headers);
-		this.sql.exec("DELETE FROM mcp_oauth WHERE name = ?", entry.name);
+	// A built-in server is stored when a user first connects it, at the address of the catalog the user chose.
+	// Choosing another region starts over. Call it inside exclusive().
+	private async builtinPut(name: string, url: string): Promise<void> {
+		const [row] = this.sql.exec<{ url: string }>("SELECT url FROM mcp_servers WHERE name = ?", name).toArray();
+		if (row?.url === url) return;
+		const headers = await seal(this.env.MCP_KEY, name, "{}");
+		this.sql.exec("INSERT OR REPLACE INTO mcp_servers (name, url, sealed, header_names, tools) VALUES (?, ?, ?, '[]', NULL)", name, url, headers);
+		this.sql.exec("DELETE FROM mcp_oauth WHERE name = ?", name);
 	}
 
 	private async oauthSave(name: string, record: OAuthRecord): Promise<void> {

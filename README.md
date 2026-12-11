@@ -62,7 +62,7 @@ Limit: there is no per-call approval. A server a session can reach can be called
 
 Most hosted MCP servers want an OAuth sign-in instead of a pasted token. A user never fills anything in for that:
 
-- **Built-in servers** (GitHub; the list is `src/catalog.ts`) have a **Connect** button under "Connections". The browser goes to the provider, the user approves, and the provider sends them back.
+- **Built-in servers** (GitHub, Slack, PostHog and Datadog; the list is `src/catalog.ts`) have a **Connect** button under "Connections". The browser goes to the provider, the user approves, and the provider sends them back. PostHog and Datadog run a server per region, so Connect first asks where the user opens them, such as `us5.datadoghq.com`.
 - **Any other server**, such as Linear, Notion, or Sentry: "Add a server" takes its URL, and **Sign in** does the rest if the server uses OAuth.
 
 The Worker runs the flow with the MCP SDK's client code (`src/oauth.ts`, `Registry` in `src/registry.ts`): it finds the server's authorization server from the server's own metadata, uses PKCE (S256), checks the issuer, and renews access tokens with the refresh token, shortly before they end or once after the server refuses one.
@@ -71,14 +71,14 @@ How the harness introduces itself depends on what the provider accepts:
 
 | The provider accepts | Who does what | Examples |
 |---|---|---|
-| A client ID metadata document | Nobody does anything. The harness publishes one at `/oauth/client.json` | Linear, Notion, Sentry |
-| Dynamic client registration | Nobody does anything. The harness registers itself once | Cloudflare |
-| Only apps registered by hand | Whoever deploys the harness registers one app, once (see [Set up](#set-up)). Every user's sign-in goes through it | GitHub |
+| A client ID metadata document | Nobody does anything. The harness publishes one at `/oauth/client.json` | PostHog, Linear, Notion, Sentry |
+| Dynamic client registration | Nobody does anything. The harness registers itself once | Datadog, Cloudflare |
+| Only apps registered by hand | Whoever deploys the harness registers one app, once (see [Set up](#set-up)). Every user's sign-in goes through it | GitHub, Slack |
 
 What keeps a sign-in safe:
 
 - **Tokens never enter the container.** Access and refresh tokens are sealed like header credentials, added to requests by the Worker, and scrubbed from answers. No route returns them.
-- **The deployment's OAuth app is not in the page or the database.** Its client ID and secret are Worker secrets. They are used only for the built-in server they belong to, at the address `src/catalog.ts` gives it, and a user cannot store a server of their own under a built-in name.
+- **The deployment's OAuth app is not in the page or the database.** Its client ID and secret are Worker secrets. They are used only for the built-in server they belong to, at an address `src/catalog.ts` gives it (a user picks a region, never an address), and a user cannot store a server of their own under a built-in name.
 - **Only you can start or finish one.** The provider sends your browser to a static page, `/oauth/callback`, which passes the result to the API with your sign-in cookie. A link to that page opened by someone else, or with a made-up `state`, does nothing.
 - **One use, ten minutes.** A sign-in's `state` and PKCE verifier work once and for ten minutes. The provider's error text is never shown, because anyone can put text in a link.
 - **Public HTTPS only.** An MCP server chooses the addresses of its metadata and its authorization server, so the Worker contacts them only at public HTTPS addresses and follows no redirect.
@@ -115,6 +115,12 @@ GitHub signs in only apps that were registered with it, so the GitHub button say
 2. Run `npm run oauth-app github` and enter the client ID and the secret. The secret is not shown, and both are stored as Worker secrets (`OAUTH_GITHUB_CLIENT_ID`, `OAUTH_GITHUB_CLIENT_SECRET`).
 
 The button works a few seconds later. The harness asks GitHub for the `repo` scope. `npm run oauth-app github remove` deletes the app's secrets again.
+
+### Slack, once per deployment
+
+Slack's MCP server, too, signs in only apps registered with it, and only apps that stay inside one Slack workspace. Run `npm run oauth-app slack`: it asks for your harness's address and prints a link that creates the app with everything filled in, which are the callback URL, MCP access, and the user scopes Slack's tools need. Pick the workspace, create the app, and enter its client ID and secret from Basic Information. People of that workspace can then connect Slack.
+
+Datadog may ask an organization admin to allow the harness first: if connecting fails, add your harness's address followed by `/oauth/callback` under Organization Settings, MCP OAuth Redirect URLs.
 
 ### Deleting old snapshots, once per deployment
 

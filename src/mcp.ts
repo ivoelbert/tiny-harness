@@ -11,7 +11,7 @@
 // owner stored, so nothing in the container can read a credential or point one at another address.
 
 // With its extension, so that Node can load this file in the tests.
-import { catalogEntry } from "./catalog.ts";
+import { catalogEntry, type Region } from "./catalog.ts";
 
 export const MCP_HOST = "mcp.internal";
 
@@ -19,7 +19,7 @@ export const MCP_HOST = "mcp.internal";
 export type McpServerInput = { url: string; headers: Record<string, string>; tools: string[] | null };
 // What the page may see. `name` is the key the agent calls the server by, and `title` the name its owner gave it.
 // `builtin` is set for a server of the catalog; `ready` is false while the deployment lacks the OAuth app
-// that server's provider requires.
+// that server's provider requires, and `regions` lists the servers of a provider that runs one per region.
 export type McpServerInfo = {
 	name: string;
 	title: string;
@@ -27,7 +27,7 @@ export type McpServerInfo = {
 	headerNames: string[];
 	tools: string[] | null;
 	oauth: { signedIn: boolean; issuer: string | null };
-	builtin: { title: string; ready: boolean } | null;
+	builtin: { title: string; ready: boolean; regions: readonly Region[] | null } | null;
 };
 // What the gateway works with.
 export type McpServerOpen = { url: string; headers: Record<string, string>; tools: string[] | null; signedIn: boolean };

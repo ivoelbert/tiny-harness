@@ -24,17 +24,20 @@ let secrets;
 if (action === "remove") {
 	secrets = { [secretNames.clientId]: null, [secretNames.clientSecret]: null };
 } else {
-	console.log(
-		[
-			`${entry.title} only signs in apps that were registered with it. Register one for this tiny-harness, once:`,
-			"",
-			`  1. Open ${entry.app.registerAt}`,
-			"  2. As the callback (redirect) URL, enter the address of your tiny-harness followed by /oauth/callback",
-			"  3. Register the app, then create a client secret for it.",
-			"",
-		].join("\n"),
-	);
 	try {
+		console.log(`${entry.title} only signs in apps that were registered with it. Register one for this tiny-harness, once.\n`);
+		let steps;
+		if (entry.app.manifest) {
+			// The provider builds the whole app from a manifest, so a link to its page has every setting filled in.
+			const origin = new URL(await ask("Your tiny-harness's address, such as https://tiny-harness.example.workers.dev: ")).origin;
+			const link = new URL(entry.app.registerAt);
+			link.searchParams.set("new_app", "1");
+			link.searchParams.set("manifest_json", JSON.stringify(entry.app.manifest(origin)));
+			steps = [`Open this link, which fills in the whole app:\n\n     ${link}\n`, "Pick your workspace and create the app.", "Under Basic Information, copy the Client ID and the Client Secret."];
+		} else {
+			steps = [`Open ${entry.app.registerAt}`, "As the callback (redirect) URL, enter the address of your tiny-harness followed by /oauth/callback", "Register the app, then create a client secret for it."];
+		}
+		console.log([...steps.map((step, i) => `  ${i + 1}. ${step}`), ""].join("\n"));
 		const clientId = await ask("Client ID: ");
 		const clientSecret = await ask("Client secret (not shown): ", true);
 		if (!clientId || !clientSecret || /\s/.test(clientId + clientSecret)) throw new Error("A client ID and a client secret are both needed, each without spaces. Nothing was stored.");

@@ -4,20 +4,81 @@
 // deploys the harness registers one OAuth app with such a provider, once, and stores it in two Worker
 // secrets with `npm run oauth-app <name>`. Every sign-in of the deployment then goes through that app.
 
+// One region of a provider that runs a server per region, such as Datadog's sites. `host` is the address
+// people open the provider at, which is how they know their region.
+export type Region = { id: string; title: string; host: string; url: string };
+
 export type CatalogEntry = {
 	name: string;
 	title: string;
-	// The app's secret is sent to the authorization server this address names, so only the harness chooses it.
-	url: string;
 	// The scopes to ask for. Without it, the harness asks for what the server says it needs.
 	scope?: string;
-	// Set when the provider needs an OAuth app of the deployment. `registerAt` is where to create one.
-	app?: { registerAt: string };
-};
+	// Set when the provider needs an OAuth app of the deployment. `registerAt` is where to create one, and
+	// `manifest`, when the provider takes one, is the app's whole setup for this tiny-harness's address.
+	app?: { registerAt: string; manifest?: (origin: string) => unknown };
+} & (
+	// The address. A provider with a server per region lists them instead, and the user picks theirs on Connect.
+	// Either way the harness chooses every address, because the deployment's app secret goes where it points.
+	{ url: string; regions?: undefined } | { url?: undefined; regions: readonly Region[] }
+);
+
+// The user tokens Slack's MCP server takes, one for each of its tools. Slack refuses a sign-in that asks for a
+// scope its app lacks, so the app's manifest lists exactly these.
+const SLACK_SCOPES = [
+	"canvases:read", "canvases:write", "channels:history", "channels:read", "channels:write", "chat:write", "emoji:read",
+	"files:read", "files:write", "groups:history", "groups:read", "groups:write", "im:history", "im:read", "im:write",
+	"lists:read", "lists:write", "mpim:history", "mpim:read", "mpim:write", "reactions:read", "reactions:write",
+	"search:read.files", "search:read.im", "search:read.mpim", "search:read.private", "search:read.public", "search:read.users",
+	"todos:read", "todos:write", "users:read", "users:read.email",
+];
+
+const datadog = (id: string, host: string, site: string): Region => ({ id, title: id.toUpperCase(), host, url: `https://mcp.${site}/api/unstable/mcp-server/mcp` });
 
 export const CATALOG: readonly CatalogEntry[] = [
 	{ name: "github", title: "GitHub", url: "https://api.githubcopilot.com/mcp/", scope: "repo", app: { registerAt: "https://github.com/settings/applications/new" } },
+	{
+		name: "slack",
+		title: "Slack",
+		url: "https://mcp.slack.com/mcp",
+		scope: SLACK_SCOPES.join(" "),
+		// Slack lets only internal and Marketplace apps use its MCP server, so the app stays in one workspace.
+		app: {
+			registerAt: "https://api.slack.com/apps",
+			manifest: (origin) => ({
+				display_information: { name: "tiny-harness", description: "Lets tiny-harness sessions read and write Slack as you." },
+				oauth_config: { redirect_urls: [`${origin}/oauth/callback`], scopes: { user: SLACK_SCOPES } },
+				settings: { is_mcp_enabled: true, org_deploy_enabled: false, socket_mode_enabled: false, token_rotation_enabled: false },
+			}),
+		},
+	},
+	{
+		name: "posthog",
+		title: "PostHog",
+		regions: [
+			{ id: "us", title: "US Cloud", host: "us.posthog.com", url: "https://mcp.posthog.com/mcp" },
+			{ id: "eu", title: "EU Cloud", host: "eu.posthog.com", url: "https://mcp-eu.posthog.com/mcp" },
+		],
+	},
+	{
+		name: "datadog",
+		title: "Datadog",
+		regions: [
+			datadog("us1", "app.datadoghq.com", "datadoghq.com"),
+			datadog("us3", "us3.datadoghq.com", "us3.datadoghq.com"),
+			datadog("us5", "us5.datadoghq.com", "us5.datadoghq.com"),
+			datadog("eu1", "app.datadoghq.eu", "datadoghq.eu"),
+			datadog("ap1", "ap1.datadoghq.com", "ap1.datadoghq.com"),
+			datadog("ap2", "ap2.datadoghq.com", "ap2.datadoghq.com"),
+		],
+	},
 ];
+
+// Every address the harness may store for the entry.
+export const urlsOf = (entry: CatalogEntry): string[] => (entry.regions ? entry.regions.map((region) => region.url) : [entry.url]);
+
+// The address to connect: the chosen region's, or the only one. Undefined for a region the entry does not have.
+export const urlFor = (entry: CatalogEntry, region: string | undefined): string | undefined =>
+	entry.regions ? entry.regions.find((candidate) => candidate.id === region)?.url : entry.url;
 
 export const catalogEntry = (name: string) => CATALOG.find((entry) => entry.name === name);
 
