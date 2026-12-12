@@ -1,0 +1,498 @@
+// The open session's transcript: how each stored event is drawn, the status of the turn that runs, the button that
+// sends or stops, scrolling with the newest output, and the plan's usage the events report.
+import { render } from "./markdown.js";
+import { state, MODELS, EFFORTS } from "./state.js";
+import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
+import { titleOf, MARKS } from "./connections.js";
+
+// What the rest of the page does when the transcript learns something; app.js sets them.
+export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {} };
+
+// A session as the page shows it: its ID, the last stored event shown, the request that carries its event stream,
+// and its transcript element. `mcpOff` is the connections switched off, which a new session keeps until it is
+// created. `pending` holds tool calls waiting for their result, by tool_use ID. `startedAt` is when the running
+// turn started, for the timer next to the status. A session is `ready` once its history is drawn: until then its
+// transcript is built off the page, so it appears complete in one step instead of piece by piece. `sent` is the
+// message the person just sent, already on the page before the Worker stores it.
+export function blankSession(id) {
+	const log = el("div", "transcript");
+	// A finished entrance animation is removed, so it does not play again when the transcript is shown again.
+	log.addEventListener("animationend", (event) => event.target.classList.remove("enter", "reveal"));
+	return { id, lastSeq: 0, stream: null, running: false, mcpOff: [], log, pending: new Map(), startedAt: 0, ready: !id, usage: null, sent: null };
+}
+
+const MODEL_NAMES = Object.fromEntries(MODELS.map((option) => [option.value, option.label]));
+const EFFORT_NAMES = Object.fromEntries(EFFORTS.map((option) => [option.value, option.name]));
+let liveText = "";
+let timer;
+
+// ---- Running, and the button that sends or stops ----
+
+export function setStatus(text) {
+	$("status-text").textContent = text;
+}
+
+// Send while the composer holds a message, Stop while a turn runs. One button, so it never moves.
+export function updateAct() {
+	const act = $("act");
+	const running = state.current.running && state.current.ready;
+	act.classList.toggle("running", running);
+	act.setAttribute("aria-label", running ? "Stop" : "Send");
+	if (!running) act.disabled = !$("input").value.trim();
+}
+
+export function setRunning(running, label = "Working") {
+	const { current } = state;
+	const changed = current.running !== running;
+	current.running = running;
+	if (running) current.startedAt ||= Date.now();
+	else current.startedAt = 0;
+	if (!current.ready) return;
+	paintRunning(label);
+	if (changed) hooks.runningChanged();
+}
+
+// Shows whether the open session is running: the button, the mark by the title, and the status line with its timer.
+export function paintRunning(label = "Working") {
+	const { current } = state;
+	const running = current.running && current.ready;
+	if (running) $("act").disabled = false;
+	updateAct();
+	$("status").hidden = !running;
+	$("live-mark").hidden = !running;
+	if (running) setStatus(label);
+	clearInterval(timer);
+	if (!running) return;
+	// -1 means a replayed turn whose first timestamped event has not arrived yet.
+	const tick = () => {
+		$("status-time").textContent = current.startedAt > 0 ? duration(Date.now() - current.startedAt) : "";
+	};
+	tick();
+	timer = setInterval(tick, 1000);
+}
+
+export function stopTimer() {
+	clearInterval(timer);
+}
+
+// ---- Scrolling ----
+
+const scroller = $("scroll");
+const nearBottom = (margin = 80) => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < margin;
+export const toBottom = () => {
+	scroller.scrollTop = scroller.scrollHeight;
+};
+// Keeps the newest output in view unless the reader has scrolled up. Only output that arrives while the reader
+// watches animates in; history drawn off the page does not.
+function append(parent, ...nodes) {
+	if (!state.current.ready) return parent.append(...nodes);
+	const pinned = nearBottom();
+	if (parent === state.current.log) for (const node of nodes) node.classList.add("enter");
+	parent.append(...nodes);
+	if (pinned) toBottom();
+}
+
+// Whether the view follows the newest output. Content that grows later, such as a picture that finishes
+// loading, keeps a following view at the bottom. Only scrolling up stops following, because a scroll event
+// can arrive after the content already grew.
+let following = true;
+let lastTop = 0;
+const updateScrollUi = () => {
+	$("to-bottom").hidden = nearBottom(240);
+};
+scroller.addEventListener(
+	"scroll",
+	() => {
+		if (nearBottom()) following = true;
+		else if (scroller.scrollTop < lastTop - 2) following = false;
+		lastTop = scroller.scrollTop;
+		updateScrollUi();
+	},
+	{ passive: true },
+);
+new ResizeObserver(() => {
+	if (following) toBottom();
+	updateScrollUi();
+}).observe($("column"));
+$("to-bottom").addEventListener("click", () => scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" }));
+
+// Shown in place of a transcript while its history loads. It fades in only when loading takes long enough to notice.
+export const loader = el("div", "transcript loading");
+loader.setAttribute("aria-label", "Loading the session");
+loader.append(el("div", "bone user-bone"), el("div", "bone"), el("div", "bone"), el("div", "bone short"));
+
+// Puts a transcript in the column and shows its newest part.
+export function mount(node) {
+	const shown = $("column").querySelector(":scope > .transcript");
+	if (shown !== node) shown.replaceWith(node);
+	// An entrance cut short when the transcript was last taken off the page would otherwise play again.
+	node.classList.remove("reveal");
+	for (const entering of node.querySelectorAll(".enter")) entering.classList.remove("enter");
+	following = true;
+	toBottom();
+	lastTop = scroller.scrollTop;
+	updateScrollUi();
+}
+
+// Shows a session whose history is drawn: once the newest pictures are decoded, so none of them grows the page
+// after it appears, and at most a moment later.
+async function reveal(session) {
+	const pictures = [...session.log.querySelectorAll("img")].slice(-6);
+	await Promise.race([Promise.all(pictures.map((image) => image.decode().catch(() => {}))), new Promise((resolve) => setTimeout(resolve, 800))]);
+	if (state.current !== session) return;
+	session.ready = true;
+	mount(session.log);
+	session.log.classList.add("reveal");
+	paintRunning();
+	hooks.runningChanged();
+	if (session.usage) showUsage(session.usage);
+}
+
+// ---- Drawing events ----
+
+// Gives each code block in a rendered reply a header with its language and a copy button.
+function decorateCode(container) {
+	for (const pre of container.querySelectorAll(":scope > pre, blockquote > pre")) {
+		const box = el("div", "code");
+		const head = el("div", "code-head");
+		head.append(el("span", "", pre.dataset.lang || "text"), el("span", "grow"));
+		const copy = el("button", "copy");
+		copy.type = "button";
+		copy.append(icon("copy"), el("span", "", "Copy"));
+		copy.addEventListener("click", async () => {
+			await navigator.clipboard.writeText(pre.textContent);
+			copy.classList.add("done");
+			copy.replaceChildren(icon("check"), el("span", "", "Copied"));
+			setTimeout(() => {
+				copy.classList.remove("done");
+				copy.replaceChildren(icon("copy"), el("span", "", "Copy"));
+			}, 1600);
+		});
+		head.append(copy);
+		pre.replaceWith(box);
+		box.append(head, pre);
+	}
+}
+
+function renderReply(node, text) {
+	render(node, text);
+	decorateCode(node);
+}
+
+function note(text, iconName, className = "") {
+	const node = el("p", `note ${className}`.trim());
+	if (iconName) node.append(icon(iconName));
+	node.append(el("span", "", text));
+	append(state.current.log, node);
+}
+
+function problem(text) {
+	const node = el("div", "problem");
+	node.append(icon("alert"), el("span", "", text));
+	append(state.current.log, node);
+}
+
+export function setLive(kind, text) {
+	liveText = text;
+	const live = $("live");
+	if (kind === "text") renderReply(live, text);
+	else live.replaceChildren();
+	if (kind && state.current.running) setStatus({ text: "Writing", thinking: "Thinking", tool_use: "Writing a command" }[kind] ?? "Working");
+	if (kind === "text" && nearBottom(200)) toBottom();
+}
+
+const textOf = (content) => (typeof content === "string" ? content : (content ?? []).map((block) => block.text ?? `[${block.type}]`).join("\n"));
+
+// A run of commands shares one card. A reply or note between them starts a new card.
+function stepsCard() {
+	const last = state.current.log.lastElementChild;
+	if (last?.classList.contains("steps")) return last;
+	const steps = el("div", "steps");
+	append(state.current.log, steps);
+	return steps;
+}
+
+export function showUserMessage(text, modelName, effortName) {
+	$("welcome").hidden = true;
+	const turn = el("div", "turn-start");
+	turn.append(el("div", "user", text));
+	if (modelName) turn.append(el("div", "turn-meta", `${MODEL_NAMES[modelName] ?? modelName} · ${EFFORT_NAMES[effortName] ?? effortName} effort`));
+	append(state.current.log, turn);
+	if (state.current.ready) toBottom();
+	return turn;
+}
+
+function showAssistantBlock(block, at, streamed) {
+	const { current } = state;
+	if (block.type === "text" && block.text.trim()) {
+		const message = el("div", "assistant");
+		renderReply(message, block.text);
+		append(current.log, message);
+		if (streamed) message.classList.remove("enter");
+	} else if (block.type === "thinking" && block.thinking?.trim()) {
+		const details = el("details", "thinking");
+		const summary = el("summary");
+		summary.append(el("span", "", "Thought"), icon("chevron-right", "icon-sm"));
+		details.append(summary, el("div", "", block.thinking));
+		append(current.log, details);
+	} else if (block.type === "tool_use") {
+		const command = block.input?.command;
+		const description = block.input?.description;
+		const firstLine = (command ?? block.name).split("\n")[0];
+		const tool = stepRow(icon("terminal"), description ? description + (block.input.run_in_background ? " (background)" : "") : firstLine, description ? firstLine : undefined);
+		if (!description) tool.querySelector(".tool-title").classList.add("mono");
+		tool.dataset.started = String(at);
+		if (current.running) tool.classList.add("running");
+		tool.querySelector(".tool-body > div").append(el("pre", "cmd", command ?? `${block.name} ${JSON.stringify(block.input)}`));
+		current.pending.set(block.id, tool);
+		append(stepsCard(), tool);
+		if (current.running) setStatus(description || "Running a command");
+	}
+}
+
+// One row of a steps card: a mark, a title, an optional dim detail, facts on the right, and a body it opens to.
+function stepRow(mark, title, detail, className = "") {
+	const row = el("div", `tool ${className}`.trim());
+	const head = el("button", "tool-head");
+	head.type = "button";
+	head.setAttribute("aria-expanded", "false");
+	const box = el("span", "tool-icon");
+	box.append(mark);
+	const text = el("span", "tool-text");
+	text.append(el("span", "tool-title", title));
+	if (detail !== undefined) text.append(el("span", "tool-cmd", detail));
+	head.append(box, text, el("span", "tool-meta"), icon("chevron-right", "tool-chev"));
+	const body = el("div", "tool-body");
+	body.append(el("div"));
+	head.addEventListener("click", () => {
+		const open = row.classList.toggle("open");
+		head.setAttribute("aria-expanded", String(open));
+	});
+	row.append(head, body);
+	return row;
+}
+
+// Calls the agent made to an MCP server. Calls in a row to the same server share one row of the steps card,
+// which says which tools were called and opens to list each call.
+function showMcpCall(event) {
+	const card = stepsCard();
+	let group = card.lastElementChild;
+	if (!group?.classList.contains("mcp-group") || group.dataset.server !== event.server) {
+		const server = state.servers.find((candidate) => candidate.name === event.server);
+		const name = server ? titleOf(server) : event.server;
+		const mark = MARKS[event.server] ? icon(MARKS[event.server]) : el("span", "letter", name.slice(0, 1).toUpperCase());
+		group = stepRow(mark, name, "", "mcp-group");
+		group.dataset.server = event.server;
+		group.calls = [];
+		group.querySelector(".tool-body > div").append(el("div", "calls"));
+		append(card, group);
+	}
+	group.calls.push(event);
+	const { calls } = group;
+	// "file_read ×6, file_list", in the order the tools were first called.
+	const counts = new Map();
+	for (const call of calls) counts.set(call.tool, (counts.get(call.tool) ?? 0) + 1);
+	group.querySelector(".tool-cmd").textContent = [...counts].map(([tool, n]) => (n > 1 ? `${tool} ×${n}` : tool)).join(", ");
+	const failed = calls.filter((call) => !call.ok).length;
+	const facts = [calls.length === 1 ? shortDuration(event.ms) : plural(calls.length, "call")];
+	if (failed > 0) facts.push(`${failed} failed`);
+	group.querySelector(".tool-meta").textContent = facts.join(" · ");
+	group.classList.toggle("failed", failed > 0);
+
+	const row = el("div", `call${event.ok ? "" : " failed"}`);
+	row.append(icon(event.ok ? "check" : "x", "call-status"), el("span", "call-tool", event.tool));
+	const args = (event.arguments ?? "").trim();
+	const argsNode = el("span", "call-args");
+	argsNode.title = args;
+	// An object of arguments reads as its keys and values. Anything else, such as text cut at 2,000 characters, shows as sent.
+	let parsed;
+	try {
+		parsed = JSON.parse(args);
+	} catch {}
+	if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+		Object.entries(parsed).forEach(([key, value], index) => {
+			if (index > 0) argsNode.append("  ");
+			argsNode.append(el("span", "call-key", key), " ", typeof value === "string" ? value : JSON.stringify(value));
+		});
+	} else argsNode.textContent = args;
+	row.append(argsNode, el("span", "call-ms", shortDuration(event.ms)));
+	if (!event.ok && event.error) row.append(el("span", "call-error", event.error));
+	group.querySelector(".calls").append(row);
+}
+
+// A picture a command returned to the agent. Only the formats Claude Code produces are drawn, as data in the page.
+const PICTURE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const isPicture = (part) =>
+	part?.type === "image" && part.source?.type === "base64" && PICTURE_TYPES.includes(part.source.media_type) && typeof part.source.data === "string" && /^[A-Za-z0-9+/]+=*$/.test(part.source.data);
+
+function showToolResult(block, at) {
+	const { current } = state;
+	const tool = current.pending.get(block.tool_use_id);
+	if (!tool) return;
+	current.pending.delete(block.tool_use_id);
+	tool.classList.remove("running");
+	const parts = Array.isArray(block.content) ? block.content : [];
+	const pictures = parts.filter(isPicture);
+	const output = (typeof block.content === "string" ? block.content : textOf(parts.filter((part) => !pictures.includes(part)))).replace(/\n+$/, "");
+	const facts = [];
+	if (block.is_error) facts.push("Failed");
+	if (pictures.length > 0) facts.push(plural(pictures.length, "picture"));
+	const started = Number(tool.dataset.started);
+	if (Number.isFinite(started) && Number.isFinite(at) && at >= started) facts.push(shortDuration(at - started));
+	tool.querySelector(".tool-meta").replaceChildren(facts.join(" · ") || (output === "" && pictures.length === 0 ? "No output" : ""));
+	const inner = tool.querySelector(".tool-body > div");
+	if (output !== "") inner.append(el("pre", "out", output));
+	else if (pictures.length === 0) inner.append(el("pre", "out empty", "The command printed nothing."));
+	if (block.is_error) {
+		tool.classList.add("failed");
+		tool.querySelector(".tool-icon").replaceChildren(icon("x"));
+	}
+	if (pictures.length > 0) {
+		const strip = el("div", "pictures");
+		for (const picture of pictures) {
+			const button = el("button", "picture");
+			button.type = "button";
+			button.setAttribute("aria-label", "Open the picture");
+			const image = el("img");
+			image.alt = "Picture the agent received from this command";
+			image.src = `data:${picture.source.media_type};base64,${picture.source.data}`;
+			// A picture of a few pixels is drawn larger, with sharp edges, so it can be seen at all.
+			image.addEventListener("load", () => image.classList.toggle("tiny", image.naturalWidth < 48 && image.naturalHeight < 48), { once: true });
+			button.append(image);
+			button.addEventListener("click", () => {
+				$("viewer-img").src = image.src;
+				$("viewer").showModal();
+			});
+			strip.append(button);
+		}
+		const pinned = current.ready && nearBottom();
+		tool.append(strip);
+		if (pinned) toBottom();
+	}
+	if (current.running) setStatus("Working");
+}
+$("viewer").addEventListener("click", () => $("viewer").close());
+
+// A command that never got a result, because the turn ended first.
+function settlePending() {
+	for (const tool of state.current.pending.values()) {
+		tool.classList.remove("running");
+		tool.querySelector(".tool-meta").replaceChildren("No result");
+	}
+	state.current.pending.clear();
+}
+
+// ---- The plan's usage ----
+
+const WINDOW_NAMES = { five_hour: "5-hour limit", seven_day: "Weekly limit", seven_day_opus: "Weekly, Opus", seven_day_sonnet: "Weekly, Sonnet" };
+// The last reading is kept per account, so a browser two people use never shows one the other's plan.
+export const usageKey = () => `usage:${state.me?.profile?.email ?? ""}`;
+export function showUsage(info) {
+	const windows = Object.entries(info?.unifiedWindows ?? {}).filter(([, window]) => typeof window.utilization === "number");
+	if (windows.length === 0 || state.me?.claude?.state !== "connected") return;
+	localStorage.setItem(usageKey(), JSON.stringify({ unifiedWindows: info.unifiedWindows }));
+	const usage = $("usage");
+	usage.hidden = false;
+	usage.title = "How much of your Claude plan's limits is used";
+	usage.replaceChildren(
+		...windows.map(([name, window]) => {
+			const percent = Math.round(window.utilization * 100);
+			const meter = el("div", `meter${percent >= 95 ? " full" : percent >= 75 ? " warn" : ""}`);
+			const track = el("div", "meter-track");
+			const fill = el("div", "meter-fill");
+			track.append(fill);
+			track.setAttribute("role", "meter");
+			track.setAttribute("aria-valuenow", String(percent));
+			track.setAttribute("aria-label", WINDOW_NAMES[name] ?? name);
+			meter.append(el("span", "", WINDOW_NAMES[name] ?? name), el("span", "meter-value", `${percent}%`), track);
+			requestAnimationFrame(() => fill.style.setProperty("--used", String(Math.min(100, percent) / 100)));
+			return meter;
+		}),
+	);
+}
+
+// ---- One stored event ----
+
+export function show(event) {
+	const { current } = state;
+	const at = timeOf(event);
+	// The first timestamped event of a turn sets when it started, so a reloaded page shows the right time.
+	if (current.running && Number.isFinite(at) && current.startedAt === -1) current.startedAt = at;
+	switch (event.type) {
+		case "harness.user": {
+			// The message the person just sent is already on the page.
+			const shown = current.sent;
+			current.sent = null;
+			if (shown?.text !== event.text) {
+				shown?.node.remove();
+				showUserMessage(event.text, event.model, event.effort);
+			}
+			// A turn runs from the user's message to its turn_end event.
+			current.startedAt = state.sending ? Date.now() : -1;
+			setRunning(true);
+			break;
+		}
+		case "assistant": {
+			// A reply that streamed in is already on the page, so its final copy replaces it without an entrance.
+			const streamed = liveText.trim() !== "";
+			setLive("", "");
+			for (const block of event.message?.content ?? []) showAssistantBlock(block, at, streamed);
+			break;
+		}
+		case "user":
+			for (const block of Array.isArray(event.message?.content) ? event.message.content : []) if (block.type === "tool_result") showToolResult(block, at);
+			break;
+		case "stream_event": {
+			const inner = event.event ?? {};
+			if (inner.type === "content_block_start") setLive(inner.content_block?.type ?? "", "");
+			else if (inner.type === "content_block_delta" && inner.delta?.type === "text_delta") setLive("text", liveText + inner.delta.text);
+			break;
+		}
+		case "rate_limit_event":
+			if (current.ready) showUsage(event.rate_limit_info);
+			else current.usage = event.rate_limit_info;
+			break;
+		case "system":
+			if (event.subtype === "compact_boundary") note("Earlier conversation summarized to save room", "", "divider");
+			else if (event.subtype === "status" && event.status === "compacting" && current.running) setStatus("Summarizing the conversation so far");
+			break;
+		case "result":
+			// The turn's result takes the status line's place in the same frame. The turn itself ends a moment later.
+			if (current.ready) $("status").hidden = true;
+			if (event.is_error && event.result) problem(String(event.result));
+			else if (typeof event.duration_ms === "number") {
+				const end = el("p", "turn-end");
+				end.append(el("span", "", [duration(event.duration_ms), event.num_turns > 1 ? plural(event.num_turns, "step") : ""].filter(Boolean).join(" · ")));
+				append(current.log, end);
+			}
+			break;
+		case "harness.mcp":
+			showMcpCall(event);
+			break;
+		case "harness.title":
+			hooks.title(event.title);
+			break;
+		case "harness.notice":
+			note(event.message, "info");
+			break;
+		case "harness.turn_end":
+			setLive("", "");
+			settlePending();
+			setRunning(false);
+			if (event.stopped) {
+				const end = el("p", "turn-end stopped");
+				end.append(el("span", "", "Stopped"));
+				append(current.log, end);
+			} else if (event.error) problem(event.error);
+			else if (event.exitCode !== 0) problem(`The turn ended with exit code ${event.exitCode}.`);
+			// A turn can fail because Anthropic stopped accepting the plan. The account menu then says so.
+			if (event.error || event.exitCode !== 0) hooks.turnFailed();
+			break;
+		case "harness.caught_up":
+			if (!state.sending) setRunning(event.running);
+			if (!event.running) settlePending();
+			if (current.ready) toBottom();
+			else void reveal(current);
+			break;
+	}
+}

@@ -5,19 +5,19 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="robots" content="noindex">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fcfbfa">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#161514">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f1e8">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0e0c">
 <title>tiny-harness</title>
 <script src="/theme.js"></script>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/jost.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
 
 <svg class="sprite" aria-hidden="true">
-	<symbol id="i-logo" viewBox="0 0 24 24"><rect class="logo-tile" x="1.5" y="1.5" width="21" height="21" rx="6.5"/><path class="logo-prompt" d="m7.25 8.75 3.25 3.25-3.25 3.25"/><path class="logo-cursor" d="M12.75 15.5h4"/></symbol>
+	<symbol id="i-logo" viewBox="0 0 24 24"><rect class="logo-tile" x="1" y="1" width="22" height="22"/><path class="logo-prompt" d="m7.25 8.75 3.25 3.25-3.25 3.25"/><path class="logo-cursor" d="M12.75 15.5h4"/></symbol>
 	<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 	<symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
 	<symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14M18 13l-6 6-6-6"/></symbol>
@@ -38,8 +38,6 @@
 	<symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 20H6.5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2H10M15 16l4-4-4-4M19 12H9.5"/></symbol>
 	<symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5c.6 4.4 2.6 6.4 7 7-4.4.6-6.4 2.6-7 7-.6-4.4-2.6-6.4-7-7 4.4-.6 6.4-2.6 7-7Z"/></symbol>
 	<symbol id="i-compress" viewBox="0 0 24 24"><path d="M5 14h5v5M19 10h-5V5M14 10l6-6M4 20l6-6"/></symbol>
-	<symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
-	<symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4.5 17a8.5 8.5 0 1 1 15 0M12 14l3.5-4.5"/><circle cx="12" cy="14.5" r="1.25" fill="currentColor"/></symbol>
 	<symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></symbol>
 	<symbol id="i-slack" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5.042 15.165a2.528 2.528 0 0 1-2.52 2.523A2.528 2.528 0 0 1 0 15.165a2.527 2.527 0 0 1 2.522-2.52h2.52v2.52zM6.313 15.165a2.527 2.527 0 0 1 2.521-2.52 2.527 2.527 0 0 1 2.521 2.52v6.313A2.528 2.528 0 0 1 8.834 24a2.528 2.528 0 0 1-2.521-2.522v-6.313zM8.834 5.042a2.528 2.528 0 0 1-2.521-2.52A2.528 2.528 0 0 1 8.834 0a2.528 2.528 0 0 1 2.521 2.522v2.52H8.834zM8.834 6.313a2.528 2.528 0 0 1 2.521 2.521 2.528 2.528 0 0 1-2.521 2.521H2.522A2.528 2.528 0 0 1 0 8.834a2.528 2.528 0 0 1 2.522-2.521h6.312zM18.956 8.834a2.528 2.528 0 0 1 2.522-2.521A2.528 2.528 0 0 1 24 8.834a2.528 2.528 0 0 1-2.522 2.521h-2.522V8.834zM17.688 8.834a2.528 2.528 0 0 1-2.523 2.521 2.527 2.527 0 0 1-2.52-2.521V2.522A2.527 2.527 0 0 1 15.165 0a2.528 2.528 0 0 1 2.523 2.522v6.312zM15.165 18.956a2.528 2.528 0 0 1 2.523 2.522A2.528 2.528 0 0 1 15.165 24a2.527 2.527 0 0 1-2.52-2.522v-2.522h2.52zM15.165 17.688a2.527 2.527 0 0 1-2.52-2.523 2.526 2.526 0 0 1 2.52-2.52h6.313A2.527 2.527 0 0 1 24 15.165a2.528 2.528 0 0 1-2.522 2.523h-6.313z"/></symbol>
 	<symbol id="i-posthog" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M9.854 14.5 5 9.647.854 5.5A.5.5 0 0 0 0 5.854V8.44a.5.5 0 0 0 .146.353L5 13.647l.147.146L9.854 18.5l.146.147v-.049c.065.03.134.049.207.049h2.586a.5.5 0 0 0 .353-.854L9.854 14.5zm0-5-4-4a.487.487 0 0 0-.409-.144.515.515 0 0 0-.356.21.493.493 0 0 0-.089.288V8.44a.5.5 0 0 0 .147.353l9 9a.5.5 0 0 0 .853-.354v-2.585a.5.5 0 0 0-.146-.354l-5-5zm1-4a.5.5 0 0 0-.854.354V8.44a.5.5 0 0 0 .147.353l4 4a.5.5 0 0 0 .853-.354V9.854a.5.5 0 0 0-.146-.354l-4-4zm12.647 11.515a3.863 3.863 0 0 1-2.232-1.1l-4.708-4.707a.5.5 0 0 0-.854.354v6.585a.5.5 0 0 0 .5.5H23.5a.5.5 0 0 0 .5-.5v-.6c0-.276-.225-.497-.499-.532zm-5.394.032a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6zM.854 15.5a.5.5 0 0 0-.854.354v2.293a.5.5 0 0 0 .5.5h2.293c.222 0 .39-.135.462-.309a.493.493 0 0 0-.109-.545L.854 15.501zM5 14.647.854 10.5a.5.5 0 0 0-.854.353v2.586a.5.5 0 0 0 .146.353L4.854 18.5l.146.147h2.793a.5.5 0 0 0 .353-.854L5 14.647z"/></symbol>
@@ -48,14 +46,17 @@
 	<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></symbol>
 	<symbol id="i-selector" viewBox="0 0 24 24"><path d="m8 9.5 4-4 4 4M8 14.5l4 4 4-4"/></symbol>
 	<symbol id="i-appearance" viewBox="0 0 24 24"><path d="M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"/></symbol>
-	<symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor"/></symbol>
 	<symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13M17 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h4"/></symbol>
 </svg>
 
+<!-- Signing in: a poster on the left, the way in on the right. -->
 <main id="signin" class="gate" hidden>
+	<div class="gate-art" aria-hidden="true">
+		<span class="shape circle"></span><span class="shape square"></span><span class="shape triangle"></span><span class="shape bar"></span>
+	</div>
 	<div class="gate-card">
 		<svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
-		<h1>Sign in to tiny-harness</h1>
+		<h1>sign in to tiny-harness</h1>
 		<p class="gate-lede">Claude Code from any browser, on your own Claude plan.</p>
 		<p id="signin-error" class="gate-note" role="alert"></p>
 		<div id="providers" class="providers"></div>
@@ -72,18 +73,17 @@
 			</a>
 			<button id="new" type="button" class="btn btn-new">
 				<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
-				<span>New session</span>
+				<span>new session</span>
 			</button>
 		</div>
 		<nav id="sessions" aria-label="Sessions"></nav>
 		<div class="side-bottom">
 			<div id="usage" hidden></div>
-			<div class="side-actions">
-				<button id="open-mcp" type="button" class="side-link">
-					<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>
-					<span>Connections</span>
-				</button>
-			</div>
+			<button id="open-mcp" type="button" class="side-link">
+				<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>
+				<span>connections</span>
+				<span id="mcp-count" class="side-count" hidden></span>
+			</button>
 			<button id="account-button" type="button" class="account" popovertarget="account-menu" aria-haspopup="menu">
 				<span class="avatar" aria-hidden="true"><span id="avatar-letter"></span><img id="avatar-img" alt="" hidden></span>
 				<span class="account-text">
@@ -102,7 +102,7 @@
 				<svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg>
 			</button>
 			<h1 id="title">New session</h1>
-			<span id="live-dot" hidden aria-hidden="true"></span>
+			<span id="live-mark" class="morph small" hidden aria-hidden="true"></span>
 			<span class="grow"></span>
 			<button id="session-menu-button" type="button" class="icon-btn" aria-label="Session options" popovertarget="session-menu" hidden>
 				<svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>
@@ -113,7 +113,6 @@
 				<svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg>
 				<span>Rename</span>
 			</button>
-			<div class="menu-sep"></div>
 			<button type="button" class="menu-item danger" data-action="delete">
 				<svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>
 				<span>Delete session</span>
@@ -123,8 +122,10 @@
 		<div id="scroll">
 			<div id="column">
 				<section id="welcome" hidden>
-					<svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
-					<h2>What should the agent work on?</h2>
+					<div class="composition" aria-hidden="true">
+						<span class="shape circle"></span><span class="shape square"></span><span class="shape triangle"></span><span class="shape bar"></span>
+					</div>
+					<h2>what should the agent work on?</h2>
 					<p>Each session is its own Linux machine with Node, Python, git, and Chromium. Its files are kept between turns.</p>
 					<div id="ideas" class="ideas"></div>
 					<div id="connect-claude" class="connect-card" hidden>
@@ -139,8 +140,8 @@
 				<div class="transcript"></div>
 				<div id="live" class="assistant"></div>
 				<div id="status" role="status" hidden>
-					<span class="pulse" aria-hidden="true"></span>
-					<span id="status-text" class="shimmer">Working</span>
+					<span class="morph" aria-hidden="true"></span>
+					<span id="status-text">Working</span>
 					<span id="status-time"></span>
 				</div>
 			</div>
@@ -154,9 +155,7 @@
 				<textarea id="input" rows="1" placeholder="Ask the agent to build, fix, or explore something" aria-label="Message"></textarea>
 				<div class="composer-row">
 					<button id="model-button" type="button" class="chip" popovertarget="model-menu" aria-haspopup="menu">
-						<svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>
 						<span id="model-label">Opus</span>
-						<span class="chip-sep" aria-hidden="true"></span>
 						<span id="effort-label" class="chip-dim">High</span>
 						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
 					</button>
@@ -166,11 +165,10 @@
 						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
 					</button>
 					<span class="grow"></span>
-					<button id="stop" type="button" class="round-btn stop" aria-label="Stop" hidden>
-						<svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg>
-					</button>
-					<button id="send" class="round-btn" aria-label="Send" disabled>
-						<svg class="icon" aria-hidden="true"><use href="#i-arrow-up"/></svg>
+					<!-- One button that sends, and while a turn runs, stops it: a blue circle that becomes a red square. -->
+					<button id="act" type="button" class="act" aria-label="Send" disabled>
+						<svg class="icon act-send" aria-hidden="true"><use href="#i-arrow-up"/></svg>
+						<svg class="icon act-stop" aria-hidden="true"><use href="#i-stop"/></svg>
 					</button>
 				</div>
 			</form>
@@ -183,7 +181,7 @@
 	<div id="model-options" role="radiogroup" aria-label="Model"></div>
 	<div class="menu-sep"></div>
 	<p class="menu-label">Effort</p>
-	<div id="effort-options" class="segmented" role="radiogroup" aria-label="Effort"></div>
+	<div id="effort-options" class="effort" role="radiogroup" aria-label="Effort"></div>
 	<p id="effort-hint" class="menu-hint"></p>
 </div>
 
@@ -202,11 +200,6 @@
 		<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>
 		<span class="option-text">Connections</span>
 	</button>
-	<button type="button" class="menu-item" data-action="theme">
-		<svg class="icon" aria-hidden="true"><use href="#i-theme"/></svg>
-		<span class="option-text">Theme</span>
-		<span id="menu-theme" class="menu-state on"></span>
-	</button>
 	<div class="menu-row">
 		<svg class="icon" aria-hidden="true"><use href="#i-appearance"/></svg>
 		<span id="appearance-label" class="option-text">Appearance</span>
@@ -220,7 +213,7 @@
 </div>
 
 <dialog id="claude" class="sheet sheet-small" aria-labelledby="claude-title">
-	<div class="claude-body" tabindex="-1" autofocus>
+	<div class="sheet-pad" tabindex="-1" autofocus>
 		<div class="claude-top">
 			<span class="claude-mark" aria-hidden="true"><svg class="icon"><use href="#i-spark"/></svg></span>
 			<button type="button" class="icon-btn" data-close aria-label="Close">
@@ -228,7 +221,7 @@
 			</button>
 		</div>
 		<form id="claude-form">
-			<h2 id="claude-title">Connect your Claude plan</h2>
+			<h2 id="claude-title">connect your claude plan</h2>
 			<p id="claude-lede" class="sheet-lede">Sign in to Claude once. Every session then runs on your plan, the way Claude Code does on your own computer.</p>
 			<ol class="how">
 				<li id="claude-step-open">
@@ -251,14 +244,14 @@
 			</div>
 		</form>
 		<div id="claude-done" hidden>
-			<h2>Claude is connected</h2>
+			<h2>claude is connected</h2>
 			<p class="sheet-lede">Every session runs on your plan. What the agent does counts toward your plan's limits, as Claude Code on your computer would.</p>
 			<dl class="key-card">
 				<dt>Plan</dt><dd>Your Claude plan</dd>
 				<dt>Connected</dt><dd id="claude-when"></dd>
 				<dt>Good until</dt><dd id="claude-until"></dd>
 			</dl>
-			<div class="sheet-actions sheet-actions-split">
+			<div class="sheet-actions">
 				<button type="button" id="claude-remove" class="btn btn-ghost btn-ghost-danger">Disconnect</button>
 				<span class="grow"></span>
 				<button type="button" class="btn btn-primary" data-close>Done</button>
@@ -281,14 +274,14 @@
 <dialog id="mcp" class="sheet" aria-labelledby="mcp-title">
 	<header class="sheet-head">
 		<div>
-			<h2 id="mcp-title">Connections</h2>
+			<h2 id="mcp-title">connections</h2>
 			<p class="sheet-lede">MCP servers the agent can call from its shell at <code>mcp.internal</code>. Every session can use them unless you switch one off in it. Credentials are encrypted, added outside the container, and never shown again.</p>
 		</div>
-		<button type="button" id="close-mcp" class="icon-btn" aria-label="Close">
+		<button type="button" class="icon-btn" data-close aria-label="Close">
 			<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
 		</button>
 	</header>
-	<div class="sheet-body">
+	<div class="sheet-body" tabindex="-1" autofocus>
 		<p id="mcp-notice" class="banner banner-ok" role="status"></p>
 		<p id="mcp-error" class="banner banner-error" role="alert"></p>
 		<ul id="mcp-list"></ul>
@@ -312,7 +305,7 @@
 						<input name="name" required maxlength="64" placeholder="Example" autocomplete="off" spellcheck="false">
 					</label>
 				</div>
-				<p id="mcp-address" class="field-help">The agent reaches it at <code>mcp.internal/<span id="mcp-address-name">example</span></code></p>
+				<p class="field-help">The agent reaches it at <code>mcp.internal/<span id="mcp-address-name">example</span></code></p>
 				<label class="field">
 					<span class="field-label">Allowed tools <span class="field-optional">Optional</span></span>
 					<input name="tools" placeholder="All tools, or names separated by commas" autocomplete="off" spellcheck="false">
@@ -342,28 +335,8 @@
 	</div>
 </dialog>
 
-<dialog id="theme" class="sheet sheet-small" aria-labelledby="theme-title">
-	<div class="theme-body" tabindex="-1" autofocus>
-		<div class="theme-top">
-			<h2 id="theme-title">Theme</h2>
-			<button type="button" id="close-theme" class="icon-btn" aria-label="Close">
-				<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
-			</button>
-		</div>
-		<p class="sheet-lede">Kept in this browser. Light and dark follow your device.</p>
-		<div id="theme-options" class="theme-grid" role="radiogroup" aria-label="Theme"></div>
-	</div>
-</dialog>
-<!-- A theme's picture in the picker: an abstract page, drawn with the tokens of the theme its data-theme names. -->
-<template id="theme-preview">
-	<span class="pv" aria-hidden="true">
-		<span class="pv-side"><span class="pv-logo"></span><span class="pv-new"></span><span class="pv-current"></span><span class="pv-row"></span><span class="pv-row short"></span></span>
-		<span class="pv-main"><span class="pv-user"></span><span class="pv-line"></span><span class="pv-line"></span><span class="pv-line short"></span><span class="pv-steps"></span><span class="pv-composer"><span class="pv-send"></span></span></span>
-	</span>
-</template>
-
 <dialog id="confirm" class="sheet sheet-small" aria-labelledby="confirm-title">
-	<form method="dialog">
+	<form method="dialog" class="sheet-pad">
 		<h2 id="confirm-title"></h2>
 		<p id="confirm-text" class="sheet-lede"></p>
 		<div class="sheet-actions">

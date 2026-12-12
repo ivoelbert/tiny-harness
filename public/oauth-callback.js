@@ -11,7 +11,7 @@ const say = (text) => {
 	document.getElementById("message").textContent = text;
 	document.getElementById("spinner").hidden = true;
 	document.getElementById("back").hidden = false;
-	document.querySelector("h1").textContent = "The connection did not finish";
+	document.querySelector("h1").textContent = "the connection did not finish";
 };
 
 if (!query) {
