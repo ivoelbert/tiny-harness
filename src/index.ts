@@ -5,8 +5,8 @@ import { repositories } from "./checkout";
 import { claudeFor, looksLikeCode } from "./claude";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
-import { connectionRegistry, EFFORTS, MODELS, parseProject, parseSession, preferences, serverNames, validBranch, type Preferences } from "./projects";
-import type { Message } from "./session";
+import { connectionRegistry, EFFORTS, MODELS, parseProject, parseSession, preferences, serverNames, validBranch, type Preferences, type Project } from "./projects";
+import { projectBase, type Message } from "./session";
 import {
 	PROVIDERS,
 	appsFor,
@@ -66,16 +66,26 @@ function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | 
 	return preferences(choice) ? { text, ...choice, branch } : undefined;
 }
 
-// Deletes the snapshots no session needs, when the deployment has an API token for it (`npm run snapshot-cleanup`).
+function prepareProjects(env: Env, user: string, projects: Project[], maintenance = false) {
+	const active = projects.filter((p) => p.repo && !p.archived);
+	return Promise.all(active.map((project) => projectBase(env, user, project, { maintenance })));
+}
+
+// Deletes the snapshots no session or project needs, when the deployment has an API token for it (`npm run snapshot-cleanup`).
 // Without the token it does nothing and answers undefined.
 async function cleanUpSnapshots(env: Env): Promise<CleanupReport | undefined> {
 	const { SNAPSHOT_API_TOKEN: token, SNAPSHOT_ACCOUNT_ID: accountId } = env as { SNAPSHOT_API_TOKEN?: string; SNAPSHOT_ACCOUNT_ID?: string };
 	if (!token || !accountId) return undefined;
 	return cleanUp({ accountId, token }, async () => {
-		const lists = await Promise.all((await env.ACCOUNTS.getByName("main").users()).map((user) => env.REGISTRY.getByName(user).list()));
-		// A session that cannot answer stops the cleanup: deleting without knowing its snapshot could delete its disk.
-		const current = await Promise.all(lists.flat().map((session) => env.SESSION.getByName(session.id).snapshotId()));
-		return current.filter((id) => id !== undefined);
+		const users = await env.ACCOUNTS.getByName("main").users();
+		const lists = await Promise.all(users.map(async (user) => {
+			const registry = env.REGISTRY.getByName(user);
+			const [sessions, projects] = await Promise.all([registry.list(), registry.projects()]);
+			// A session that cannot answer stops the cleanup: deleting without knowing its snapshot could delete its disk.
+			const current = await Promise.all(sessions.map((session) => env.SESSION.getByName(session.id).snapshotId()));
+			return current.concat(await prepareProjects(env, user, projects, true));
+		}));
+		return lists.flat().filter((id) => id !== undefined);
 	});
 }
 
@@ -293,11 +303,16 @@ export default {
 			return json(finished, "server" in finished ? 200 : 400);
 		}
 		if (collection === "projects" && !action) {
-			if (!id && method === "GET") return json(await registry.projects());
+			if (!id && method === "GET") {
+				const projects = await registry.projects();
+				ctx.waitUntil(prepareProjects(env, user, projects));
+				return json(projects);
+			}
 			if ((!id && method === "POST") || (id && method === "PUT")) {
 				const data = parseProject(await request.json().catch(() => null));
 				if ("error" in data) return json(data, 400);
 				const project = await registry.saveProject(id ?? null, data);
+				if (!("error" in project)) ctx.waitUntil(prepareProjects(env, user, [project]));
 				return json(project, "error" in project ? 409 : id ? 200 : 201);
 			}
 		}

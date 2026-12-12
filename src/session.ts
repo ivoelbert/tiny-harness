@@ -4,15 +4,28 @@
 // writes its events to a file, so the turn survives this object being evicted or redeployed. This object
 // follows that file, copies the events into its SQLite log, and forwards them to open pages.
 import { DurableObject } from "cloudflare:workers";
-import { CHECKOUT, GIT_HOST } from "./checkout";
+import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
 import { ANTHROPIC_HOST } from "./egress";
 import { LineReader, classify, toStored, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
-import type { Preferences, Setup } from "./projects";
+import type { Preferences, Project, Setup } from "./projects";
 import { SYSTEM_PROMPT } from "./prompt";
 
 export type Message = Preferences & { text: string; branch?: string };
 type Connections = { on: string[] } | { off: string[] };
+
+// Builders share the container image with sessions, but have their own machines, no session owner,
+// and no entry in the registry's session list. They never run Claude or restore a user's disk.
+type Source = Pick<Project, "id" | "repo" | "accountCheckout">;
+type Build = { user: string; source: Source; image: string; at: number };
+type Base = { snapshot: string; image: string; at: number };
+type BaseRequest = { maintenance?: boolean; failed?: string };
+const DAY_MS = 86_400_000;
+
+export function projectBase(env: Env, user: string, source: Source, options?: BaseRequest) {
+	const { id, repo, accountCheckout } = source;
+	return env.SESSION.getByName(`project:${user}:${id}:${repo}:${accountCheckout}`).projectBase(user, { id, repo, accountCheckout }, options);
+}
 
 // The turn in progress. `offset` is how many bytes of its output file are already in the log.
 type Turn = { id: string; n: number; offset: number; stopping: boolean };
@@ -323,6 +336,8 @@ export class Session extends DurableObject<Env> {
 	}
 
 	async alarm(): Promise<void> {
+		const build = this.kv.get<Build>("build");
+		if (build) return this.prebuild(build);
 		// An alarm that throws is retried only a few times, so this one never throws and always decides its successor.
 		try {
 			await this.tick();
@@ -451,6 +466,47 @@ export class Session extends DurableObject<Env> {
 		}
 	}
 
+	// ---- Project builders ----
+
+	// A full clone covers all branches. Refresh a week-old base in the background while it still works.
+	// Maintenance seeds existing projects once, without repeatedly rebuilding inactive or inaccessible ones.
+	async projectBase(user: string, source: Source, options: BaseRequest = {}): Promise<string | undefined> {
+		const image = this.container.images.base;
+		const now = Date.now();
+		const base = this.kv.get<Base>("base");
+		const failed = base && base.snapshot === options.failed;
+		if (failed) this.kv.delete("base");
+		const current = base && !failed && base.image === image && now - base.at < 29 * DAY_MS ? base : undefined;
+		if (current && now - current.at < 7 * DAY_MS) return current.snapshot;
+
+		// Coalesce parallel requests and back off after a failed clone.
+		const last = this.kv.get<Build>("build");
+		if (last && options.maintenance) return current?.snapshot;
+		if (last && !failed && last.image === image && now - last.at < 10 * 60_000) return current?.snapshot;
+		this.kv.put<Build>("build", { user, source, image, at: now });
+		await this.ctx.storage.setAlarm(now);
+		return current?.snapshot;
+	}
+
+	private async prebuild(build: Build): Promise<void> {
+		const { user, source } = build;
+		try {
+			// A queued request may have come from a session whose project has since changed.
+			const project = (await this.env.REGISTRY.getByName(user).projects()).find((p) => p.id === source.id);
+			if (!project || project.archived || project.repo !== source.repo || project.accountCheckout !== source.accountCheckout) return;
+			if (this.container.running) await this.container.destroy();
+			await this.ensureContainer();
+			await this.git(user, source.repo, source.accountCheckout);
+			const snapshot = await this.container.snapshotContainer({ name: `tiny-harness-project-${Date.now()}` });
+			this.kv.put<Base>("base", { at: Date.now(), image: this.container.images.base, snapshot: snapshot.id });
+			console.log({ prebuild: source.id, ms: Date.now() - build.at, bytes: snapshot.size });
+		} catch (error) {
+			this.problem("prebuild", error);
+		} finally {
+			if (this.container.running) await this.container.destroy();
+		}
+	}
+
 	// ---- Container ----
 
 	// Grant the Git read only during the initial checkout. Do not record a message or launch Claude
@@ -458,12 +514,32 @@ export class Session extends DurableObject<Env> {
 	private async checkout({ repo, branch, scope, accountCheckout }: Setup): Promise<void> {
 		const user = this.owner();
 		if (!user) throw new Error("No session owner");
-		await this.ensureContainer();
+		const started = Date.now();
+		let base: string | undefined;
+		if (scope && !this.container.running && !this.snapshotId()) {
+			const source = { id: scope, repo, accountCheckout };
+			try {
+				base = await projectBase(this.env, user, source);
+				if (base) await this.ensureContainer(base);
+			} catch (error) {
+				// Only a disposable project base may fall back to a fresh clone.
+				this.problem("project base", error);
+				if (this.container.running) await this.container.destroy();
+				if (base) this.ctx.waitUntil(projectBase(this.env, user, source, { failed: base }));
+				base = undefined;
+			}
+		}
+		if (!base) await this.ensureContainer();
 		const choice = this.connections();
 		const github = scope ? accountCheckout : "on" in choice && choice.on.includes("github");
+		await this.git(user, repo, github, branch);
+		console.log({ checkout: base ? "fetch" : "clone", project: scope, ms: Date.now() - started });
+	}
+
+	private async git(user: string, repo: string, github: boolean, branch?: string): Promise<void> {
 		await this.container.interceptOutboundHttp(GIT_HOST, this.ctx.exports.GitEgress({ props: { user, repo, github } }));
 		try {
-			const result = await this.run(CHECKOUT, [repo, branch], { cwd: "/workspace", timeoutMs: 120_000 });
+			const result = await this.run(branch ? CHECKOUT : PREBUILD, branch ? [repo, branch] : [repo], { cwd: "/workspace", timeoutMs: 300_000 });
 			if (result.exitCode !== 0) throw new Error(`Git exited with ${result.exitCode}`);
 		} finally {
 			await this.container.interceptOutboundHttp(GIT_HOST, this.ctx.exports.GitEgress({ props: { user, repo: "", github: false } }));
@@ -478,25 +554,26 @@ export class Session extends DurableObject<Env> {
 
 	private async intercept(): Promise<void> {
 		const user = this.owner();
+		if (!user) return;
 		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user } }));
 		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props: { session: this.ctx.id.toString(), user } }));
 	}
 
 	// Starts the container from the last saved state, or from the image for a new session.
 	// A saved state that fails to restore is an error: starting from the image instead would silently drop the user's files.
-	private async ensureContainer(): Promise<void> {
+	private async ensureContainer(base?: string): Promise<void> {
 		const container = this.container;
 		if (container.running) return;
 		await this.intercept();
-		const snapshot = this.kv.get<ContainerSnapshot>("snapshot");
+		const snapshot = this.snapshotId() ?? base;
 		container.start({
-			...(snapshot ? { containerSnapshot: snapshot } : { image: container.images.base }),
+			...(snapshot ? { containerSnapshot: { id: snapshot } } : { image: container.images.base }),
 			instance: "standard-1",
 			enableInternet: true,
 			entrypoint: ["tini", "--", "sleep", "infinity"],
 		});
 		await container.setInactivityTimeout(INACTIVITY_MS);
-		this.ctx.waitUntil(container.monitor().then(() => this.problem("container", "exited"), (error: unknown) => this.problem("container", error)));
+		if (this.owner()) this.ctx.waitUntil(container.monitor().then(() => this.problem("container", "exited"), (error: unknown) => this.problem("container", error)));
 		// exec() waits for a container that is still starting.
 		await this.run("true", [], { timeoutMs: 120_000 });
 	}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -17,7 +17,7 @@ const hooks = registerHooks({
 		return { shortCircuit: true, url: "data:text/javascript,export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env } }" };
 	},
 });
-const { CHECKOUT, GitEgress, GIT_HOST, repositories } = await import("../src/checkout.ts");
+const { CHECKOUT, PREBUILD, GitEgress, GIT_HOST, repositories } = await import("../src/checkout.ts");
 hooks.deregister();
 
 const repo = "owner/example";
@@ -113,8 +113,10 @@ test("real Git clones the requested branch through the gateway, atomically and o
 
 	// A local HTTP proxy stands in for interceptOutboundHttp, git http-backend for GitHub.
 	const { worker } = gateway();
+	let packRequests = 0;
 	const proxy = createServer(async (req, res) => {
 		const body = req.method === "POST" ? await new Response(req).arrayBuffer() : undefined;
+		if (body && Buffer.from(body).includes("want ")) packRequests++;
 		const reply = await worker.fetch(new Request(req.url!, { method: req.method, headers: req.headers, body }));
 		res.writeHead(reply.status, Object.fromEntries(reply.headers));
 		res.end(Buffer.from(await reply.arrayBuffer()));
@@ -136,9 +138,10 @@ test("real Git clones the requested branch through the gateway, atomically and o
 		const type = /Content-Type: (.+)/i.exec(result.toString("ascii", 0, split))![1];
 		return new Response(result.subarray(split + 4), { headers: { "content-type": type } });
 	});
-	const checkout = (branch: string) => promisify(execFile)("bash", ["-c", CHECKOUT, "harness", repo, branch], {
-		cwd: workspace, env: { ...env, http_proxy: `http://127.0.0.1:${proxy.address().port}` }, timeout: 10000,
+	const run = (cwd: string, script: string, ...args: string[]) => promisify(execFile)("bash", ["-c", script, "harness", ...args], {
+		cwd, env: { ...env, http_proxy: `http://127.0.0.1:${proxy.address().port}` }, timeout: 10000,
 	});
+	const checkout = (branch: string) => run(workspace, CHECKOUT, repo, branch);
 	for (const branch of ["missing", "release"]) {
 		await assert.rejects(checkout(branch));
 		assert.deepEqual(readdirSync(workspace), []);
@@ -160,4 +163,45 @@ test("real Git clones the requested branch through the gateway, atomically and o
 	await assert.rejects(checkout("main"));
 	assert.equal(upstream.mock.callCount(), requests);
 	assert.equal(readFileSync(join(workspace, ".example"), "utf8"), "edited");
+
+	await t.test("a clean project snapshot serves independent sessions, fetching only changes with current access", async () => {
+		const builder = join(root, "builder");
+		mkdirSync(join(builder, "workspace"), { recursive: true });
+		await run(join(builder, "workspace"), PREBUILD, repo);
+		const restore = (name: string) => {
+			cpSync(builder, join(root, name), { recursive: true });
+			return join(root, name, "workspace");
+		};
+		const first = restore("first");
+		const before = upstream.mock.callCount();
+		const packs = packRequests;
+		assert.ok(packs > 0);
+		await run(first, CHECKOUT, repo, "main");
+		assert.ok(upstream.mock.callCount() > before);
+		assert.equal(packRequests, packs);
+		writeFileSync(join(first, ".example"), "private edit");
+
+		git(source, "branch", "-D", "topic/work");
+		writeFileSync(join(source, ".example"), "updated");
+		git(source, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qam", "update");
+		git(source, "branch", "new/work");
+		for (const branch of ["main", "new/work"]) {
+			const next = restore(branch.replace("/", "-"));
+			await run(next, CHECKOUT, repo, branch);
+			assert.equal(git(next, "branch", "--format=%(refname:short)"), branch);
+			assert.equal(git(next, "rev-parse", "HEAD"), git(source, "rev-parse", "HEAD"));
+			assert.equal(git(next, "rev-parse", "--abbrev-ref", "@{upstream}"), `origin/${branch}`);
+			assert.equal(git(next, "rev-list", "--count", "HEAD"), "2");
+			assert.equal(git(next, "remote", "get-url", "origin"), `https://github.com/${repo}.git`);
+			assert.equal(readFileSync(join(next, ".example"), "utf8"), "updated");
+		}
+		assert.equal(readFileSync(join(first, ".example"), "utf8"), "private edit");
+		const denied = restore("denied");
+		await assert.rejects(run(denied, CHECKOUT, repo, "topic/work"));
+		await assert.rejects(run(denied, CHECKOUT, repo, "release"));
+		await assert.rejects(run(denied, CHECKOUT, "other/repo", "main"));
+		upstream.mock.mockImplementation(() => new Response(null, { status: 403 }));
+		await assert.rejects(run(denied, CHECKOUT, repo, "main"));
+		assert.deepEqual(readdirSync(denied), []);
+	});
 });

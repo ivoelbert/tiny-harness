@@ -1,4 +1,4 @@
-// Deletes the saved container disks (snapshots) that no session needs any more.
+// Deletes the saved container disks (snapshots) that no session or project needs any more.
 //
 // A session saves its disk after every turn, and Cloudflare keeps each snapshot for 30 days. A Worker cannot
 // delete one itself, only the Cloudflare API can, so this needs an API token with the Containers Edit
@@ -16,8 +16,8 @@ const MAX_PER_RUN = 200;
 
 // The snapshots that can go, newest first, so a snapshot comes before the one it was built on: the API
 // refuses to delete a snapshot that others are built on.
-// Kept are every session's current snapshot and the snapshots under it. Other container applications in
-// the account are not touched: only applications that own a session's current snapshot are considered.
+// Keep each session's disk, each active project's base and their ancestors. Only consider container
+// applications that own at least one current snapshot.
 export function deletable(all: Snapshot[], current: string[], now: number): Snapshot[] {
 	const byId = new Map(all.map((snapshot) => [snapshot.id, snapshot]));
 	const keep = new Set<string>();
@@ -33,7 +33,7 @@ export function deletable(all: Snapshot[], current: string[], now: number): Snap
 		.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 }
 
-// Lists the account's snapshots, then asks for the sessions' current ones, then deletes the rest.
+// Lists the account's snapshots, then asks for the current ones, then deletes the rest.
 // The order matters: a snapshot made after the list was read is not in it, so it cannot be deleted by mistake.
 // If the current snapshots cannot be read, this throws before anything is deleted.
 export async function cleanUp(api: { accountId: string; token: string }, currentSnapshots: () => Promise<string[]>, now = Date.now()): Promise<CleanupReport> {

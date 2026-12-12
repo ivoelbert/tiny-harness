@@ -42,12 +42,28 @@ export async function repositories(env: Env, user: string, page: number, search:
 	}
 }
 
-// Run in /workspace with $1 owner/repo and $2 branch. Publish the finished tree in one rename, never
-// over a nonempty workspace. If the reply was lost after the rename, a retry keeps that checkout.
-// Only this clone uses the gateway; origin, including in the reflog, is the ordinary GitHub URL.
-export const CHECKOUT = `
+// Only the initial Git commands use the gateway. The saved origin is the ordinary GitHub URL.
+const GIT = `
 set -eu
 origin="https://github.com/$1.git"
+export GIT_TERMINAL_PROMPT=0
+github() { git -c url.http://${GIT_HOST}/.insteadOf=https://github.com/ "$@"; }
+`;
+
+// The builder has no session. Leave the clone outside /workspace until a session has successfully
+// fetched with its own grant, even if it restarts halfway through that first fetch.
+export const PREBUILD = `${GIT}
+github clone -q -- "$origin" ../.project
+cd ../.project
+# Keep the populated tree without leaving a stale local branch in sessions that pick another one.
+branch=$(git branch --show-current)
+git checkout -q --detach
+git branch -q -D -- "$branch"
+`;
+
+// Run in /workspace with $1 owner/repo and $2 branch. Publish the finished tree in one rename, never
+// over a nonempty workspace. If the reply was lost after the rename, a retry keeps that checkout.
+export const CHECKOUT = `${GIT}
 workspace=$PWD
 if [ -d .git ]; then
 	[ "$(git config --local remote.origin.url)" = "$origin" ]
@@ -55,9 +71,16 @@ if [ -d .git ]; then
 	exec git rev-parse --verify -q HEAD >/dev/null
 fi
 cd ..
-stage=$(mktemp -d .checkout.XXXXXXXX)
-trap 'rm -rf -- "$stage"' EXIT
-GIT_TERMINAL_PROMPT=0 git -c url.http://${GIT_HOST}/.insteadOf=https://github.com/ clone -q --branch "$2" -- "$origin" "$stage"
+if [ -d .project ]; then
+	stage=.project
+	[ "$(git -C "$stage" config --local remote.origin.url)" = "$origin" ]
+	github -C "$stage" fetch -q --force --prune --prune-tags origin
+	git -C "$stage" checkout -q -B "$2" --track "refs/remotes/origin/$2" --
+else
+	stage=$(mktemp -d .checkout.XXXXXXXX)
+	trap 'rm -rf -- "$stage"' EXIT
+	github clone -q --branch "$2" -- "$origin" "$stage"
+fi
 # --branch also accepts a tag. Require a real branch with a commit, not a detached or unborn HEAD.
 [ "$(git -C "$stage" symbolic-ref -q HEAD)" = "refs/heads/$2" ]
 git -C "$stage" rev-parse --verify -q HEAD >/dev/null
