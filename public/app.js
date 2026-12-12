@@ -273,16 +273,6 @@ window.addEventListener("popstate", () => {
 	if (!$("app").hidden) openLocation();
 });
 
-function groupOf(time) {
-	const day = new Date();
-	day.setHours(0, 0, 0, 0);
-	const start = day.getTime();
-	if (time >= start) return "Today";
-	if (time >= start - 86_400_000) return "Yesterday";
-	if (time >= start - 6 * 86_400_000) return "Previous 7 days";
-	return "Older";
-}
-
 // A session's name arrives a moment after its first message, and fades in where "New session" was.
 let renamed = null;
 let renaming = false;
@@ -291,23 +281,29 @@ function renderSessions() {
 	// The list is drawn again when a session's name or state changes, which would end a rename in progress.
 	if (renaming) return;
 	const { current } = state;
-	const nodes = [];
-	let group = "";
+	// Sessions arrive newest first, so the first row for each project also orders the groups.
+	const groups = new Map();
 	for (const session of state.sessions) {
 		const project = projectOf(session.projectId);
 		if (project?.archived && session.id !== current.id) continue;
-		const name = groupOf(session.updatedAt);
-		if (name !== group) nodes.push(el("p", "group-label", (group = name)));
-		const date = new Date(session.updatedAt);
+		if (!groups.has(project)) {
+			const group = el("section");
+			const heading = el("h2", "group-label");
+			heading.id = `sessions-${project?.id ?? "unfiled"}`;
+			heading.title = project?.name ?? "no project";
+			heading.append(el("span", "cut", heading.title));
+			group.setAttribute("aria-labelledby", heading.id);
+			group.append(heading);
+			groups.set(project, group);
+		}
 		// A link, so it can open in another tab. A plain click switches here.
 		const link = el("a", "session");
 		link.href = pathOf(session.id);
-		link.title = [project?.name, titleText(session.title), date.toLocaleString()].filter(Boolean).join(" · ");
+		link.title = titleText(session.title);
 		if (session.id === current.id) link.setAttribute("aria-current", "page");
-		link.append(el("span", `session-title${session.id === renamed ? " renamed" : ""}`, titleText(session.title)));
+		link.append(el("span", `session-title${session.id === renamed ? " renamed" : ""}`, link.title));
 		if (session.running) link.append(el("span", "morph small"));
 		else if (session.draft?.text) link.append(el("span", "draft", "draft"));
-		if (project) link.append(el("small", "cut", project.name));
 		link.addEventListener("contextmenu", (event) => openContextMenu(event, link, session.id));
 		link.addEventListener("click", (event) => {
 			if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -315,10 +311,10 @@ function renderSessions() {
 			if (event.target.closest(".rename-field")) return;
 			void openSession(session.id, { history: "push" });
 		});
-		nodes.push(link);
+		groups.get(project).append(link);
 	}
-	if (!nodes.length) nodes.push(el("p", "sessions-empty", "Your sessions appear here."));
-	$("sessions").replaceChildren(...nodes);
+	if (groups.size) $("sessions").replaceChildren(...groups.values());
+	else $("sessions").replaceChildren(el("p", "sessions-empty", "Your sessions appear here."));
 	renamed = null;
 }
 hooks.runningChanged = () => {

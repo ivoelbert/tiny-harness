@@ -6,7 +6,7 @@ People sign in with Google or GitHub, and each person connects their own Claude 
 
 ## Projects
 
-Choose **New session** to pick a project or work without one. Recent sessions share one sidebar. The tab remembers drafts and reading positions. Find (⌘K or Ctrl+K) searches projects and session titles. **Projects** opens the directory. Select a project to see its sessions, change settings, connect services, or restore an archived project.
+Choose **New session** to pick a project or work without one. The sidebar groups sessions by project, with the most recently used project first. Sessions without a project appear under **no project**. The tab remembers drafts and reading positions. Find (⌘K or Ctrl+K) searches projects and session titles. **Projects** opens the directory. Select a project to see its sessions, change settings, connect services, or restore an archived project.
 
 Give the project a name and optionally pick a repository. Search public repositories or browse your own using the account GitHub connection. The Worker supplies the credential only to GitHub, never to Git in the machine. Picking a repository does not enable GitHub tools. Choose model and effort in the composer.
 
