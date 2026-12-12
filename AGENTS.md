@@ -8,7 +8,7 @@ tiny-harness has to be a delightful tool. Hold everything a person sees here, th
 
 ## What we care about
 
-Calm. The interface stays quiet so the agent's work is the loudest thing on the page. Warm neutrals carry everything, and the one accent marks activity and focus and nothing else. Every color, size, radius, shadow, and easing comes from the tokens at the top of `public/style.css`, so the page reads as one hand in light and dark alike.
+Bauhaus, and function first. The page is set as a Bauhaus composition: black rules on unbleached paper, Jost, square corners, and the three primaries as three shapes that each mean one thing. The blue circle is the person, the yellow triangle is the agent at work, and the red square acts, stops, or fails. Everything else is black on paper, or paper on black at night. A primary that does not carry its meaning is noise, so decide what a new thing means before you give it a color. It should be bold, charming, and a little playful, and still a dense professional tool. Read `docs/design.md` before you change anything people see: it records the system, its signature moments, and the rules for extending it. Every color, size, shadow, and easing comes from the tokens at the top of `public/style.css`, so the page reads as one hand in light and dark alike.
 
 Space and density. Be generous where people read and tight where they scan. Fold repeated things into one line that opens on demand, the way a run of MCP calls becomes one row. Leave out what everyone already knows, such as keyboard hints, and any label, border, or ornament that does not help someone understand what happened.
 
@@ -18,7 +18,7 @@ Motion. Motion explains a change and then gets out of the way: short, soft, and 
 
 The details. Text that turns into a field keeps its exact place. Focus rings are whole, never clipped. Truncation is deliberate. Empty, loading, failed, long, and narrow states get the same care as the common one. When you notice something slightly off, that is exactly what this project exists to fix.
 
-Look at what you made, in both themes and at phone width, next to the best tools you know. If you would not be proud to show it, it is not done.
+Look at what you made, in light and dark and at phone width, next to the best tools you know. If you would not be proud to show it, it is not done.
 
 # Shipping
 

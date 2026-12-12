@@ -1,0 +1,73 @@
+# Design
+
+tiny-harness is set as a Bauhaus page: black rules on unbleached paper, one geometric typeface, and the three primary colors as three shapes. The style is bold, but it is never decoration. **Every color and shape on the page means one thing**, so a person learns to read the page at a glance, and function decides everything else. It should feel charming and a little playful, and it must stay a dense, professional tool.
+
+This document records the system so every change keeps it. The tokens and rules live in `public/style.css`; its header repeats the core of what follows.
+
+## Three shapes, three meanings
+
+Kandinsky's 1923 Bauhaus questionnaire paired the yellow triangle, the red square, and the blue circle. The page gives each pair one job:
+
+| Shape and color | Means | Where it appears |
+|---|---|---|
+| Blue circle | **The person** | Their messages (a blue block ending in a half circle), their avatar, the Send button, numbered steps they follow, switches that are on, the chosen option in a menu, "connected" |
+| Yellow triangle | **The agent at work** | The command it is running now, what it thought, the open session in the list, text selection, server marks |
+| Red square | **Act, stop, or fail** | New session, the one primary button of a dialog, Stop, a failed step, the top bar of every dialog, the logo |
+
+Everything else is **black on paper by day, paper on black at night**: text, two-pixel rules, card edges, and finished steps.
+
+How to apply it:
+
+- Before you add something, decide what it means. If it belongs to the person, the agent's work, or an action, use that shape and color. Otherwise it is black or a neutral.
+- Never use a primary only to make something livelier. A red that does not act, or a blue that is not the person, teaches the reader the wrong thing.
+- A view has one red primary action. Danger is red too, so a destructive dialog has no other red button.
+- At night, blue marks use `--blue-mark`, which is lighter, because the plain blue does not read on black. Large blue areas, such as a message, keep `--blue`.
+
+## Signature moments
+
+These are the places where the system shows its character. Keep them, and keep them working:
+
+- **One button sends and stops.** The blue circle with an arrow becomes a red square while a turn runs, so the control never moves (`.act`).
+- **A running turn is one shape changing.** It goes from triangle to square to circle and back, next to what the agent is doing and a timer. The same shape sits by the session's title and in the list, and the logo's cursor blinks (`.morph`). The polygons are generated with matching points so they melt into each other; regenerate them rather than editing them by hand.
+- **Turns are numbered in the margin** (01, 02, …), like the sections of a Bauhaus book.
+- **Effort is a stair of five steps**, lit up to the one chosen, with the chosen step in red.
+- **The welcome is a small poster** of the three shapes on a black bar. It composes itself once when it appears, and hovering an idea moves that idea's shape.
+- **Sign-in is half poster**: the shapes at large scale, cut by the edge of the page.
+- **Menus are cut paper**: a black edge and a hard black block behind them, with no blur. **Dialogs** have a heavy red bar across the top.
+
+## Type
+
+- Jost, a geometric sans after Futura, everywhere. Geist Mono for commands, code, and addresses.
+- **Headings the harness writes itself are lowercase**, as Herbert Bayer set them: "what should the agent work on?", "connections", "today". Names and everything people or the agent wrote keep their case: session titles, messages, button labels, and replies.
+- Hierarchy comes from weight and size, and large headings are tight (letter-spacing about −0.035em). Numbers that matter, such as usage percentages and turn numbers, are set large and bold.
+
+## Geometry
+
+- **Square corners everywhere.** The only curves are circles and the person's half circle. Do not add a border radius to make something softer.
+- Structure is drawn with **two-pixel black rules**: the sidebar's edge, the header, card edges, group labels that run to the edge like a timetable. Rows inside a card are divided by one-pixel hairlines in `--line`.
+- No soft shadows, except the one that lifts a dialog. Depth is a hard block offset (`--block`).
+
+## Density
+
+Bold does not mean big. Rows are 34 to 38 pixels, as in any dense tool: sessions, command steps, menu items. A run of commands folds into one card, a run of MCP calls to one server into one row, and a step opens on demand. Space is generous where people read (the conversation, the welcome) and tight where they scan (the sidebar, the steps, menus).
+
+## Motion
+
+Motion explains a change and stops. Use the curves in the tokens (`--ease`, `--ease-out`, `--spring`). Only new things animate: the person's message slides in from the right, new output rises, the welcome composes once. History drawn while a session loads appears whole, without entrances. The morphing shape and the blinking cursor are the only motion that loops, and only while a turn runs. Everything respects `prefers-reduced-motion`.
+
+## The rest of the polish
+
+What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. What replaces something takes the same space. Focus rings are whole. Empty, loading, failed, long, and narrow states get the same care as the common one. Look at every change in light and dark and at phone width (390 pixels) before calling it done.
+
+## Where it lives in the code
+
+- `public/style.css`: the tokens at the top, then base, controls, sign-in, documents, the app, the open session, the composer, menus, dialogs, and narrow screens, in that order.
+- `public/index.html`: the page's markup and its icon sprite.
+- `public/app.js` ties the page together: sign-in, the account, the session list, and the composer. The other modules each own one part:
+  - `transcript.js` draws a session's events.
+  - `connections.js` holds MCP servers.
+  - `claude.js` connects Claude.
+  - `ui.js` has the small shared pieces.
+  - `api.js` talks to the Worker.
+  - `state.js` holds what the page knows.
+- `public/theme.js` applies Auto, Light, or Dark before the page paints. There are no other themes. The page is Bauhaus.
