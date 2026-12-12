@@ -4,7 +4,8 @@ import { appsOf } from "./catalog";
 import { claudeFor, looksLikeCode } from "./claude";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
-import { EFFORTS, MODELS, type Message } from "./session";
+import { EFFORTS, MODELS, parseProject, parseSession, preferences, serverNames, validBranch, type Preferences } from "./projects";
+import type { Message } from "./session";
 import {
 	PROVIDERS,
 	appsFor,
@@ -24,6 +25,7 @@ import { cleanUp, type CleanupReport } from "./snapshots";
 import { TITLE_LENGTH, nameFor } from "./title";
 
 export { Accounts } from "./accounts";
+export { GitEgress } from "./checkout";
 export { AnthropicEgress, McpEgress } from "./egress";
 export { ClaudeLogin } from "./login";
 export { Registry } from "./registry";
@@ -54,12 +56,13 @@ const sameOrigin = (request: Request, url: URL) => {
 	return origin === null || origin === url.origin;
 };
 
-function parseMessage(body: unknown): Message | undefined {
+function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | undefined {
 	if (typeof body !== "object" || body === null) return undefined;
-	const { text, model = "opus", effort = "high" } = body as Record<string, unknown>;
+	const { text, model = defaults.model ?? "opus", effort = defaults.effort ?? "high", branch } = body as Record<string, unknown>;
 	if (typeof text !== "string" || text.trim() === "" || text.length > MAX_MESSAGE_CHARS) return undefined;
-	if (!MODELS.includes(model as Message["model"]) || !EFFORTS.includes(effort as Message["effort"])) return undefined;
-	return { text, model: model as Message["model"], effort: effort as Message["effort"] };
+	if (branch !== undefined && !validBranch(branch)) return undefined;
+	const choice = { model, effort };
+	return preferences(choice) ? { text, ...choice, branch } : undefined;
 }
 
 // Deletes the snapshots no session needs, when the deployment has an API token for it (`npm run snapshot-cleanup`).
@@ -193,7 +196,7 @@ export default {
 		if (root === "auth") return handleAuth(request, env, url, collection, id);
 		if (root === "ops") return handleOps(request, env, url, collection, id, action, extra);
 		// A session's address and the sign-in page are the page itself; the page decides what to show.
-		if (((root === "s" && collection && !id) || (root === "signin" && !collection)) && (request.method === "GET" || request.method === "HEAD")) {
+		if ((((root === "s" || root === "p") && collection && !id) || (root === "signin" && !collection)) && (request.method === "GET" || request.method === "HEAD")) {
 			return env.ASSETS.fetch(new Request(new URL("/", url), request));
 		}
 		if (root !== "api") return new Response("Not found\n", { status: 404 });
@@ -277,25 +280,49 @@ export default {
 			const finished = await registry.oauthFinish(typeof query === "string" ? query.slice(0, 8192) : "", appsOf(env));
 			return json(finished, "server" in finished ? 200 : 400);
 		}
+		if (collection === "projects" && !action) {
+			if (!id && method === "GET") return json(await registry.projects());
+			if ((!id && method === "POST") || (id && method === "PUT")) {
+				const data = parseProject(await request.json().catch(() => null));
+				if ("error" in data) return json(data, 400);
+				const project = await registry.saveProject(id ?? null, data);
+				return json(project, "error" in project ? 409 : id ? 200 : 201);
+			}
+		}
 		if (collection !== "sessions" || extra) return json({ error: "Not found" }, 404);
 		if (!id) {
 			if (method === "GET") return json(await registry.list());
 			if (method === "POST") {
-				const created = await registry.create();
-				await env.SESSION.getByName(created.id).setOwner(user);
-				return json(created, 201);
+				const empty = !request.body || request.headers.get("content-length") === "0";
+				const options = parseSession(empty ? {} : await request.json().catch(() => null));
+				if (!options) return json({ error: "Check the session settings and branch name." }, 400);
+				const created = await registry.create(options);
+				if (!created) return json({ error: "This project is no longer available." }, 404);
+				const { session, setup } = created;
+				await env.SESSION.getByName(session.id).setOwner(user, setup, options.off);
+				return json({ ...session, setup }, 201);
 			}
 			return json({ error: "Method not allowed" }, 405);
 		}
 
 		// Only sessions this account's registry created exist for it, so another account's ID, or a made-up one,
 		// never reaches a Durable Object.
-		if (!(await registry.has(id))) return json({ error: "No such session" }, 404);
+		const defaults = await registry.preferencesFor(id);
+		if (!defaults) return json({ error: "No such session" }, 404);
 		const session = env.SESSION.getByName(id);
 
 		if (!action && method === "GET") return json(await session.view());
 		if (!action && method === "PATCH") {
-			const { title } = ((await request.json().catch(() => null)) ?? {}) as { title?: unknown };
+			const data = (await request.json().catch(() => null)) ?? {};
+			if (preferences(data)) {
+				await registry.setPreferences(id, data);
+				return json({ model: data.model, effort: data.effort });
+			}
+			const { title, projectId } = data as { title?: unknown; projectId?: unknown };
+			if (projectId === null || typeof projectId === "string") {
+				if (!(await registry.move(id, projectId))) return json({ error: "This project is no longer available." }, 404);
+				return json({ projectId });
+			}
 			const name = typeof title === "string" ? title.trim().replace(/\s+/g, " ") : "";
 			if (!name || name.length > TITLE_LENGTH) return json({ error: `Send {"title": "..."} with a name of 1 to ${TITLE_LENGTH} characters.` }, 400);
 			await registry.rename(id, name);
@@ -309,13 +336,13 @@ export default {
 			return json({ deleted: true });
 		}
 		if (action === "messages" && method === "POST") {
-			const message = parseMessage(await request.json().catch(() => null));
+			const message = parseMessage(await request.json().catch(() => null), defaults);
 			if (!message) return json({ error: `Send JSON with text, and optionally model (${MODELS.join(", ")}) and effort (${EFFORTS.join(", ")}).` }, 400);
 			const token = await claudeFor(env, user);
 			if (!token) return json({ error: "Connect Claude to send a message.", code: "claude-missing" }, 409);
-			// The first message names the session, alongside starting the turn, which can take a while.
-			// The name reaches the page as an event in the session's stream.
-			if (await registry.touch(id)) {
+			// Don't name a session for a message that failed checkout and went back to the composer.
+			const result = await session.send(message, id);
+			if (result.accepted && await registry.touch(id)) {
 				ctx.waitUntil(
 					(async () => {
 						const title = await nameFor(token, message.text);
@@ -323,16 +350,14 @@ export default {
 					})(),
 				);
 			}
-			return json(await session.send(message), 202);
+			return json(result, 202);
 		}
 		if (action === "stop" && method === "POST") return json(await session.stop());
 		if (action === "mcp" && method === "PUT") {
-			// The servers to switch off. A name may outlive its server, so any valid name is kept.
-			const { off } = ((await request.json().catch(() => null)) ?? {}) as { off?: unknown };
-			if (!Array.isArray(off) || off.length > 100 || !off.every((name) => typeof name === "string" && validName(name))) return json({ error: 'Send {"off": [...]} with the names of the servers to switch off.' }, 400);
-			const names = [...new Set(off as string[])];
-			await session.setMcpOff(names);
-			return json({ off: names });
+			const { on, off } = ((await request.json().catch(() => null)) ?? {}) as { on?: unknown; off?: unknown };
+			if (serverNames(on) && off === undefined) return json(await session.setConnections({ on: [...new Set(on)] }));
+			if (serverNames(off) && on === undefined) return json(await session.setConnections({ off: [...new Set(off)] }));
+			return json({ error: "Choose which connections to turn on or off." }, 400);
 		}
 		if (action === "stream" && method === "GET") return session.fetch(request);
 		return json({ error: "Not found" }, 404);

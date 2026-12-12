@@ -68,10 +68,10 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 		const method = request.method;
 		if (!route || (method !== "GET" && method !== "POST")) return reply(404, { error: `No such address. GET ${ROOT}/ explains what exists.` });
 
-		// Every connected server, except those switched off for this session.
+		// A session's choices never grant access to a server the account disconnected.
 		const registry = this.env.REGISTRY.getByName(user);
-		const [usable, off] = await Promise.all([registry.mcpUsable(appsOf(this.env)), session.mcpOff()]);
-		const enabled = usable.filter((name) => !off.includes(name));
+		const [usable, choice] = await Promise.all([registry.mcpUsable(appsOf(this.env)), session.connections()]);
+		const enabled = usable.filter((name) => "on" in choice ? choice.on.includes(name) : !choice.off.includes(name));
 		if (!route.server) {
 			return reply(200, {
 				servers: enabled.map((name) => ({ name, tools: `${ROOT}/${name}` })),

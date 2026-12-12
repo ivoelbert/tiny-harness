@@ -7,7 +7,8 @@ import { state, MODELS, EFFORTS } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText } from "./ui.js";
 import { openClaude, claudeHooks } from "./claude.js";
 import { renderSessionMcp, openConnections } from "./connections.js";
-import { hooks, blankSession, show, mount, loader, showUserMessage, setRunning, paintRunning, setLive, showUsage, usageKey, setStatus, updateAct, stopTimer } from "./transcript.js";
+import { projectHooks, projectOf, renderProjects, renderProjectHeader, showSetup, find } from "./projects.js";
+import { hooks, blankSession, show, mount, readingPosition, loader, showUserMessage, setRunning, paintRunning, setLive, showUsage, usageKey, setStatus, updateAct, stopTimer } from "./transcript.js";
 
 // Three ideas for a first message, each set on one of the three shapes.
 const IDEAS = [
@@ -20,10 +21,15 @@ state.current = blankSession(null);
 // Sessions opened in this tab, most recent last, so going back to one shows it at once and reads only newer events.
 const opened = new Map();
 const OPENED_LIMIT = 12;
-let model = localStorage.getItem("model") ?? "opus";
-let effort = localStorage.getItem("effort") ?? "high";
-if (!MODELS.some((option) => option.value === model)) model = "opus";
-if (!EFFORTS.some((option) => option.value === effort)) effort = "high";
+const standalone = {
+	model: MODELS.find((option) => option.value === localStorage.getItem("model"))?.value ?? "opus",
+	effort: EFFORTS.find((option) => option.value === localStorage.getItem("effort"))?.value ?? "high",
+};
+// A new composer per project, and a lightweight bookmark for each visited session, even after its DOM is evicted.
+const blanks = new Map();
+const last = new Map();
+const sideScroll = new Map();
+const listed = (id) => state.sessions.find((s) => s.id === id);
 
 onSignedOut(() => showSignIn(state.me ? "expired" : ""));
 
@@ -47,6 +53,7 @@ async function follow(session) {
 		}, 5000);
 		try {
 			const response = await fetch(`/api/sessions/${session.id}/stream?after=${session.lastSeq}`, { signal: abort.signal });
+			if (session.stream !== abort || state.current !== session) return;
 			if (response.status === 401) return showSignIn(state.me ? "expired" : "");
 			if (response.status === 404) return openSession(null);
 			if (!response.ok) throw new Error(String(response.status));
@@ -61,7 +68,7 @@ async function follow(session) {
 				const frames = buffer.split("\n\n");
 				buffer = frames.pop();
 				for (const frame of frames) {
-					if (state.current !== session) return;
+					if (state.current !== session || session.stream !== abort) return;
 					const id = /^id: (\d+)$/m.exec(frame)?.[1];
 					const data = /^data: (.*)$/m.exec(frame)?.[1];
 					if (data === undefined) continue;
@@ -75,6 +82,7 @@ async function follow(session) {
 			clearInterval(watchdog);
 		}
 		await new Promise((resolve) => setTimeout(resolve, delay));
+		if (session.stream !== abort) return;
 		delay = Math.min(delay * 2, 8000);
 	}
 }
@@ -96,6 +104,8 @@ async function showSignIn(reason = "") {
 	state.current.stream?.abort();
 	state.current = blankSession(null);
 	opened.clear();
+	blanks.clear();
+	for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
 	stopTimer();
 	state.me = null;
 	$("app").hidden = true;
@@ -103,7 +113,7 @@ async function showSignIn(reason = "") {
 	document.title = "Sign in · tiny-harness";
 	const params = new URLSearchParams(location.search);
 	// Where to come back to: the session that was open, or the one a link named.
-	const next = location.pathname.startsWith("/s/") ? location.pathname : params.get("next") ?? "/";
+	const next = /^\/[sp]\//.test(location.pathname) ? location.pathname : params.get("next") ?? "/";
 	if (location.pathname !== "/signin") history.replaceState(null, "", next === "/" ? "/signin" : `/signin?next=${encodeURIComponent(next)}`);
 	$("signin-error").replaceChildren(...(SIGN_IN_ERRORS[reason] ? [icon("info"), el("span", "", SIGN_IN_ERRORS[reason])] : []));
 	providers ??= await fetch("/auth/providers").then((response) => response.json()).then((body) => body.providers, () => []);
@@ -137,7 +147,7 @@ async function start() {
 	const params = new URLSearchParams(location.search);
 	if (location.pathname === "/signin" && params.has("error")) return showSignIn(params.get("error"));
 	try {
-		[state.me, state.sessions, state.servers] = await Promise.all([api("GET", "/me"), api("GET", "/sessions"), api("GET", "/mcp")]);
+		[state.me, state.sessions, state.servers, state.projects] = await Promise.all([api("GET", "/me"), api("GET", "/sessions"), api("GET", "/mcp"), api("GET", "/projects")]);
 	} catch {
 		return;
 	}
@@ -147,10 +157,7 @@ async function start() {
 	// Before accounts, the last reading was kept under one key for everyone who used this browser.
 	localStorage.removeItem("usage");
 	renderAccount();
-	renderSessions();
-	// Links from before sessions had their own path put the ID after "#".
-	const linked = idFromPath() ?? (location.hash.slice(1) || null);
-	await openSession(state.sessions.some((session) => session.id === linked) ? linked : null);
+	openLocation();
 	// Coming back from a provider's sign-in page: show the result where the sign-in started.
 	const notice = sessionStorage.getItem("mcpNotice");
 	if (notice) {
@@ -252,12 +259,16 @@ $("open-mcp").addEventListener("click", () => {
 
 // ---- Sessions ----
 
-// A session's address is /s/<id>. Back and forward move between the sessions opened in this tab.
-const pathOf = (id) => (id ? `/s/${id}` : "/");
-const idFromPath = () => /^\/s\/([^/]+)$/.exec(location.pathname)?.[1] ?? null;
+// Existing /s/ links and old hash links still open the session, wherever it is filed now.
+const pathOf = (id, projectId) => id ? `/s/${id}` : projectId ? `/p/${projectId}` : "/";
+function openLocation() {
+	const id = /^\/s\/([^/]+)$/.exec(location.pathname)?.[1] ?? location.hash.slice(1);
+	const project = projectOf(/^\/p\/([^/]+)$/.exec(location.pathname)?.[1]);
+	openSession(listed(id)?.id ?? null, { projectId: project?.id });
+}
 window.addEventListener("popstate", () => {
-	const id = idFromPath();
-	if (!$("app").hidden && id !== state.current.id) void openSession(id && state.sessions.some((session) => session.id === id) ? id : null, { history: "none" });
+	for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+	if (!$("app").hidden) openLocation();
 });
 
 function groupOf(time) {
@@ -275,12 +286,14 @@ let renamed = null;
 let renaming = false;
 
 function renderSessions() {
+	renderProjects();
 	// The list is drawn again when a session's name or state changes, which would end a rename in progress.
 	if (renaming) return;
 	const { current } = state;
 	const nodes = [];
 	let group = "";
 	for (const session of state.sessions) {
+		if (session.projectId !== current.projectId) continue;
 		const name = groupOf(session.updatedAt);
 		if (name !== group) nodes.push(el("p", "group-label", (group = name)));
 		const date = new Date(session.updatedAt);
@@ -290,7 +303,8 @@ function renderSessions() {
 		link.title = titleText(session.title);
 		if (session.id === current.id) link.setAttribute("aria-current", "page");
 		link.append(el("span", `session-title${session.id === renamed ? " renamed" : ""}`, titleText(session.title)));
-		if (session.id === current.id && current.running && current.ready) link.append(el("span", "morph small"));
+		if (session.running) link.append(el("span", "morph small"));
+		else if (session.draft?.text) link.append(el("span", "draft", "draft"));
 		else {
 			const time = el("time", "", name === "Today" ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : date.toLocaleDateString(undefined, { month: "short", day: "numeric" }));
 			time.dateTime = date.toISOString();
@@ -305,11 +319,15 @@ function renderSessions() {
 		});
 		nodes.push(link);
 	}
-	if (state.sessions.length === 0) nodes.push(el("p", "sessions-empty", "Your sessions appear here."));
+	if (!nodes.length) nodes.push(el("p", "sessions-empty", "Your sessions appear here."));
 	$("sessions").replaceChildren(...nodes);
 	renamed = null;
 }
-hooks.runningChanged = renderSessions;
+hooks.runningChanged = () => {
+	const row = listed(state.current.id);
+	if (row) row.running = state.current.running;
+	renderSessions();
+};
 
 hooks.title = (title) => {
 	const { current } = state;
@@ -339,60 +357,163 @@ function showWelcome(shown) {
 	welcome.hidden = !shown;
 }
 
-// `history` says how the address changes: "push" for a session the person chose, "replace" when the page
-// moves on by itself, and "none" when the address already names the session, as after Back.
-async function openSession(id, { history: how = "replace" } = {}) {
-	state.current.stream?.abort();
-	const session = (state.current = opened.get(id) ?? blankSession(id));
-	if (id) {
-		opened.delete(id);
-		opened.set(id, session);
-		if (opened.size > OPENED_LIMIT) opened.delete(opened.keys().next().value);
+function remember(session) {
+	opened.delete(session.id);
+	opened.set(session.id, session);
+	if (opened.size <= OPENED_LIMIT) return;
+	for (const [id, other] of opened) {
+		if (other !== state.current && !other.sending) {
+			opened.delete(id);
+			break;
+		}
 	}
-	mount(session.ready ? session.log : loader);
-	setLive("", "");
-	$("app").classList.remove("menu-open");
-	if (how === "push" && location.pathname !== pathOf(id)) history.pushState(null, "", pathOf(id));
-	else if (how !== "none") history.replaceState(null, "", pathOf(id));
-	$("title").textContent = titleText(state.sessions.find((candidate) => candidate.id === id)?.title);
-	document.title = id ? `${$("title").textContent} · tiny-harness` : "tiny-harness";
-	$("session-menu-button").hidden = !id;
-	showWelcome(!id);
-	paintRunning();
-	renderSessions();
-	renderSessionMcp();
-	if (matchMedia("(hover: hover)").matches) $("input").focus();
-	// A session left before its name arrived gets the name from the list.
-	void api("GET", "/sessions")
-		.then((fresh) => {
-			let changed = false;
-			for (const listed of state.sessions) {
-				const title = fresh.find((other) => other.id === listed.id)?.title;
-				if (title && title !== listed.title) [listed.title, changed] = [title, true];
-			}
-			if (changed) renderSessions();
-		})
-		.catch(() => {});
-	if (!id) return;
-	void follow(session);
-	try {
-		const view = await api("GET", `/sessions/${id}`);
-		if (state.current !== session) return;
-		session.mcpOff = view.mcpOff ?? [];
-		renderSessionMcp();
-	} catch {}
 }
 
-$("new").addEventListener("click", () => openSession(null, { history: "push" }));
+function applyDefaults(session, project) {
+	const { model, effort } = project ?? standalone;
+	session.model = model;
+	session.effort = effort;
+	session.setup = project && { repo: project.repo, branch: project.branch, instructions: project.instructions };
+	session.connections = project ? { on: project.connections } : { off: [] };
+}
+
+function renderWorkspace() {
+	renderProjectHeader();
+	renderModelMenu();
+	renderSessionMcp();
+	renderSessions();
+	const hidden = !!state.project?.archived && !state.current.id;
+	if ($("composer").hidden !== hidden) {
+		$("composer").hidden = hidden;
+		if (!hidden) resizeInput();
+	}
+}
+
+function openSession(id, { history: how = "replace", projectId = null } = {}) {
+	const previous = state.current;
+	const row = listed(id);
+	if (row) projectId = row.projectId;
+	if (previous.draft) {
+		Object.assign(previous.draft, { start: input.selectionStart, end: input.selectionEnd, top: input.scrollTop });
+		if (previous.ready) previous.draft.scrollTop = readingPosition();
+		sideScroll.set(previous.projectId, $("sessions").scrollTop);
+	}
+	previous.stream?.abort();
+	state.project = projectOf(projectId);
+	let session = id ? opened.get(id) : blanks.get(projectId);
+	if (!session) {
+		session = blankSession(id);
+		applyDefaults(session, id ? null : state.project);
+		if (row?.model) Object.assign(session, { model: row.model, effort: row.effort });
+		session.draft = row ? (row.draft ??= {}) : {};
+	}
+	state.current = session;
+	session.projectId = projectId;
+	session.scrollTop = session.draft.scrollTop;
+	last.set(projectId, id);
+	if (id) remember(session);
+	else blanks.set(projectId, session);
+	$("app").classList.remove("menu-open");
+	const path = pathOf(id, projectId);
+	if (how === "push" && location.pathname !== path) history.pushState(null, "", path);
+	else history.replaceState(null, "", path);
+	$("title").textContent = titleText(row?.title);
+	document.title = id || state.project ? `${id ? $("title").textContent : state.project.name} · tiny-harness` : "tiny-harness";
+	$("session-menu-button").hidden = !id;
+	showWelcome(!session.sending && (!id || session.started === false));
+	setLive(session.liveText ? "text" : "", session.liveText ?? "");
+	input.value = session.draft.text ?? "";
+	resizeInput();
+	paintRunning();
+	renderWorkspace();
+	mount(session.ready ? session.log : loader);
+	$("sessions").scrollTop = sideScroll.get(projectId) ?? 0;
+	if (matchMedia("(hover: hover)").matches) input.focus({ preventScroll: true });
+	input.setSelectionRange(session.draft.start ?? input.value.length, session.draft.end ?? input.value.length);
+	input.scrollTop = session.draft.top ?? 0;
+	if (id) {
+		void follow(session);
+		void loadSetup(session);
+	}
+}
+
+async function loadSetup(session) {
+	if (session.saving) await session.saving;
+	const choice = session.connections;
+	try {
+		const view = await api("GET", `/sessions/${session.id}`);
+		if (state.current !== session || session.connections !== choice) return;
+		session.loadingSetup = false;
+		session.saved = session.connections = view.connections;
+		session.setup ??= view.setup;
+		session.started ||= view.started;
+		if (!session.started && !session.sending) {
+			renderProjectHeader();
+			showWelcome(true);
+		}
+		renderSessionMcp();
+	} catch (error) {
+		if (state.current === session) toast(error.message, "alert");
+	}
+}
+
+// Only the open session needs a live stream. Refresh the small index while another one is working.
+setInterval(async () => {
+	if (!state.me || document.hidden || !state.sessions.some((s) => s.running && s.id !== state.current.id)) return;
+	try {
+		let changed = false;
+		for (const item of await api("GET", "/sessions")) {
+			const row = listed(item.id);
+			if (!row || item.id === state.current.id || opened.get(item.id)?.sending) continue;
+			if (row.running !== item.running || row.title !== item.title) {
+				row.running = item.running;
+				row.title = item.title;
+				changed = true;
+			}
+		}
+		if (changed) renderSessions();
+	} catch {}
+}, 4000);
+
+projectHooks.fresh = (projectId) => openSession(null, { history: "push", projectId });
+projectHooks.open = (id) => openSession(id, { history: "push" });
+projectHooks.resume = (projectId) => {
+	const id = last.has(projectId) ? last.get(projectId) : state.sessions.find((s) => s.projectId === projectId)?.id;
+	openSession(id ?? null, { history: "push", projectId });
+};
+projectHooks.hasDraft = (id) => blanks.get(id)?.draft.text || state.sessions.some((s) => s.projectId === id && s.draft?.text);
+projectHooks.starting = (id) => blanks.get(id)?.sending;
+projectHooks.updated = (project) => {
+	const blank = blanks.get(project.id);
+	if (blank && !blank.sending) applyDefaults(blank, project);
+	renderWorkspace();
+};
+projectHooks.move = async (row, projectId) => {
+	try {
+		await api("PATCH", `/sessions/${row.id}`, { projectId });
+		if (last.get(row.projectId) === row.id) last.delete(row.projectId);
+		row.projectId = projectId;
+		if (state.current.id === row.id) {
+			state.current.projectId = projectId;
+			state.project = projectOf(projectId);
+			last.set(projectId, row.id);
+			renderWorkspace();
+		} else renderSessions();
+		toast(`Moved to ${projectOf(projectId)?.name ?? "No project"}`);
+	} catch (error) {
+		toast(error.message, "alert");
+	}
+};
 document.querySelector(".brand").addEventListener("click", (event) => {
 	if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 	event.preventDefault();
 	void openSession(null, { history: "push" });
 });
 $("menu").addEventListener("click", () => $("app").classList.toggle("menu-open"));
+$("close-sidebar").addEventListener("click", () => $("app").classList.remove("menu-open"));
 $("scrim").addEventListener("click", () => $("app").classList.remove("menu-open"));
 document.addEventListener("keydown", (event) => {
-	if (event.key === "Escape") $("app").classList.remove("menu-open");
+	if (event.key === "Escape" && !document.querySelector("dialog[open]")) $("app").classList.remove("menu-open");
 });
 
 // ---- Renaming and deleting ----
@@ -400,6 +521,7 @@ document.addEventListener("keydown", (event) => {
 // The session menu acts on the open session from the header's button, and on any session from a right-click on
 // its entry in the list. Both show the same items.
 const contextMenu = $("session-menu").cloneNode(true);
+contextMenu.querySelector('[data-action="setup"]').remove();
 contextMenu.id = "session-context";
 document.body.append(contextMenu);
 let contextFor = null;
@@ -412,6 +534,8 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		const id = target();
 		if (!id) return;
 		if (item.dataset.action === "rename") renameSession(id, inList);
+		else if (item.dataset.action === "move") find("projects", listed(id));
+		else if (item.dataset.action === "setup") showSetup();
 		else void deleteSession(id);
 	});
 }
@@ -444,9 +568,11 @@ async function deleteSession(id) {
 	} catch (error) {
 		return toast(error.message, "alert");
 	}
+	const projectId = listed(id).projectId;
+	if (last.get(projectId) === id) last.delete(projectId);
 	state.sessions = state.sessions.filter((session) => session.id !== id);
 	opened.delete(id);
-	if (state.current.id === id) await openSession(null);
+	if (state.current.id === id) openSession(null, { projectId });
 	else renderSessions();
 	toast("Session deleted");
 }
@@ -511,11 +637,20 @@ function renameSession(id, inList) {
 // ---- Writing to the agent ----
 
 const input = $("input");
-input.addEventListener("input", () => {
+function resizeInput() {
+	$("retry").disabled = !input.value.trim();
 	input.style.height = "auto";
 	input.style.height = `${input.scrollHeight}px`;
 	// The box scrolls only once it reaches its maximum height, so a short message shows no scrollbar.
 	input.classList.toggle("full", input.scrollHeight > input.clientHeight);
+}
+window.addEventListener("resize", resizeInput);
+input.addEventListener("input", () => {
+	const { draft } = state.current;
+	const changed = Boolean(draft.text) !== Boolean(input.value);
+	draft.text = input.value;
+	if (changed) renderSessions();
+	resizeInput();
 	updateAct();
 });
 input.addEventListener("keydown", (event) => {
@@ -541,7 +676,28 @@ $("ideas").replaceChildren(
 );
 
 // The model and effort menu. Effort is a stair of five steps, lit up to the one chosen.
+function choose(model, effort) {
+	const { current } = state;
+	const choice = { model, effort };
+	Object.assign(current, choice);
+	if (current.id) {
+		Object.assign(listed(current.id), choice);
+		current.preferences = (current.preferences ?? Promise.resolve())
+			.then(() => api("PATCH", `/sessions/${current.id}`, choice))
+			.catch((error) => toast(error.message, "alert"));
+	} else if (!state.project) {
+		Object.assign(standalone, choice);
+		localStorage.setItem("model", model);
+		localStorage.setItem("effort", effort);
+	}
+	renderModelMenu();
+}
+$("reset-model").addEventListener("click", () => choose(state.project.model, state.project.effort));
 function renderModelMenu() {
+	const { model, effort } = state.current;
+	$("reset-model").hidden = !state.project;
+	$("reset-model").disabled = model === state.project?.model && effort === state.project?.effort;
+	$("model-button").disabled = state.current.sending && !state.current.id;
 	const chosenModel = MODELS.find((option) => option.value === model);
 	const chosenEffort = EFFORTS.find((option) => option.value === effort);
 	const level = EFFORTS.indexOf(chosenEffort);
@@ -556,11 +712,7 @@ function renderModelMenu() {
 			const text = el("span", "option-text");
 			text.append(el("span", "", option.label), el("small", "", option.hint));
 			item.append(text, el("span", "option-check"));
-			item.addEventListener("click", () => {
-				model = option.value;
-				localStorage.setItem("model", model);
-				renderModelMenu();
-			});
+			item.addEventListener("click", () => choose(option.value, effort));
 			return item;
 		}),
 	);
@@ -576,71 +728,103 @@ function renderModelMenu() {
 			step.style.setProperty("--level", String(index + 1));
 			box.append(step);
 			item.append(box, el("span", "", option.label));
-			item.addEventListener("click", () => {
-				effort = option.value;
-				localStorage.setItem("effort", effort);
-				renderModelMenu();
-			});
+			item.addEventListener("click", () => choose(model, option.value));
 			return item;
 		}),
 	);
 	$("effort-hint").textContent = chosenEffort.hint;
 }
-renderModelMenu();
 anchorPopover($("model-menu"), $("model-button"));
 $("model-menu").addEventListener("toggle", (event) => {
 	if (event.newState === "closed" && matchMedia("(hover: hover)").matches) input.focus();
 });
 
+$("retry").addEventListener("click", () => $("composer").requestSubmit());
 $("composer").addEventListener("submit", async (event) => {
 	event.preventDefault();
 	const text = input.value;
 	const { current } = state;
-	if (!text.trim() || current.running) return;
-	state.sending = true;
-	setRunning(true, "Starting");
+	if (!text.trim() || !current.ready || current.running || current.sending) return;
+	const { projectId, model, effort, connections } = current;
+	const branch = !current.started && current.setup?.repo ? current.setup.branch : undefined;
+	current.sending = true;
+	current.checkoutError = null;
+	renderProjectHeader();
+	renderSessionMcp();
+	renderModelMenu();
+	setRunning(true, branch ? `Checking out ${branch}` : "Starting");
 	// The message moves from the composer to the conversation at once, and comes back if it could not be sent.
 	input.value = "";
 	input.dispatchEvent(new Event("input"));
 	const sent = (current.sent = { text, node: showUserMessage(text, model, effort) });
 	try {
-		if (!current.id) {
-			const chosen = current.mcpOff;
-			const session = await api("POST", "/sessions");
-			state.sessions.unshift(session);
-			// The page already shows this session, so it keeps its transcript and only starts reading its events.
-			current.id = session.id;
-			opened.set(session.id, current);
-			history.replaceState(null, "", pathOf(session.id));
-			$("session-menu-button").hidden = false;
-			void follow(current);
-			if (chosen.length > 0) current.mcpOff = (await api("PUT", `/sessions/${session.id}/mcp`, { off: chosen })).off;
-			renderSessionMcp();
-			setRunning(true, "Starting the container");
+		if (current.saving && !(await current.saving)) {
+			current.saving = null;
+			throw new Error("Check the session’s connections before sending again.");
 		}
-		const answer = await api("POST", `/sessions/${current.id}/messages`, { text, model, effort });
-		if (!answer.accepted) throw new Error(answer.reason);
-		const session = state.sessions.find((candidate) => candidate.id === current.id);
+		if (!current.id) {
+			const session = await api("POST", "/sessions", { projectId, model, effort, branch, connections: connections.on, off: connections.off });
+			session.draft = current.draft;
+			session.running = true;
+			state.sessions.unshift(session);
+			blanks.delete(projectId);
+			if (last.get(projectId) === null) last.set(projectId, session.id);
+			current.id = session.id;
+			current.setup = session.setup;
+			current.saved = connections;
+			remember(current);
+			// A slow creation must not navigate away from a project opened in the meantime.
+			if (state.current === current) {
+				history.replaceState(null, "", pathOf(session.id));
+				$("session-menu-button").hidden = false;
+				renderProjectHeader();
+				void follow(current);
+			}
+			renderSessions();
+		}
+		const answer = await api("POST", `/sessions/${current.id}/messages`, { text, model, effort, branch });
+		if (!answer.accepted) throw Object.assign(new Error(answer.reason), { code: answer.code });
+		current.started = true;
+		const session = listed(current.id);
 		if (session) session.updatedAt = Date.now();
 		state.sessions.sort((a, b) => b.updatedAt - a.updatedAt);
 		renderSessions();
 	} catch (error) {
-		setRunning(false);
+		if (!state.me) return;
+		if (state.current === current) setRunning(false);
+		else {
+			current.running = false;
+			current.startedAt = 0;
+			const row = listed(current.id);
+			if (row) row.running = false;
+		}
 		if (current.sent === sent) {
 			sent.node.remove();
 			current.sent = null;
+			current.draft.text = current.draft.text ? `${text}\n${current.draft.text}` : text;
+			current.draft.start = current.draft.end = text.length;
 		}
-		if (!input.value) {
-			input.value = text;
+		if (error.code === "checkout") current.checkoutError = error.message;
+		if (state.current === current) {
+			input.value = current.draft.text;
 			input.dispatchEvent(new Event("input"));
+			if (!current.started) {
+				current.started = false;
+				showWelcome(true);
+			}
 		}
-		if (error.code === "claude-missing") {
+		renderSessions();
+		if (error.code === "claude-missing" && state.current === current) {
 			state.me.claude = state.me.claude && { ...state.me.claude, state: "ended" };
 			renderAccount();
 			openClaude();
-		} else toast(error.message, "alert");
+		} else if (!current.checkoutError || state.current !== current) toast(error.message, "alert");
 	} finally {
-		state.sending = false;
+		current.sending = false;
+		if (state.current === current) {
+			renderWorkspace();
+			paintRunning();
+		}
 	}
 });
 

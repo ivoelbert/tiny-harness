@@ -9,7 +9,7 @@ import { titleOf, MARKS } from "./connections.js";
 export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {} };
 
 // A session as the page shows it: its ID, the last stored event shown, the request that carries its event stream,
-// and its transcript element. `mcpOff` is the connections switched off, which a new session keeps until it is
+// and its transcript element. `connections` is the choice of servers, which a new session keeps until it is
 // created. `pending` holds tool calls waiting for their result, by tool_use ID. `startedAt` is when the running
 // turn started, for the timer next to the status. A session is `ready` once its history is drawn: until then its
 // transcript is built off the page, so it appears complete in one step instead of piece by piece. `sent` is the
@@ -18,12 +18,11 @@ export function blankSession(id) {
 	const log = el("div", "transcript");
 	// A finished entrance animation is removed, so it does not play again when the transcript is shown again.
 	log.addEventListener("animationend", (event) => event.target.classList.remove("enter", "reveal"));
-	return { id, lastSeq: 0, stream: null, running: false, mcpOff: [], log, pending: new Map(), startedAt: 0, ready: !id, usage: null, sent: null };
+	return { id, lastSeq: 0, stream: null, running: false, connections: { off: [] }, loadingSetup: !!id, log, pending: new Map(), startedAt: 0, ready: !id, usage: null, sent: null };
 }
 
 const MODEL_NAMES = Object.fromEntries(MODELS.map((option) => [option.value, option.label]));
 const EFFORT_NAMES = Object.fromEntries(EFFORTS.map((option) => [option.value, option.name]));
-let liveText = "";
 let timer;
 
 // ---- Running, and the button that sends or stops ----
@@ -38,7 +37,7 @@ export function updateAct() {
 	const running = state.current.running && state.current.ready;
 	act.classList.toggle("running", running);
 	act.setAttribute("aria-label", running ? "Stop" : "Send");
-	if (!running) act.disabled = !$("input").value.trim();
+	if (!running) act.disabled = !state.current.ready || !$("input").value.trim();
 }
 
 export function setRunning(running, label = "Working") {
@@ -56,7 +55,7 @@ export function setRunning(running, label = "Working") {
 export function paintRunning(label = "Working") {
 	const { current } = state;
 	const running = current.running && current.ready;
-	if (running) $("act").disabled = false;
+	if (running) $("act").disabled = !current.id || (current.sending && !current.started);
 	updateAct();
 	$("status").hidden = !running;
 	$("live-mark").hidden = !running;
@@ -121,15 +120,17 @@ export const loader = el("div", "transcript loading");
 loader.setAttribute("aria-label", "Loading the session");
 loader.append(el("div", "bone user-bone"), el("div", "bone"), el("div", "bone"), el("div", "bone short"));
 
-// Puts a transcript in the column and shows its newest part.
+// Remember the reader's place, or keep following if they were at the end.
+export const readingPosition = () => nearBottom() ? undefined : scroller.scrollTop;
 export function mount(node) {
 	const shown = $("column").querySelector(":scope > .transcript");
 	if (shown !== node) shown.replaceWith(node);
 	// An entrance cut short when the transcript was last taken off the page would otherwise play again.
 	node.classList.remove("reveal");
 	for (const entering of node.querySelectorAll(".enter")) entering.classList.remove("enter");
-	following = true;
-	toBottom();
+	const top = node === loader ? undefined : state.current.scrollTop;
+	following = top === undefined;
+	scroller.scrollTop = top ?? scroller.scrollHeight;
 	lastTop = scroller.scrollTop;
 	updateScrollUi();
 }
@@ -193,7 +194,7 @@ function problem(text) {
 }
 
 export function setLive(kind, text) {
-	liveText = text;
+	state.current.liveText = text;
 	const live = $("live");
 	if (kind === "text") renderReply(live, text);
 	else live.replaceChildren();
@@ -428,13 +429,14 @@ export function show(event) {
 				showUserMessage(event.text, event.model, event.effort);
 			}
 			// A turn runs from the user's message to its turn_end event.
-			current.startedAt = state.sending ? Date.now() : -1;
+			current.started = true;
+			current.startedAt = current.sending ? Date.now() : -1;
 			setRunning(true);
 			break;
 		}
 		case "assistant": {
 			// A reply that streamed in is already on the page, so its final copy replaces it without an entrance.
-			const streamed = liveText.trim() !== "";
+			const streamed = !!current.liveText?.trim();
 			setLive("", "");
 			for (const block of event.message?.content ?? []) showAssistantBlock(block, at, streamed);
 			break;
@@ -445,7 +447,7 @@ export function show(event) {
 		case "stream_event": {
 			const inner = event.event ?? {};
 			if (inner.type === "content_block_start") setLive(inner.content_block?.type ?? "", "");
-			else if (inner.type === "content_block_delta" && inner.delta?.type === "text_delta") setLive("text", liveText + inner.delta.text);
+			else if (inner.type === "content_block_delta" && inner.delta?.type === "text_delta") setLive("text", current.liveText + inner.delta.text);
 			break;
 		}
 		case "rate_limit_event":
@@ -489,10 +491,9 @@ export function show(event) {
 			if (event.error || event.exitCode !== 0) hooks.turnFailed();
 			break;
 		case "harness.caught_up":
-			if (!state.sending) setRunning(event.running);
+			if (!current.sending) setRunning(event.running);
 			if (!event.running) settlePending();
-			if (current.ready) toBottom();
-			else void reveal(current);
+			if (!current.ready) void reveal(current);
 			break;
 	}
 }

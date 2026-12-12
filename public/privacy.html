@@ -24,13 +24,14 @@
 </header>
 <main class="doc-body">
 	<h1>Privacy</h1>
-	<p class="doc-date">Updated December 11, 2026</p>
+	<p class="doc-date">Updated December 12, 2026</p>
 	<p><span class="nowrap">tiny-harness</span> runs Claude Code for you in the cloud, on your own Claude plan. This page lists what it keeps, who else sees it, and how to remove it. Ivo Elbert runs <span class="nowrap">tiny-harness</span>; write to <a href="mailto:ivo.elbert1@gmail.com">ivo.elbert1@gmail.com</a> with any question.</p>
 
 	<h2>What <span class="nowrap">tiny-harness</span> keeps</h2>
 	<ul>
 		<li><strong>Your account:</strong> the name, email address, and picture Google or GitHub shares when you sign in, and which of the two you used. The token Google or GitHub sends is used once to read these and then discarded.</li>
 		<li><strong>Your Claude connection:</strong> the token Claude Code creates when you connect your plan. It is stored encrypted and sent only to Anthropic. No page or request ever shows it again.</li>
+		<li><strong>Your projects:</strong> names, repository and branch choices, instructions and session defaults. Archiving a project hides it without deleting it.</li>
 		<li><strong>Your sessions:</strong> the messages you send, what the agent does and answers, and the session's files, which are saved after every turn so they are there when you come back.</li>
 		<li><strong>Your connections:</strong> the MCP servers you add, with their addresses and the credentials or sign-ins you give them, stored encrypted.</li>
 		<li><strong>Two cookies:</strong> one keeps you signed in for 90 days, and one lasts ten minutes while a sign-in is under way. There are no other cookies, and no analytics, ads, or tracking.</li>
@@ -40,6 +41,7 @@
 	<ul>
 		<li><strong>Anthropic</strong> receives what the agent sends to Claude, on your plan and under Anthropic's own terms and privacy policy, as Claude Code on your computer would.</li>
 		<li><strong>The MCP servers you connect</strong> receive the calls the agent makes to them.</li>
+		<li><strong>GitHub</strong> receives a request for the repository when you start a session with one. If you enable the GitHub connection, the request uses that connection.</li>
 		<li><strong>Ivo Elbert</strong>, who runs <span class="nowrap">tiny-harness</span>, can open a session, its log, and its files to find and fix a problem in it. Your Claude and MCP credentials are never in a session, so this never shows them.</li>
 		<li><strong>Cloudflare</strong> hosts <span class="nowrap">tiny-harness</span>. Its machines run your sessions and store everything above, and it keeps request logs for a few days.</li>
 	</ul>

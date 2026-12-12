@@ -24,14 +24,19 @@ const hostOf = (address) => {
 	}
 };
 
-// The connections chip in the composer, and its menu of switches. Every connection is on unless switched off here.
+export const usableServers = () => state.servers.filter((server) => !server.builtin || server.oauth.signedIn);
+export const enabledServers = (choice) => usableServers().filter(({ name }) => choice.on ? choice.on.includes(name) : !choice.off.includes(name));
+
+// Standalone sessions opt out. Project sessions start with just the connections explicitly chosen.
 export function renderSessionMcp() {
-	const { servers, current } = state;
-	// A built-in server can be used once it is connected.
-	const usable = servers.filter((server) => !server.builtin || server.oauth.signedIn);
-	const on = usable.filter((server) => !current.mcpOff.includes(server.name));
+	const { current, project } = state;
+	const usable = usableServers();
+	const on = enabledServers(current.connections);
 	const button = $("mcp-button");
-	button.hidden = usable.length === 0;
+	button.hidden = usable.length === 0 || current.loadingSetup;
+	button.disabled = current.sending;
+	$("reset-connections").hidden = !project;
+	$("reset-connections").disabled = !!project && current.connections.on?.length === project.connections.length && project.connections.every((name) => current.connections.on.includes(name));
 	button.classList.toggle("none", on.length === 0);
 	$("mcp-label").textContent =
 		on.length === 0 ? "Connections off" : on.length === usable.length ? (usable.length === 1 ? titleOf(usable[0]) : `${usable.length} connections`) : `${on.length} of ${usable.length} connections`;
@@ -47,13 +52,18 @@ export function renderSessionMcp() {
 			const text = el("span", "option-text");
 			text.append(el("span", "", titleOf(server)));
 			item.append(markOf(server), text, el("span", "switch"));
-			item.addEventListener("click", () => setConnection(server.name, !enabled));
+			item.addEventListener("click", () => {
+				const key = current.connections.on ? "on" : "off";
+				const names = new Set(current.connections[key]);
+				if (names.has(server.name)) names.delete(server.name);
+				else names.add(server.name);
+				setConnections({ [key]: [...names] });
+			});
 			return item;
 		}),
 	);
-	const connected = servers.filter((server) => server.oauth.signedIn || !server.builtin).length;
-	$("mcp-count").hidden = connected === 0;
-	$("mcp-count").textContent = String(connected);
+	$("mcp-count").hidden = !usable.length;
+	$("mcp-count").textContent = String(usable.length);
 }
 
 const say = (node, text, iconName) => node.replaceChildren(...(text ? [icon(iconName), el("span", "", text)] : []));
@@ -64,20 +74,21 @@ const clearMessages = () => {
 
 // Switches a connection on or off for the open session. A new session applies its choice when it is created.
 // Saves run one at a time and each sends the latest choice, so quick changes reach the Worker in order.
-let saving = Promise.resolve();
-function setConnection(name, enabled) {
+$("reset-connections").addEventListener("click", () => setConnections({ on: state.project.connections }));
+function setConnections(choice) {
 	const session = state.current;
-	const before = session.mcpOff;
-	session.mcpOff = enabled ? before.filter((other) => other !== name) : [...before, name];
+	session.connections = choice;
 	renderSessionMcp();
 	if (!session.id) return;
-	saving = saving.then(async () => {
+	session.saving = (session.saving ?? Promise.resolve()).then(async () => {
 		try {
-			await api("PUT", `/sessions/${session.id}/mcp`, { off: session.mcpOff });
+			session.saved = await api("PUT", `/sessions/${session.id}/mcp`, choice);
+			return true;
 		} catch (error) {
-			session.mcpOff = before;
+			if (session.connections === choice) session.connections = session.saved;
 			toast(error.message, "alert");
 			if (state.current === session) renderSessionMcp();
+			return false;
 		}
 	});
 }
@@ -166,7 +177,7 @@ function renderServers() {
 				// A built-in server: one button, and nothing to fill in.
 				const { ready } = server.builtin;
 				const region = regionOf(server);
-				if (signedIn) text.append(el("span", "server-sub wrap", region ? `Signed in at ${region.host}` : "Available in every session"));
+				if (signedIn) text.append(el("span", "server-sub wrap", region ? `Signed in at ${region.host}` : "Connected"));
 				else if (ready) text.append(el("span", "server-sub", "Sign in once with OAuth"));
 				else {
 					item.className = "unready";

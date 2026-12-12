@@ -4,17 +4,18 @@
 // writes its events to a file, so the turn survives this object being evicted or redeployed. This object
 // follows that file, copies the events into its SQLite log, and forwards them to open pages.
 import { DurableObject } from "cloudflare:workers";
+import { CHECKOUT, GIT_HOST } from "./checkout";
 import { ANTHROPIC_HOST } from "./egress";
 import { LineReader, classify, toStored, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
+import type { Preferences, Setup } from "./projects";
 import { SYSTEM_PROMPT } from "./prompt";
 
-export const MODELS = ["opus", "fable", "sonnet"] as const;
-export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
-export type Message = { text: string; model: (typeof MODELS)[number]; effort: (typeof EFFORTS)[number] };
+export type Message = Preferences & { text: string; branch?: string };
+type Connections = { on: string[] } | { off: string[] };
 
 // The turn in progress. `offset` is how many bytes of its output file are already in the log.
-type Turn = { n: number; offset: number; stopping: boolean };
+type Turn = { id: string; n: number; offset: number; stopping: boolean };
 
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number };
 
@@ -125,26 +126,41 @@ export class Session extends DurableObject<Env> {
 
 	// ---- Called by the Worker ----
 
-	async send(message: Message): Promise<{ accepted: true; turn: number } | { accepted: false; reason: string }> {
+	async send(message: Message, id: string): Promise<{ accepted: true; turn: number } | { accepted: false; reason: string; code?: string }> {
 		return this.exclusive(async () => {
 			await this.settle();
 			if (this.turn) return { accepted: false, reason: "A turn is running. Stop it or wait for it to finish." };
 
 			const n = (this.kv.get<number>("turns") ?? 0) + 1;
+			const setup = this.kv.get<Setup>("setup");
+			// If the first machine stopped before its first snapshot, the replacement needs a checkout too.
+			const needsCheckout = setup?.repo && (n === 1 || (!this.container.running && !this.snapshotId()));
+			if (needsCheckout) {
+				if (n === 1 && message.branch) setup.branch = message.branch;
+				this.kv.put("setup", setup);
+				try {
+					await this.checkout(setup);
+				} catch (error) {
+					this.problem("checkout", error);
+					if (this.container.running) await this.container.destroy();
+					return { accepted: false, code: "checkout", reason: `Couldn’t open ${setup.repo} on ${setup.branch}. Check the branch and GitHub access.` };
+				}
+			}
 			this.kv.put("turns", n);
 			this.kv.delete("inspectOnly");
 			this.append({ type: "harness.user", turn: n, text: message.text, model: message.model, effort: message.effort });
 			try {
-				await this.ensureContainer();
-				const launched = await this.run(LAUNCH, [turnDir(n), this.claudeSession(), ...claudeCommand(message)], { stdin: message.text, cwd: "/workspace" });
+				if (!needsCheckout) await this.ensureContainer();
+				const launched = await this.run(LAUNCH, [turnDir(n), this.claudeSession(), ...claudeCommand(message, setup)], { stdin: message.text, cwd: "/workspace" });
 				if (launched.exitCode !== 0) throw new Error(`The turn did not start: ${launched.text.slice(0, 500)}`);
 			} catch (error) {
 				this.append({ type: "harness.turn_end", turn: n, exitCode: null, error: String(error) });
 				return { accepted: true, turn: n };
 			}
-			this.turn = { n, offset: 0, stopping: false };
+			this.turn = { id, n, offset: 0, stopping: false };
 			this.kv.put("turn", this.turn);
 			await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
+			await this.reportRunning(id, true);
 			this.follow();
 			return { accepted: true, turn: n };
 		});
@@ -162,11 +178,13 @@ export class Session extends DurableObject<Env> {
 	async view() {
 		this.follow();
 		return {
+			setup: this.kv.get<Setup>("setup"),
+			started: this.kv.get<number>("turns") !== undefined,
+			connections: this.connections(),
 			running: Boolean(this.turn),
 			stopping: this.turn?.stopping ?? false,
 			container: this.container.running,
 			lastSeq: this.lastSeq(),
-			mcpOff: this.mcpOff(),
 			snapshot: this.snapshotId(),
 			problems: this.problems,
 		};
@@ -177,14 +195,21 @@ export class Session extends DurableObject<Env> {
 		return this.kv.get<ContainerSnapshot>("snapshot")?.id;
 	}
 
-	// The MCP servers switched off for this session. Every other connected server is available, including ones
-	// connected later. The gateway asks on every request, so a change applies at once.
-	mcpOff(): string[] {
-		return this.kv.get<string[]>("mcp-off") ?? [];
+	// Projects opt into named connections. Standalone sessions keep their original opt-out behavior.
+	connections(): Connections {
+		const on = this.kv.get<string[]>("mcp-on");
+		return on ? { on } : { off: this.kv.get<string[]>("mcp-off") ?? [] };
 	}
 
-	setMcpOff(names: string[]): void {
-		this.kv.put("mcp-off", names);
+	setConnections(choice: Connections): Connections {
+		if ("on" in choice) {
+			this.kv.put("mcp-on", choice.on);
+			this.kv.delete("mcp-off");
+		} else {
+			this.kv.put("mcp-off", choice.off);
+			this.kv.delete("mcp-on");
+		}
+		return choice;
 	}
 
 	// Called by the MCP gateway for every tool call, so the log shows what was called even when the
@@ -198,8 +223,12 @@ export class Session extends DurableObject<Env> {
 		return this.kv.get<string>("owner");
 	}
 
-	setOwner(user: string): void {
+	setOwner(user: string, setup?: Setup, off?: string[]): void {
 		this.kv.put("owner", user);
+		if (setup) {
+			this.kv.put("setup", setup);
+			this.setConnections({ on: setup.connections });
+		} else if (off) this.setConnections({ off });
 	}
 
 	// ---- Called by the operator API (/ops), for whoever runs the harness to find what went wrong ----
@@ -215,7 +244,7 @@ export class Session extends DurableObject<Env> {
 			idleSince: this.kv.get<number>("idleSince") ?? null,
 			claudeSession: this.kv.get<string>("claudeSession") ?? null,
 			snapshot: this.kv.get<ContainerSnapshot>("snapshot") ?? null,
-			mcpOff: this.mcpOff(),
+			connections: this.connections(),
 			log: { events: log.count, lastSeq: this.lastSeq(), first: log.first, last: log.last },
 			problems: this.problems,
 		};
@@ -300,6 +329,12 @@ export class Session extends DurableObject<Env> {
 	}
 
 	// ---- Turn lifecycle ----
+
+	// The project list can show background work without opening every session or its event stream.
+	private async reportRunning(id: string, running: boolean): Promise<void> {
+		const user = this.owner();
+		if (user && id) await this.env.REGISTRY.getByName(user).setRunning(id, running).catch((error) => this.problem("session list", error));
+	}
 
 	private async tick(): Promise<void> {
 		if (this.turn) {
@@ -387,6 +422,7 @@ export class Session extends DurableObject<Env> {
 			});
 			this.turn = undefined;
 			this.kv.delete("turn");
+			await this.reportRunning(turn.id, false);
 			return;
 		}
 
@@ -403,6 +439,7 @@ export class Session extends DurableObject<Env> {
 		this.kv.delete("turn");
 		this.kv.put("idleSince", Date.now());
 		await this.ctx.storage.setAlarm(Date.now() + IDLE_STOP_MS);
+		await this.reportRunning(turn.id, false);
 		try {
 			await this.snapshot();
 		} catch (error) {
@@ -411,6 +448,23 @@ export class Session extends DurableObject<Env> {
 	}
 
 	// ---- Container ----
+
+	// Grant the Git read only during the initial checkout. Do not record a message or launch Claude
+	// until it succeeds, so the user can fix a branch and retry in the same session.
+	private async checkout({ repo, branch }: Setup): Promise<void> {
+		const user = this.owner();
+		if (!user) throw new Error("No session owner");
+		await this.ensureContainer();
+		const choice = this.connections();
+		const github = "on" in choice && choice.on.includes("github");
+		await this.container.interceptOutboundHttp(GIT_HOST, this.ctx.exports.GitEgress({ props: { user, repo, github } }));
+		try {
+			const result = await this.run(CHECKOUT, [repo, branch], { cwd: "/workspace", timeoutMs: 120_000 });
+			if (result.exitCode !== 0) throw new Error(`Git exited with ${result.exitCode}`);
+		} finally {
+			await this.container.interceptOutboundHttp(GIT_HOST, this.ctx.exports.GitEgress({ props: { user, repo: "", github: false } }));
+		}
+	}
 
 	private get container(): Container {
 		const container = this.ctx.container;
@@ -548,11 +602,11 @@ const turnDir = (n: number) => `${TURNS_DIR}/${n}`;
 const roomIn = (client: Client) => (client.controller.desiredSize ?? 0) > 0;
 
 // Stock Claude Code, one prompt, the shell as its only tool, events as JSON lines.
-function claudeCommand(message: Message): string[] {
+function claudeCommand(message: Message, setup?: Setup): string[] {
 	return [
 		"claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--tools", "Bash",
-		"--system-prompt", SYSTEM_PROMPT,
+		"--system-prompt", setup?.instructions ? `${SYSTEM_PROMPT}\n# Project instructions\n\n${setup.instructions}` : SYSTEM_PROMPT,
 		"--setting-sources", "",
 		"--strict-mcp-config",
 		"--permission-mode", "bypassPermissions",

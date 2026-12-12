@@ -5,17 +5,18 @@ import { auth } from "@modelcontextprotocol/client";
 import { CATALOG, catalogEntry, ready, urlFor, urlsOf, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
+import { startingPoint, type Project, type NewSession, type Preferences } from "./projects";
 import { SESSION_MS, mayJoin, randomToken, sha256, type Identity } from "./signin";
 import { seal, unseal } from "./vault";
 
-export type SessionInfo = { id: string; title: string; createdAt: number; updatedAt: number };
+export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean };
 export type Profile = { name: string; email: string; provider: Identity["provider"]; avatar: string | null };
 // The account's Claude connection, as the page may see it. `endedAt` is set once Anthropic refused the token,
 // such as after the person revoked it, so the page asks them to connect again.
 export type ClaudeInfo = { connectedAt: number; expiresAt: number; endedAt?: number };
 type StoredClaude = ClaudeInfo & { sealed: string };
 
-type Row = { id: string; title: string; created_at: number; updated_at: number };
+type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number };
 type McpRow = { name: string; title: string | null; url: string; header_names: string; tools: string | null };
 // `app` and `scope` are set for a built-in server. Every method that may use the deployment's OAuth apps
 // takes them from its caller as `apps`; see appsOf() for why the Registry does not read them itself.
@@ -40,6 +41,11 @@ export class Registry extends DurableObject<Env> {
 				updated_at INTEGER NOT NULL
 			)`,
 		);
+		this.sql.exec("CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, settings TEXT NOT NULL)");
+		const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(sessions)").toArray().map((column) => column.name);
+		if (!columns.includes("project_id")) this.sql.exec("ALTER TABLE sessions ADD COLUMN project_id TEXT REFERENCES projects(id)");
+		if (!columns.includes("preferences")) this.sql.exec("ALTER TABLE sessions ADD COLUMN preferences TEXT");
+		if (!columns.includes("running")) this.sql.exec("ALTER TABLE sessions ADD COLUMN running INTEGER NOT NULL DEFAULT 0");
 		// `sealed` is the server's headers, encrypted. `header_names` repeats their names so the page can show them.
 		this.sql.exec(
 			`CREATE TABLE IF NOT EXISTS mcp_servers (
@@ -128,29 +134,71 @@ export class Registry extends DurableObject<Env> {
 		this.ctx.storage.kv.delete("claude");
 	}
 
+	// ---- Projects ----
+
+	projects(): Project[] {
+		return this.sql.exec<{ settings: string }>("SELECT settings FROM projects ORDER BY rowid").toArray().map((row) => JSON.parse(row.settings));
+	}
+
+	saveProject(id: string | null, settings: Omit<Project, "id">): Project | { error: string } {
+		const projects = this.projects();
+		if (id && !projects.some((project) => project.id === id)) return { error: "No such project." };
+		const others = projects.filter((project) => project.id !== id);
+		if (others.some((project) => project.name.toLowerCase() === settings.name.toLowerCase())) return { error: "You already have a project with that name." };
+		if (settings.favorite && others.filter((project) => project.favorite).length >= 3) return { error: "Unpin another project first. You can pin up to three." };
+		const project = { ...settings, id: id ?? crypto.randomUUID() };
+		this.sql.exec("INSERT INTO projects VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings", project.id, JSON.stringify(project));
+		return project;
+	}
+
+	private activeProject(id: string): Project | undefined {
+		const [row] = this.sql.exec<{ settings: string }>("SELECT settings FROM projects WHERE id = ?", id).toArray();
+		const project = row && JSON.parse(row.settings) as Project;
+		return project?.archived ? undefined : project;
+	}
+
+	move(id: string, projectId: string | null): boolean {
+		if (projectId !== null && !this.activeProject(projectId)) return false;
+		return this.sql.exec("UPDATE sessions SET project_id = ? WHERE id = ?", projectId, id).rowsWritten > 0;
+	}
+
 	// ---- Sessions ----
 
 	list(): SessionInfo[] {
 		return this.sql
-			.exec<Row>("SELECT id, title, created_at, updated_at FROM sessions ORDER BY updated_at DESC")
+			.exec<Row>("SELECT * FROM sessions ORDER BY updated_at DESC")
 			.toArray()
-			.map((row) => ({ id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at }));
+			.map((row) => ({ id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at, projectId: row.project_id, running: Boolean(row.running), ...(row.preferences && JSON.parse(row.preferences)) }));
 	}
 
-	create(): SessionInfo {
-		const session = { id: crypto.randomUUID(), title: "", createdAt: Date.now(), updatedAt: Date.now() };
-		this.sql.exec("INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?, '', ?, ?)", session.id, session.createdAt, session.updatedAt);
-		return session;
+	create(options: NewSession) {
+		const { projectId } = options;
+		const project = projectId ? this.activeProject(projectId) : undefined;
+		if (projectId && !project) return;
+		const choice = { model: options.model ?? project?.model, effort: options.effort ?? project?.effort };
+		const session: SessionInfo = { id: crypto.randomUUID(), title: "", createdAt: Date.now(), updatedAt: Date.now(), projectId, running: false, ...choice };
+		this.sql.exec("INSERT INTO sessions (id, title, created_at, updated_at, project_id, preferences) VALUES (?, '', ?, ?, ?, ?)", session.id, session.createdAt, session.updatedAt, projectId, JSON.stringify(choice));
+		return { session, setup: project && startingPoint(project, options) };
 	}
 
-	has(id: string): boolean {
-		return this.sql.exec("SELECT 1 FROM sessions WHERE id = ?", id).toArray().length === 1;
+	setPreferences(id: string, { model, effort }: Preferences): void {
+		this.sql.exec("UPDATE sessions SET preferences = ? WHERE id = ?", JSON.stringify({ model, effort }), id);
+	}
+
+	setRunning(id: string, running: boolean): void {
+		this.sql.exec("UPDATE sessions SET running = ? WHERE id = ?", Number(running), id);
+	}
+
+	// An older session may have no saved choices. Only a missing row means this isn't our session.
+	preferencesFor(id: string): Partial<Preferences> | undefined {
+		const [row] = this.sql.exec<{ preferences: string | null }>("SELECT preferences FROM sessions WHERE id = ?", id).toArray();
+		return row && JSON.parse(row.preferences ?? "{}");
 	}
 
 	// Records activity, and says whether the session still needs a name.
 	touch(id: string): boolean {
-		this.sql.exec("UPDATE sessions SET updated_at = ? WHERE id = ?", Date.now(), id);
-		return this.sql.exec<{ title: string }>("SELECT title FROM sessions WHERE id = ?", id).one().title === "";
+		const [row] = this.sql.exec<{ title: string }>("UPDATE sessions SET updated_at = ? WHERE id = ? RETURNING title", Date.now(), id).toArray();
+		return row?.title === "";
 	}
 
 	rename(id: string, title: string): void {

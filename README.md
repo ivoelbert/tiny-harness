@@ -2,7 +2,13 @@
 
 A very small cloud harness for coding agents. Each session is one Linux container on Cloudflare that runs the stock [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI with a single tool, the shell. A Worker serves a web page where you start sessions, send messages, and watch the agent work. It runs entirely on your own Cloudflare account.
 
-People sign in with Google or GitHub, and each person connects their own Claude Pro or Max plan, once. Sessions draw on that plan the way Claude Code on their own computer would. Each account has its own sessions and MCP connections.
+People sign in with Google or GitHub, and each person connects their own Claude Pro or Max plan, once. Sessions draw on that plan the way Claude Code on their own computer would. Each account has its own projects, sessions and MCP connections.
+
+## Projects
+
+Select a project to resume it, or use its + for a new session. The tab remembers your drafts and reading positions. Find (⌘K or Ctrl+K) searches all projects and session titles. Existing sessions start under **No project**. Moving a session changes only where it appears. Archive hides a project without deleting its sessions. Open it under **All projects** to restore it.
+
+On first send, a session takes a copy of the project's instructions, model, effort and selected connections, including any overrides you made in the composer. Each session has its own machine. If you set a GitHub repository, the machine starts from a fresh clone of the selected branch. For a private repository, enable the built-in GitHub connection. The Worker supplies its credential only to GitHub during checkout, never to Git in the machine. The starting repository does not narrow what the GitHub MCP connection can access.
 
 ## How it works
 
@@ -53,7 +59,7 @@ How credentials stay safe (`McpEgress` in `src/egress.ts`, `src/mcp.ts`, `src/va
 - **Added outside the container**: the handler adds the credential to requests it sends itself. Nothing from the container's request reaches the MCP server except a tool name and its JSON arguments; headers the container sends are dropped.
 - **Fixed destination**: a credential is sent only to the HTTPS URL you stored. Redirects are not followed.
 - **Scrubbed answers**: stored credential values are removed from everything returned to the container, in case a server echoes them.
-- **Per session**: every session can reach your connected servers, including ones you connect later, unless you switch a server off in that session. You can also limit a server to a list of tools.
+- **Per session**: project sessions use only the connections you select. Standalone sessions use all connected servers, including ones you connect later, unless you switch one off. You can also limit a server to a list of tools.
 - **Logged**: every tool call is written to the session's event log by the Worker, with its arguments, whatever command made it.
 
 Limit: there is no per-call approval. A server a session can reach can be called by anything running in its container, including commands steered by a web page or file the agent read, so give each credential, and each sign-in's scopes, the narrowest permissions that do the job.

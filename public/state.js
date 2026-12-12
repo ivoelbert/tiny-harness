@@ -1,6 +1,6 @@
 // What the page knows, shared by its modules: who is signed in (their profile, and their Claude connection or null),
-// their sessions and MCP servers, the session that is open, and whether a message is on its way to the Worker.
-export const state = { me: null, sessions: [], servers: [], current: null, sending: false };
+// their projects, sessions and MCP servers, and the session that is open.
+export const state = { me: null, projects: [], project: null, sessions: [], servers: [], current: null };
 
 export const MODELS = [
 	{ value: "opus", label: "Opus", hint: "Strong all-rounder for long tasks" },

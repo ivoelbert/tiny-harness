@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { promisify } from "node:util";
+import { catalogEntry } from "../src/catalog.ts";
+
+// Node doesn't have Cloudflare's entrypoint base class. Supply only its two constructor arguments.
+const hooks = registerHooks({
+	resolve(name, context, next) {
+		if (name !== "cloudflare:workers") return next(name, context);
+		return { shortCircuit: true, url: "data:text/javascript,export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env } }" };
+	},
+});
+const { CHECKOUT, GitEgress, GIT_HOST } = await import("../src/checkout.ts");
+hooks.deregister();
+
+const repo = "owner/example";
+const base = `http://${GIT_HOST}/${repo}.git`;
+const refs = `${base}/info/refs?service=git-upload-pack`;
+const connected = { url: catalogEntry("github")!.url, signedIn: true, tools: null, headers: { "x-key": "not for git" } };
+const token = "fixture-token";
+
+function gateway(github = true, server = connected) {
+	const calls: string[] = [];
+	const registry = {
+		mcpOpen(name: string) { calls.push(`open:${name}`); return server; },
+		oauthToken(name: string) { calls.push(`token:${name}`); return token; },
+	};
+	const env = { REGISTRY: { getByName(user: string) { calls.push(user); return registry; } } };
+	return { calls, worker: new GitEgress({ props: { user: "alice", repo, github } }, env) };
+}
+
+test("only upload-pack for the chosen repository can reach GitHub or the account", async (t) => {
+	const { worker, calls } = gateway();
+	const upstream = t.mock.method(globalThis, "fetch", () => new Response());
+	for (const request of [
+		new Request(refs.replace(GIT_HOST, "other.example")), new Request(refs.replace(repo, "owner/other")),
+		new Request(refs + "&extra=1"), new Request(refs.replace("upload", "receive")), new Request(refs, { method: "POST" }),
+		new Request(`${base}/git-receive-pack`, { method: "POST" }), new Request(`${base}/git-upload-pack`),
+		new Request(`${base}/git-upload-pack`, { method: "POST", body: "not git" }),
+	]) assert.equal((await worker.fetch(request)).status, 403, request.url);
+	assert.deepEqual(calls, []);
+	assert.equal(upstream.mock.callCount(), 0);
+});
+
+test("only the enabled, connected built-in adds OAuth; neither side's extra headers pass through", async (t) => {
+	const upstream = t.mock.method(globalThis, "fetch", () => new Response("refs", { headers: { "content-type": "application/x-git-upload-pack-advertisement", "x-secret": token } }));
+	const enabled = gateway();
+	const disabled = gateway(false);
+	for (const connection of [enabled, disabled, gateway(true, { ...connected, signedIn: false }), gateway(true, { ...connected, url: "https://other.example" })]) {
+		const response = await connection.worker.fetch(new Request(refs, { headers: { authorization: "other", cookie: "other", "git-protocol": "other" } }));
+		assert.equal(await response.text(), "refs");
+		assert.equal(response.headers.has("x-secret"), false);
+		const [url, init] = upstream.mock.calls.at(-1)!.arguments;
+		assert.equal(url, `https://github.com/${repo}.git/info/refs?service=git-upload-pack`);
+		assert.equal(init.redirect, "manual");
+		assert.equal(init.headers.get("authorization"), connection === enabled ? `Basic ${btoa(`x-access-token:${token}`)}` : null);
+		for (const header of ["cookie", "git-protocol", "x-key"]) assert.equal(init.headers.has(header), false);
+	}
+	assert.deepEqual(enabled.calls, ["alice", "open:github", "token:github"]);
+	assert.deepEqual(disabled.calls, []);
+});
+
+test("redirects, errors and non-Git replies cannot return credentials to Git", async (t) => {
+	const { worker } = gateway();
+	for (const status of [302, 401, 200]) {
+		const upstream = t.mock.method(globalThis, "fetch", () => new Response(token, { status, headers: { location: `https://other.example/${token}` } }));
+		const response = await worker.fetch(new Request(refs));
+		assert.ok(response.status >= 400);
+		assert.equal(await response.text(), "");
+		assert.equal(response.headers.has("location"), false);
+		upstream.mock.restore();
+	}
+});
+
+test("real Git clones the requested branch through the gateway, atomically and only once", async (t) => {
+	const root = mkdtempSync(join(tmpdir(), "checkout-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const workspace = join(root, "workspace");
+	const source = join(root, `${repo}.git`);
+	mkdirSync(workspace);
+	const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: "1" };
+	const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+	git(root, "init", "-q", "-b", "main", source);
+	writeFileSync(join(source, ".example"), "original");
+	git(source, "add", ".example");
+	git(source, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "initial");
+	git(source, "branch", "topic/work");
+	git(source, "tag", "release");
+
+	// A local HTTP proxy stands in for interceptOutboundHttp, git http-backend for GitHub.
+	const { worker } = gateway();
+	const proxy = createServer(async (req, res) => {
+		const body = req.method === "POST" ? await new Response(req).arrayBuffer() : undefined;
+		const reply = await worker.fetch(new Request(req.url!, { method: req.method, headers: req.headers, body }));
+		res.writeHead(reply.status, Object.fromEntries(reply.headers));
+		res.end(Buffer.from(await reply.arrayBuffer()));
+	});
+	proxy.listen(0, "127.0.0.1");
+	await once(proxy, "listening");
+	t.after(() => proxy.close());
+	const upstream = t.mock.method(globalThis, "fetch", async (target, { method, headers, body }) => {
+		const url = new URL(target);
+		if (url.origin !== "https://github.com" || headers.get("authorization") !== `Basic ${btoa(`x-access-token:${token}`)}`) return new Response(null, { status: 401 });
+		const result = execFileSync("git", ["http-backend"], {
+			input: Buffer.from(await new Response(body).arrayBuffer()),
+			env: {
+				...env, GIT_PROJECT_ROOT: root, GIT_HTTP_EXPORT_ALL: "1", REQUEST_METHOD: method, PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1),
+				CONTENT_TYPE: headers.get("content-type") ?? "", HTTP_GIT_PROTOCOL: headers.get("git-protocol") ?? "", HTTP_CONTENT_ENCODING: headers.get("content-encoding") ?? "",
+			},
+		});
+		const split = result.indexOf("\r\n\r\n");
+		const type = /Content-Type: (.+)/i.exec(result.toString("ascii", 0, split))![1];
+		return new Response(result.subarray(split + 4), { headers: { "content-type": type } });
+	});
+	const checkout = (branch: string) => promisify(execFile)("bash", ["-c", CHECKOUT, "harness", repo, branch], {
+		cwd: workspace, env: { ...env, http_proxy: `http://127.0.0.1:${proxy.address().port}` }, timeout: 10000,
+	});
+	for (const branch of ["missing", "release"]) {
+		await assert.rejects(checkout(branch));
+		assert.deepEqual(readdirSync(workspace), []);
+		assert.ok(!readdirSync(root).some((file) => file.startsWith(".checkout.")));
+	}
+	writeFileSync(join(workspace, ".example"), "existing");
+	await assert.rejects(checkout("topic/work"));
+	assert.deepEqual(readdirSync(workspace), [".example"]);
+	assert.equal(readFileSync(join(workspace, ".example"), "utf8"), "existing");
+	rmSync(join(workspace, ".example"));
+	await checkout("topic/work");
+	assert.equal(git(workspace, "branch", "--show-current"), "topic/work");
+	assert.equal(git(workspace, "remote", "get-url", "origin"), `https://github.com/${repo}.git`);
+	assert.equal(readFileSync(join(workspace, ".example"), "utf8"), "original");
+	const requests = upstream.mock.callCount();
+	assert.ok(requests > 0);
+	writeFileSync(join(workspace, ".example"), "edited");
+	await checkout("topic/work");
+	await assert.rejects(checkout("main"));
+	assert.equal(upstream.mock.callCount(), requests);
+	assert.equal(readFileSync(join(workspace, ".example"), "utf8"), "edited");
+});
