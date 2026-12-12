@@ -3,6 +3,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { Client, SdkHttpError, StreamableHTTPClientTransport, UnauthorizedError, type AuthProvider } from "@modelcontextprotocol/client";
 import { appsOf, catalogEntry } from "./catalog";
+import { githubToken } from "./checkout";
 import { authorize, claudeFor } from "./claude";
 import { MCP_HOST, parseRoute, redact, summary, toKey } from "./mcp";
 import { connectionRegistry } from "./projects";
@@ -47,6 +48,36 @@ export class AnthropicEgress extends WorkerEntrypoint<Env, { user?: string }> {
 		// then asks them to connect Claude again, once, instead of every turn failing without a word.
 		if (response.status === 401) this.ctx.waitUntil(this.env.REGISTRY.getByName(user).claudeEnded());
 		return response;
+	}
+}
+
+// The GitHub hosts whose HTTPS the session's container sends here: git, the API, and release uploads.
+export const GITHUB_HOSTS = ["github.com", "api.github.com", "uploads.github.com"];
+
+// Receives the container's HTTPS requests to GitHub. When the session may use the GitHub connection, the
+// handler adds its token, so `gh` and `git push` work while the container holds only a placeholder. Otherwise
+// the request goes on without a credential, as it would have without this handler.
+export class GitHubEgress extends WorkerEntrypoint<Env, { session?: string; user?: string }> {
+	async fetch(request: Request): Promise<Response> {
+		const { hostname: host, pathname, search } = new URL(request.url);
+		if (!GITHUB_HOSTS.includes(host)) return new Response(null, { status: 403 });
+		const headers = new Headers(request.headers);
+		headers.delete("host");
+		headers.delete("authorization");
+		const token = await this.token();
+		// Git sends a token as a password; the API takes it as a bearer token.
+		if (token) headers.set("authorization", host === "github.com" ? `Basic ${btoa(`x-access-token:${token}`)}` : `Bearer ${token}`);
+		// Redirects go back to the container, so the token never follows one to another host.
+		return fetch(`https://${host}${pathname}${search}`, { method: request.method, headers, body: request.body, redirect: "manual" });
+	}
+
+	// The same rule as GitHub's MCP server at mcp.internal: connected, and switched on for this session.
+	private async token(): Promise<string | undefined> {
+		const { session: sessionId, user } = this.ctx.props ?? {};
+		if (!sessionId || !user) return;
+		const { scope, choice } = await this.env.SESSION.get(this.env.SESSION.idFromString(sessionId)).mcpAccess();
+		if ("on" in choice ? !choice.on.includes("github") : choice.off.includes("github")) return;
+		return githubToken(this.env, connectionRegistry(user, scope));
 	}
 }
 

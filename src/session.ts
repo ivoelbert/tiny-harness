@@ -5,7 +5,7 @@
 // follows that file, copies the events into its SQLite log, and forwards them to open pages.
 import { DurableObject } from "cloudflare:workers";
 import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
-import { ANTHROPIC_HOST } from "./egress";
+import { ANTHROPIC_HOST, GITHUB_HOSTS } from "./egress";
 import { LineReader, classify, toStored, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
 import type { Preferences, Project, Setup } from "./projects";
@@ -50,6 +50,10 @@ const CONTAINER_ENV = {
 	HOME: "/root",
 	ANTHROPIC_BASE_URL: `http://${ANTHROPIC_HOST}`,
 	CLAUDE_CODE_OAUTH_TOKEN: "placeholder",
+	// gh runs only with a token. GitHubEgress replaces this one with the session's GitHub connection.
+	GH_TOKEN: "placeholder",
+	// Node keeps its own list of certificate authorities, which lacks the one that signs intercepted HTTPS.
+	NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt",
 	CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
 	IS_SANDBOX: "1",
 };
@@ -97,6 +101,15 @@ alive "$(cat "$1/wrapper.pid" 2>/dev/null)" && state=running || state=gone
 if [ -f "$1/exit" ]; then cat "$1/exit"; else echo $state; fi
 `;
 
+// Trusts the certificate authority that signs the HTTPS this container sends to GitHubEgress. Cloudflare makes a
+// new one for every container, so this runs on each start and again when this object reattaches to a container.
+const TRUST_CA = `
+ca=/etc/cloudflare/certs/cloudflare-containers-ca.crt
+trusted=/usr/local/share/ca-certificates/cloudflare-containers-ca.crt
+[ -f "$ca" ] || exit 0
+cmp -s "$ca" "$trusted" || { cp "$ca" "$trusted" && update-ca-certificates >/dev/null; }
+`;
+
 // Asks Claude Code to stop, and kills the turn's whole process session when it has not stopped in 10 seconds.
 // The request is SIGTERM because a shell starts its background commands with SIGINT ignored.
 const STOP = `
@@ -133,6 +146,7 @@ export class Session extends DurableObject<Env> {
 			void ctx.blockConcurrencyWhile(async () => {
 				await this.intercept();
 				await this.container.setInactivityTimeout(INACTIVITY_MS);
+				await this.trustCa();
 			});
 		}
 	}
@@ -557,6 +571,13 @@ export class Session extends DurableObject<Env> {
 		if (!user) return;
 		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user } }));
 		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props: { session: this.ctx.id.toString(), user } }));
+		const github = this.ctx.exports.GitHubEgress({ props: { session: this.ctx.id.toString(), user } });
+		for (const host of GITHUB_HOSTS) await this.container.interceptOutboundHttps(host, github);
+	}
+
+	private async trustCa(): Promise<void> {
+		const result = await this.run(TRUST_CA, [], { timeoutMs: 120_000 });
+		if (result.exitCode !== 0) this.problem("certificate authority", result.text.slice(0, 500));
 	}
 
 	// Starts the container from the last saved state, or from the image for a new session.
@@ -575,7 +596,7 @@ export class Session extends DurableObject<Env> {
 		await container.setInactivityTimeout(INACTIVITY_MS);
 		if (this.owner()) this.ctx.waitUntil(container.monitor().then(() => this.problem("container", "exited"), (error: unknown) => this.problem("container", error)));
 		// exec() waits for a container that is still starting.
-		await this.run("true", [], { timeoutMs: 120_000 });
+		await this.trustCa();
 	}
 
 	private async snapshot(): Promise<void> {

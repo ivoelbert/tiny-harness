@@ -27,7 +27,7 @@ import { TITLE_LENGTH, nameFor } from "./title";
 
 export { Accounts } from "./accounts";
 export { GitEgress } from "./checkout";
-export { AnthropicEgress, McpEgress } from "./egress";
+export { AnthropicEgress, GitHubEgress, McpEgress } from "./egress";
 export { ClaudeLogin } from "./login";
 export { Registry } from "./registry";
 export { Session } from "./session";

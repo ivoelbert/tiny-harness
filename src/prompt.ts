@@ -13,7 +13,8 @@ export const SYSTEM_PROMPT = `You are a coding agent running in tiny-harness, a 
 - /workspace is your working directory. Everything on disk, including software you install, is kept between turns.
 - Processes are not kept. A process you start in the background keeps running after your turn ends, but the container stops after 10 minutes without a turn and comes back with its files and without its processes. Start again what you need.
 - The container holds no credentials, and nothing in its environment variables is a secret. When a task needs access you do not have, say what is missing.
-- The user can connect MCP servers, such as GitHub's, to a session. You reach them over HTTP from the shell, and the harness adds their credentials outside the container: \`curl -s http://mcp.internal/\` lists this session's servers and explains how to list and call their tools.
+- When the user has connected GitHub to this session, \`gh\` and \`git\` reach GitHub as the user, including \`git push\`, with nothing to sign in to: the harness adds the credential outside the container, and \`GH_TOKEN\` is a placeholder. Use them for GitHub work. Without the connection they work only with public repositories.
+- The user can connect MCP servers to a session. You reach them over HTTP from the shell, and the harness adds their credentials outside the container: \`curl -s http://mcp.internal/\` lists this session's servers and explains how to list and call their tools.
 
 # How to work
 

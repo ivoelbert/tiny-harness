@@ -3,10 +3,11 @@ import { appsOf, catalogEntry } from "./catalog.ts";
 
 export const GIT_HOST = "git.internal";
 
-// Both the repository picker and checkout use only the account's built-in GitHub connection.
-// They do not grant the agent a GitHub tool or use the person's sign-in to the page.
-async function githubToken(env: Env, user: string) {
-	const registry = env.REGISTRY.getByName(user);
+// The token of a registry's built-in GitHub connection, when it is signed in and not limited to some tools.
+// The repository picker and checkout use the account's; they do not grant the agent GitHub or use the
+// person's sign-in to the page. GitHubEgress uses the session's, only when the session may use GitHub.
+export async function githubToken(env: Env, registryName: string) {
+	const registry = env.REGISTRY.getByName(registryName);
 	const server = await registry.mcpOpen("github");
 	if (server?.signedIn && server.url === catalogEntry("github")?.url && server.tools === null) {
 		return registry.oauthToken("github", appsOf(env));

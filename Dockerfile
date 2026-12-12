@@ -8,6 +8,10 @@ RUN apt-get update \
 
 RUN npm install -g @anthropic-ai/claude-code@2.1.337 && claude --version
 
+# GitHub's CLI. It has no credential here: GitHubEgress adds the session's GitHub connection to what it sends.
+RUN curl -fsSL -o /tmp/gh.deb "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_$(dpkg --print-architecture).deb" \
+	&& dpkg -i /tmp/gh.deb && rm /tmp/gh.deb && gh --version
+
 # Playwright with its Chromium, so a session can open and screenshot a web page without installing a browser,
 # which takes a minute and adds about 850 MB to every snapshot of that session. /node_modules points at the
 # global packages, so Node finds Playwright from every directory: commands in the container do not get this
