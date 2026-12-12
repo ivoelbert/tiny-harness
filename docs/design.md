@@ -28,8 +28,7 @@ How to apply it:
 These are the places where the system shows its character. Keep them, and keep them working:
 
 - **One button sends and stops.** The blue circle with an arrow becomes a red square while a turn runs, so the control never moves (`.act`).
-- **A running turn is one shape changing.** It goes from triangle to square to circle and back, next to what the agent is doing and a timer. The same shape sits by the session's title and in the list, and the logo's cursor blinks (`.morph`). The polygons are generated with matching points so they melt into each other; regenerate them rather than editing them by hand.
-- **Turns are numbered in the margin** (01, 02, …), like the sections of a Bauhaus book.
+- **A running turn is one shape changing.** It goes from triangle to square to circle and back, next to what the agent is doing and a timer. The marks by the title, in the list, and beside the timer share one clock (`.morph`). The polygons are generated with matching points so they melt into each other; regenerate them rather than editing them by hand.
 - **Effort is a stair of five steps**, lit up to the one chosen, with the chosen step in red.
 - **The welcome is a small poster** of the three shapes on a black bar. It composes itself once when it appears, and hovering an idea moves that idea's shape.
 - **Sign-in is half poster**: the shapes at large scale, cut by the edge of the page.
@@ -39,7 +38,7 @@ These are the places where the system shows its character. Keep them, and keep t
 
 - Jost, a geometric sans after Futura, everywhere. Geist Mono for commands, code, and addresses.
 - **Headings the harness writes itself are lowercase**, as Herbert Bayer set them: "what should the agent work on?", "connections", "today". Names and everything people or the agent wrote keep their case: session titles, messages, button labels, and replies.
-- Hierarchy comes from weight and size, and large headings are tight (letter-spacing about −0.035em). Numbers that matter, such as usage percentages and turn numbers, are set large and bold.
+- Hierarchy comes from weight and size, and large headings are tight (letter-spacing about −0.035em). Numbers that matter, such as usage percentages, are set large and bold.
 
 ## Geometry
 
