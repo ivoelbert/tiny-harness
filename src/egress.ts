@@ -71,7 +71,7 @@ export class GitHubEgress extends WorkerEntrypoint<Env, { session?: string; user
 		return fetch(`https://${host}${pathname}${search}`, { method: request.method, headers, body: request.body, redirect: "manual" });
 	}
 
-	// The same rule as GitHub's MCP server at mcp.internal: connected, and switched on for this session.
+	// The rule of every connection: connected, and switched on for this session.
 	private async token(): Promise<string | undefined> {
 		const { session: sessionId, user } = this.ctx.props ?? {};
 		if (!sessionId || !user) return;
@@ -104,7 +104,7 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 		const { scope, choice } = await session.mcpAccess();
 		const registry = this.env.REGISTRY.getByName(connectionRegistry(user, scope));
 		const usable = await registry.mcpUsable(appsOf(this.env));
-		const enabled = usable.filter((name) => "on" in choice ? choice.on.includes(name) : !choice.off.includes(name));
+		const enabled = usable.filter((name) => catalogEntry(name)?.mcp !== false && ("on" in choice ? choice.on.includes(name) : !choice.off.includes(name)));
 		if (!route.server) {
 			return reply(200, {
 				servers: enabled.map((name) => ({ name, tools: `${ROOT}/${name}` })),
@@ -121,6 +121,10 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 
 		// A server answers to the name its owner gave it in any spelling, such as GlideOS for glideos.
 		const name = toKey(route.server);
+		// Sessions started before GitHub left mcp.internal were told to find it here.
+		if (catalogEntry(name)?.mcp === false) {
+			return reply(404, { error: `${catalogEntry(name)?.title} is not an MCP server here. Use gh and git, which reach it as the user when this session may; install gh if this machine lacks it. No sign-in is needed.` });
+		}
 		const found = enabled.includes(name) ? await registry.mcpOpen(name) : undefined;
 		if (!found) return reply(404, { error: `No MCP server named ${JSON.stringify(name)} is available in this session. Available: ${enabled.join(", ") || "none"}.` });
 		const allowed = (tool: string) => found.tools === null || found.tools.includes(tool);

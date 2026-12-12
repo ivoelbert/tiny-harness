@@ -34,7 +34,7 @@ Connect services separately in each project, even when you use the same provider
 The container is treated as untrusted: the agent runs any command in it and it has open internet access, so anything in it could be read and sent elsewhere. Therefore it holds no credential.
 
 - **Claude plan**: connecting runs Claude Code's own sign-in, `claude setup-token`, unmodified. The person approves on claude.ai and pastes back the code it shows; tiny-harness never sees their password. The year-long token Claude Code prints is sealed like an MCP credential, no route returns it, and the login machine is deleted right after. If Anthropic stops accepting it, the page asks the person to reconnect. Claude Code in the container talks to `http://anthropic.internal`, which exists only as a handler in the Worker (`AnthropicEgress`). The handler adds the plan token of the session's owner and forwards to `api.anthropic.com`. It allows only `POST /v1/messages`, and refuses requests that would make Anthropic's servers contact an address the container picks: `mcp_servers`, server-side tools such as web fetch, and content sourced from a URL (`src/policy.ts`).
-- **GitHub**: `gh` and `git` in the container talk to `github.com`, `api.github.com` and `uploads.github.com` as usual, and the Worker intercepts that HTTPS (`GitHubEgress`). When the session may use the account's or project's GitHub connection, under the same rule as GitHub's MCP server, the handler adds its token and forwards the request to the same host; otherwise it forwards it with no credential. The container holds only a placeholder `GH_TOKEN`, and it trusts the certificate authority Cloudflare makes for each container to sign that intercepted HTTPS. Redirects go back to the container, so the token never reaches another host. A connection limited to some tools gives `gh` nothing, because the API has no such limit.
+- **GitHub**: `gh` and `git` in the container talk to `github.com`, `api.github.com` and `uploads.github.com` as usual, and the Worker intercepts that HTTPS (`GitHubEgress`). When the session may use the account's or project's GitHub connection, under the same rule as every connection, the handler adds its token and forwards the request to the same host; otherwise it forwards it with no credential. The container holds only a placeholder `GH_TOKEN`, and it trusts the certificate authority Cloudflare makes for each container to sign that intercepted HTTPS. Redirects go back to the container, so the token never reaches another host. GitHub is not offered as an MCP server: `gh` reaches the whole API, and the sign-in only borrows the OAuth setup of GitHub's MCP server.
 - **MCP credentials**: see below.
 - **Cloudflare token** (optional): deleting old snapshots needs a Cloudflare API token, because a Worker cannot delete a snapshot itself. It is a Worker secret (`SNAPSHOT_API_TOKEN`) and is sent only to `api.cloudflare.com`, to list and delete snapshots. Give it the Containers Edit permission and nothing else. Cleanup keeps current session and project snapshots, their ancestors and anything less than 15 minutes old.
 - **Page**: it loads nothing from other sites (enforced by a Content-Security-Policy in `public/_headers`) and renders the agent's Markdown with `textContent` only. The one thing it draws from a session is a picture a command returned, as PNG, JPEG, GIF, or WebP data inside the page.
@@ -50,10 +50,10 @@ What this does not protect: the files in a session. The agent can send anything 
 You can connect remote MCP servers (Streamable HTTP), but the model never gets them as tools. Its only tool stays the shell. The Worker is the MCP client, and the container reaches it at `http://mcp.internal`:
 
 ```sh
-curl -s http://mcp.internal/                      # the servers this session can use, and how to use them
-curl -s http://mcp.internal/github                # a server's tools: name and one-sentence summary
-curl -s http://mcp.internal/github/get_me         # one tool: full description and input schema
-curl -s http://mcp.internal/github/get_me -d '{}' # call it; the body is the tool's arguments as JSON
+curl -s http://mcp.internal/                           # the servers this session can use, and how to use them
+curl -s http://mcp.internal/linear                     # a server's tools: name and one-sentence summary
+curl -s http://mcp.internal/linear/list_issues         # one tool: full description and input schema
+curl -s http://mcp.internal/linear/list_issues -d '{}' # call it; the body is the tool's arguments as JSON
 ```
 
 The agent reads tool definitions only when it needs them, so a server with a hundred tools costs no context until it is used.
@@ -73,7 +73,7 @@ Limit: there is no per-call approval. A server a session can reach can be called
 
 Most hosted MCP servers want an OAuth sign-in instead of a pasted token. A user never fills anything in for that:
 
-- **Built-in servers** (GitHub, Slack, PostHog and Datadog; the list is `src/catalog.ts`) have a **Connect** button under "Connections". The browser goes to the provider, the user approves, and the provider sends them back. PostHog and Datadog run a server per region, so Connect first asks where the user opens them, such as `us5.datadoghq.com`.
+- **Built-in connections** (GitHub, Slack, PostHog and Datadog; the list is `src/catalog.ts`) have a **Connect** button under "Connections". The browser goes to the provider, the user approves, and the provider sends them back. PostHog and Datadog run a server per region, so Connect first asks where the user opens them, such as `us5.datadoghq.com`.
 - **Any other server**, such as Linear, Notion, or Sentry: "Add a server" takes its URL, and **Sign in** does the rest if the server uses OAuth.
 
 The Worker runs the flow with the MCP SDK's client code (`src/oauth.ts`, `Registry` in `src/registry.ts`): it finds the server's authorization server from the server's own metadata, uses PKCE (S256), checks the issuer, and renews access tokens with the refresh token, shortly before they end or once after the server refuses one.

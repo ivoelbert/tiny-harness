@@ -1,4 +1,5 @@
-// The MCP servers this harness offers with one Connect button. A user never enters anything for them.
+// The connections this harness offers with one Connect button, all signed in to like MCP servers. A user never
+// enters anything for them.
 //
 // Some providers, such as GitHub, only sign in clients that were registered with them by hand. Whoever
 // deploys the harness registers one OAuth app with such a provider, once, and stores it in two Worker
@@ -16,6 +17,9 @@ export type CatalogEntry = {
 	// Set when the provider needs an OAuth app of the deployment. `registerAt` is where to create one, and
 	// `manifest`, when the provider takes one, is the app's whole setup for this tiny-harness's address.
 	app?: { registerAt: string; manifest?: (origin: string) => unknown };
+	// False for a connection that sessions use without its MCP server: mcp.internal does not offer it, and the
+	// address is used only to sign in. Sessions reach GitHub with gh and git, through GitHubEgress.
+	mcp?: false;
 } & (
 	// The address. A provider with a server per region lists them instead, and the user picks theirs on Connect.
 	// Either way the harness chooses every address, because the deployment's app secret goes where it points.
@@ -35,7 +39,7 @@ const SLACK_SCOPES = [
 const datadog = (id: string, host: string, site: string): Region => ({ id, title: id.toUpperCase(), host, url: `https://mcp.${site}/api/unstable/mcp-server/mcp` });
 
 export const CATALOG: readonly CatalogEntry[] = [
-	{ name: "github", title: "GitHub", url: "https://api.githubcopilot.com/mcp/", scope: "repo", app: { registerAt: "https://github.com/settings/applications/new" } },
+	{ name: "github", title: "GitHub", url: "https://api.githubcopilot.com/mcp/", scope: "repo", app: { registerAt: "https://github.com/settings/applications/new" }, mcp: false },
 	{
 		name: "slack",
 		title: "Slack",

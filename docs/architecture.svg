@@ -52,7 +52,7 @@
 <rect class="node" x="866.5" y="152.5" width="193" height="165" rx="6"/><text x="878" y="175">Claude Code</text><text class="sub" x="878" y="192">the stock CLI;</text><text class="sub" x="878" y="207">its only tool is the shell</text>
 <rect class="node" x="866.5" y="376.5" width="193" height="53" rx="6"/><text x="878" y="399">Shell and files</text><text class="sub" x="878" y="416">no credential in here</text>
 <rect class="node" x="542.5" y="16.5" width="169" height="53" rx="6"/><text x="554" y="39">Anthropic API</text><text class="sub" x="554" y="56">billed to your Claude plan</text>
-<rect class="node" x="542.5" y="526.5" width="169" height="53" rx="6"/><text x="554" y="549">MCP servers</text><text class="sub" x="554" y="566">GitHub, Linear, your own</text>
+<rect class="node" x="542.5" y="526.5" width="169" height="53" rx="6"/><text x="554" y="549">MCP servers</text><text class="sub" x="554" y="566">Slack, Linear, your own</text>
 <rect class="node" x="866.5" y="526.5" width="193" height="53" rx="6"/><text x="878" y="549">Open internet</text><text class="sub" x="878" y="566">anything the agent fetches</text>
 <text class="lbl" x="227" y="283" text-anchor="middle">messages,</text>
 <text class="lbl" x="227" y="305" text-anchor="middle">live events</text>
