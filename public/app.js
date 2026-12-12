@@ -6,8 +6,8 @@ import { api, onSignedOut } from "./api.js";
 import { state, MODELS, EFFORTS } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText } from "./ui.js";
 import { openClaude, claudeHooks } from "./claude.js";
-import { renderSessionMcp, openConnections } from "./connections.js";
-import { projectHooks, projectOf, renderProjects, renderProjectHeader, showSetup, find } from "./projects.js";
+import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
+import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, showSetup, find } from "./projects.js";
 import { hooks, blankSession, show, mount, readingPosition, loader, showUserMessage, setRunning, paintRunning, setLive, showUsage, usageKey, setStatus, updateAct, stopTimer } from "./transcript.js";
 
 // Three ideas for a first message, each set on one of the three shapes.
@@ -21,14 +21,12 @@ state.current = blankSession(null);
 // Sessions opened in this tab, most recent last, so going back to one shows it at once and reads only newer events.
 const opened = new Map();
 const OPENED_LIMIT = 12;
-const standalone = {
+const preferences = {
 	model: MODELS.find((option) => option.value === localStorage.getItem("model"))?.value ?? "opus",
 	effort: EFFORTS.find((option) => option.value === localStorage.getItem("effort"))?.value ?? "high",
 };
 // A new composer per project, and a lightweight bookmark for each visited session, even after its DOM is evicted.
 const blanks = new Map();
-const last = new Map();
-const sideScroll = new Map();
 const listed = (id) => state.sessions.find((s) => s.id === id);
 
 onSignedOut(() => showSignIn(state.me ? "expired" : ""));
@@ -162,7 +160,11 @@ async function start() {
 	const notice = sessionStorage.getItem("mcpNotice");
 	if (notice) {
 		sessionStorage.removeItem("mcpNotice");
-		openConnections(notice);
+		const project = projectOf(sessionStorage.getItem("mcpScope"));
+		sessionStorage.removeItem("mcpScope");
+		if (!project && resumePicker()) return;
+		if (project) showProjects(project);
+		openConnections(notice, project);
 	}
 }
 
@@ -286,30 +288,26 @@ let renamed = null;
 let renaming = false;
 
 function renderSessions() {
-	renderProjects();
 	// The list is drawn again when a session's name or state changes, which would end a rename in progress.
 	if (renaming) return;
 	const { current } = state;
 	const nodes = [];
 	let group = "";
 	for (const session of state.sessions) {
-		if (session.projectId !== current.projectId) continue;
+		const project = projectOf(session.projectId);
+		if (project?.archived && session.id !== current.id) continue;
 		const name = groupOf(session.updatedAt);
 		if (name !== group) nodes.push(el("p", "group-label", (group = name)));
 		const date = new Date(session.updatedAt);
 		// A link, so it can open in another tab. A plain click switches here.
 		const link = el("a", "session");
 		link.href = pathOf(session.id);
-		link.title = titleText(session.title);
+		link.title = [project?.name, titleText(session.title), date.toLocaleString()].filter(Boolean).join(" · ");
 		if (session.id === current.id) link.setAttribute("aria-current", "page");
 		link.append(el("span", `session-title${session.id === renamed ? " renamed" : ""}`, titleText(session.title)));
 		if (session.running) link.append(el("span", "morph small"));
 		else if (session.draft?.text) link.append(el("span", "draft", "draft"));
-		else {
-			const time = el("time", "", name === "Today" ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : date.toLocaleDateString(undefined, { month: "short", day: "numeric" }));
-			time.dateTime = date.toISOString();
-			link.append(time);
-		}
+		if (project) link.append(el("small", "cut", project.name));
 		link.addEventListener("contextmenu", (event) => openContextMenu(event, link, session.id));
 		link.addEventListener("click", (event) => {
 			if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -369,12 +367,8 @@ function remember(session) {
 	}
 }
 
-function applyDefaults(session, project) {
-	const { model, effort } = project ?? standalone;
-	session.model = model;
-	session.effort = effort;
-	session.setup = project && { repo: project.repo, branch: project.branch, instructions: project.instructions };
-	session.connections = project ? { on: project.connections } : { off: [] };
+function startingPoint(project) {
+	return { scope: project.id, repo: project.repo, branch: project.branch };
 }
 
 function renderWorkspace() {
@@ -396,21 +390,20 @@ function openSession(id, { history: how = "replace", projectId = null } = {}) {
 	if (previous.draft) {
 		Object.assign(previous.draft, { start: input.selectionStart, end: input.selectionEnd, top: input.scrollTop });
 		if (previous.ready) previous.draft.scrollTop = readingPosition();
-		sideScroll.set(previous.projectId, $("sessions").scrollTop);
 	}
 	previous.stream?.abort();
 	state.project = projectOf(projectId);
 	let session = id ? opened.get(id) : blanks.get(projectId);
 	if (!session) {
 		session = blankSession(id);
-		applyDefaults(session, id ? null : state.project);
+		Object.assign(session, preferences);
+		if (!id && state.project) session.setup = startingPoint(state.project);
 		if (row?.model) Object.assign(session, { model: row.model, effort: row.effort });
 		session.draft = row ? (row.draft ??= {}) : {};
 	}
 	state.current = session;
 	session.projectId = projectId;
 	session.scrollTop = session.draft.scrollTop;
-	last.set(projectId, id);
 	if (id) remember(session);
 	else blanks.set(projectId, session);
 	$("app").classList.remove("menu-open");
@@ -427,7 +420,7 @@ function openSession(id, { history: how = "replace", projectId = null } = {}) {
 	paintRunning();
 	renderWorkspace();
 	mount(session.ready ? session.log : loader);
-	$("sessions").scrollTop = sideScroll.get(projectId) ?? 0;
+	loadSessionServers();
 	if (matchMedia("(hover: hover)").matches) input.focus({ preventScroll: true });
 	input.setSelectionRange(session.draft.start ?? input.value.length, session.draft.end ?? input.value.length);
 	input.scrollTop = session.draft.top ?? 0;
@@ -446,6 +439,7 @@ async function loadSetup(session) {
 		session.loadingSetup = false;
 		session.saved = session.connections = view.connections;
 		session.setup ??= view.setup;
+		loadSessionServers();
 		session.started ||= view.started;
 		if (!session.started && !session.sending) {
 			renderProjectHeader();
@@ -475,28 +469,33 @@ setInterval(async () => {
 	} catch {}
 }, 4000);
 
-projectHooks.fresh = (projectId) => openSession(null, { history: "push", projectId });
-projectHooks.open = (id) => openSession(id, { history: "push" });
-projectHooks.resume = (projectId) => {
-	const id = last.has(projectId) ? last.get(projectId) : state.sessions.find((s) => s.projectId === projectId)?.id;
-	openSession(id ?? null, { history: "push", projectId });
+projectHooks.fresh = (projectId, carryDraft) => {
+	const { current } = state;
+	const carry = carryDraft && !current.id && current.draft.text && projectId !== current.projectId && !blanks.get(projectId)?.draft.text;
+	openSession(null, { history: "push", projectId });
+	if (carry) {
+		input.value = current.draft.text;
+		input.dispatchEvent(new Event("input"));
+		input.setSelectionRange(current.draft.start, current.draft.end);
+		current.draft = {};
+		choose(current.model, current.effort);
+	}
 };
-projectHooks.hasDraft = (id) => blanks.get(id)?.draft.text || state.sessions.some((s) => s.projectId === id && s.draft?.text);
-projectHooks.starting = (id) => blanks.get(id)?.sending;
+projectHooks.open = (id) => openSession(id, { history: "push" });
+projectHooks.hasDraft = (id) => blanks.get(id)?.draft.text;
 projectHooks.updated = (project) => {
 	const blank = blanks.get(project.id);
-	if (blank && !blank.sending) applyDefaults(blank, project);
+	if (blank && !blank.sending) blank.setup = startingPoint(project);
+	if (state.current === blank && project.archived) return openSession(null);
 	renderWorkspace();
 };
 projectHooks.move = async (row, projectId) => {
 	try {
 		await api("PATCH", `/sessions/${row.id}`, { projectId });
-		if (last.get(row.projectId) === row.id) last.delete(row.projectId);
 		row.projectId = projectId;
 		if (state.current.id === row.id) {
 			state.current.projectId = projectId;
 			state.project = projectOf(projectId);
-			last.set(projectId, row.id);
 			renderWorkspace();
 		} else renderSessions();
 		toast(`Moved to ${projectOf(projectId)?.name ?? "No project"}`);
@@ -569,7 +568,6 @@ async function deleteSession(id) {
 		return toast(error.message, "alert");
 	}
 	const projectId = listed(id).projectId;
-	if (last.get(projectId) === id) last.delete(projectId);
 	state.sessions = state.sessions.filter((session) => session.id !== id);
 	opened.delete(id);
 	if (state.current.id === id) openSession(null, { projectId });
@@ -685,18 +683,15 @@ function choose(model, effort) {
 		current.preferences = (current.preferences ?? Promise.resolve())
 			.then(() => api("PATCH", `/sessions/${current.id}`, choice))
 			.catch((error) => toast(error.message, "alert"));
-	} else if (!state.project) {
-		Object.assign(standalone, choice);
+	} else {
+		Object.assign(preferences, choice);
 		localStorage.setItem("model", model);
 		localStorage.setItem("effort", effort);
 	}
 	renderModelMenu();
 }
-$("reset-model").addEventListener("click", () => choose(state.project.model, state.project.effort));
 function renderModelMenu() {
 	const { model, effort } = state.current;
-	$("reset-model").hidden = !state.project;
-	$("reset-model").disabled = model === state.project?.model && effort === state.project?.effort;
 	$("model-button").disabled = state.current.sending && !state.current.id;
 	const chosenModel = MODELS.find((option) => option.value === model);
 	const chosenEffort = EFFORTS.find((option) => option.value === effort);
@@ -763,15 +758,15 @@ $("composer").addEventListener("submit", async (event) => {
 			throw new Error("Check the session’s connections before sending again.");
 		}
 		if (!current.id) {
-			const session = await api("POST", "/sessions", { projectId, model, effort, branch, connections: connections.on, off: connections.off });
+			const choice = projectId ? { connections: connections.off.length ? enabledServers(connections).map((s) => s.name) : undefined } : connections;
+			const session = await api("POST", "/sessions", { projectId, model, effort, branch, ...choice });
 			session.draft = current.draft;
 			session.running = true;
 			state.sessions.unshift(session);
 			blanks.delete(projectId);
-			if (last.get(projectId) === null) last.set(projectId, session.id);
 			current.id = session.id;
 			current.setup = session.setup;
-			current.saved = connections;
+			current.saved = current.connections = session.setup ? { on: session.setup.connections } : connections;
 			remember(current);
 			// A slow creation must not navigate away from a project opened in the meantime.
 			if (state.current === current) {

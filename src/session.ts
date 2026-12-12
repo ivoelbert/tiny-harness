@@ -195,6 +195,10 @@ export class Session extends DurableObject<Env> {
 		return this.kv.get<ContainerSnapshot>("snapshot")?.id;
 	}
 
+	mcpAccess() {
+		return { scope: this.kv.get<Setup>("setup")?.scope, choice: this.connections() };
+	}
+
 	// Projects opt into named connections. Standalone sessions keep their original opt-out behavior.
 	connections(): Connections {
 		const on = this.kv.get<string[]>("mcp-on");
@@ -451,12 +455,12 @@ export class Session extends DurableObject<Env> {
 
 	// Grant the Git read only during the initial checkout. Do not record a message or launch Claude
 	// until it succeeds, so the user can fix a branch and retry in the same session.
-	private async checkout({ repo, branch }: Setup): Promise<void> {
+	private async checkout({ repo, branch, scope, accountCheckout }: Setup): Promise<void> {
 		const user = this.owner();
 		if (!user) throw new Error("No session owner");
 		await this.ensureContainer();
 		const choice = this.connections();
-		const github = "on" in choice && choice.on.includes("github");
+		const github = scope ? accountCheckout : "on" in choice && choice.on.includes("github");
 		await this.container.interceptOutboundHttp(GIT_HOST, this.ctx.exports.GitEgress({ props: { user, repo, github } }));
 		try {
 			const result = await this.run(CHECKOUT, [repo, branch], { cwd: "/workspace", timeoutMs: 120_000 });

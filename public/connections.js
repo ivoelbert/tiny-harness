@@ -24,19 +24,25 @@ const hostOf = (address) => {
 	}
 };
 
-export const usableServers = () => state.servers.filter((server) => !server.builtin || server.oauth.signedIn);
+const byProject = new Map();
+const pathFor = (scope) => scope ? `?project=${encodeURIComponent(scope)}` : "";
+const serversFor = (scope) => scope ? byProject.get(scope) ?? [] : state.servers;
+export const sessionServers = () => serversFor(state.current.setup?.scope);
+const usableServers = () => sessionServers().filter((server) => !server.builtin || server.oauth.signedIn);
 export const enabledServers = (choice) => usableServers().filter(({ name }) => choice.on ? choice.on.includes(name) : !choice.off.includes(name));
 
 // Standalone sessions opt out. Project sessions start with just the connections explicitly chosen.
 export function renderSessionMcp() {
-	const { current, project } = state;
+	const { current } = state;
 	const usable = usableServers();
 	const on = enabledServers(current.connections);
 	const button = $("mcp-button");
 	button.hidden = usable.length === 0 || current.loadingSetup;
 	button.disabled = current.sending;
-	$("reset-connections").hidden = !project;
-	$("reset-connections").disabled = !!project && current.connections.on?.length === project.connections.length && project.connections.every((name) => current.connections.on.includes(name));
+	const source = state.projects.find((p) => p.id === current.setup?.scope);
+	$("add-connection").hidden = !source || !byProject.has(source.id) || usable.length > 0 || !!current.id || current.sending;
+	$("add-connection").onclick = () => openConnections(null, source);
+	$("mcp-menu").firstElementChild.textContent = `${source?.name ?? "Account"} connections in this session`;
 	button.classList.toggle("none", on.length === 0);
 	$("mcp-label").textContent =
 		on.length === 0 ? "Connections off" : on.length === usable.length ? (usable.length === 1 ? titleOf(usable[0]) : `${usable.length} connections`) : `${on.length} of ${usable.length} connections`;
@@ -62,8 +68,9 @@ export function renderSessionMcp() {
 			return item;
 		}),
 	);
-	$("mcp-count").hidden = !usable.length;
-	$("mcp-count").textContent = String(usable.length);
+	const count = state.servers.filter((s) => !s.builtin || s.oauth.signedIn).length;
+	$("mcp-count").hidden = !count;
+	$("mcp-count").textContent = String(count);
 }
 
 const say = (node, text, iconName) => node.replaceChildren(...(text ? [icon(iconName), el("span", "", text)] : []));
@@ -74,7 +81,6 @@ const clearMessages = () => {
 
 // Switches a connection on or off for the open session. A new session applies its choice when it is created.
 // Saves run one at a time and each sends the latest choice, so quick changes reach the Worker in order.
-$("reset-connections").addEventListener("click", () => setConnections({ on: state.project.connections }));
 function setConnections(choice) {
 	const session = state.current;
 	session.connections = choice;
@@ -114,20 +120,31 @@ function signButton(server, labels) {
 	return button;
 }
 
+export async function startOAuth(button, name, scope, region, picker) {
+	const { url } = await api("POST", `/mcp/${name}/signin${pathFor(scope)}`, region ? { region } : undefined);
+	if (new URL(url).protocol !== "https:") throw new Error("The provider did not return a secure sign-in page.");
+	if (!button.closest("dialog[open]")) return;
+	sessionStorage.setItem("mcpScope", scope ?? "");
+	sessionStorage.setItem("mcpReturn", location.pathname);
+	if (picker) sessionStorage.setItem("repoReturn", JSON.stringify(picker));
+	else sessionStorage.removeItem("repoReturn");
+	location.assign(url);
+}
+
 async function signInOrOut(server, button, labels, region) {
+	const scope = managing;
 	const signedIn = server.oauth.signedIn;
 	clearMessages();
 	button.disabled = true;
 	try {
 		if (signedIn) {
-			await api("POST", `/mcp/${server.name}/signout`);
-			await loadServers();
-			toast(`${titleOf(server)} disconnected`);
+			await api("POST", `/mcp/${server.name}/signout${pathFor(scope)}`);
+			await loadServers(scope);
+			if (scope === managing) say($("mcp-notice"), `${titleOf(server)} disconnected`, "check");
 		} else {
 			// The Worker answers with the provider's sign-in page. The provider sends the browser back to /oauth/callback.
 			button.replaceChildren(el("span", "spinner"), el("span", "", "Opening"));
-			const { url } = await api("POST", `/mcp/${server.name}/signin`, region ? { region } : undefined);
-			if (new URL(url).protocol === "https:") location.assign(url);
+			await startOAuth(button, server.name, scope, region);
 		}
 	} catch (error) {
 		button.disabled = false;
@@ -163,8 +180,9 @@ function renderRegions() {
 anchorPopover($("region-menu"), () => regionsFor.button, "end");
 
 function renderServers() {
+	const scope = managing;
 	$("mcp-list").replaceChildren(
-		...state.servers.map((server) => {
+		...serversFor(scope).map((server) => {
 			const item = el("li");
 			const signedIn = server.oauth.signedIn;
 			const mark = markOf(server, "server-mark");
@@ -177,9 +195,8 @@ function renderServers() {
 				// A built-in server: one button, and nothing to fill in.
 				const { ready } = server.builtin;
 				const region = regionOf(server);
-				if (signedIn) text.append(el("span", "server-sub wrap", region ? `Signed in at ${region.host}` : "Connected"));
-				else if (ready) text.append(el("span", "server-sub", "Sign in once with OAuth"));
-				else {
+				if (signedIn && region) text.append(el("span", "server-sub wrap", region.host));
+				if (!signedIn && !ready) {
 					item.className = "unready";
 					const sub = el("span", "server-sub wrap", "Not set up on this deployment yet. Whoever runs it sets it up once with ");
 					sub.append(el("code", "", `npm run oauth-app ${server.name}`));
@@ -207,9 +224,9 @@ function renderServers() {
 				const ok = await confirmAction({ title: `Remove ${titleOf(server)}?`, text: "Its stored credential is deleted, and sessions can no longer use it.", ok: "Remove" });
 				if (!ok) return;
 				try {
-					await api("DELETE", `/mcp/${server.name}`);
-					await loadServers();
-					toast(`${titleOf(server)} removed`);
+					await api("DELETE", `/mcp/${server.name}${pathFor(scope)}`);
+					await loadServers(scope);
+					if (scope === managing) say($("mcp-notice"), `${titleOf(server)} removed`, "check");
 				} catch (error) {
 					say($("mcp-error"), error.message, "alert");
 				}
@@ -221,23 +238,50 @@ function renderServers() {
 	);
 }
 
-export async function loadServers() {
-	state.servers = await api("GET", "/mcp");
-	renderServers();
+let managing;
+const requests = new Map();
+async function loadServers(scope) {
+	const pending = api("GET", `/mcp${pathFor(scope)}`);
+	requests.set(scope, pending);
+	const servers = await pending;
+	if (requests.get(scope) !== pending) return;
+	if (scope) byProject.set(scope, servers);
+	else state.servers = servers;
+	if (managing === scope && $("mcp").open) renderServers();
 	renderSessionMcp();
 }
 
-export function openConnections(notice) {
+export function loadSessionServers() {
+	const scope = state.current.setup?.scope;
+	if (scope && !byProject.has(scope)) void loadServers(scope).catch((error) => toast(error.message, "alert"));
+}
+
+export function openConnections(notice, project = null) {
+	managing = project?.id;
+	form.reset();
+	nameTyped = false;
+	showAddress();
+	$("mcp-add").open = false;
+	$("mcp-title").textContent = project ? `${project.name} · connections` : "account connections";
+	$("mcp-description").textContent = project ? "New sessions in this project can use these services. Connect a different account in each project." : "Sessions without a project use these services. Your GitHub account also lets you pick and clone repositories.";
 	renderServers();
 	clearMessages();
 	if (notice) say($("mcp-notice"), notice, "check");
 	$("mcp").showModal();
+	if (project && !byProject.has(managing)) {
+		$("mcp-list").append(el("li", "pending", "Loading connections…"));
+		void loadServers(managing).catch((error) => {
+			if (managing !== project.id) return;
+			renderServers();
+			say($("mcp-error"), error.message, "alert");
+		});
+	}
 }
 
 anchorPopover($("mcp-menu"), $("mcp-button"));
 $("manage-mcp").addEventListener("click", () => {
 	$("mcp-menu").hidePopover();
-	openConnections();
+	openConnections(null, state.projects.find((p) => p.id === state.current.setup?.scope));
 });
 
 // Adding a server. Its name fills in from its address until the person types one, and the address it gets in the
@@ -270,6 +314,7 @@ form.elements.url.addEventListener("input", () => {
 });
 form.addEventListener("submit", async (event) => {
 	event.preventDefault();
+	const scope = managing;
 	const data = new FormData(form);
 	const tools = String(data.get("tools")).split(",").map((tool) => tool.trim()).filter(Boolean);
 	const value = String(data.get("value"));
@@ -277,17 +322,18 @@ form.addEventListener("submit", async (event) => {
 	button.disabled = true;
 	try {
 		const title = String(data.get("name")).trim();
-		await api("PUT", `/mcp/${encodeURIComponent(title)}`, {
+		await api("PUT", `/mcp/${encodeURIComponent(title)}${pathFor(scope)}`, {
 			url: data.get("url"),
 			headers: value ? { [String(data.get("header")).trim() || "Authorization"]: value } : {},
 			tools: tools.length ? tools : null,
 		});
+		await loadServers(scope);
+		if (scope !== managing) return;
 		form.reset();
 		nameTyped = false;
 		showAddress();
 		$("mcp-add").open = false;
 		clearMessages();
-		await loadServers();
 		say($("mcp-notice"), `${title} saved`, "check");
 	} catch (error) {
 		say($("mcp-error"), error.message, "alert");

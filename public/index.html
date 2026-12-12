@@ -21,6 +21,8 @@
 	<symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2.3"/><circle cx="15" cy="17" r="2.3"/></symbol>
 	<symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 3v12m12-6c0 5-6 7-9 8"/></symbol>
 	<symbol id="i-move" viewBox="0 0 24 24"><path d="M10 19H3V5h7l3 3h8v3M11 16h10m-4-4 4 4-4 4"/></symbol>
+	<symbol id="i-folder" viewBox="0 0 24 24"><path d="M2.5 5h7l2.5 3h9.5v11h-19z"/></symbol>
+	<symbol id="i-projects" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></symbol>
 	<symbol id="i-logo" viewBox="0 0 24 24"><rect class="logo-tile" x="1" y="1" width="22" height="22"/><path class="logo-prompt" d="m7.25 8.75 3.25 3.25-3.25 3.25"/><path class="logo-cursor" d="M12.75 15.5h4"/></symbol>
 	<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 	<symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
@@ -78,15 +80,14 @@
 			<button id="find" class="icon-btn" aria-label="Find projects and sessions" title="Find projects and sessions"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
 			<button id="close-sidebar" class="icon-btn" aria-label="Close sidebar"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
 		</div>
-		<div class="project-index">
-			<div class="project-heading">
-				<p class="group-label grow">Projects</p>
-				<button id="create-project" class="chip" aria-label="New project"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"/></svg>new</button>
-			</div>
-			<nav id="projects" aria-label="Projects"></nav>
-			<button id="new" type="button" class="btn btn-new">
+		<div class="side-actions">
+			<button id="new" class="side-link" aria-haspopup="dialog">
 				<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
-				<span class="cut">new session</span>
+				new session
+			</button>
+			<button id="projects" class="side-link" aria-haspopup="dialog">
+				<svg class="icon" aria-hidden="true"><use href="#i-projects"/></svg>
+				projects
 			</button>
 		</div>
 		<nav id="sessions" aria-label="Sessions"></nav>
@@ -94,7 +95,7 @@
 			<div id="usage" hidden></div>
 			<button id="open-mcp" type="button" class="side-link">
 				<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>
-				<span>connections</span>
+				<span>account connections</span>
 				<span id="mcp-count" class="side-count" hidden></span>
 			</button>
 			<button id="account-button" type="button" class="account" popovertarget="account-menu" aria-haspopup="menu">
@@ -115,12 +116,12 @@
 				<svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg>
 			</button>
 			<div class="crumb">
-				<span id="parent" class="cut" hidden></span>
+				<button id="parent" class="cut" hidden></button>
 				<h1 id="title">New session</h1>
 			</div>
 			<span id="live-mark" class="morph small" hidden aria-hidden="true"></span>
 			<span class="grow"></span>
-			<button id="edit-project" class="chip" aria-label="Project settings" title="Project settings" hidden><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>Project settings</span></button>
+			<button id="choose-project" class="chip" aria-haspopup="dialog" hidden></button>
 			<button id="session-menu-button" type="button" class="icon-btn" aria-label="Session options" popovertarget="session-menu" hidden>
 				<svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>
 			</button>
@@ -189,6 +190,9 @@
 						<span id="mcp-label"></span>
 						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
 					</button>
+					<button id="add-connection" type="button" class="chip chip-dim" hidden>
+						<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg><span class="cut">Add connection</span>
+					</button>
 					<span class="grow"></span>
 					<!-- One button that sends, and while a turn runs, stops it: a blue circle that becomes a red square. -->
 					<button id="act" type="button" class="act" aria-label="Send" disabled>
@@ -208,28 +212,41 @@
 	<p class="menu-label">Effort</p>
 	<div id="effort-options" class="effort" role="radiogroup" aria-label="Effort"></div>
 	<p id="effort-hint" class="menu-hint"></p>
-	<button id="reset-model" class="menu-item" hidden>Use project defaults</button>
 </div>
+
+<dialog id="library" class="sheet" aria-labelledby="library-title">
+	<header class="sheet-head">
+		<div>
+			<button id="all-projects" class="chip"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-right"/></svg>projects</button>
+			<h2 id="library-title">projects</h2>
+			<p id="library-repo" class="cut"></p>
+		</div>
+		<button class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+	</header>
+	<div class="library-actions">
+		<button id="project-start" class="btn btn-primary"></button>
+		<button id="project-services" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>Connections</button>
+		<button id="edit-project" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Settings</button>
+	</div>
+	<div id="library-list" class="sheet-body"></div>
+</dialog>
 
 <dialog id="project-editor" class="sheet" aria-labelledby="project-heading">
 	<header class="sheet-head">
-		<div><h2 id="project-heading">New project</h2><p class="sheet-lede" id="project-help"></p></div>
+		<div><h2 id="project-heading">New project</h2></div>
 		<button class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
 	</header>
 	<form class="sheet-body" id="project-form" autocomplete="off">
 		<label class="field"><span class="field-label">Project name</span><input name="name" required maxlength="64" spellcheck="false" autofocus></label>
-		<div class="project-pair">
-			<label class="field"><span class="field-label">GitHub repository</span><input name="repo" placeholder="owner/repo (optional)" spellcheck="false" autocapitalize="off"></label>
-			<label class="field"><span class="field-label">Branch</span><input name="branch" maxlength="200" placeholder="main" spellcheck="false" autocapitalize="off"></label>
+		<div class="field">
+			<span class="field-label">Repository <span class="field-optional">optional</span></span>
+			<div class="repo-field">
+				<button id="choose-repo" type="button" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-github"/></svg><span class="grow cut"></span><svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+				<button id="remove-repo" type="button" class="icon-btn" aria-label="Remove repository"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+			</div>
 		</div>
-		<p class="field-help">Private repositories need a GitHub connection. It can give the agent access to other repositories too.</p>
-		<label class="field"><span class="field-label">Instructions</span><textarea name="instructions" maxlength="8000" placeholder="What should every session know?"></textarea></label>
-		<div class="project-pair">
-			<label class="field"><span class="field-label">Model</span><select name="model"></select></label>
-			<label class="field"><span class="field-label">Effort</span><select name="effort"></select></label>
-		</div>
-		<div><p class="group-label">Connections</p><div id="project-connections"></div></div>
-		<label class="pin field-label"><input name="favorite" type="checkbox">Pin to sidebar</label>
+		<label class="field"><span class="field-label">Starting branch</span><input name="branch" required maxlength="200" spellcheck="false" autocapitalize="off"></label>
+		<p class="field-help" id="repo-help"></p>
 	</form>
 	<footer class="project-actions">
 		<p id="project-error" class="field-error" role="alert"></p>
@@ -240,6 +257,14 @@
 			<button id="project-submit" class="btn btn-primary" form="project-form">Create project</button>
 		</div>
 	</footer>
+</dialog>
+
+<dialog id="repo-picker" class="sheet" aria-label="Choose a GitHub repository">
+	<div class="sheet-head">
+		<input id="repo-query" type="search" maxlength="140" placeholder="Find a GitHub repository" aria-label="Find a GitHub repository" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus>
+		<button class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+	</div>
+	<div id="repo-results" class="sheet-body choices"></div>
 </dialog>
 
 <dialog id="setup" class="sheet sheet-small" aria-labelledby="setup-title">
@@ -261,8 +286,9 @@
 		<input id="query" type="search" aria-label="Search" autocomplete="off" spellcheck="false" autofocus>
 		<button class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
 	</div>
-	<p id="move-help" class="sheet-lede" hidden>The session keeps its files, instructions and connections.</p>
-	<div id="results" class="sheet-body"></div>
+	<p id="move-help" class="sheet-lede" hidden>The session keeps its files and original connections.</p>
+	<div id="results" class="sheet-body choices"></div>
+	<button id="create-project" class="menu-item"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New project</button>
 </dialog>
 
 <div id="account-menu" class="menu menu-wide" popover>
@@ -343,7 +369,6 @@
 <div id="mcp-menu" class="menu menu-wide" popover>
 	<p class="menu-label">Connections in this session</p>
 	<div id="mcp-options"></div>
-	<button id="reset-connections" class="menu-item" hidden>Use project defaults</button>
 	<p class="menu-hint">Switch off connections when the agent reads content you don’t trust.</p>
 	<div class="menu-sep"></div>
 	<button id="manage-mcp" type="button" class="menu-item">
@@ -356,7 +381,7 @@
 	<header class="sheet-head">
 		<div>
 			<h2 id="mcp-title">connections</h2>
-			<p class="sheet-lede">MCP servers the agent can call from its shell at <code>mcp.internal</code>. Every session can use them unless you switch one off in it. Credentials are encrypted, added outside the container, and never shown again.</p>
+			<p class="sheet-lede" id="mcp-description"></p>
 		</div>
 		<button type="button" class="icon-btn" data-close aria-label="Close">
 			<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>

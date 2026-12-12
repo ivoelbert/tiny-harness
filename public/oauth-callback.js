@@ -18,7 +18,8 @@ if (!query) {
 	say("There is no sign-in to finish here.");
 } else {
 	try {
-		const response = await fetch("/api/oauth/finish", {
+		const scope = sessionStorage.getItem("mcpScope");
+		const response = await fetch("/api/oauth/finish" + (scope ? `?project=${encodeURIComponent(scope)}` : ""), {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ query }),
@@ -28,7 +29,9 @@ if (!query) {
 			say("This browser is not signed in to tiny-harness. Sign in, then start it again from Connections.");
 		} else if (response.ok && result.server) {
 			sessionStorage.setItem("mcpNotice", `${result.title ?? result.server} is connected.`);
-			location.replace("/");
+			const path = sessionStorage.getItem("mcpReturn") ?? "";
+			sessionStorage.removeItem("mcpReturn");
+			location.replace(/^\/[sp]\/[\w-]+$/.test(path) ? path : "/");
 		} else {
 			say(result.error ?? "The sign-in could not be finished.");
 		}

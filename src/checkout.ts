@@ -3,6 +3,45 @@ import { appsOf, catalogEntry } from "./catalog.ts";
 
 export const GIT_HOST = "git.internal";
 
+// Both the repository picker and checkout use only the account's built-in GitHub connection.
+// They do not grant the agent a GitHub tool or use the person's sign-in to the page.
+async function githubToken(env: Env, user: string) {
+	const registry = env.REGISTRY.getByName(user);
+	const server = await registry.mcpOpen("github");
+	if (server?.signedIn && server.url === catalogEntry("github")?.url && server.tools === null) {
+		return registry.oauthToken("github", appsOf(env));
+	}
+}
+
+type Repository = { full_name: string; default_branch: string; private: boolean };
+
+export async function repositories(env: Env, user: string, page: number, search: string) {
+	const headers = new Headers({ "user-agent": "tiny-harness", accept: "application/vnd.github+json" });
+	const url = new URL(search ? "https://api.github.com/search/repositories" : "https://api.github.com/user/repos");
+	url.searchParams.set("per_page", "100");
+	url.searchParams.set("page", String(page));
+	if (search) {
+		url.searchParams.set("q", `${search} in:name is:public`);
+	} else {
+		const token = await githubToken(env, user);
+		if (!token) return { error: "Connect GitHub to browse your repositories." };
+		headers.set("authorization", `Bearer ${token}`);
+		url.searchParams.set("sort", "pushed");
+	}
+	try {
+		const response = await fetch(url, { headers, redirect: "manual", cache: "no-store" });
+		if (response.status === 401) return { error: "Reconnect GitHub in account connections." };
+		if (!response.ok) return { error: "GitHub couldn’t list repositories. Try again shortly." };
+		const rows = search ? (await response.json<{ items: Repository[] }>()).items : await response.json<Repository[]>();
+		return {
+			repos: rows.map((row) => ({ repo: row.full_name, branch: row.default_branch, private: row.private })),
+			more: response.headers.get("link")?.includes('rel="next"') ?? false,
+		};
+	} catch {
+		return { error: "Couldn’t reach GitHub. Try again." };
+	}
+}
+
 // Run in /workspace with $1 owner/repo and $2 branch. Publish the finished tree in one rename, never
 // over a nonempty workspace. If the reply was lost after the rename, a retry keeps that checkout.
 // Only this clone uses the gateway; origin, including in the reflog, is the ordinary GitHub URL.
@@ -46,15 +85,9 @@ export class GitEgress extends WorkerEntrypoint<Env, { user: string; repo: strin
 				if (request.headers.get("content-encoding") === "gzip") headers.set("content-encoding", "gzip");
 			}
 			if (request.headers.get("git-protocol") === "version=2") headers.set("git-protocol", "version=2");
-			// A public clone also works with GitHub switched off, or without a connection. Never use a
-			// custom server's headers, a different OAuth provider, or the person's sign-in to the page.
 			if (setup.github === true) {
-				const registry = this.env.REGISTRY.getByName(setup.user);
-				const server = await registry.mcpOpen("github");
-				if (server?.signedIn && server.url === catalogEntry("github")?.url && server.tools === null) {
-					const token = await registry.oauthToken("github", appsOf(this.env));
-					if (token) headers.set("authorization", `Basic ${btoa(`x-access-token:${token}`)}`);
-				}
+				const token = await githubToken(this.env, setup.user);
+				if (token) headers.set("authorization", `Basic ${btoa(`x-access-token:${token}`)}`);
 			}
 
 			const response = await fetch(`https://github.com${path}`, { method: request.method, headers, body: post ? request.body : null, redirect: "manual", cache: "no-store" });

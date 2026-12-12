@@ -5,6 +5,7 @@ import { Client, SdkHttpError, StreamableHTTPClientTransport, UnauthorizedError,
 import { appsOf, catalogEntry } from "./catalog";
 import { authorize, claudeFor } from "./claude";
 import { MCP_HOST, parseRoute, redact, summary, toKey } from "./mcp";
+import { connectionRegistry } from "./projects";
 import { checkModelRequest } from "./policy";
 
 export const ANTHROPIC_HOST = "anthropic.internal";
@@ -69,8 +70,9 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 		if (!route || (method !== "GET" && method !== "POST")) return reply(404, { error: `No such address. GET ${ROOT}/ explains what exists.` });
 
 		// A session's choices never grant access to a server the account disconnected.
-		const registry = this.env.REGISTRY.getByName(user);
-		const [usable, choice] = await Promise.all([registry.mcpUsable(appsOf(this.env)), session.connections()]);
+		const { scope, choice } = await session.mcpAccess();
+		const registry = this.env.REGISTRY.getByName(connectionRegistry(user, scope));
+		const usable = await registry.mcpUsable(appsOf(this.env));
 		const enabled = usable.filter((name) => "on" in choice ? choice.on.includes(name) : !choice.off.includes(name));
 		if (!route.server) {
 			return reply(200, {

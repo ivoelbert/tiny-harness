@@ -137,7 +137,11 @@ export class Registry extends DurableObject<Env> {
 	// ---- Projects ----
 
 	projects(): Project[] {
-		return this.sql.exec<{ settings: string }>("SELECT settings FROM projects ORDER BY rowid").toArray().map((row) => JSON.parse(row.settings));
+		return this.sql.exec<{ settings: string }>("SELECT settings FROM projects ORDER BY rowid").toArray().map((row) => {
+			// Only projects that already opted into GitHub keep authenticated checkout on upgrade.
+			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false } = JSON.parse(row.settings);
+			return { id, name, repo, branch, archived, accountCheckout };
+		});
 	}
 
 	saveProject(id: string | null, settings: Omit<Project, "id">): Project | { error: string } {
@@ -145,16 +149,13 @@ export class Registry extends DurableObject<Env> {
 		if (id && !projects.some((project) => project.id === id)) return { error: "No such project." };
 		const others = projects.filter((project) => project.id !== id);
 		if (others.some((project) => project.name.toLowerCase() === settings.name.toLowerCase())) return { error: "You already have a project with that name." };
-		if (settings.favorite && others.filter((project) => project.favorite).length >= 3) return { error: "Unpin another project first. You can pin up to three." };
 		const project = { ...settings, id: id ?? crypto.randomUUID() };
 		this.sql.exec("INSERT INTO projects VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings", project.id, JSON.stringify(project));
 		return project;
 	}
 
 	private activeProject(id: string): Project | undefined {
-		const [row] = this.sql.exec<{ settings: string }>("SELECT settings FROM projects WHERE id = ?", id).toArray();
-		const project = row && JSON.parse(row.settings) as Project;
-		return project?.archived ? undefined : project;
+		return this.projects().find((project) => project.id === id && !project.archived);
 	}
 
 	move(id: string, projectId: string | null): boolean {
@@ -175,7 +176,7 @@ export class Registry extends DurableObject<Env> {
 		const { projectId } = options;
 		const project = projectId ? this.activeProject(projectId) : undefined;
 		if (projectId && !project) return;
-		const choice = { model: options.model ?? project?.model, effort: options.effort ?? project?.effort };
+		const choice = { model: options.model, effort: options.effort };
 		const session: SessionInfo = { id: crypto.randomUUID(), title: "", createdAt: Date.now(), updatedAt: Date.now(), projectId, running: false, ...choice };
 		this.sql.exec("INSERT INTO sessions (id, title, created_at, updated_at, project_id, preferences) VALUES (?, '', ?, ?, ?, ?)", session.id, session.createdAt, session.updatedAt, projectId, JSON.stringify(choice));
 		return { session, setup: project && startingPoint(project, options) };

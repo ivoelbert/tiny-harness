@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseProject, parseSession, startingPoint, validBranch } from "../src/projects.ts";
+import { connectionRegistry, parseProject, parseSession, startingPoint, validBranch } from "../src/projects.ts";
 
 test("a project needs only a name and grants no connections by default", () => {
-	assert.deepEqual(parseProject({ name: "  rueda " }), {
-		name: "rueda", repo: "", branch: "main", instructions: "", connections: [], model: "opus", effort: "high", favorite: false, archived: false,
+	assert.deepEqual(parseProject({ name: "  rueda ", model: "opus", instructions: "old", favorite: true, connections: ["github"] }), {
+		name: "rueda", repo: "", branch: "main", accountCheckout: false, archived: false,
 	});
-	for (const bad of [null, {}, { name: " " }, { name: "NO PROJECT" }, { name: "a".repeat(65) }, { name: "g3", model: "other" }, { name: "g3", instructions: "a\0b" }]) {
+	for (const bad of [null, {}, { name: " " }, { name: "NO PROJECT" }, { name: "a".repeat(65) }, { name: "g3", accountCheckout: "false" }]) {
 		assert.ok("error" in parseProject(bad));
 	}
 });
@@ -23,15 +23,16 @@ test("only GitHub owner/repo names and branch refs are starting points", () => {
 });
 
 test("project sessions copy the starting point and can opt out of every connection", () => {
-	const data = parseProject({ name: "tiny-harness", repo: "ivoelbert/tiny-harness", instructions: "Read docs/design.md", connections: ["github", "github"] });
+	const data = parseProject({ name: "tiny-harness", repo: "ivoelbert/tiny-harness", accountCheckout: true });
 	assert.ok(!("error" in data));
 	const project = { ...data, id: "a" };
-	const first = startingPoint(project, { projectId: "a" });
+	const first = startingPoint(project, { projectId: "a", connections: ["datadog", "datadog"] });
 	const second = startingPoint(project, { projectId: "a", branch: "new/sidebar", connections: [] });
-	project.connections.push("slack");
-	project.instructions = "New defaults";
-	assert.deepEqual(first, { repo: "ivoelbert/tiny-harness", branch: "main", instructions: "Read docs/design.md", connections: ["github"] });
+	project.branch = "develop";
+	assert.deepEqual(first, { scope: "a", repo: "ivoelbert/tiny-harness", branch: "main", accountCheckout: true, connections: ["datadog"] });
 	assert.deepEqual(second, { ...first, branch: "new/sidebar", connections: [] });
+	assert.equal(connectionRegistry("alice"), "alice");
+	assert.equal(new Set([connectionRegistry("alice", first.scope), connectionRegistry("alice", "b"), connectionRegistry("alice"), connectionRegistry("bob", first.scope)]).size, 4);
 });
 
 test("legacy opt-outs and project opt-ins are distinct even for empty lists", () => {

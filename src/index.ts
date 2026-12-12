@@ -1,10 +1,11 @@
 // The Worker: signs people in with Google or GitHub, and routes API requests to the account's registry and its
 // session Durable Objects. Files in public/ are served before this code runs, and they hold no secrets.
 import { appsOf } from "./catalog";
+import { repositories } from "./checkout";
 import { claudeFor, looksLikeCode } from "./claude";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
-import { EFFORTS, MODELS, parseProject, parseSession, preferences, serverNames, validBranch, type Preferences } from "./projects";
+import { connectionRegistry, EFFORTS, MODELS, parseProject, parseSession, preferences, serverNames, validBranch, type Preferences } from "./projects";
 import type { Message } from "./session";
 import {
 	PROVIDERS,
@@ -203,8 +204,19 @@ export default {
 		const user = await signedInUser(request, env);
 		if (!user) return json({ error: "Sign in to continue." }, 401);
 		if (request.method !== "GET" && !sameOrigin(request, url)) return json({ error: "Forbidden" }, 403);
-		const registry = env.REGISTRY.getByName(user);
+		const scope = collection === "mcp" || collection === "oauth" ? url.searchParams.get("project") : null;
+		if (scope !== null && !(await env.REGISTRY.getByName(user).projects()).some((project) => project.id === scope)) {
+			return json({ error: "No such project." }, 404);
+		}
+		const registry = env.REGISTRY.getByName(connectionRegistry(user, scope ?? undefined));
 		const method = request.method;
+		if (collection === "repositories" && !id && method === "GET") {
+			const page = Number(url.searchParams.get("page") ?? "1");
+			const search = url.searchParams.get("q")?.trim() ?? "";
+			if (!Number.isSafeInteger(page) || page < 1 || search.length > 140) return json({ error: "Check the search and page number." }, 400);
+			const result = await repositories(env, user, page, search);
+			return json(result, "error" in result ? 502 : 200);
+		}
 
 		// Who is signed in, and their Claude connection: "connected", "ended" (Anthropic refused it, or it expired),
 		// or null.
@@ -296,6 +308,10 @@ export default {
 				const empty = !request.body || request.headers.get("content-length") === "0";
 				const options = parseSession(empty ? {} : await request.json().catch(() => null));
 				if (!options) return json({ error: "Check the session settings and branch name." }, 400);
+				if (options.projectId && !options.connections) {
+					if (!(await registry.projects()).some((p) => p.id === options.projectId && !p.archived)) return json({ error: "No such project." }, 404);
+					options.connections = await env.REGISTRY.getByName(connectionRegistry(user, options.projectId)).mcpUsable(appsOf(env));
+				}
 				const created = await registry.create(options);
 				if (!created) return json({ error: "This project is no longer available." }, 404);
 				const { session, setup } = created;

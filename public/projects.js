@@ -1,64 +1,18 @@
-// The project index stays in place while the list below it follows the selected project.
 import { api } from "./api.js";
-import { state, MODELS, EFFORTS } from "./state.js";
-import { $, el, icon, toast, titleText } from "./ui.js";
-import { usableServers, enabledServers, titleOf } from "./connections.js";
+import { state } from "./state.js";
+import { $, el, icon, plural, toast, titleText } from "./ui.js";
+import { enabledServers, openConnections, startOAuth, titleOf } from "./connections.js";
 
 export const projectHooks = {};
 const unfiled = { id: null, name: "No project" };
 export const projectOf = (id) => state.projects.find((project) => project.id === id) ?? null;
-let recent;
-
-function projectRow({ id, name, archived }) {
-	const selected = id === state.current.projectId;
-	const row = el("div", `project${selected ? " chosen" : ""}${id ? "" : " unfiled"}`);
-	const pick = el("button", "pick");
-	pick.title = name;
-	pick.setAttribute("aria-pressed", String(selected));
-	pick.append(el("span", "cut", name));
-	if (state.sessions.some((s) => s.projectId === id && s.running) || projectHooks.starting(id)) {
-		const working = el("span", "morph small");
-		working.setAttribute("aria-label", "Working");
-		pick.append(working);
-	}
-	if (projectHooks.hasDraft(id)) pick.append(el("span", "draft", "draft"));
-	pick.addEventListener("click", () => projectHooks.resume(id));
-	row.append(pick);
-	if (!archived) {
-		const add = el("button", "icon-btn");
-		add.title = id ? `New session in ${name}` : "New session without a project";
-		add.setAttribute("aria-label", add.title);
-		add.append(icon("plus"));
-		add.addEventListener("click", () => projectHooks.fresh(id));
-		row.append(add);
-	}
-	return row;
-}
-
-export function renderProjects() {
-	const { project, projects } = state;
-	const visible = projects.filter((p) => p.favorite);
-	if (project && !project.favorite) recent = project;
-	else if (!recent || recent.archived || recent.favorite) recent = projects.find((p) => !p.favorite && !p.archived);
-	if (recent) visible.push(recent);
-	const rows = visible.map(projectRow);
-	if (visible.length < projects.length || project?.archived) {
-		const all = el("button", "chip all-projects", "All projects");
-		all.append(icon("chevron-down", "icon-sm"));
-		all.addEventListener("click", () => find("projects"));
-		rows.push(all);
-	}
-	rows.push(projectRow(unfiled));
-	$("projects").replaceChildren(...rows);
-	const label = project?.archived ? "Restore project" : project ? `new session in ${project.name}` : "new session";
-	$("new").title = $("new").lastElementChild.textContent = label;
-}
 
 export function renderProjectHeader() {
 	const { project, current } = state;
-	$("parent").hidden = !current.id || !project;
+	$("parent").hidden = !project;
 	$("parent").textContent = project?.name ?? "";
-	$("edit-project").hidden = !project || project.archived;
+	$("choose-project").hidden = !!current.id || current.sending;
+	$("choose-project").replaceChildren(icon("folder"), project ? "Change project" : "Choose project", icon("chevron-down", "icon-sm"));
 	$("poster").textContent = project?.name ?? "what should the agent work on?";
 	$("welcome").classList.toggle("in-project", !!project);
 	const start = $("starting-point");
@@ -72,83 +26,217 @@ export function renderProjectHeader() {
 	$("checkout-error").firstElementChild.textContent = current.checkoutError ?? "";
 }
 
-// ---- Project defaults ----
+function row(label, detail, action, mark) {
+	const button = el("button", "menu-item");
+	if (mark) button.append(icon(mark));
+	button.append(el("span", "cut grow", label));
+	if (detail) button.append(el("small", "cut", detail));
+	button.title = label;
+	button.addEventListener("click", action);
+	return button;
+}
+
+// The directory and the selected project's work share one sheet. Opening either leaves the conversation in place.
+const library = $("library");
+let browsing;
+export function showProjects(project = null) {
+	browsing = project;
+	$("all-projects").hidden = !project;
+	$("library-title").textContent = project?.name ?? "projects";
+	$("library-repo").hidden = !project?.repo;
+	$("library-repo").replaceChildren(icon("github"), el("span", "cut", project?.repo), icon("branch"), el("span", "cut", project?.branch));
+	library.classList.toggle("directory", !project);
+	$("edit-project").hidden = !project || project.archived;
+	$("project-services").hidden = !project;
+	const start = $("project-start");
+	start.replaceChildren(...(project?.archived ? ["Restore project"] : [icon("plus"), project ? "New session" : "New project"]));
+	start.onclick = () => {
+		if (!project) return edit(null);
+		if (project.archived) return saveProject(project, { ...project, archived: false });
+		library.close();
+		projectHooks.fresh(project.id);
+	};
+	const list = $("library-list");
+	list.replaceChildren();
+	if (project) {
+		const sessions = state.sessions.filter((s) => s.projectId === project.id);
+		list.append(el("p", "group-label", "Sessions"));
+		for (const session of sessions) {
+			const date = new Date(session.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+			const item = row(titleText(session.title), session.draft?.text ? "Draft" : date, () => {
+				library.close();
+				projectHooks.open(session.id);
+			});
+			if (session.running) item.prepend(el("span", "morph small"));
+			list.append(item);
+		}
+		if (!sessions.length) list.append(el("p", "sessions-empty", "No sessions yet."));
+	} else {
+		for (const archived of [false, true]) {
+			const group = state.projects.filter((p) => p.archived === archived);
+			if (!group.length) continue;
+			if (archived) list.append(el("p", "group-label", "Archived"));
+			for (const p of group) {
+				const count = state.sessions.filter((s) => s.projectId === p.id).length;
+				const item = row(p.name, plural(count, "session"), () => showProjects(p), "folder");
+				item.append(icon("chevron-right", "icon-sm"));
+				list.append(item);
+			}
+		}
+		if (!state.projects.length) list.append(el("p", "sheet-lede", "Group related sessions and give them their own repository and connections."));
+	}
+	list.scrollTop = 0;
+	if (!library.open) library.showModal();
+	else start.focus({ preventScroll: true });
+}
+$("projects").onclick = $("all-projects").onclick = () => showProjects();
+$("parent").onclick = () => showProjects(state.project);
+$("project-services").onclick = () => openConnections(null, browsing);
+$("edit-project").onclick = () => edit(browsing);
+
+// ---- Project name and repository ----
 
 const form = $("project-form");
 const fields = form.elements;
-for (const model of MODELS) fields.model.add(new Option(model.label, model.value));
-for (const level of EFFORTS) fields.effort.add(new Option(level.name, level.value));
-let editing;
-
-function edit(project) {
+let editing, repository;
+function edit(project, name = project?.name ?? "") {
 	editing = project;
 	$("project-heading").textContent = project ? "Project settings" : "New project";
-	$("project-help").textContent = project ? "Defaults apply to new sessions. Existing sessions keep their setup." : "Only a name is required. You can set defaults later.";
 	$("project-submit").textContent = project ? "Save changes" : "Create project";
 	$("project-error").textContent = "";
 	$("archive").hidden = !project;
-	const full = state.projects.filter((p) => p.favorite && p !== project).length >= 3;
-	fields.favorite.disabled = full;
-	fields.favorite.checked = project?.favorite ?? !full;
-	fields.favorite.parentNode.lastChild.textContent = full ? "Unpin a project to pin this one" : "Pin to sidebar";
-	const defaults = project ?? { branch: "main", model: "opus", effort: "high", connections: [] };
-	for (const key of ["name", "repo", "branch", "instructions", "model", "effort"]) fields[key].value = defaults[key] ?? "";
-	const servers = usableServers();
-	$("project-connections").replaceChildren(...servers.map((server) => {
-		const toggle = el("button", "menu-item");
-		toggle.type = "button";
-		toggle.dataset.name = server.name;
-		toggle.setAttribute("role", "switch");
-		toggle.setAttribute("aria-checked", String(defaults.connections.includes(server.name)));
-		toggle.append(el("span", "grow cut", titleOf(server)), el("span", "switch"));
-		toggle.addEventListener("click", () => toggle.setAttribute("aria-checked", String(toggle.getAttribute("aria-checked") !== "true")));
-		return toggle;
-	}));
-	if (!servers.length) $("project-connections").append(el("p", "sheet-lede", "Add services in Connections to make them available here."));
+	fields.name.value = name;
+	selectRepo(project ?? {});
 	form.scrollTop = 0;
 	$("project-editor").showModal();
 }
 
-$("create-project").addEventListener("click", () => edit(null));
-$("edit-project").addEventListener("click", () => edit(state.project));
-form.addEventListener("submit", async (event) => {
+function selectRepo({ repo = "", branch = "main", accountCheckout = false }) {
+	repository = { repo, accountCheckout };
+	$("choose-repo").querySelector("span").textContent = repo || "Choose from GitHub";
+	$("remove-repo").hidden = !repo;
+	fields.branch.parentElement.hidden = fields.branch.disabled = !repo || !editing;
+	fields.branch.value = branch;
+	$("repo-help").hidden = !repo;
+	$("repo-help").textContent = editing ? "Changes apply to new sessions only." : `New sessions start on ${branch}${accountCheckout ? " using your GitHub account" : ""}.`;
+}
+$("remove-repo").onclick = () => selectRepo({});
+form.onsubmit = (event) => {
 	event.preventDefault();
-	const data = Object.fromEntries(new FormData(form));
-	data.favorite = fields.favorite.checked;
-	data.repo = data.repo.trim().replace(/^https:\/\/github\.com\//i, "").replace(/\/$/, "").replace(/\.git$/, "");
-	data.branch = data.branch.trim() || "main";
-	data.connections = [...$("project-connections").querySelectorAll('[aria-checked="true"]')].map((button) => button.dataset.name);
-	await saveProject(editing, data);
-});
-$("archive").addEventListener("click", () => saveProject(editing, { ...editing, archived: true }));
-$("new").addEventListener("click", () => {
-	if (state.project?.archived) void saveProject(state.project, { ...state.project, archived: false });
-	else projectHooks.fresh(state.current.projectId);
-});
+	void saveProject(editing, { name: fields.name.value, ...repository, branch: fields.branch.value.trim() });
+};
+$("archive").onclick = () => saveProject(editing, { ...editing, archived: true });
 
 async function saveProject(project, data) {
 	const dialog = $("project-editor");
-	$("project-submit").disabled = $("archive").disabled = true;
+	$("project-submit").disabled = $("archive").disabled = $("project-start").disabled = true;
 	try {
 		const saved = await api(project ? "PUT" : "POST", project ? `/projects/${project.id}` : "/projects", data);
-		if (dialog.open) dialog.close();
-		if (!project) {
-			state.projects.push(saved);
-			return projectHooks.fresh(saved.id);
+		if (project) Object.assign(project, saved);
+		else state.projects.push(saved);
+		projectHooks.updated(project ?? saved);
+		if (dialog.open && editing === project) {
+			dialog.close();
+			if (!library.open && !project) return projectHooks.fresh(saved.id, changing);
 		}
-		Object.assign(project, saved);
-		projectHooks.updated(project);
-		if (saved.archived) {
-			projectHooks.resume(null);
-			toast("Archived. Restore it from All projects.");
-		}
+		if (library.open && browsing === project) showProjects(saved.archived ? null : project ?? saved);
 	} catch (error) {
 		if (dialog.open) $("project-error").textContent = error.message;
 		else toast(error.message, "alert");
 	} finally {
-		$("project-submit").disabled = $("archive").disabled = false;
+		$("project-submit").disabled = $("archive").disabled = $("project-start").disabled = false;
 	}
 }
+
+const repoQuery = $("repo-query");
+const repos = $("repo-results");
+export function resumePicker() {
+	const saved = sessionStorage.getItem("repoReturn");
+	if (!saved) return false;
+	sessionStorage.removeItem("repoReturn");
+	const { id, name, directory } = JSON.parse(saved);
+	const project = projectOf(id);
+	if (directory) showProjects(project);
+	edit(project, name);
+	pickRepo();
+	return true;
+}
+
+function pickRepo() {
+	const github = state.servers.find((s) => s.name === "github");
+	const connected = github.oauth.signedIn;
+	const mine = [];
+	let next = connected ? 1 : null;
+	let request = 0;
+	repoQuery.value = "";
+	function render(items = mine, search = "", more = next) {
+		const needle = repoQuery.value.trim().toLowerCase();
+		repos.replaceChildren();
+		if (connected || search) {
+			repos.append(el("p", "group-label", search ? "Public repositories" : "Your repositories"));
+			for (const item of items) {
+				if (!search && !item.repo.toLowerCase().includes(needle)) continue;
+				repos.append(row(item.repo, item.branch, () => {
+					selectRepo({ ...item, accountCheckout: !search });
+					if (!fields.name.value.trim()) fields.name.value = item.repo.split("/")[1].slice(0, 64);
+					$("repo-picker").close();
+				}, item.private ? "lock" : "github"));
+			}
+			if (!repos.querySelector("button")) repos.append(el("p", "sessions-empty", more ? "No matches on these pages." : "No repositories found."));
+			if (more) repos.append(row("Load more", "", () => load(more, search), "plus"));
+		} else {
+			repos.append(el("p", "sessions-empty", github.builtin.ready ? "Search public repositories by name, or connect GitHub to browse yours. Sessions without a project can also use this connection." : "Search public repositories by name. Private repositories require GitHub sign-in on this deployment."));
+			if (github.builtin.ready) repos.append(row("Connect GitHub", "", async ({ currentTarget: button }) => {
+				button.disabled = true;
+				try {
+					await startOAuth(button, "github", null, null, { id: editing?.id, name: fields.name.value, directory: library.open });
+				} catch (error) {
+					button.disabled = false;
+					repos.replaceChildren(el("p", "field-error", error.message), button);
+				}
+			}, "github"));
+		}
+		if (needle && !search) {
+			const lookup = row("Search public repositories", "", () => load(1, needle), "search");
+			if (connected) repos.append(lookup);
+			else repos.prepend(lookup);
+		}
+		repos.querySelector("button")?.classList.add("chosen");
+	}
+	async function load(page, search = "") {
+		const id = ++request;
+		const top = repos.scrollTop;
+		if (page === 1) repos.replaceChildren(el("p", "sessions-empty pending", "Loading repositories…"));
+		else repos.querySelectorAll("button").forEach((button) => { button.disabled = true; });
+		try {
+			const data = await api("GET", `/repositories?page=${page}&q=${encodeURIComponent(search)}`);
+			if (id !== request || repoQuery.oninput !== filter) return;
+			const more = data.more ? page + 1 : null;
+			if (search) render(data.repos, search, more);
+			else {
+				mine.push(...data.repos);
+				next = more;
+				render();
+				if (page > 1) repos.scrollTop = top;
+			}
+		} catch (error) {
+			if (id !== request || repoQuery.oninput !== filter) return;
+			if (next === 1) next = null;
+			repos.replaceChildren(el("p", "sessions-empty", error.message), row("Try again", "", () => load(page, search)), row("Account connections", "", () => openConnections(), "plug"));
+		}
+	}
+	function filter() {
+		if (next === 1 && !mine.length) return;
+		request++;
+		render();
+		repos.scrollTop = 0;
+	}
+	repoQuery.oninput = filter;
+	if (connected) void load(1);
+	else render();
+	$("repo-picker").showModal();
+}
+$("choose-repo").onclick = pickRepo;
 
 // ---- The actual session setup, independent of where the session is filed ----
 
@@ -162,9 +250,9 @@ export function showSetup() {
 	details.replaceChildren();
 	const line = (name, value) => details.append(el("p", "field-label", name), el("p", "sheet-lede", value));
 	line(choose ? "Repository" : "Started from", setup?.repo ? setup.repo + (choose ? "" : ` · ${setup.branch}`) : "Empty workspace");
-	line("Instructions", setup?.instructions || "None");
+	if (setup?.instructions) line("Instructions", setup.instructions);
 	line("Model and effort", `${$("model-label").textContent} · ${$("effort-label").textContent}`);
-	line("Connections", enabledServers(current.connections).map(titleOf).join(", ") || "None");
+	line(`Connections · ${projectOf(setup?.scope)?.name ?? "Account"}`, enabledServers(current.connections).map(titleOf).join(", ") || "None");
 	$("branch").parentNode.hidden = $("branch").disabled = !choose;
 	$("branch").value = setup?.branch ?? "";
 	$("branch-error").textContent = "";
@@ -193,43 +281,50 @@ $("setup-form").addEventListener("submit", (event) => {
 	if (matchMedia("(hover: hover)").matches) $("input").focus();
 });
 
-// ---- One keyboard-driven list for finding work and choosing a move destination ----
+// ---- Find work, start a session or move one ----
 
 const query = $("query");
 const results = $("results");
+let changing = false;
 export function find(mode = "all", moving = null) {
 	const { selectionStart, selectionEnd } = $("input");
+	changing = mode === "change";
+	const starting = mode === "new" || changing;
 	query.value = "";
-	query.placeholder = moving ? "Move to project…" : mode === "projects" ? "Find a project" : "Find projects and sessions";
+	query.placeholder = moving ? "Move to project…" : starting ? "Choose a project" : "Find projects and sessions";
+	$("finder").setAttribute("aria-label", query.placeholder);
 	$("move-help").hidden = !moving;
+	$("create-project").hidden = !starting;
+	function choose(action) {
+		$("finder").close();
+		$("input").setSelectionRange(selectionStart, selectionEnd);
+		action();
+	}
 	query.oninput = () => {
 		const needle = query.value.trim().toLowerCase();
 		const matches = (text) => text.toLowerCase().includes(needle);
 		results.replaceChildren();
-		function row(label, detail, action) {
-			const button = el("button", "menu-item");
-			button.append(el("span", "cut grow", label));
-			if (detail) button.append(el("small", "cut", detail));
-			button.addEventListener("click", () => {
-				$("finder").close();
-				// Chrome can reset the caret while returning focus from a dialog opened by keyboard.
-				$("input").setSelectionRange(selectionStart, selectionEnd);
-				action();
-			});
-			results.append(button);
+		const projects = state.projects.filter((p) => matches(p.name) && (mode === "all" || !p.archived) && p.id !== moving?.projectId);
+		if (mode !== "all" && matches(unfiled.name) && moving?.projectId !== null) projects.push(unfiled);
+		if (starting) projects.sort((a, b) => Number(b.id === state.current.projectId) - Number(a.id === state.current.projectId));
+		if (projects.length) results.append(el("p", "group-label", starting ? "New session in" : "Projects"));
+		for (const p of projects) {
+			const detail = p.archived ? "Archived" : starting && projectHooks.hasDraft(p.id) ? "Draft" : p.repo;
+			results.append(row(p.name, detail, () => choose(() => {
+				if (moving) return projectHooks.move(moving, p.id);
+				if (starting) return projectHooks.fresh(p.id, changing);
+				showProjects(p);
+			}), p.id ? "folder" : "terminal"));
 		}
-		const projects = [...state.projects, unfiled].filter((p) => matches(p.name) && (!moving || (!p.archived && p.id !== moving.projectId)));
-		if (projects.length) results.append(el("p", "group-label", "Projects"));
-		for (const p of projects) row(p.name, p.archived ? "Archived" : "", () => moving ? projectHooks.move(moving, p.id) : projectHooks.resume(p.id));
 		if (mode === "all") {
 			let first = true;
 			for (const session of state.sessions) {
-				const name = (projectOf(session.projectId) ?? unfiled).name;
+				const name = projectOf(session.projectId)?.name ?? "";
 				const title = titleText(session.title);
 				if (!matches(`${name} ${title}`)) continue;
 				if (first) results.append(el("p", "group-label", "Sessions"));
 				first = false;
-				row(title, name, () => projectHooks.open(session.id));
+				results.append(row(title, name, () => choose(() => projectHooks.open(session.id))));
 			}
 		}
 		if (!results.children.length) results.append(el("p", "sessions-empty", "No matches. Try another name."));
@@ -239,27 +334,35 @@ export function find(mode = "all", moving = null) {
 	query.oninput();
 	$("finder").showModal();
 }
-query.addEventListener("keydown", (event) => {
-	if (event.isComposing) return;
-	if (event.key === "Escape") {
+for (const [input, list] of [[query, results], [repoQuery, repos]]) {
+	input.addEventListener("keydown", (event) => {
+		if (event.isComposing) return;
+		if (event.key === "Escape") {
+			event.preventDefault();
+			event.stopPropagation();
+			return input.closest("dialog").close();
+		}
+		const selected = list.querySelector(".chosen");
+		if (event.key === "Enter") {
+			event.preventDefault();
+			return selected?.click();
+		}
+		if (!selected || !["ArrowDown", "ArrowUp"].includes(event.key)) return;
 		event.preventDefault();
-		event.stopPropagation();
-		return $("finder").close();
-	}
-	const selected = results.querySelector(".chosen");
-	if (event.key === "Enter") {
-		event.preventDefault();
-		return selected?.click();
-	}
-	if (!selected || !["ArrowDown", "ArrowUp"].includes(event.key)) return;
-	event.preventDefault();
-	const items = [...results.querySelectorAll("button")];
-	const index = items.indexOf(selected) + (event.key === "ArrowDown" ? 1 : -1);
-	selected.classList.remove("chosen");
-	const next = items[(index + items.length) % items.length];
-	next.classList.add("chosen");
-	next.scrollIntoView({ block: "nearest" });
-});
+		const items = [...list.querySelectorAll("button")];
+		const index = items.indexOf(selected) + (event.key === "ArrowDown" ? 1 : -1);
+		selected.classList.remove("chosen");
+		const next = items[(index + items.length) % items.length];
+		next.classList.add("chosen");
+		next.scrollIntoView({ block: "nearest" });
+	});
+}
+$("create-project").onclick = () => {
+	$("finder").close();
+	edit(null, query.value.trim().slice(0, 64));
+};
+$("new").onclick = () => find("new");
+$("choose-project").onclick = () => find("change");
 $("find").addEventListener("click", () => find());
 document.addEventListener("keydown", (event) => {
 	if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || $("app").hidden || document.querySelector("dialog[open]")) return;

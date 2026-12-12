@@ -17,7 +17,7 @@ const hooks = registerHooks({
 		return { shortCircuit: true, url: "data:text/javascript,export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env } }" };
 	},
 });
-const { CHECKOUT, GitEgress, GIT_HOST } = await import("../src/checkout.ts");
+const { CHECKOUT, GitEgress, GIT_HOST, repositories } = await import("../src/checkout.ts");
 hooks.deregister();
 
 const repo = "owner/example";
@@ -33,8 +33,25 @@ function gateway(github = true, server = connected) {
 		oauthToken(name: string) { calls.push(`token:${name}`); return token; },
 	};
 	const env = { REGISTRY: { getByName(user: string) { calls.push(user); return registry; } } };
-	return { calls, worker: new GitEgress({ props: { user: "alice", repo, github } }, env) };
+	return { calls, env, worker: new GitEgress({ props: { user: "alice", repo, github } }, env) };
 }
+
+test("repository picker returns only names, visibility and actual default branches; public search is anonymous", async (t) => {
+	const { env, calls } = gateway();
+	const upstream = t.mock.method(globalThis, "fetch", (url: URL) => {
+		const rows = [{ full_name: repo, private: false, default_branch: "develop", description: "omitted" }];
+		return Response.json(url.pathname === "/user/repos" ? rows : { items: rows }, { headers: { link: '<next>; rel="next"' } });
+	});
+	const expected = { repos: [{ repo, private: false, branch: "develop" }], more: true };
+	assert.deepEqual(await repositories(env, "alice", 2, ""), expected);
+	assert.deepEqual(await repositories(env, "alice", 1, "example"), expected);
+	assert.deepEqual(calls, ["alice", "open:github", "token:github"]);
+	const [mine, search] = upstream.mock.calls.map((c) => c.arguments);
+	assert.equal(mine[0].searchParams.get("page"), "2");
+	assert.equal(mine[1].headers.get("authorization"), `Bearer ${token}`);
+	assert.equal(search[1].headers.has("authorization"), false);
+	assert.equal(search[0].searchParams.get("q"), "example in:name is:public");
+});
 
 test("only upload-pack for the chosen repository can reach GitHub or the account", async (t) => {
 	const { worker, calls } = gateway();

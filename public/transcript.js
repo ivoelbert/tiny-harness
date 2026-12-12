@@ -3,7 +3,7 @@
 import { render } from "./markdown.js";
 import { state, MODELS, EFFORTS } from "./state.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
-import { titleOf, MARKS } from "./connections.js";
+import { sessionServers, titleOf, MARKS } from "./connections.js";
 
 // What the rest of the page does when the transcript learns something; app.js sets them.
 export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {} };
@@ -279,7 +279,7 @@ function showMcpCall(event) {
 	const card = stepsCard();
 	let group = card.lastElementChild;
 	if (!group?.classList.contains("mcp-group") || group.dataset.server !== event.server) {
-		const server = state.servers.find((candidate) => candidate.name === event.server);
+		const server = sessionServers().find((candidate) => candidate.name === event.server);
 		const name = server ? titleOf(server) : event.server;
 		const mark = MARKS[event.server] ? icon(MARKS[event.server]) : el("span", "letter", name.slice(0, 1).toUpperCase());
 		group = stepRow(mark, name, "", "mcp-group");

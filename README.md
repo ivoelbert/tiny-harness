@@ -6,9 +6,11 @@ People sign in with Google or GitHub, and each person connects their own Claude 
 
 ## Projects
 
-Select a project to resume it, or use its + for a new session. The tab remembers your drafts and reading positions. Find (⌘K or Ctrl+K) searches all projects and session titles. Existing sessions start under **No project**. Moving a session changes only where it appears. Archive hides a project without deleting its sessions. Open it under **All projects** to restore it.
+Choose **New session** to pick a project or work without one. Recent sessions share one sidebar. The tab remembers drafts and reading positions. Find (⌘K or Ctrl+K) searches projects and session titles. **Projects** opens the directory. Select a project to see its sessions, change settings, connect services, or restore an archived project.
 
-On first send, a session takes a copy of the project's instructions, model, effort and selected connections, including any overrides you made in the composer. Each session has its own machine. If you set a GitHub repository, the machine starts from a fresh clone of the selected branch. For a private repository, enable the built-in GitHub connection. The Worker supplies its credential only to GitHub during checkout, never to Git in the machine. The starting repository does not narrow what the GitHub MCP connection can access.
+Give the project a name and optionally pick a repository. Search public repositories or browse your own using the account GitHub connection. Each session gets its own machine and starts from a fresh clone of the chosen branch. The Worker supplies the credential only to GitHub, never to Git in the machine. Picking a repository does not enable GitHub tools. Choose model and effort in the composer.
+
+Connect services separately in each project, even when you use the same provider. A new session starts with that project's connected services, minus any you switch off. Moving a session only changes where it appears. Existing sessions keep their original connections, including account connections for sessions created before project-specific sign-ins.
 
 ## How it works
 
@@ -17,7 +19,7 @@ On first send, a session takes a copy of the project's instructions, model, effo
 - **Worker** (`src/index.ts`): signs people in (`src/signin.ts`) and routes requests.
 - **Accounts** (`src/accounts.ts`): one Durable Object that maps Google and GitHub sign-ins to accounts. A sign-in with the same verified email reaches the same account from either provider.
 - **Claude login** (`src/login.ts`, `Dockerfile.login`): a small machine per account, only while it connects its plan. It runs the stock `claude setup-token` and passes the claude.ai address to the page and the code back.
-- **Registry** (`src/registry.ts`): one Durable Object per account, with its profile, browser sign-ins, Claude connection, sessions, and MCP servers. It serves the page from `public/`.
+- **Registry** (`src/registry.ts`): one Durable Object per account for its profile, browser sign-ins, Claude connection, sessions, projects and account MCP servers. Each project stores its own MCP servers in a separate Registry named for the account and project.
 - **Session** (`src/session.ts`): one Durable Object per session. It owns the session's container and its event log (SQLite), and streams events to the page.
 - **Container** (`Dockerfile`): Debian with Node, Python, git, Claude Code, and Playwright with Chromium. No harness code runs in it.
 - **Turn**: one run of `claude -p --tools Bash` in the container, detached, writing JSON events to a file. The Session follows that file, so a turn keeps running when you close the page or the Worker is redeployed.
@@ -143,19 +145,23 @@ The cleanup then runs every 30 minutes. `npm run snapshot-cleanup remove` delete
 
 Every `/api` route needs the sign-in cookie, and requests that change something need the page's own `Origin`.
 
+For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/oauth/finish`. Without it, these routes manage account connections.
+
 | Route | What it does |
 |---|---|
 | `GET /api/me` | Who is signed in, and their Claude connection (never the key) |
 | `POST /api/claude` | Start connecting the account's Claude plan. Answers `{"step": "open", "url"}`, the claude.ai address to open |
 | `POST /api/claude/code` | Hand over the code claude.ai showed (`{"code"}`). Answers `{"step": "connected"}`, or `{"step": "refused", "reason", "again"}` with a fresh address |
 | `DELETE /api/claude` | Disconnect the plan |
-| `GET /api/sessions`, `POST /api/sessions` | List sessions, create one |
+| `GET /api/projects`, `POST /api/projects`, `PUT /api/projects/<id>` | List projects, create one by name, or replace its settings, including `archived` |
+| `GET /api/repositories?page=1` | List your GitHub repositories. Add `&q=<name>` to search public repositories instead |
+| `GET /api/sessions`, `POST /api/sessions` | List sessions, or create one with an optional `projectId`. Supply `connections` to choose a subset of the project's services |
 | `GET /api/sessions/<id>`, `DELETE /api/sessions/<id>` | A session's state; delete it with its container |
-| `PATCH /api/sessions/<id>` | Rename a session: `{"title"}`. A session is named by Haiku from its first message until then |
+| `PATCH /api/sessions/<id>` | Rename a session with `title`, move it with `projectId`, or change `model` and `effort` together |
 | `POST /api/sessions/<id>/messages` | Start a turn: `{"text", "model", "effort"}`. `model` is `opus`, `fable`, or `sonnet`; `effort` is `low`, `medium`, `high`, `xhigh`, or `max` |
 | `POST /api/sessions/<id>/stop` | Stop the running turn |
 | `GET /api/sessions/<id>/stream?after=<seq>` | Server-sent events: stored events after `seq`, then live ones |
-| `PUT /api/sessions/<id>/mcp` | Switch MCP servers off for the session: `{"off": ["github"]}`. The others stay available |
+| `PUT /api/sessions/<id>/mcp` | Choose allowed servers with `{"on": ["datadog"]}` or exclude servers with `{"off": ["github"]}`. Moving the session never changes which connections it draws from |
 | `GET /api/mcp` | The built-in MCP servers and your own, with whether each is connected |
 | `PUT /api/mcp/<name>`, `DELETE /api/mcp/<key>` | Add a server of your own under any name, such as `GlideOS` (`{"url", "headers", "tools"}`), which the agent calls by a key made from it (`glideos`); remove one by its key |
 | `POST /api/mcp/<name>/signin`, `POST /api/mcp/<name>/signout` | Connect a server with OAuth (answers `{"url"}` for the browser to visit); forget its tokens |

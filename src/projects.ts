@@ -3,8 +3,9 @@ import { validName } from "./mcp.ts";
 export const MODELS = ["opus", "fable", "sonnet"] as const;
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Preferences = { model: (typeof MODELS)[number]; effort: (typeof EFFORTS)[number] };
-export type Setup = { repo: string; branch: string; instructions: string; connections: string[] };
-export type Project = Setup & Preferences & { id: string; name: string; archived: boolean; favorite: boolean };
+export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean };
+// Sessions created before project connections have no scope and use their original account grants.
+export type Setup = Pick<Project, "repo" | "branch" | "accountCheckout"> & { scope?: string; connections: string[]; instructions?: string };
 export type NewSession = Partial<Preferences> & { projectId: string | null; branch?: string; connections?: string[]; off?: string[] };
 
 export function preferences(input: unknown): input is Preferences {
@@ -22,14 +23,13 @@ export function validBranch(branch: unknown): branch is string {
 }
 
 export function parseProject(input: unknown): Omit<Project, "id"> | { error: string } {
-	const { name, repo = "", branch = "main", instructions = "", connections = [], model = "opus", effort = "high", archived = false, favorite = false } = (input ?? {}) as Partial<Project>;
+	const { name, repo = "", branch = "main", archived = false, accountCheckout = false } = (input ?? {}) as Partial<Project>;
 	const title = typeof name === "string" ? name.trim() : "";
 	if (!title || title.length > 64 || /\p{Cc}/u.test(title) || title.toLowerCase() === "no project") return { error: "Choose a project name of 1 to 64 characters other than “No project”." };
 	if (typeof repo !== "string" || (repo && (!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[\w.-]{1,100}$/.test(repo) || /\/\.{1,2}$/.test(repo)))) return { error: "Use a GitHub repository like owner/repo." };
 	if (!validBranch(branch)) return { error: "Enter a valid branch name." };
-	if (typeof instructions !== "string" || instructions.length > 8000 || instructions.includes("\0")) return { error: "Use up to 8,000 characters for instructions." };
-	if (!serverNames(connections) || !preferences({ model, effort }) || typeof archived !== "boolean" || typeof favorite !== "boolean") return { error: "Check the project settings and try again." };
-	return { name: title, repo, branch, instructions: instructions.trim(), connections: [...new Set(connections)], model, effort, archived, favorite: favorite && !archived };
+	if (typeof archived !== "boolean" || typeof accountCheckout !== "boolean") return { error: "Check the project settings and try again." };
+	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout };
 }
 
 export function parseSession(input: unknown): NewSession | undefined {
@@ -43,12 +43,17 @@ export function parseSession(input: unknown): NewSession | undefined {
 	return { projectId, model, effort, branch, connections, off };
 }
 
-// Take a copy at creation. A later edit, archive or move must not change the instructions or grant new access.
+// Moving a session changes its filing, never which project's connections its machine can use.
 export function startingPoint(project: Project, options: NewSession): Setup {
 	return {
+		scope: project.id,
 		repo: project.repo,
 		branch: options.branch ?? project.branch,
-		instructions: project.instructions,
-		connections: [...new Set(options.connections ?? project.connections)],
+		accountCheckout: project.accountCheckout,
+		connections: [...new Set(options.connections)],
 	};
+}
+
+export function connectionRegistry(user: string, scope?: string) {
+	return scope ? `${user}:${scope}` : user;
 }
