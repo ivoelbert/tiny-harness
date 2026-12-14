@@ -5,7 +5,6 @@ import SwiftUI
 struct Dock: View {
 	@Environment(AppModel.self) private var app
 	@Bindable var session: SessionModel
-	@Binding var modelMenu: Bool
 	@State private var focused = false
 	@State private var height: CGFloat = 24
 
@@ -19,7 +18,7 @@ struct Dock: View {
 					.frame(height: height)
 			}
 			HStack(spacing: 4) {
-				ModelChip(session: session, open: $modelMenu).fixedSize()
+				ModelChip(session: session).fixedSize()
 				// Which connections the session uses (Connections.swift). It gives way first when the dock is narrow.
 				ConnectionsChip(session: session)
 				Spacer(minLength: 0)
@@ -153,14 +152,9 @@ struct ComposerText: NSViewRepresentable {
 
 // ---- The model and effort ----
 
-struct ChipAnchor: PreferenceKey {
-	static let defaultValue: Anchor<CGRect>? = nil
-	static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
-}
-
 private struct ModelChip: View {
 	let session: SessionModel
-	@Binding var open: Bool
+	@State private var open = Fixture.menu
 	@State private var hover = false
 
 	var body: some View {
@@ -177,7 +171,7 @@ private struct ModelChip: View {
 		.buttonStyle(.plain)
 		.onHover { hover = $0 }
 		.disabled(session.sending && session.id == nil)
-		.anchorPreference(key: ChipAnchor.self, value: .bounds) { $0 }
+		.popover(isPresented: $open, arrowEdge: .top) { ModelMenu(session: session).popoverPaper() }
 		.help("Model and effort")
 	}
 }
@@ -186,7 +180,6 @@ private struct ModelChip: View {
 struct ModelMenu: View {
 	@Environment(AppModel.self) private var app
 	let session: SessionModel
-	let close: () -> Void
 
 	var body: some View {
 		let level = EFFORTS.firstIndex { $0.value == session.effort } ?? 2
@@ -210,11 +203,6 @@ struct ModelMenu: View {
 			.padding(.horizontal, 4).padding(.top, 2)
 			Text(EFFORTS[level].hint).font(.jost(12.5)).foregroundStyle(Th.ink3).padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
 		}
-		.padding(6)
-		.frame(width: 288)
-		.foregroundStyle(Th.ink)
-		.cutPaper()
-		.onExitCommand(perform: close)
 	}
 }
 

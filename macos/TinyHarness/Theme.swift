@@ -218,9 +218,25 @@ extension View {
 		overlay(Rectangle().strokeBorder(color, lineWidth: width).allowsHitTesting(false))
 	}
 
-	// A menu or card cut from paper: a black edge and a hard black block behind it, with no blur.
-	func cutPaper() -> some View {
-		background(Th.surface).edge().background(Th.ink.offset(x: 4, y: 4))
+	// A composer menu in the Mac's own popover, which places it, closes it on Esc or a click anywhere else, and lets
+	// that click through to what it lands on. Inside, it is paper.
+	func popoverPaper() -> some View {
+		padding(6).frame(width: 288).foregroundStyle(Th.ink).presentationBackground(Th.surface)
+	}
+
+	// The window hides its title bar, so the strips across its top stand in for one: double-clicking where no button
+	// takes the click does what the Mac's "Double-click a window's title bar" setting says.
+	func titleStrip() -> some View {
+		background {
+			Color.clear.contentShape(Rectangle()).onTapGesture(count: 2) {
+				guard let window = NSApp.keyWindow else { return }
+				switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+				case "Minimize": window.performMiniaturize(nil)
+				case "None": break
+				default: window.performZoom(nil)
+				}
+			}
+		}
 	}
 }
 

@@ -3,28 +3,12 @@ import SwiftUI
 
 struct MainView: View {
 	@Environment(AppModel.self) private var app
-	@State private var modelMenu = Fixture.menu
 
 	var body: some View {
 		HStack(spacing: 0) {
 			Sidebar().frame(width: 272)
-			SessionColumn(session: app.current, modelMenu: $modelMenu)
+			SessionColumn(session: app.current)
 				.id(ObjectIdentifier(app.current))
-		}
-		.overlayPreferenceValue(ConnectionsAnchor.self) { ConnectionsMenuLayer(anchor: $0) }
-		.overlayPreferenceValue(ChipAnchor.self) { anchor in
-			GeometryReader { proxy in
-				if modelMenu, let anchor {
-					let rect = proxy[anchor]
-					ZStack(alignment: .bottomLeading) {
-						Color.clear.contentShape(Rectangle()).onTapGesture { modelMenu = false }
-						ModelMenu(session: app.current) { modelMenu = false }
-							.offset(x: rect.minX, y: rect.minY - 8 - proxy.size.height)
-							.transition(.opacity.combined(with: .offset(y: 4)))
-					}
-				}
-			}
-			.animation(Th.ease(0.15), value: modelMenu)
 		}
 		.overlay {
 			if let dialog = app.dialog {
@@ -82,6 +66,7 @@ struct Sidebar: View {
 				.help("Find projects and sessions (⌘K)")
 			}
 			.padding(.horizontal, 12).frame(height: 44)
+			.titleStrip()
 			VStack(spacing: 0) {
 				SideLink(title: "new session") {
 					Icon(name: "plus", size: 18, weight: 2.4).foregroundStyle(Th.white).background(Th.red)
@@ -302,7 +287,6 @@ private struct AccountButton: View {
 struct SessionColumn: View {
 	@Environment(AppModel.self) private var app
 	@Bindable var session: SessionModel
-	@Binding var modelMenu: Bool
 
 	var body: some View {
 		VStack(spacing: 0) {
@@ -311,7 +295,7 @@ struct SessionColumn: View {
 			if let error = session.checkoutError { CheckoutError(session: session, text: error) }
 			// An archived project takes no new sessions until it is restored.
 			if !(session.id == nil && app.project?.archived == true) {
-				Dock(session: session, modelMenu: $modelMenu)
+				Dock(session: session)
 			}
 		}
 		.background(Th.bg)
@@ -386,6 +370,7 @@ private struct Header: View {
 		}
 		.padding(.leading, 28).padding(.trailing, 12)
 		.frame(height: 54)
+		.titleStrip()
 		.background(Th.bg)
 		.overlay(alignment: .bottom) { Rectangle().fill(Th.line).frame(height: 1) }
 	}

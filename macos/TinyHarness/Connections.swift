@@ -44,7 +44,7 @@ final class MCP {
 
 	// Each project's servers, by project ID, once something asked for them. The account's are AppModel.servers.
 	var byProject: [String: [Server]] = [:]
-	// Whether the composer's menu of switches is open (ConnectionsMenuLayer).
+	// Whether the composer's menu of switches is open (ConnectionsChip).
 	var menuOpen = false
 
 	@ObservationIgnored private unowned let app: AppModel
@@ -346,11 +346,6 @@ struct ServerMark: View {
 
 // ---- The composer's chip and its menu of switches ----
 
-struct ConnectionsAnchor: PreferenceKey {
-	static let defaultValue: Anchor<CGRect>? = nil
-	static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
-}
-
 // Which connections the open session uses, and the way to switch them. A new session in a project with nothing
 // connected offers to add a connection instead.
 struct ConnectionsChip: View {
@@ -378,7 +373,7 @@ struct ConnectionsChip: View {
 			.buttonStyle(.plain)
 			.onHover { hover = $0 }
 			.disabled(session.sending)
-			.anchorPreference(key: ConnectionsAnchor.self, value: .bounds) { $0 }
+			.popover(isPresented: Bindable(mcp).menuOpen, arrowEdge: .top) { ConnectionsMenu(session: session).popoverPaper() }
 			.help(on.isEmpty ? "The agent can use no connections in this session" : "The agent can use \(on.map(\.shownTitle).joined(separator: ", ")) in this session")
 			.onDisappear { mcp.menuOpen = false }
 		} else if let source, mcp.byProject[source.id] != nil, usable.isEmpty, session.id == nil, !session.sending {
@@ -393,34 +388,10 @@ struct ConnectionsChip: View {
 	}
 }
 
-// Where the menu opens: above the chip, over everything, with a click anywhere else closing it. MainView hosts it
-// with `.overlayPreferenceValue(ConnectionsAnchor.self) { ConnectionsMenuLayer(anchor: $0) }`, as it hosts ModelMenu.
-struct ConnectionsMenuLayer: View {
-	@Environment(AppModel.self) private var app
-	let anchor: Anchor<CGRect>?
-
-	var body: some View {
-		GeometryReader { proxy in
-			if app.mcp.menuOpen, let anchor {
-				let rect = proxy[anchor]
-				ZStack(alignment: .bottomLeading) {
-					Color.clear.contentShape(Rectangle()).onTapGesture { app.mcp.menuOpen = false }
-					ConnectionsMenu(session: app.current) { app.mcp.menuOpen = false }
-						.offset(x: rect.minX, y: rect.minY - 8 - proxy.size.height)
-						.transition(.opacity.combined(with: .offset(y: 4)))
-				}
-			}
-		}
-		.animation(Th.ease(0.15), value: app.mcp.menuOpen)
-		.onChange(of: ObjectIdentifier(app.current)) { app.mcp.menuOpen = false }
-	}
-}
-
 // A switch for each usable server of the session's scope. A switch that is on is the person's blue.
 struct ConnectionsMenu: View {
 	@Environment(AppModel.self) private var app
 	let session: SessionModel
-	let close: () -> Void
 
 	var body: some View {
 		let mcp = app.mcp!
@@ -450,16 +421,11 @@ struct ConnectionsMenu: View {
 				.fixedSize(horizontal: false, vertical: true)
 				.padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
 			Rectangle().fill(Th.ink).frame(height: 2).padding(.horizontal, -6).padding(.vertical, 6)
-			PaperRow { close(); app.dialog = .connections(source?.id) } label: { _ in
+			PaperRow { mcp.menuOpen = false; app.dialog = .connections(source?.id) } label: { _ in
 				Icon(name: "plug")
 				Text("Manage connections").font(.jost(14))
 			}
 		}
-		.padding(6)
-		.frame(width: 288)
-		.foregroundStyle(Th.ink)
-		.cutPaper()
-		.onExitCommand(perform: close)
 	}
 }
 
@@ -517,11 +483,6 @@ private struct OnSwitch: View {
 }
 
 // ---- The connections dialog ----
-
-struct RegionAnchor: PreferenceKey {
-	static let defaultValue: Anchor<CGRect>? = nil
-	static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
-}
 
 // The account's connections (nil) or one project's: the built-in servers with one button each, the person's own
 // servers, and a form to add one. As the page's #mcp dialog.
@@ -588,7 +549,6 @@ struct ConnectionsSheet: View {
 					.fixedSize(horizontal: false, vertical: true)
 				}
 			}
-			.overlayPreferenceValue(RegionAnchor.self) { regionLayer($0) }
 		}
 		.task(id: projectId) { await open() }
 	}
@@ -726,7 +686,12 @@ struct ConnectionsSheet: View {
 		}
 		// The browser sheet shows one sign-in at a time.
 		.disabled(busy == server.name || (!signedIn && opening != nil))
-		.anchorPreference(key: RegionAnchor.self, value: .bounds) { regionsFor == server.name ? $0 : nil }
+		// The menu of the provider's regions, each shown by the address people open the provider at.
+		.popover(isPresented: Binding { regionsFor == server.name } set: { if !$0, regionsFor == server.name { regionsFor = nil } }, arrowEdge: .bottom) {
+			if let regions = server.builtin?.regions {
+				RegionMenu(server: server, regions: regions) { act(server, signIn: true, region: $0.id) }.popoverPaper()
+			}
+		}
 	}
 
 	private func act(_ server: Server, signIn: Bool, region: String?) {
@@ -776,27 +741,6 @@ struct ConnectionsSheet: View {
 			}
 			busy = nil
 		}
-	}
-
-	// The menu of a provider's regions, under its Connect button, each shown by the address people open the provider
-	// at. It opens above the button when there is no room below it in the dialog.
-	@ViewBuilder private func regionLayer(_ anchor: Anchor<CGRect>?) -> some View {
-		GeometryReader { proxy in
-			if let name = regionsFor, let anchor, let server = servers.first(where: { $0.name == name }), let regions = server.builtin?.regions {
-				let rect = proxy[anchor]
-				let height = 12 + 30 + CGFloat(regions.count) * 34
-				let below = rect.maxY + 6
-				let above = rect.minY - 6 - height
-				let y = below + height <= proxy.size.height || above < 10 ? below : above
-				ZStack(alignment: .topLeading) {
-					Color.clear.contentShape(Rectangle()).onTapGesture { regionsFor = nil }
-					RegionMenu(server: server, regions: regions) { act(server, signIn: true, region: $0.id) }
-						.offset(x: rect.maxX - 288, y: y)
-						.transition(.opacity.combined(with: .offset(y: y == below ? -4 : 4)))
-				}
-			}
-		}
-		.animation(Th.ease(0.15), value: regionsFor)
 	}
 
 	// ---- Adding a server ----
@@ -1040,10 +984,6 @@ private struct RegionMenu: View {
 				.accessibilityAddTraits(chosen ? .isSelected : [])
 			}
 		}
-		.padding(6)
-		.frame(width: 288)
-		.foregroundStyle(Th.ink)
-		.cutPaper()
 	}
 }
 
