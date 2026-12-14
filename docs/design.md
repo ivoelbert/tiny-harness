@@ -1,6 +1,6 @@
 # Design
 
-tiny-harness is set as a Bauhaus page: black rules on unbleached paper, one geometric typeface, and the three primary colors as three shapes. The style is bold, but it is never decoration. **Every color and shape on the page means one thing**, so a person learns to read the page at a glance, and function decides everything else. It should feel charming and a little playful, and it must stay a dense, professional tool.
+tiny-harness is set as a Bauhaus page: black rules on unbleached paper, a geometric typeface for the harness and a plain one for what people read, and the three primary colors as three shapes. The style is bold, but it is never decoration. **Every color and shape on the page means one thing**, so a person learns to read the page at a glance, and function decides everything else. It should feel charming and a little playful, and it must stay a dense, professional tool.
 
 This document records the system so every change keeps it. The tokens and rules live in `public/style.css`; its header repeats the core of what follows.
 
@@ -36,7 +36,8 @@ These are the places where the system shows its character. Keep them, and keep t
 
 ## Type
 
-- Jost, a geometric sans after Futura, everywhere. Geist Mono for commands, code, and addresses.
+- **Two faces, two voices.** Jost, a geometric sans after Futura, is the harness's own voice: the brand, headings, session titles, buttons, menus, and meta such as times and step counts. Its small x-height and even, round letters look best in short lines. **What people and the agent wrote is set in Geist** (`--text`), a grotesk with a taller x-height that stays easy to read line after line: messages, replies, thinking, step descriptions, and the composer. Geist Mono sets commands, code, and addresses, and matches Geist.
+- **Prose stops at about 80 characters** (`--measure`, 640px). Steps, tables, and code still use the whole column.
 - **Headings the harness writes itself are lowercase**, as Herbert Bayer set them: "what should the agent work on?", "connections", "today". Names and everything people or the agent wrote keep their case: session titles, messages, button labels, and replies.
 - Hierarchy comes from weight and size, and large headings are tight (letter-spacing about −0.035em). Numbers that matter, such as usage percentages, are set large and bold.
 
