@@ -252,8 +252,11 @@ $("account-menu").addEventListener("click", (event) => {
 	$("app").classList.remove("menu-open");
 	if (item.dataset.action === "claude") openClaude();
 	else if (item.dataset.action === "connections") openConnections();
-	else void signOut();
+	else if (item.dataset.action === "signout") void signOut();
 });
+// The Mac app downloads from the newest release, offered only on a Mac. An iPad says it is a Mac too, but has touch.
+const onMac = /Mac/.test(navigator.userAgentData?.platform ?? navigator.platform) && navigator.maxTouchPoints < 2;
+for (const link of document.querySelectorAll("[data-mac]")) link.hidden = !onMac;
 $("open-mcp").addEventListener("click", () => {
 	$("app").classList.remove("menu-open");
 	openConnections();

@@ -100,5 +100,6 @@ struct RootView: View {
 		// The system's rounded blue ring breaks the square geometry. Controls that take focus draw the page's own.
 		.focusEffectDisabled()
 		.task { await app.start() }
+		.task { await app.updater.watch() }
 	}
 }

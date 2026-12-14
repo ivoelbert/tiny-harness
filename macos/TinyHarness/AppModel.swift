@@ -26,6 +26,7 @@ final class AppModel {
 	var renaming: String?
 
 	@ObservationIgnored let api: API
+	let updater = Updater()
 	@ObservationIgnored private var opened: [String: SessionModel] = [:]
 	@ObservationIgnored private var blanks: [String: SessionModel] = [:]
 	@ObservationIgnored private var toastTask: Task<Void, Never>?
@@ -48,12 +49,12 @@ final class AppModel {
 
 	init() {
 		let server = UserDefaults.standard.string(forKey: "server").flatMap(URL.init(string:)) ?? DEFAULT_SERVER
-		api = API(base: server, token: Keychain.read(server.absoluteString))
+		api = API(base: server, token: SavedSignIn.read(server.absoluteString))
 		api.onSignedOut = { [weak self] in self?.signedOut() }
 		current = blank(nil)
 	}
 
-	private var keychainAccount: String { api.base.absoluteString }
+	private var signInKey: String { api.base.absoluteString }
 
 	// ---- Signing in ----
 
@@ -108,7 +109,7 @@ final class AppModel {
 		do {
 			let token = try await flow.run(api: api, provider: provider)
 			api.token = token
-			Keychain.write(keychainAccount, token)
+			SavedSignIn.write(signInKey, token)
 			phase = .loading
 			await start()
 		} catch is SignInFlow.Cancelled {
@@ -138,7 +139,7 @@ final class AppModel {
 		blanks.removeAll()
 		poller?.cancel()
 		api.token = nil
-		Keychain.delete(keychainAccount)
+		SavedSignIn.delete(signInKey)
 		me = nil
 		avatar = nil
 		sessions = []

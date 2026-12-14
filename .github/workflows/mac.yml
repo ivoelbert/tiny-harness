@@ -1,0 +1,37 @@
+# The Mac app's releases. Every push to main that changes the app builds it and publishes a GitHub release tagged
+# mac-<build>, the number of commits on main. The README and the page link to the newest release's disk image, and the
+# app updates itself from it (macos/TinyHarness/Updater.swift).
+name: Mac app
+
+on:
+  push:
+    branches: [main]
+    paths: ["macos/**", ".github/workflows/mac.yml"]
+  workflow_dispatch:
+
+# One release at a time, in the order they were pushed, so the newest release is always the newest build.
+concurrency:
+  group: mac-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      # The whole history, whose length is the build number.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: macos/package.sh
+      - name: Publish
+        run: |
+          build=$(git rev-list --count HEAD)
+          gh release create "mac-$build" macos/tiny-harness.dmg --target "$GITHUB_SHA" --latest \
+            --title "tiny-harness for Mac, build $build" \
+            --notes "Open tiny-harness.dmg and drag tiny-harness to Applications. The app is not notarized yet, so the first time you open it, macOS stops it: choose Open Anyway in System Settings, Privacy & Security. After that, the app updates itself. Built from $GITHUB_SHA."
+        env:
+          GH_TOKEN: ${{ github.token }}

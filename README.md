@@ -4,6 +4,8 @@ A very small cloud harness for coding agents. Each session is one Linux containe
 
 People sign in with Google or GitHub, and each person connects their own Claude Pro or Max plan, once. Sessions draw on that plan the way Claude Code on their own computer would. Each account has its own projects, sessions and MCP connections.
 
+On a Mac, you can also use the native app: **[download tiny-harness for Mac](https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness.dmg)**, open it, and drag tiny-harness to Applications. See [Mac app](#mac-app).
+
 ## Projects
 
 Choose **New session** to pick a project or work without one. The sidebar groups sessions by project, with the most recently used project first. Sessions without a project appear under **no project**. The tab remembers drafts and reading positions. Find (⌘K or Ctrl+K) searches projects and session titles. **Projects** opens the directory. Select a project to see its sessions, change settings, connect services, or restore an archived project.
@@ -178,11 +180,13 @@ Whoever runs the harness reads any session under `/ops`, with `Authorization: Be
 
 ## Mac app
 
+**[Download tiny-harness for Mac](https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness.dmg)** (macOS 15 or later). Open the disk image and drag tiny-harness to Applications. The app is not notarized yet, so the first time you open it, macOS stops it: choose **Open Anyway** in System Settings, Privacy & Security. After that, the app keeps itself up to date: when a newer build is out, **Update tiny-harness** appears above your account in the sidebar, and choosing it installs the new build and reopens the app.
+
 `macos/` holds a native SwiftUI client for the same Worker, an alternative to the page. Every session still runs in the cloud: the app lists them, shows their events as they happen, and sends and stops turns through the same `/api` routes. It sets the page's design system natively, with the same tokens, typefaces, and shapes. It notifies you when a turn finishes while the app is in the background. Connecting Claude and managing projects and MCP connections open the page in your browser.
 
-The app signs in through the system's browser sheet with Google or GitHub, as the page does. It sends `next=/auth/native?challenge=<PKCE challenge>`, so the provider's callback answers `tinyharness://signed-in` with a sealed, two-minute grant instead of a cookie. The app trades the grant and its verifier at `POST /auth/native/token` for a sign-in token. It keeps the token in the login keychain and sends it as `Authorization: Bearer`, which the Worker reads like the cookie.
+The app signs in through the system's browser sheet with Google or GitHub, as the page does. It sends `next=/auth/native?challenge=<PKCE challenge>`, so the provider's callback answers `tinyharness://signed-in` with a sealed, two-minute grant instead of a cookie. The app trades the grant and its verifier at `POST /auth/native/token` for a sign-in token. It keeps the token in a file only your Mac account can read, `~/Library/Application Support/tiny-harness/sign-in.json`, and sends it as `Authorization: Bearer`, which the Worker reads like the cookie. The keychain would take every update of an ad hoc signed app for a different app and ask for your Mac's password.
 
-Open `macos/TinyHarness.xcodeproj` in Xcode and run it; the app needs macOS 15 or later. It talks to the address in its `server` default, `defaults write dev.tinyharness.mac server https://<your harness>`, which is this repository's deployment unless you set it. Debug builds take `TH_FIXTURE=<directory>` to show saved session logs without signing in (`macos/TinyHarness/Fixture.swift`).
+Every push to `main` that changes `macos/` publishes a release: `.github/workflows/mac.yml` runs `macos/package.sh` on a GitHub Mac, which builds the app for Apple silicon and Intel, signs it ad hoc, and packs `tiny-harness.dmg`. The release is tagged `mac-<build>`, where the build number is the count of commits on `main`. The app checks the newest release when it opens and every four hours (`macos/TinyHarness/Updater.swift`). It downloads the disk image itself, so the new build is not quarantined and opens without asking again. Run `macos/package.sh` on a Mac with Xcode to build the disk image yourself. The app talks to the address in its `server` default, `defaults write dev.tinyharness.mac server https://<your harness>`, which is this repository's deployment unless you set it. Debug builds take `TH_FIXTURE=<directory>` to show saved session logs without signing in (`macos/TinyHarness/Fixture.swift`).
 
 ## Develop
 

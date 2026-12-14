@@ -81,7 +81,19 @@ struct Sidebar: View {
 			}
 			.scrollIndicators(.never)
 
-			AccountButton().padding(12)
+			VStack(alignment: .leading, spacing: 10) {
+				if app.updater.state != .current {
+					let installing = app.updater.state == .installing
+					SideLink(title: installing ? "Updating…" : "Update tiny-harness") {
+						Icon(name: "arrow-down", size: 18, weight: 2.4).foregroundStyle(Th.bg).background(Th.ink)
+					} action: {
+						Task { if await !app.updater.install() { app.toast("The update is downloading in your browser instead", failed: true) } }
+					}
+					.disabled(installing)
+				}
+				AccountButton()
+			}
+			.padding(12)
 		}
 		.background(Th.side)
 	}

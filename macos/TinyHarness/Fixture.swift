@@ -2,7 +2,7 @@
 // looked at without signing in. It holds me.json, sessions.json, projects.json, usage.json, and <session>.jsonl,
 // one stored event per line as /ops/sessions/<id>/events returns them. TH_OPEN opens a session, TH_PHASE=signedOut
 // shows signing in, TH_ERROR a refusal, TH_RUNNING leaves the open session's turn running, TH_CLAUDE opens the
-// Claude sheet, and TH_SESSIONS names another list of sessions.
+// Claude sheet, TH_SESSIONS names another list of sessions, and TH_UPDATE offers an update.
 #if DEBUG
 import Foundation
 
@@ -44,6 +44,7 @@ enum Fixture {
 	static var running: Bool { env["TH_RUNNING"] != nil }
 	static var menu: Bool { env["TH_MENU"] != nil }
 	static var expand: Bool { env["TH_EXPAND"] != nil }
+	static var update: Bool { env["TH_UPDATE"] != nil }
 }
 #else
 enum Fixture {

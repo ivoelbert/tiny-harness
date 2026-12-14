@@ -4,7 +4,6 @@ import AppKit
 import AuthenticationServices
 import CryptoKit
 import Foundation
-import Security
 
 let DEFAULT_SERVER = URL(string: "https://tiny-harness.ivo-elbert1.workers.dev")!
 
@@ -117,31 +116,35 @@ final class API {
 	}
 }
 
-// The sign-in token lives in the login keychain, one per harness address.
-enum Keychain {
-	private static let service = "dev.tinyharness.mac"
+// The sign-in tokens, one per harness address, in a file only this Mac account can read. Not the keychain: the app is
+// signed ad hoc, so the keychain takes every update for another app, asks for the Mac's password before the update
+// may read the sign-in, and never lets it replace it.
+enum SavedSignIn {
+	private static let file = URL.applicationSupportDirectory.appending(path: "tiny-harness/sign-in.json")
 
-	private static func query(_ account: String) -> [String: Any] {
-		[kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+	private static func all() -> [String: String] {
+		(try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
 	}
 
-	static func read(_ account: String) -> String? {
-		var query = query(account)
-		query[kSecReturnData as String] = true
-		var result: AnyObject?
-		guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
-		return String(data: data, encoding: .utf8)
+	private static func save(_ tokens: [String: String]) {
+		let manager = FileManager.default
+		try? manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+		guard let data = try? JSONEncoder().encode(tokens) else { return }
+		manager.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600])
 	}
 
-	static func write(_ account: String, _ value: String) {
-		delete(account)
-		var query = query(account)
-		query[kSecValueData as String] = Data(value.utf8)
-		SecItemAdd(query as CFDictionary, nil)
+	static func read(_ server: String) -> String? { all()[server] }
+
+	static func write(_ server: String, _ token: String) {
+		var tokens = all()
+		tokens[server] = token
+		save(tokens)
 	}
 
-	static func delete(_ account: String) {
-		SecItemDelete(query(account) as CFDictionary)
+	static func delete(_ server: String) {
+		var tokens = all()
+		guard tokens.removeValue(forKey: server) != nil else { return }
+		save(tokens)
 	}
 }
 
