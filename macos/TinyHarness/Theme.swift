@@ -218,6 +218,16 @@ extension View {
 		overlay(Rectangle().strokeBorder(color, lineWidth: width).allowsHitTesting(false))
 	}
 
+	// A layer that closes what it covers: a press on it, once it ends, even one that moved a few points as a trackpad
+	// click often does (a tap gesture refuses those), and Esc, wherever focus is.
+	func closesOnPress(_ close: @escaping () -> Void) -> some View {
+		contentShape(Rectangle())
+			.gesture(DragGesture(minimumDistance: 0).onEnded { _ in close() })
+			.background {
+				Button("", action: close).keyboardShortcut(.cancelAction).buttonStyle(.plain).opacity(0).accessibilityHidden(true)
+			}
+	}
+
 	// A composer menu in the Mac's own popover, which places it, closes it on Esc or a click anywhere else, and lets
 	// that click through to what it lands on. Inside, it is paper.
 	func popoverPaper() -> some View {

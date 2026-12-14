@@ -92,9 +92,7 @@ struct TranscriptView: View {
 						.padding(2).background(Th.codeBg).edge()
 						.padding(16)
 				}
-				.contentShape(Rectangle())
-				.onTapGesture { self.picture = nil }
-				.onExitCommand { self.picture = nil }
+				.closesOnPress { self.picture = nil }
 				.transition(.opacity)
 			}
 		}

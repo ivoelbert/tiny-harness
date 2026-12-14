@@ -13,7 +13,7 @@ struct MainView: View {
 		.overlay {
 			if let dialog = app.dialog {
 				ZStack {
-					Th.scrim.contentShape(Rectangle()).onTapGesture { app.dialog = nil }
+					Th.scrim.closesOnPress { app.dialog = nil }
 					Group {
 						switch dialog {
 						case .claude: ClaudeSheet()
@@ -27,7 +27,6 @@ struct MainView: View {
 					}
 					.padding(24)
 				}
-				.onExitCommand { app.dialog = nil }
 				.transition(.opacity)
 			}
 		}
@@ -168,8 +167,25 @@ private struct SessionRowView: View {
 	@FocusState private var editing: Bool
 
 	var body: some View {
+		// A button, so a click opens the session even when the pointer moves a little before it lets go, as a trackpad
+		// click often does. Renaming turns the title into a field, which takes the clicks itself.
+		Group {
+			if app.renaming == row.id { label } else { Button { app.open(row.id) } label: { label }.buttonStyle(.plain) }
+		}
+		.onHover { hover = $0 }
+		.help(Words.title(row.title))
+		.contextMenu {
+			Button("Rename") { app.renaming = row.id }
+			Button("Move to project") { app.find(.move, moving: row.id) }
+			Button("Open in Browser") { NSWorkspace.shared.open(URL(string: "/s/\(row.id)", relativeTo: app.api.base)!) }
+			Divider()
+			Button("Delete session", role: .destructive) { Task { await app.delete(row.id) } }
+		}
+	}
+
+	private var label: some View {
 		let selected = app.current.id == row.id
-		HStack(spacing: 10) {
+		return HStack(spacing: 10) {
 			if app.renaming == row.id {
 				TextField("New session", text: $name)
 					.textFieldStyle(.plain).font(.jost(14, 500)).foregroundStyle(Th.ink)
@@ -196,16 +212,6 @@ private struct SessionRowView: View {
 		.background(selected ? Th.yellow : hover ? Th.fill : .clear)
 		.contentShape(Rectangle())
 		.padding(.horizontal, -2)
-		.onHover { hover = $0 }
-		.onTapGesture { if app.renaming != row.id { app.open(row.id) } }
-		.help(Words.title(row.title))
-		.contextMenu {
-			Button("Rename") { app.renaming = row.id }
-			Button("Move to project") { app.find(.move, moving: row.id) }
-			Button("Open in Browser") { NSWorkspace.shared.open(URL(string: "/s/\(row.id)", relativeTo: app.api.base)!) }
-			Divider()
-			Button("Delete session", role: .destructive) { Task { await app.delete(row.id) } }
-		}
 	}
 }
 
