@@ -5,3 +5,6 @@ node_modules/
 .amp/
 worker-configuration.d.ts
 *.log
+
+# The Mac app's per-user Xcode state.
+xcuserdata/

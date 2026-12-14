@@ -176,6 +176,14 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 
 Whoever runs the harness reads any session under `/ops`, with `Authorization: Bearer <OPERATOR_KEY>`, a Worker secret. Without the secret, or with another key, `/ops` answers 404. It lists sessions, shows one session's state and stored log, and runs a command in its machine; AGENTS.md lists the routes. It returns no credential, because none is in a session's log or machine. Each request is logged.
 
+## Mac app
+
+`macos/` holds a native SwiftUI client for the same Worker, an alternative to the page. Every session still runs in the cloud: the app lists them, shows their events as they happen, and sends and stops turns through the same `/api` routes. It sets the page's design system natively, with the same tokens, typefaces, and shapes. It notifies you when a turn finishes while the app is in the background. Connecting Claude and managing projects and MCP connections open the page in your browser.
+
+The app signs in through the system's browser sheet with Google or GitHub, as the page does. It sends `next=/auth/native?challenge=<PKCE challenge>`, so the provider's callback answers `tinyharness://signed-in` with a sealed, two-minute grant instead of a cookie. The app trades the grant and its verifier at `POST /auth/native/token` for a sign-in token. It keeps the token in the login keychain and sends it as `Authorization: Bearer`, which the Worker reads like the cookie.
+
+Open `macos/TinyHarness.xcodeproj` in Xcode and run it; the app needs macOS 15 or later. It talks to the address in its `server` default, `defaults write dev.tinyharness.mac server https://<your harness>`, which is this repository's deployment unless you set it. Debug builds take `TH_FIXTURE=<directory>` to show saved session logs without signing in (`macos/TinyHarness/Fixture.swift`).
+
 ## Develop
 
 ```sh
