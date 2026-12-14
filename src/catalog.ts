@@ -39,7 +39,8 @@ const SLACK_SCOPES = [
 const datadog = (id: string, host: string, site: string): Region => ({ id, title: id.toUpperCase(), host, url: `https://mcp.${site}/api/unstable/mcp-server/mcp` });
 
 export const CATALOG: readonly CatalogEntry[] = [
-	{ name: "github", title: "GitHub", url: "https://api.githubcopilot.com/mcp/", scope: "repo", app: { registerAt: "https://github.com/settings/applications/new" }, mcp: false },
+	// gh's own minimum (repo, read:org, gist), and workflow so a push may change GitHub Actions workflows.
+	{ name: "github", title: "GitHub", url: "https://api.githubcopilot.com/mcp/", scope: "repo read:org gist workflow", app: { registerAt: "https://github.com/settings/applications/new" }, mcp: false },
 	{
 		name: "slack",
 		title: "Slack",

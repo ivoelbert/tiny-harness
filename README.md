@@ -125,7 +125,7 @@ GitHub signs in only apps that were registered with it, so the GitHub button say
 1. Register an OAuth app at <https://github.com/settings/applications/new>. Its callback URL is your harness's address followed by `/oauth/callback`. Create a client secret for it.
 2. Run `npm run oauth-app github` and enter the client ID and the secret. The secret is not shown, and both are stored as Worker secrets (`OAUTH_GITHUB_CLIENT_ID`, `OAUTH_GITHUB_CLIENT_SECRET`).
 
-The button works a few seconds later. The harness asks GitHub for the `repo` scope. `npm run oauth-app github remove` deletes the app's secrets again.
+The button works a few seconds later. The harness asks GitHub for the scopes `gh` itself asks for, `repo`, `read:org` and `gist`, and for `workflow`, without which GitHub refuses a push that changes `.github/workflows/`. A session allowed to use GitHub can therefore change a repository's workflows, which run with its Actions secrets. Someone who connected before a scope was added gets it by pressing Disconnect, then Connect. `npm run oauth-app github remove` deletes the app's secrets again.
 
 ### Slack, once per deployment
 
