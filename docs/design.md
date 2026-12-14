@@ -43,7 +43,7 @@ These are the places where the system shows its character. Keep them, and keep t
 ## Geometry
 
 - **Square corners everywhere.** The only curves are circles and the person's half circle. Do not add a border radius to make something softer.
-- Structure is drawn with **two-pixel black rules**: the sidebar's edge, the header, card edges, group labels that run to the edge like a timetable. Rows inside a card are divided by one-pixel hairlines in `--line`.
+- Structure is drawn with **two-pixel black rules**: the sidebar's edge, the header, card edges, group labels that run to the edge like a timetable. Rows inside a card are divided by one-pixel hairlines in `--line`. In the conversation, **a black frame holds what the agent tells you, and a hairline holds what it did**: tables and code blocks get the two-pixel rule, while a run of steps sits in a one-pixel `--line` frame so it never competes with the answer.
 - No soft shadows, except the one that lifts a dialog. Depth is a hard block offset (`--block`).
 
 ## Density
