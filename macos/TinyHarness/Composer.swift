@@ -19,11 +19,15 @@ struct Dock: View {
 					.frame(height: height)
 			}
 			HStack(spacing: 4) {
-				ModelChip(session: session, open: $modelMenu)
+				ModelChip(session: session, open: $modelMenu).fixedSize()
+				// Which connections the session uses (Connections.swift). It gives way first when the dock is narrow.
+				ConnectionsChip(session: session)
 				Spacer(minLength: 0)
 				ActButton(session: session)
 			}
 			.padding(.leading, -6)
+			// A project's servers load the first time one of its sessions needs them, as loadSessionServers() does.
+			.task(id: app.mcp.scope(of: session)) { await app.mcp.ensure(app.mcp.scope(of: session)) }
 		}
 		.padding(.top, 12).padding(.trailing, 12).padding(.bottom, 10).padding(.leading, 16)
 		.background(Th.surface)

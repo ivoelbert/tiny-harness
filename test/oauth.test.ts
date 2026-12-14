@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CALLBACK_PATH, clientDocument, guardedFetch, newState, pendingMatches, serverOfState } from "../src/oauth.ts";
+import { readFileSync } from "node:fs";
+import { APP_CALLBACK, APP_STATE, CALLBACK_PATH, StoredProvider, clientDocument, guardedFetch, newState, pendingMatches, serverOfState, type OAuthRecord } from "../src/oauth.ts";
 
 test("a state names its server and cannot be guessed", () => {
 	const state = newState("github");
@@ -22,6 +23,32 @@ test("only the state of the pending sign-in finishes it, and only for ten minute
 	assert.equal(pendingMatches(record, state.slice(0, -1), 1_000_000), false);
 	// A state is used once: finishing a sign-in removes `pending`.
 	assert.equal(pendingMatches({ clients: {} }, state, 1_000_000), false);
+});
+
+test("a sign-in the Mac app starts is marked in its state, and the page's sign-ins are not", () => {
+	const app = { clients: {} } as OAuthRecord;
+	const appState = new StoredProvider("posthog", app, { app: undefined, interactive: true, native: true }).state();
+	assert.match(appState, /^posthog\.app\.[A-Za-z0-9_-]{43}$/);
+	assert.equal(app.pending?.state, appState);
+	assert.equal(serverOfState(appState), "posthog");
+	assert.equal(APP_STATE.test(appState), true);
+	assert.equal(pendingMatches(app, appState, Date.now()), true);
+
+	const page = { clients: {} } as OAuthRecord;
+	const pageState = new StoredProvider("posthog", page, { app: undefined, interactive: true }).state();
+	assert.match(pageState, /^posthog\.[A-Za-z0-9_-]{43}$/);
+	assert.equal(APP_STATE.test(pageState), false);
+	// Marking the page's state does not make it the app's: a state only finishes the sign-in it was made for.
+	assert.equal(pendingMatches(page, pageState.replace(".", ".app."), Date.now()), false);
+	for (const forged of ["", "posthog.app.", "posthog.app.abc", ".app." + "a".repeat(43), "PostHog.app." + "a".repeat(43), `posthog.app.${"a".repeat(43)}&x`]) {
+		assert.equal(APP_STATE.test(forged), false, forged);
+	}
+});
+
+test("the callback page hands the Mac app's sign-ins to the app by the same rule", () => {
+	const page = readFileSync(new URL("../public/oauth-callback.js", import.meta.url), "utf8");
+	assert.ok(page.includes(`/${APP_STATE.source}/`), "the page tests states with APP_STATE");
+	assert.ok(page.includes(`${APP_CALLBACK}?`), "the page sends them to APP_CALLBACK");
 });
 
 test("the client document names itself and the callback page", () => {

@@ -300,10 +300,12 @@ export default {
 		}
 		// OAuth sign-in to an MCP server. It starts and ends in the user's browser, and both ends need the session
 		// cookie: the provider sends the browser to a static page, which passes what it received to "finish".
+		// The Mac app starts with {"native": true}. The page then hands what it received to the app instead, and the
+		// app calls "finish" with its bearer token (newState() in oauth.ts).
 		if (collection === "mcp" && id && method === "POST" && !extra && validName(id)) {
 			if (action === "signin") {
-				const { region } = ((await request.json().catch(() => null)) ?? {}) as { region?: unknown };
-				const started = await registry.oauthStart(id, url.origin, appsOf(env), typeof region === "string" ? region : undefined);
+				const { region, native } = ((await request.json().catch(() => null)) ?? {}) as { region?: unknown; native?: unknown };
+				const started = await registry.oauthStart(id, url.origin, appsOf(env), typeof region === "string" ? region : undefined, native === true);
 				return json(started, "url" in started ? 200 : 400);
 			}
 			if (action === "signout") {

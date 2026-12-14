@@ -77,6 +77,13 @@ final class SessionModel {
 	var model: String
 	var effort: String
 	var setup: (repo: String, branch: String)?
+	// What GET /sessions/<id> adds to the starting point: the project whose connections it uses, and its instructions.
+	var scope: String?
+	var instructions: String?
+	// The branch could not be checked out; the dock says why and offers to change it or retry.
+	var checkoutError: String?
+	// Where the reader left the transcript, when not at the newest output, so coming back shows the same place.
+	@ObservationIgnored var readingAt: CGFloat?
 	var error: String?
 
 	@ObservationIgnored weak var app: AppModel?
@@ -146,7 +153,12 @@ final class SessionModel {
 				watchdog.cancel()
 				if Task.isCancelled { return }
 				if case .failure(let error) = result {
-					if error is SignedOut || (error as? APIError)?.code == "404" { return }
+					if error is SignedOut { return }
+					// The session was deleted, here or on another device.
+					if (error as? APIError)?.code == "404" {
+						if app.current === self { app.open(nil, projectId: self.projectId) }
+						return
+					}
 				} else { delay = 0.5 }
 				try? await Task.sleep(for: .seconds(delay))
 				delay = min(delay * 2, 8)
@@ -367,7 +379,8 @@ final class SessionModel {
 		let server = event["server"] as? String ?? ""
 		let card = stepsCard()
 		if items[card].steps.last?.kind != .mcp || items[card].steps.last?.server != server {
-			let name = app?.servers.first(where: { $0.name == server })?.shownTitle ?? server
+			// The session's own scope first, so a project's server shows the name it has there.
+			let name = app?.mcp.title(of: server, for: self) ?? server
 			var step = Step(id: newID(), kind: .mcp, title: name)
 			step.server = server
 			step.detail = ""
@@ -410,6 +423,7 @@ final class SessionModel {
 		let branch = !started ? setup.flatMap { $0.branch.isEmpty ? nil : $0.branch } : nil
 		sending = true
 		error = nil
+		checkoutError = nil
 		status = branch.map { "Checking out \($0)" } ?? "Starting"
 		resultShown = false
 		startedAt = Date()
@@ -420,13 +434,18 @@ final class SessionModel {
 		sent = (shown.id, text)
 		app.askToNotify()
 		do {
+			// A switch flipped a moment ago must reach the Worker before the turn can use it.
+			if !(await app.mcp.waitForSaves(self)) { throw APIError(message: "Check the session’s connections before sending again.") }
 			if id == nil {
 				var body: [String: Any] = ["model": model, "effort": effort]
 				if let projectId { body["projectId"] = projectId }
 				if let branch { body["branch"] = branch }
+				// The connections chosen before the session existed apply as it is created.
+				body.merge(app.mcp.creationFields(for: self)) { $1 }
 				let data = try await app.api.call("POST", "/sessions", body)
 				let row = try JSONDecoder().decode(SessionRow.self, from: data)
 				id = row.id
+				app.mcp.created(self, view: (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:])
 				app.created(self, row)
 				follow()
 			}
@@ -442,8 +461,10 @@ final class SessionModel {
 			if let shown = sent { items.removeAll { $0.id == shown.id } }
 			sent = nil
 			draft = draft.isEmpty ? text : text + "\n" + draft
-			if (error as? APIError)?.code == "claude-missing" { app.claudeEnded() }
-			else { app.toast(error.localizedDescription, failed: true) }
+			let code = (error as? APIError)?.code
+			if code == "checkout" { checkoutError = error.localizedDescription }
+			if code == "claude-missing" { app.claudeEnded() }
+			else if code != "checkout" || app.current !== self { app.toast(error.localizedDescription, failed: true) }
 		}
 		sending = false
 	}

@@ -31,6 +31,8 @@ struct Icon: View {
 		switch name {
 		case "terminal": line((5, 7), (10, 12), (5, 17)); line((12.5, 17.5), (19, 17.5))
 		case "chevron-right": line((10, 7), (15, 12), (10, 17))
+		// The page turns chevron-right half around for "back", as in a project's link to all projects.
+		case "chevron-left": line((14, 7), (9, 12), (14, 17))
 		case "chevron-down": line((7, 10), (12, 15), (17, 10))
 		case "check": line((5, 12.5), (9.5, 17), (19, 7.5))
 		case "x": line((17, 7), (7, 17)); line((7, 7), (17, 17))
@@ -42,6 +44,19 @@ struct Icon: View {
 		case "alert": ring(12, 12, 8.5); line((12, 8), (12, 12.5)); dot(12, 16)
 		case "info": ring(12, 12, 8.5); line((12, 11), (12, 16)); dot(12, 8)
 		case "logout": line((10, 20), (4.5, 20), (4.5, 4), (10, 4)); line((15, 16), (19, 12), (15, 8)); line((19, 12), (9.5, 12))
+		case "trash": line((4, 7), (20, 7)); line((10, 11), (10, 17)); line((14, 11), (14, 17)); line((5.5, 7), (6.5, 21), (17.5, 21), (18.5, 7)); line((9, 7), (9, 3.5), (15, 3.5), (15, 7))
+		case "search": ring(10, 10, 7); line((15, 15), (21, 21))
+		case "projects": for (x, y) in [(3.0, 3.0), (14, 3), (3, 14), (14, 14)] { stroke.addRect(CGRect(x: x * s, y: y * s, width: 7 * s, height: 7 * s)) }
+		case "folder": line((2.5, 5), (9.5, 5), (12, 8), (21.5, 8), (21.5, 19), (2.5, 19)); stroke.closeSubpath()
+		case "branch":
+			ring(6, 18, 2.5); ring(18, 6, 2.5); line((6, 3), (6, 15))
+			stroke.move(to: p(18, 9)); stroke.addQuadCurve(to: p(9, 17), control: p(18, 15))
+		case "settings": line((3, 7), (7, 7)); line((11, 7), (21, 7)); line((3, 17), (13, 17)); line((17, 17), (21, 17)); ring(9, 7, 2.3); ring(15, 17, 2.3)
+		case "padlock":
+			stroke.addRect(CGRect(x: 5 * s, y: 10.5 * s, width: 14 * s, height: 10 * s))
+			stroke.move(to: p(8.5, 10.5)); stroke.addLine(to: p(8.5, 8))
+			stroke.addArc(center: p(12, 8), radius: 3.5 * s, startAngle: .degrees(180), endAngle: .zero, clockwise: false)
+			stroke.addLine(to: p(15.5, 10.5))
 		case "external": line((14, 4.5), (19.5, 4.5), (19.5, 10)); line((19.5, 4.5), (11, 13)); line((17, 14), (17, 20), (4, 20), (4, 7), (10, 7))
 		case "plug":
 			line((9, 3), (9, 7)); line((15, 3), (15, 7)); line((7, 11), (7, 7), (17, 7), (17, 11))

@@ -288,8 +288,9 @@ export class Registry extends DurableObject<Env> {
 
 	// Starts a sign-in and returns the address of the provider's page for the owner's browser.
 	// `origin` is the harness's own public address, where the provider sends the browser back to.
-	// `region` picks the server of a built-in provider that runs one per region.
-	async oauthStart(name: string, origin: string, apps: OAuthApps, region?: string): Promise<{ url: string } | { error: string }> {
+	// `region` picks the server of a built-in provider that runs one per region. `native` is set when the Mac app
+	// started the sign-in, so its state sends the provider's answer on to the app (newState() in oauth.ts).
+	async oauthStart(name: string, origin: string, apps: OAuthApps, region?: string, native = false): Promise<{ url: string } | { error: string }> {
 		return this.exclusive(name, async () => {
 			const entry = catalogEntry(name);
 			if (entry) {
@@ -310,7 +311,7 @@ export class Registry extends DurableObject<Env> {
 			delete record.tokens;
 			delete record.discovery;
 			delete record.pending;
-			const provider = new StoredProvider(name, record, { app: loaded.app, interactive: true });
+			const provider = new StoredProvider(name, record, { app: loaded.app, interactive: true, native });
 			try {
 				const challenge = await challengeOf(loaded.url);
 				const scope = loaded.scope ?? challenge.scope;

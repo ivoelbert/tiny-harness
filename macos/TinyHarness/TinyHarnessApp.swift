@@ -31,19 +31,45 @@ struct TinyHarnessApp: App {
 				Button("New Session") { app.open(nil, projectId: app.current.projectId) }
 					.keyboardShortcut("n")
 					.disabled(app.phase != .signedIn)
+				Button("New Session in…") { app.find(.new) }
+					.keyboardShortcut("n", modifiers: [.command, .shift])
+					.disabled(app.phase != .signedIn)
+				Button("New Project…") { app.newProject(named: "") }
+					.disabled(app.phase != .signedIn)
+				Divider()
+				Button("Find…") { app.find(.all) }
+					.keyboardShortcut("k")
+					.disabled(app.phase != .signedIn || app.dialog != nil)
+				Button("Projects") { app.dialog = .projects }
+					.keyboardShortcut("p", modifiers: [.command, .shift])
+					.disabled(app.phase != .signedIn)
+				Button("Connections") { app.dialog = .connections(nil) }
+					.disabled(app.phase != .signedIn)
 			}
 			CommandMenu("Session") {
 				Button("Stop") { Task { await app.current.stop() } }
 					.keyboardShortcut(".")
 					.disabled(!app.current.running || app.current.id == nil)
+				Divider()
+				Button("Rename") { app.renamingTitle = true }
+					.disabled(app.current.id == nil)
+				Button(app.current.id == nil || !app.current.started ? "Starting Point…" : "Session Settings…") { app.dialog = .settings }
+					.disabled(app.phase != .signedIn || (app.current.id == nil && app.current.setup == nil))
+				Button("Move to Project…") { if let id = app.current.id { app.find(.move, moving: id) } }
+					.disabled(app.current.id == nil)
 				Button("Open in Browser") { app.openInBrowser() }
 					.keyboardShortcut("o", modifiers: [.command, .shift])
 					.disabled(app.phase != .signedIn)
 				Divider()
-				Button("Rename…") { app.renaming = app.current.id }
-					.disabled(app.current.id == nil)
 				Button("Delete…") { if let id = app.current.id { Task { await app.delete(id) } } }
 					.disabled(app.current.id == nil)
+				Divider()
+				Button("Back") { app.goBack() }
+					.keyboardShortcut("[")
+					.disabled(!app.canGoBack)
+				Button("Forward") { app.goForward() }
+					.keyboardShortcut("]")
+					.disabled(!app.canGoForward)
 			}
 			CommandGroup(after: .sidebar) {
 				Picker("Appearance", selection: $appearance) {
@@ -51,6 +77,9 @@ struct TinyHarnessApp: App {
 					Text("Light").tag("light")
 					Text("Dark").tag("dark")
 				}
+			}
+			CommandGroup(replacing: .help) {
+				Button("Privacy") { NSWorkspace.shared.open(URL(string: "/privacy", relativeTo: app.api.base)!) }
 			}
 			CommandGroup(after: .appSettings) {
 				Button(app.connected ? "Claude Plan…" : "Connect Claude…") { app.openClaude() }
@@ -85,6 +114,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 	}
 
 	func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+	func applicationDidBecomeActive(_ notification: Notification) {
+		Task { @MainActor in await Self.model?.refresh() }
+	}
 
 	func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
 		guard let id = response.notification.request.content.userInfo["session"] as? String else { return }

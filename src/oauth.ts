@@ -60,11 +60,19 @@ const clientMetadata = (origin: string): OAuthClientMetadata => ({
 // The document served at CLIENT_DOCUMENT_PATH. Its address is the client ID.
 export const clientDocument = (origin: string) => ({ client_id: origin + CLIENT_DOCUMENT_PATH, ...clientMetadata(origin) });
 
-// The state value names the server, so the callback finds the sign-in it belongs to.
-export function newState(name: string): string {
+// The state value names the server, so the callback finds the sign-in it belongs to. A sign-in the Mac app
+// started also says so, as `<server>.app.<random>`: the browser sheet that shows the provider's page is not
+// signed in to the harness, so the callback page hands the provider's answer to the app at APP_CALLBACK, and
+// the app finishes it at /api/oauth/finish with its own sign-in. Finishing stays a signed-in request either way,
+// and only the account that started a sign-in holds its pending state.
+export function newState(name: string, fromApp = false): string {
 	const random = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
-	return `${name}.${random.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
+	return `${name}.${fromApp ? "app." : ""}${random.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
 }
+
+export const APP_CALLBACK = "tinyharness://oauth";
+// public/oauth-callback.js repeats this test, since the page cannot import this file.
+export const APP_STATE = /^[a-z][a-z0-9-]{0,31}\.app\.[A-Za-z0-9_-]{43}$/;
 
 export function serverOfState(state: string): string | undefined {
 	const dot = state.indexOf(".");
@@ -89,10 +97,11 @@ export class StoredProvider implements OAuthClientProvider {
 	private readonly name: string;
 	private readonly record: OAuthRecord;
 	// `app` is the deployment's OAuth app, for a built-in server whose provider requires one.
-	// `interactive` is true only while the owner is signing in from the page.
-	private readonly options: { app: OAuthApp | undefined; interactive: boolean };
+	// `interactive` is true only while the owner is signing in from the page, and `native` when the Mac app
+	// started that sign-in.
+	private readonly options: { app: OAuthApp | undefined; interactive: boolean; native?: boolean };
 
-	constructor(name: string, record: OAuthRecord, options: { app: OAuthApp | undefined; interactive: boolean }) {
+	constructor(name: string, record: OAuthRecord, options: { app: OAuthApp | undefined; interactive: boolean; native?: boolean }) {
 		this.name = name;
 		this.record = record;
 		this.options = options;
@@ -112,7 +121,7 @@ export class StoredProvider implements OAuthClientProvider {
 
 	state(): string {
 		if (!this.options.interactive) throw new NeedsSignIn();
-		const state = newState(this.name);
+		const state = newState(this.name, this.options.native);
 		this.record.pending = { state, createdAt: Date.now() };
 		return state;
 	}

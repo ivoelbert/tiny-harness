@@ -11,6 +11,7 @@ struct TranscriptView: View {
 	@State private var following = true
 	@State private var far = false
 	@State private var picture: NSImage?
+	@State private var top: CGFloat = 0
 
 	private struct Place: Equatable { var top: CGFloat; var below: CGFloat }
 
@@ -52,6 +53,7 @@ struct TranscriptView: View {
 		.onScrollGeometryChange(for: Place.self) { g in
 			Place(top: g.contentOffset.y, below: g.contentSize.height - g.visibleRect.maxY)
 		} action: { old, new in
+			top = new.top
 			if new.below < 80 { following = true }
 			else if new.top < old.top - 2 { following = false }
 			far = new.below > 240
@@ -59,7 +61,16 @@ struct TranscriptView: View {
 		.onChange(of: growth) { if following { position.scrollTo(edge: .bottom) } }
 		.defaultScrollAnchor(.bottom, for: .initialOffset)
 		.onChange(of: session.ready) { toBottom() }
-		.onAppear { toBottom() }
+		.onAppear {
+			guard let y = session.readingAt, session.ready else { return toBottom() }
+			following = false
+			position.scrollTo(y: y)
+			Task {
+				try? await Task.sleep(for: .milliseconds(50))
+				position.scrollTo(y: y)
+			}
+		}
+		.onDisappear { session.readingAt = following ? nil : top }
 		.overlay(alignment: .bottom) {
 			if far && session.ready {
 				Button { withAnimation(Th.ease(0.35)) { position.scrollTo(edge: .bottom) } } label: {
@@ -313,7 +324,11 @@ private struct StepRowView: View {
 
 	private var mark: some View {
 		Group {
-			if step.kind == .mcp { Text(step.title.prefix(1).uppercased()).font(.jost(11.5, 700)) }
+			if step.kind == .mcp {
+				// The server's logo when the app has one, as the page's sprite does, otherwise its first letter.
+				if ServerMark.logos.contains(step.server) { Image(step.server).renderingMode(.template).resizable().scaledToFit().frame(width: 12, height: 12) }
+				else { Text(step.title.prefix(1).uppercased()).font(.jost(11.5, 700)) }
+			}
 			else { Icon(name: step.failed ? "x" : "terminal", size: 13, weight: 2) }
 		}
 		.foregroundStyle(step.failed ? Th.white : step.running ? Th.black : Th.ink)
@@ -352,7 +367,7 @@ private struct CallRow: View {
 		let raw = call.arguments.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard let data = raw.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return AttributedString(raw) }
 		var out = AttributedString()
-		for (index, key) in object.keys.sorted().enumerated() {
+		for (index, key) in Self.keys(in: raw, of: object).enumerated() {
 			if index > 0 { out += AttributedString("  ") }
 			var name = AttributedString(key)
 			name.foregroundColor = Th.ink2
@@ -362,6 +377,37 @@ private struct CallRow: View {
 			out += AttributedString(" " + text)
 		}
 		return out
+	}
+
+	// The object's keys in the order the agent sent them, as the page's Object.entries() keeps them. JSONSerialization
+	// forgets the order, so the top level of the text is read once more for its keys. Quotes, braces, and commas are
+	// single bytes in UTF-8 that never occur inside another character, so the bytes can be scanned directly.
+	private static func keys(in raw: String, of object: [String: Any]) -> [String] {
+		let bytes = Array(raw.utf8)
+		var keys: [String] = []
+		var depth = 0, start = 0
+		var inString = false, escaped = false, wantKey = false
+		for (index, byte) in bytes.enumerated() {
+			if inString {
+				if escaped { escaped = false }
+				else if byte == UInt8(ascii: "\\") { escaped = true }
+				else if byte == UInt8(ascii: "\"") {
+					inString = false
+					if wantKey, let key = (try? JSONSerialization.jsonObject(with: Data(bytes[start ... index]), options: .fragmentsAllowed)) as? String,
+					   object[key] != nil, !keys.contains(key) { keys.append(key) }
+					wantKey = false
+				}
+				continue
+			}
+			switch byte {
+			case UInt8(ascii: "\""): inString = true; start = index
+			case UInt8(ascii: "{"), UInt8(ascii: "["): depth += 1; wantKey = depth == 1
+			case UInt8(ascii: "}"), UInt8(ascii: "]"): depth -= 1
+			case UInt8(ascii: ","): wantKey = depth == 1
+			default: break
+			}
+		}
+		return keys + object.keys.filter { !keys.contains($0) }.sorted()
 	}
 
 	var body: some View {
@@ -500,22 +546,31 @@ private struct BlockView: View {
 			}
 			.padding(.leading, 6)
 		case .table(let head, let rows):
-			Grid(alignment: .topLeading, horizontalSpacing: 24, verticalSpacing: 0) {
-				GridRow { ForEach(head.indices, id: \.self) { cell(head[$0], weight: 650) } }
-				ForEach(rows.indices, id: \.self) { r in
-					Rectangle().fill(Th.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
-					GridRow { ForEach(head.indices, id: \.self) { c in cell(c < rows[r].count ? rows[r][c] : [], weight: 400) } }
+			// A wide table keeps its columns readable and scrolls sideways, as the page's table box does.
+			ScrollView(.horizontal) {
+				Grid(alignment: .topLeading, horizontalSpacing: 24, verticalSpacing: 0) {
+					GridRow { ForEach(head.indices, id: \.self) { cell(head[$0], weight: 650) } }
+					ForEach(rows.indices, id: \.self) { r in
+						Rectangle().fill(Th.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+						GridRow { ForEach(head.indices, id: \.self) { c in cell(c < rows[r].count ? rows[r][c] : [], weight: 400) } }
+					}
 				}
+				.fixedSize()
 			}
-			.fixedSize(horizontal: false, vertical: true)
+			.scrollIndicators(.automatic)
 		}
 	}
 
+	// A cell wraps past 320 points, so one long cell does not stretch its column across the whole table.
 	private func cell(_ inline: [Inline], weight: CGFloat) -> some View {
-		Text(Markdown.attributed(inline, size: 13.5, weight: weight))
+		let text = Markdown.attributed(inline, size: 13.5, weight: weight)
+		let plain = String(text.characters)
+		let wide = (plain as NSString).size(withAttributes: [.font: Fonts.nsFont("Geist", 13.5, weight)]).width > 320
+		return Text(text)
 			.lineSpacing(5)
 			.textSelection(.enabled)
-			.fixedSize(horizontal: false, vertical: true)
+			.frame(width: wide ? 320 : nil, alignment: .leading)
+			.fixedSize(horizontal: !wide, vertical: true)
 			.padding(.vertical, 6)
 	}
 }

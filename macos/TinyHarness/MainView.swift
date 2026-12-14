@@ -11,6 +11,7 @@ struct MainView: View {
 			SessionColumn(session: app.current, modelMenu: $modelMenu)
 				.id(ObjectIdentifier(app.current))
 		}
+		.overlayPreferenceValue(ConnectionsAnchor.self) { ConnectionsMenuLayer(anchor: $0) }
 		.overlayPreferenceValue(ChipAnchor.self) { anchor in
 			GeometryReader { proxy in
 				if modelMenu, let anchor {
@@ -26,16 +27,27 @@ struct MainView: View {
 			.animation(Th.ease(0.15), value: modelMenu)
 		}
 		.overlay {
-			if app.showingClaude && app.connected {
+			if let dialog = app.dialog {
 				ZStack {
-					Th.scrim.contentShape(Rectangle()).onTapGesture { app.showingClaude = false }
-					ClaudeSheet()
+					Th.scrim.contentShape(Rectangle()).onTapGesture { app.dialog = nil }
+					Group {
+						switch dialog {
+						case .claude: ClaudeSheet()
+						case .projects: ProjectsSheet(projectId: nil)
+						case .project(let id): ProjectsSheet(projectId: id)
+						case .projectEditor(let id): ProjectEditorSheet(projectId: id)
+						case .finder(let mode): FinderSheet(mode: mode)
+						case .settings: SettingsSheet(session: app.current)
+						case .connections(let project): ConnectionsSheet(projectId: project)
+						}
+					}
+					.padding(24)
 				}
-				.onExitCommand { app.showingClaude = false }
+				.onExitCommand { app.dialog = nil }
 				.transition(.opacity)
 			}
 		}
-		.animation(Th.ease(0.2), value: app.showingClaude && app.connected)
+		.animation(Th.ease(0.2), value: app.dialog)
 		.overlay(alignment: .bottom) { Toast() }
 	}
 }
@@ -60,11 +72,24 @@ struct Sidebar: View {
 
 	var body: some View {
 		VStack(spacing: 0) {
-			// The window's buttons sit here.
-			Color.clear.frame(height: 40)
-			SideLink(title: "New session", hint: "⌘N") {
-				Icon(name: "plus", size: 18, weight: 2.4).foregroundStyle(Th.white).background(Th.red)
-			} action: { app.open(nil, projectId: app.current.projectId) }
+			// The window's buttons sit here, and Find at the other end.
+			HStack {
+				Spacer()
+				Button { app.find(.all) } label: {
+					Icon(name: "search").foregroundStyle(Th.ink2).frame(width: 32, height: 32).contentShape(Rectangle())
+				}
+				.buttonStyle(.plain)
+				.help("Find projects and sessions (⌘K)")
+			}
+			.padding(.horizontal, 12).frame(height: 44)
+			VStack(spacing: 0) {
+				SideLink(title: "new session") {
+					Icon(name: "plus", size: 18, weight: 2.4).foregroundStyle(Th.white).background(Th.red)
+				} action: { app.find(.new) }
+				SideLink(title: "projects") {
+					Icon(name: "projects", size: 18).foregroundStyle(Th.ink)
+				} action: { app.dialog = .projects }
+			}
 			.padding(.horizontal, 10).padding(.bottom, 10)
 
 			ScrollView {
@@ -91,6 +116,9 @@ struct Sidebar: View {
 					}
 					.disabled(installing)
 				}
+				SideLink(title: "account connections", trailing: app.mcp.usableCount > 0 ? "\(app.mcp.usableCount)" : nil) {
+					Icon(name: "plug", size: 18).foregroundStyle(Th.ink2)
+				} action: { app.dialog = .connections(nil) }
 				AccountButton()
 			}
 			.padding(12)
@@ -102,6 +130,7 @@ struct Sidebar: View {
 private struct SideLink<Mark: View>: View {
 	let title: String
 	var hint: String?
+	var trailing: String?
 	@ViewBuilder let mark: () -> Mark
 	let action: () -> Void
 	@State private var hover = false
@@ -112,6 +141,7 @@ private struct SideLink<Mark: View>: View {
 				mark()
 				Text(title).font(.jost(15, 550))
 				Spacer(minLength: 0)
+				if let trailing { Text(trailing).font(.jost(12.5, 500)).foregroundStyle(Th.ink3) }
 			}
 			.padding(.horizontal, 8).frame(height: 38)
 			.background(hover ? Th.fill : .clear)
@@ -162,11 +192,14 @@ private struct SessionRowView: View {
 					.padding(.leading, -6)
 					.focused($editing)
 					.onAppear { name = row.title; editing = true }
+					.onChange(of: name) { if name.count > 80 { name = String(name.prefix(80)) } }
 					.onSubmit { Task { await app.rename(row.id, to: name) } }
 					.onExitCommand { app.renaming = nil }
 					.onChange(of: editing) { if !editing, app.renaming == row.id { Task { await app.rename(row.id, to: name) } } }
 			} else {
 				Text(Words.title(row.title)).lineLimit(1).truncationMode(.tail)
+					.id(row.title)
+					.transition(.opacity.animation(Th.ease(0.5)))
 			}
 			Spacer(minLength: 0)
 			if row.running { Morph(size: 10, edged: selected).padding(.trailing, 2) }
@@ -183,14 +216,15 @@ private struct SessionRowView: View {
 		.help(Words.title(row.title))
 		.contextMenu {
 			Button("Rename") { app.renaming = row.id }
+			Button("Move to project") { app.find(.move, moving: row.id) }
 			Button("Open in Browser") { NSWorkspace.shared.open(URL(string: "/s/\(row.id)", relativeTo: app.api.base)!) }
 			Divider()
-			Button("Delete…", role: .destructive) { Task { await app.delete(row.id) } }
+			Button("Delete session", role: .destructive) { Task { await app.delete(row.id) } }
 		}
 	}
 }
 
-private struct Meter: View {
+struct Meter: View {
 	let name: String
 	let percent: Int
 	@State private var drawn = false
@@ -217,13 +251,20 @@ private struct Meter: View {
 private struct AccountButton: View {
 	@Environment(AppModel.self) private var app
 	@State private var hover = false
+	@AppStorage("appearance") private var appearance = "auto"
 
 	var body: some View {
 		let profile = app.me?.profile
 		let state = app.claudeState
 		Menu {
-			Section(profile?.email ?? "") {
-				Button(state == "connected" ? "Claude Plan…" : state == "ended" ? "Reconnect Claude…" : "Connect Claude…") { app.openClaude() }
+			Section("\(profile?.name ?? "") · \(profile?.email ?? "")") {
+				Button(state == "connected" ? "Claude: Connected" : state == "ended" ? "Claude: Reconnect…" : "Claude: Connect…") { app.openClaude() }
+				Button("Connections") { app.dialog = .connections(nil) }
+				Picker("Appearance", selection: $appearance) {
+					Text("Auto").tag("auto")
+					Text("Light").tag("light")
+					Text("Dark").tag("dark")
+				}
 				Button("Open in Browser") { NSWorkspace.shared.open(app.api.base) }
 			}
 			Divider()
@@ -267,9 +308,36 @@ struct SessionColumn: View {
 		VStack(spacing: 0) {
 			Header(session: session)
 			TranscriptView(session: session)
-			Dock(session: session, modelMenu: $modelMenu)
+			if let error = session.checkoutError { CheckoutError(session: session, text: error) }
+			// An archived project takes no new sessions until it is restored.
+			if !(session.id == nil && app.project?.archived == true) {
+				Dock(session: session, modelMenu: $modelMenu)
+			}
 		}
 		.background(Th.bg)
+	}
+}
+
+// The branch could not be checked out: why, and the two ways on.
+private struct CheckoutError: View {
+	@Environment(AppModel.self) private var app
+	let session: SessionModel
+	let text: String
+
+	var body: some View {
+		HStack(spacing: 10) {
+			Icon(name: "alert").foregroundStyle(Th.danger)
+			Text(text).font(.jost(14)).fixedSize(horizontal: false, vertical: true)
+			Spacer(minLength: 8)
+			PlainButton(title: "Change branch", kind: .ghost) { app.dialog = .settings }
+			PlainButton(title: "Retry") { Task { await session.send() } }
+		}
+		.padding(.vertical, 8).padding(.horizontal, 12)
+		.background(Th.dangerSoft)
+		.overlay(alignment: .leading) { Th.danger.frame(width: 3) }
+		.frame(maxWidth: 760)
+		.padding(.horizontal, 28).padding(.top, 8)
+		.transition(.opacity)
 	}
 }
 
@@ -281,21 +349,34 @@ private struct Header: View {
 		let row = app.sessions.first { $0.id == session.id }
 		HStack(spacing: 10) {
 			if let project = app.project {
-				Text(project.name).font(.jost(14)).foregroundStyle(Th.ink2).lineLimit(1)
+				Button { app.dialog = .project(project.id) } label: {
+					Text(project.name).font(.jost(14)).foregroundStyle(Th.ink2).lineLimit(1)
+				}
+				.buttonStyle(.plain)
+				.help("Open \(project.name)")
 				Text("/").font(.jost(16.5)).foregroundStyle(Th.ink3)
 			}
-			Text(session.id == nil ? "New session" : Words.title(row?.title))
-				.font(.jost(16.5, 600)).tracking(-0.25).lineLimit(1)
-				.id(row?.title)
-				.transition(.opacity.animation(Th.ease(0.5)))
+			if app.renamingTitle, let id = session.id {
+				TitleField(id: id, title: row?.title ?? "")
+			} else {
+				Text(session.id == nil ? "New session" : Words.title(row?.title))
+					.font(.jost(16.5, 600)).tracking(-0.25).lineLimit(1)
+					.id(row?.title)
+					.transition(.opacity.animation(Th.ease(0.5)))
+			}
 			if session.running && session.ready { Morph(size: 10) }
 			Spacer(minLength: 0)
+			if session.id == nil && !session.sending {
+				Chip(title: app.project == nil ? "Choose project" : "Change project", icon: "folder", trailing: "chevron-down") { app.find(.change) }
+			}
 			if let id = session.id {
 				Menu {
-					Button("Rename") { app.renaming = id }
+					Button("Rename") { app.renamingTitle = true }
+					Button("Session settings") { app.dialog = .settings }
+					Button("Move to project") { app.find(.move, moving: id) }
 					Button("Open in Browser") { app.openInBrowser() }
 					Divider()
-					Button("Delete…", role: .destructive) { Task { await app.delete(id) } }
+					Button("Delete session", role: .destructive) { Task { await app.delete(id) } }
 				} label: {
 					Icon(name: "more").foregroundStyle(Th.ink2).frame(width: 32, height: 32).contentShape(Rectangle())
 				}
@@ -307,6 +388,29 @@ private struct Header: View {
 		.frame(height: 54)
 		.background(Th.bg)
 		.overlay(alignment: .bottom) { Rectangle().fill(Th.line).frame(height: 1) }
+	}
+}
+
+// The title turned into a field, in the same place and type: Enter or leaving it saves, Esc keeps the old title.
+private struct TitleField: View {
+	@Environment(AppModel.self) private var app
+	let id: String
+	let title: String
+	@State private var name = ""
+	@FocusState private var focused: Bool
+
+	var body: some View {
+		TextField("New session", text: $name)
+			.textFieldStyle(.plain).font(.jost(16.5, 600)).tracking(-0.25).foregroundStyle(Th.ink)
+			.autocorrectionDisabled()
+			.padding(.horizontal, 6).frame(height: 30).frame(maxWidth: 420).background(Th.surface).edge()
+			.padding(.leading, -8)
+			.focused($focused)
+			.onAppear { name = title; focused = true }
+			.onChange(of: name) { if name.count > 80 { name = String(name.prefix(80)) } }
+			.onSubmit { Task { await app.rename(id, to: name) } }
+			.onExitCommand { app.renamingTitle = false }
+			.onChange(of: focused) { if !focused, app.renamingTitle { Task { await app.rename(id, to: name) } } }
 	}
 }
 
@@ -346,16 +450,11 @@ struct WelcomeView: View {
 			.padding(.bottom, 36)
 			.accessibilityHidden(true)
 
-			Headline(text: "what should the agent work on?", size: 46, tracking: -0.04)
+			Headline(text: app.project?.name ?? "what should the agent work on?", size: 46, tracking: -0.04)
 				.padding(.bottom, 12)
 			if let setup = session.setup, !setup.repo.isEmpty {
-				HStack(spacing: 8) {
-					Image("github").resizable().frame(width: 14, height: 14)
-					Text(setup.repo).lineLimit(1)
-					if !setup.branch.isEmpty { Text(setup.branch).fontWeight(.semibold).lineLimit(1) }
-				}
-				.font(.jost(14)).foregroundStyle(Th.ink2)
-				.padding(.bottom, 18)
+				StartingPoint(repo: setup.repo, branch: setup.branch) { app.dialog = .settings }
+					.padding(.leading, -8).padding(.bottom, 18)
 			}
 			if app.project == nil {
 				Text("Each session is its own Linux machine with Node, Python, git, and Chromium. Its files are kept between turns.")
@@ -431,86 +530,42 @@ private struct ConnectCard: View {
 			Icon(name: "spark").foregroundStyle(Th.white).frame(width: 36, height: 36).background(Th.red)
 			VStack(alignment: .leading, spacing: 2) {
 				Text(ended ? "Reconnect Claude" : "Connect your Claude plan").font(.jost(15, 600))
-				Text(ended ? "Your Claude connection ended. Sign in again to keep working." : "Sessions run on your Pro or Max plan. It takes a minute, once, in your browser.")
+				Text(ended ? "Your Claude connection ended. Sign in again to keep working." : "Sessions run on your Pro or Max plan. It takes a minute, once.")
 					.font(.jost(13.5)).foregroundStyle(Th.ink2)
 			}
 			Spacer(minLength: 0)
-			PrimaryButton(title: ended ? "Reconnect" : "Connect") { app.openClaudeInBrowser() }
+			PrimaryButton(title: ended ? "Reconnect" : "Connect") { app.openClaude() }
 		}
 		.padding(16).background(Th.surface).edge()
 	}
 }
 
-// The connected plan, as the page's Claude dialog shows it: how much of its limits is used, when it was connected,
-// and Disconnect. Connecting runs in the browser, so this sheet only ever shows a connected plan.
-private struct ClaudeSheet: View {
-	@Environment(AppModel.self) private var app
-	@State private var hoverDisconnect = false
-
-	private func day(_ ms: Double?) -> String {
-		guard let ms else { return "" }
-		return Date(timeIntervalSince1970: ms / 1000).formatted(.dateTime.month(.wide).day().year())
-	}
+// Where a new session starts: its repository and branch, which open the starting point to change the branch.
+private struct StartingPoint: View {
+	let repo: String
+	let branch: String
+	let action: () -> Void
+	@State private var hover = false
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 0) {
-			HStack(alignment: .top) {
-				Icon(name: "spark").foregroundStyle(Th.white).frame(width: 36, height: 36).background(Th.red)
-				Spacer()
-				Button { app.showingClaude = false } label: {
-					Icon(name: "x").foregroundStyle(Th.ink2).frame(width: 32, height: 32).contentShape(Rectangle())
+		Button(action: action) {
+			HStack(spacing: 6) {
+				Image("github").resizable().frame(width: 14, height: 14)
+				Text(repo).lineLimit(1).truncationMode(.middle)
+				if !branch.isEmpty {
+					Icon(name: "branch", size: 14).foregroundStyle(Th.ink3).padding(.leading, 4)
+					Text(branch).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
 				}
-				.buttonStyle(.plain)
-				.help("Close")
-				.offset(x: 2, y: -4)
+				Icon(name: "chevron-down", size: 13).foregroundStyle(Th.ink3)
 			}
-			.padding(.bottom, 18)
-			Text("claude is connected").font(.jost(22, 700)).tracking(-0.66).padding(.bottom, 8)
-			Text("Every session runs on your plan. What the agent does counts toward your plan's limits, as Claude Code on your computer would.")
-				.font(.jost(14)).lineSpacing(3).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
-			if !app.usage.isEmpty {
-				VStack(spacing: 14) { ForEach(app.usage, id: \.name) { Meter(name: $0.name, percent: $0.percent) } }
-					.padding(.top, 20).padding(.bottom, 2)
-			}
-			Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-				row("Plan", "Your Claude plan")
-				Rectangle().fill(Th.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
-				row("Connected", day(app.me?.claude?.connectedAt))
-				Rectangle().fill(Th.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
-				row("Good until", day(app.me?.claude?.expiresAt))
-			}
-			.edge()
-			.padding(.top, 18)
-			HStack(spacing: 8) {
-				Button { Task { await app.disconnectClaude() } } label: {
-					Text("Disconnect").font(.jost(14, 600)).foregroundStyle(Th.danger)
-						.padding(.horizontal, 14).frame(height: 34)
-						.background(hoverDisconnect ? Th.dangerSoft : .clear)
-						.contentShape(Rectangle())
-				}
-				.buttonStyle(.plain)
-				.onHover { hoverDisconnect = $0 }
-				Spacer()
-				PrimaryButton(title: "Done") { app.showingClaude = false }
-					.keyboardShortcut(.defaultAction)
-			}
-			.padding(.top, 22)
+			.font(.jost(14)).foregroundStyle(Th.ink2)
+			.padding(.horizontal, 8).frame(height: 30)
+			.background(hover ? Th.fill : .clear)
+			.contentShape(Rectangle())
 		}
-		.padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 18)
-		.frame(width: 420)
-		.background(Th.bg)
-		.edge()
-		.overlay(alignment: .top) { Th.red.frame(height: 10) }
-		.compositingGroup()
-		.shadow(color: .black.opacity(0.3), radius: 28, y: 14)
-	}
-
-	private func row(_ name: String, _ value: String) -> some View {
-		GridRow {
-			Text(name).font(.jost(14)).foregroundStyle(Th.ink3).padding(.horizontal, 14).padding(.vertical, 9)
-			Text(value).font(.jost(14, 500)).padding(.horizontal, 14).padding(.vertical, 9)
-				.frame(maxWidth: .infinity, alignment: .leading)
-		}
+		.buttonStyle(.plain)
+		.onHover { hover = $0 }
+		.help("Starting point: \(repo) · \(branch)")
 	}
 }
 

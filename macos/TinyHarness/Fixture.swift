@@ -2,7 +2,8 @@
 // looked at without signing in. It holds me.json, sessions.json, projects.json, usage.json, and <session>.jsonl,
 // one stored event per line as /ops/sessions/<id>/events returns them. TH_OPEN opens a session, TH_PHASE=signedOut
 // shows signing in, TH_ERROR a refusal, TH_RUNNING leaves the open session's turn running, TH_CLAUDE opens the
-// Claude sheet, TH_SESSIONS names another list of sessions, and TH_UPDATE offers an update.
+// Claude sheet, TH_SESSIONS names another list of sessions, mcp.json lists MCP servers, TH_UPDATE offers an update, and TH_DIALOG opens
+// find, new, move, settings, projects, project, editor, create, connections, or project-connections.
 #if DEBUG
 import Foundation
 
@@ -27,9 +28,23 @@ enum Fixture {
 		app.me = decode("me.json", as: Me.self)
 		app.sessions = decode(env["TH_SESSIONS"] ?? "sessions.json", as: [SessionRow].self) ?? []
 		app.projects = decode("projects.json", as: [Project].self) ?? []
+		app.servers = servers
 		if let dir, let data = try? Data(contentsOf: dir.appending(path: "usage.json")) { app.showUsage(try? JSONSerialization.jsonObject(with: data) as? [String: Any]) }
 		app.phase = .signedIn
-		app.showingClaude = env["TH_CLAUDE"] != nil
+		if env["TH_CLAUDE"] != nil { app.dialog = .claude }
+		switch env["TH_DIALOG"] {
+		case "find": app.dialog = .finder(.all)
+		case "new": app.dialog = .finder(.new)
+		case "move": app.find(.move, moving: app.sessions.first?.id)
+		case "settings": app.dialog = .settings
+		case "projects": app.dialog = .projects
+		case "project": app.dialog = .project(app.projects.first?.id ?? "")
+		case "editor": app.dialog = .projectEditor(app.projects.first?.id)
+		case "create": app.dialog = .projectEditor(nil)
+		case "project-connections": app.dialog = .connections(app.projects.first?.id)
+		case "connections": app.dialog = .connections(nil)
+		default: break
+		}
 		app.open(env["TH_OPEN"], projectId: env["TH_PROJECT"])
 	}
 
@@ -41,6 +56,8 @@ enum Fixture {
 		}
 	}
 
+	// mcp.json: the servers every scope lists.
+	static var servers: [Server] { decode("mcp.json", as: [Server].self) ?? [] }
 	static var running: Bool { env["TH_RUNNING"] != nil }
 	static var menu: Bool { env["TH_MENU"] != nil }
 	static var expand: Bool { env["TH_EXPAND"] != nil }

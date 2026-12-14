@@ -36,14 +36,60 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 
 	private enum CodingKeys: String, CodingKey { case id, title, createdAt, updatedAt, projectId, running, model, effort }
 }
-struct Project: Decodable, Identifiable, Hashable { let id: String; var name: String; var archived: Bool; var repo: String; var branch: String }
+struct Project: Decodable, Identifiable, Hashable {
+	let id: String
+	var name: String
+	var archived: Bool
+	var repo: String
+	var branch: String
+	// New sessions clone the repository with the person's own GitHub sign-in (src/projects.ts). Archiving or restoring
+	// sends the whole project back, so it must keep this as it was. A fixture written before it existed has none.
+	var accountCheckout = false
+
+	init(from decoder: Decoder) throws {
+		let c = try decoder.container(keyedBy: CodingKeys.self)
+		id = try c.decode(String.self, forKey: .id)
+		name = try c.decode(String.self, forKey: .name)
+		archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+		repo = try c.decodeIfPresent(String.self, forKey: .repo) ?? ""
+		branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? "main"
+		accountCheckout = try c.decodeIfPresent(Bool.self, forKey: .accountCheckout) ?? false
+	}
+
+	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, accountCheckout }
+}
 struct ProviderInfo: Decodable, Identifiable { let id: String; let title: String }
-struct Server: Decodable {
-	struct Builtin: Decodable { let title: String }
+// An MCP server as GET /api/mcp lists it (McpServerInfo in src/mcp.ts). `name` is the key the agent calls it by.
+// `builtin` is set for a server of the catalog: `ready` is false while the deployment lacks its provider's OAuth app,
+// and `regions` lists the servers of a provider that runs one per region.
+struct Server: Decodable, Identifiable, Equatable {
+	struct Region: Decodable, Equatable, Identifiable { let id: String; let title: String; let host: String; let url: String }
+	struct Builtin: Decodable, Equatable { let title: String; var ready = true; var regions: [Region]? }
+	struct OAuth: Decodable, Equatable { var signedIn = false; var issuer: String? }
 	let name: String
 	let title: String?
+	var url = ""
+	var headerNames: [String] = []
+	var tools: [String]?
+	var oauth = OAuth()
 	let builtin: Builtin?
+	var id: String { name }
 	var shownTitle: String { builtin?.title ?? title ?? name }
+	// A catalog server works once signed in; a server of the person's own works once saved.
+	var usable: Bool { builtin == nil || oauth.signedIn }
+
+	init(from decoder: Decoder) throws {
+		let c = try decoder.container(keyedBy: CodingKeys.self)
+		name = try c.decode(String.self, forKey: .name)
+		title = try c.decodeIfPresent(String.self, forKey: .title)
+		url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+		headerNames = try c.decodeIfPresent([String].self, forKey: .headerNames) ?? []
+		tools = try c.decodeIfPresent([String].self, forKey: .tools)
+		oauth = try c.decodeIfPresent(OAuth.self, forKey: .oauth) ?? OAuth()
+		builtin = try c.decodeIfPresent(Builtin.self, forKey: .builtin)
+	}
+
+	private enum CodingKeys: String, CodingKey { case name, title, url, headerNames, tools, oauth, builtin }
 }
 
 struct APIError: LocalizedError {

@@ -20,12 +20,22 @@ final class AppModel {
 	var signInError: String?
 	var signingInWith: String?
 	var usage: [(name: String, percent: Int)] = []
-	var showingClaude = false
+	// The dialog that is open, if any (Dialogs.swift).
+	var dialog: Dialog?
+	// The session Find moves to another project, and the name Find hands to a new project.
+	var moving: String?
+	var newProjectName: String?
+	// Whether the project created from Find takes along the draft of the new session being written.
+	var newProjectCarry = false
+	// Where the header's title is being renamed in place.
+	var renamingTitle = false
 	var toastText: String?
 	var toastFailed = false
 	var renaming: String?
 
 	@ObservationIgnored let api: API
+	// MCP connections: the account's and each project's servers, and signing in to them (Connections.swift).
+	@ObservationIgnored var mcp: MCP!
 	let updater = Updater()
 	@ObservationIgnored private var opened: [String: SessionModel] = [:]
 	@ObservationIgnored private var blanks: [String: SessionModel] = [:]
@@ -33,6 +43,10 @@ final class AppModel {
 	@ObservationIgnored private var poller: Task<Void, Never>?
 	@ObservationIgnored private let flow = SignInFlow()
 	@ObservationIgnored private var asked = false
+	@ObservationIgnored private var saving: Task<Void, Never>?
+	// Sessions opened in this window, for Back and Forward (⌘[ and ⌘]); nil is a new session in that project.
+	private var back: [(id: String?, projectId: String?)] = []
+	private var forward: [(id: String?, projectId: String?)] = []
 
 	var model: String {
 		get { UserDefaults.standard.string(forKey: "model").flatMap { m in MODELS.first { $0.value == m }?.value } ?? "opus" }
@@ -52,6 +66,7 @@ final class AppModel {
 		api = API(base: server, token: SavedSignIn.read(server.absoluteString))
 		api.onSignedOut = { [weak self] in self?.signedOut() }
 		current = blank(nil)
+		mcp = MCP(app: self)
 	}
 
 	private var signInKey: String { api.base.absoluteString }
@@ -144,7 +159,8 @@ final class AppModel {
 		avatar = nil
 		sessions = []
 		usage = []
-		showingClaude = false
+		dialog = nil
+		mcp.reset()
 		current = blank(nil)
 		showSignIn()
 	}
@@ -159,9 +175,14 @@ final class AppModel {
 
 	// Sessions opened in this window keep their transcript, so going back to one shows it at once and reads only newer
 	// events.
-	func open(_ id: String?, projectId: String? = nil) {
+	func open(_ id: String?, projectId: String? = nil, history: Bool = true) {
+		if history, let current, current.id != id || (id == nil && current.projectId != projectId) {
+			back.append((current.id, current.projectId))
+			forward.removeAll()
+		}
 		current?.unfollow()
 		renaming = nil
+		renamingTitle = false
 		if let id, let row = sessions.first(where: { $0.id == id }) {
 			let session = opened[id] ?? {
 				let made = SessionModel(id: id, projectId: row.projectId, model: row.model ?? model, effort: row.effort ?? effort, app: self)
@@ -185,12 +206,99 @@ final class AppModel {
 		if Fixture.active { return }
 		#endif
 		guard let id = session.id, let view = try? await api.object("GET", "/sessions/\(id)") else { return }
-		if let setup = view["setup"] as? [String: Any], let repo = setup["repo"] as? String { session.setup = (repo, setup["branch"] as? String ?? "") }
+		if let setup = view["setup"] as? [String: Any] {
+			if let repo = setup["repo"] as? String { session.setup = (repo, setup["branch"] as? String ?? "") }
+			session.scope = setup["scope"] as? String
+			session.instructions = setup["instructions"] as? String
+		}
 		if view["started"] as? Bool == false { session.started = false }
+		mcp.loaded(session: session, view: view)
 	}
 
 	func hasDraft(_ id: String) -> Bool {
 		!(opened[id]?.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+	}
+
+	func hasBlankDraft(_ projectId: String?) -> Bool {
+		!(blanks[projectId ?? ""]?.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+	}
+
+	// A new session in a project. Changing the project of the new session being written takes its draft, model, and
+	// effort along, unless that project already has a draft of its own.
+	func fresh(_ projectId: String?, carry: Bool) {
+		let from = current!
+		let take = carry && from.id == nil && projectId != from.projectId && !from.draft.isEmpty && !hasBlankDraft(projectId)
+		open(nil, projectId: projectId)
+		guard take else { return }
+		current.draft = from.draft
+		from.draft = ""
+		choose(model: from.model, effort: from.effort)
+	}
+
+	// Moving files the session elsewhere; its machine keeps its files and the connections it started with.
+	func move(_ id: String, to projectId: String?) async {
+		do { try await api.call("PATCH", "/sessions/\(id)", ["projectId": projectId.map { $0 as Any } ?? NSNull()]) } catch { return toast(error.localizedDescription, failed: true) }
+		if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index].projectId = projectId }
+		opened[id]?.projectId = projectId
+		toast("Moved to \(projects.first { $0.id == projectId }?.name ?? "No project")")
+	}
+
+	func find(_ mode: FinderMode, moving id: String? = nil) {
+		moving = id
+		dialog = .finder(mode)
+	}
+
+	func newProject(named name: String, carry: Bool = false) {
+		newProjectName = name.isEmpty ? nil : name
+		newProjectCarry = carry
+		dialog = .projectEditor(nil)
+	}
+
+	// A project's repository or branch changed: new sessions written in it start from the new place.
+	func projectSaved(_ project: Project) {
+		guard let blank = blanks[project.id], !blank.sending else { return }
+		blank.setup = project.repo.isEmpty ? nil : (project.repo, project.branch)
+	}
+
+	var canGoBack: Bool { !back.isEmpty }
+	var canGoForward: Bool { !forward.isEmpty }
+
+	func goBack() {
+		guard let place = back.popLast() else { return }
+		forward.append((current.id, current.projectId))
+		open(sessions.contains { $0.id == place.id } ? place.id : nil, projectId: place.projectId, history: false)
+	}
+
+	func goForward() {
+		guard let place = forward.popLast() else { return }
+		back.append((current.id, current.projectId))
+		open(sessions.contains { $0.id == place.id } ? place.id : nil, projectId: place.projectId, history: false)
+	}
+
+	// Another device or the page may have changed anything while the app was in the background, such as connecting
+	// Claude in the browser, so the app reads it again when it comes back to the front.
+	func refresh() async {
+		guard phase == .signedIn else { return }
+		#if DEBUG
+		if Fixture.active { return }
+		#endif
+		async let me = try? api.get("/me", as: Me.self)
+		async let projects = try? api.get("/projects", as: [Project].self)
+		async let servers = try? api.get("/mcp", as: [Server].self)
+		async let sessions = try? api.get("/sessions", as: [SessionRow].self)
+		let (newMe, newProjects, newServers, newSessions) = await (me, projects, servers, sessions)
+		if let newMe { self.me = newMe; restoreUsage() }
+		if let newProjects, newProjects.map(\.id) != self.projects.map(\.id) || newProjects != self.projects { self.projects = newProjects }
+		if let newServers, newServers != self.servers { self.servers = newServers }
+		if let newSessions {
+			// The open session keeps the running state its own stream reports.
+			let merged = newSessions.map { row in
+				var row = row
+				if row.id == current.id { row.running = current.running }
+				return row
+			}
+			if merged != self.sessions { self.sessions = merged }
+		}
 	}
 
 	func created(_ session: SessionModel, _ row: SessionRow) {
@@ -221,7 +329,12 @@ final class AppModel {
 		current.effort = effort
 		if let id = current.id {
 			if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index].model = model; sessions[index].effort = effort }
-			Task { do { try await api.call("PATCH", "/sessions/\(id)", ["model": model, "effort": effort]) } catch { toast(error.localizedDescription, failed: true) } }
+			// One change at a time, so quick changes arrive in the order they were made.
+			let previous = saving
+			saving = Task {
+				await previous?.value
+				do { try await api.call("PATCH", "/sessions/\(id)", ["model": model, "effort": effort]) } catch { toast(error.localizedDescription, failed: true) }
+			}
 		} else {
 			self.model = model
 			self.effort = effort
@@ -230,7 +343,8 @@ final class AppModel {
 
 	func rename(_ id: String, to text: String) async {
 		renaming = nil
-		let title = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+		renamingTitle = false
+		let title = String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(80))
 		guard let index = sessions.firstIndex(where: { $0.id == id }), !title.isEmpty, title != sessions[index].title else { return }
 		let before = sessions[index].title
 		sessions[index].title = title
@@ -288,19 +402,17 @@ final class AppModel {
 
 	func claudeEnded() {
 		if me?.claude != nil { me?.claude?.state = "ended" }
-		openClaudeInBrowser()
+		dialog = .claude
 	}
 
-	// Connecting Claude runs Claude Code's own sign-in, which the page already words step by step, so the app sends the
-	// person there instead of repeating it.
-	func openClaudeInBrowser() {
-		NSWorkspace.shared.open(api.base)
-		toast("Connect Claude in your browser, then come back")
-	}
+	func openClaude() { dialog = .claude }
 
-	// A connected plan opens its own sheet: its usage, when it was connected, and Disconnect.
-	func openClaude() {
-		if connected { showingClaude = true } else { openClaudeInBrowser() }
+	// The plan was connected in the Claude dialog: what depends on it shows at once.
+	func claudeConnected(_ info: ClaudeInfo?) {
+		if me == nil { me = Me(profile: nil, claude: nil) }
+		me?.claude = info ?? ClaudeInfo(state: "connected", connectedAt: nil, expiresAt: nil)
+		restoreUsage()
+		refreshMe()
 	}
 
 	func disconnectClaude() async {
@@ -313,7 +425,7 @@ final class AppModel {
 		do { try await api.call("DELETE", "/claude") } catch { return toast(error.localizedDescription, failed: true) }
 		UserDefaults.standard.removeObject(forKey: usageKey)
 		usage = []
-		showingClaude = false
+		dialog = nil
 		me?.claude = nil
 		toast("Claude is disconnected")
 	}

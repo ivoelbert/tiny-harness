@@ -1,6 +1,7 @@
 // The page an OAuth provider sends the browser back to after a sign-in to an MCP server.
 // It passes what the provider put in the address to the Worker, with the browser's sign-in cookie, so the Worker
-// has no route that accepts a sign-in from a browser that is not signed in to the harness.
+// has no route that accepts a sign-in from a browser that is not signed in to the harness. A sign-in the Mac app
+// started goes on to the app, which passes it to the Worker with its own sign-in.
 
 const query = location.search.slice(1);
 // The code must not stay in the address bar or the history.
@@ -14,8 +15,15 @@ const say = (text) => {
 	document.querySelector("h1").textContent = "the connection did not finish";
 };
 
+// A sign-in the Mac app started, as its state says (APP_STATE in src/oauth.ts). This browser sheet is not signed in to
+// tiny-harness, so the app takes the provider's answer and finishes the sign-in with its own.
+const fromApp = /^[a-z][a-z0-9-]{0,31}\.app\.[A-Za-z0-9_-]{43}$/.test(new URLSearchParams(query).get("state") ?? "");
+
 if (!query) {
 	say("There is no sign-in to finish here.");
+} else if (fromApp) {
+	document.getElementById("message").textContent = "Handing the sign-in to the tiny-harness app…";
+	location.replace(`tinyharness://oauth?${query}`);
 } else {
 	try {
 		const scope = sessionStorage.getItem("mcpScope");
