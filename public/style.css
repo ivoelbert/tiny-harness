@@ -177,7 +177,7 @@ input:read-only { color: var(--ink-2); }
    provider returns to has only the card, in the middle. */
 .gate { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--bg); }
 .gate:has(.gate-art) { grid-template-columns: minmax(0, 1fr) minmax(360px, 1fr); padding: 0; place-items: stretch; }
-.gate-art { position: relative; overflow: hidden; background: var(--side); border-right: var(--rule); container-type: size; }
+.gate-art { position: relative; overflow: hidden; background: var(--side); container-type: size; }
 .gate-art .shape { position: absolute; display: block; animation: rise 0.9s var(--ease-out) both; }
 .gate-art .circle { width: 78cqmin; aspect-ratio: 1; left: -14cqmin; top: 14cqh; border-radius: 50%; background: var(--blue); }
 .gate-art .square { width: 40cqmin; aspect-ratio: 1; left: 46cqmin; top: calc(14cqh + 46cqmin); background: var(--red); animation-delay: 0.08s; }
@@ -185,7 +185,6 @@ input:read-only { color: var(--ink-2); }
 	width: 46cqmin; aspect-ratio: 1 / 0.866; left: 52cqmin; top: calc(14cqh + 46cqmin - 39.8cqmin);
 	background: var(--yellow); clip-path: polygon(50% 0, 100% 100%, 0 100%); animation-delay: 0.16s;
 }
-.gate-art .bar { height: 1.6cqmin; min-height: 8px; left: 0; right: 0; top: calc(14cqh + 86cqmin + 4cqmin); background: var(--ink); animation-delay: 0.24s; }
 .gate-card { width: min(360px, 100%); display: grid; gap: 14px; align-self: center; justify-self: center; padding: 32px 24px; animation: rise 0.6s var(--ease-out) both; }
 .gate-card .logo { width: 32px; height: 32px; margin-bottom: 10px; }
 .gate-card h1 { margin: 0; font: 700 40px/1 var(--sans); letter-spacing: -0.035em; text-wrap: balance; }
@@ -791,11 +790,9 @@ details.sub .form-grid { margin-top: 12px; }
 	.idea { display: flex; align-items: center; gap: 14px; min-height: 52px; }
 	.tool-cmd { display: none; }
 	.gate:has(.gate-art) { grid-template-columns: 1fr; grid-template-rows: 34dvh 1fr; }
-	.gate-art { border-right: 0; border-bottom: var(--rule); }
 	.gate-art .circle { width: 74cqh; left: -6cqh; top: 8cqh; }
 	.gate-art .square { width: 44cqh; left: 50cqh; top: 38cqh; }
 	.gate-art .triangle { width: 50cqh; left: 98cqh; top: 38.7cqh; }
-	.gate-art .bar { top: auto; bottom: 0; height: 8px; }
 	.gate-card { align-self: start; padding-top: 28px; }
 	.gate-card h1 { font-size: 34px; }
 	.form-grid, .form-grid-url { grid-template-columns: 1fr; }

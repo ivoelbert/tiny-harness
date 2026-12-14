@@ -68,6 +68,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		UNUserNotificationCenter.current().delegate = self
+		// The window hides its title bar, so the strip across its top stands in for one: double-clicking it does what
+		// the Mac's "Double-click a window's title bar" setting says. The strip stops short of the header's menu button.
+		NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+			guard event.clickCount == 2, let window = event.window, window.sheetParent == nil, !(window is NSPanel),
+			      let content = window.contentView else { return event }
+			let point = event.locationInWindow
+			guard content.bounds.height - point.y < 40, point.x < content.bounds.width - 56 else { return event }
+			switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+			case "Minimize": window.performMiniaturize(nil)
+			case "None": return event
+			default: window.performZoom(nil)
+			}
+			return nil
+		}
 	}
 
 	func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

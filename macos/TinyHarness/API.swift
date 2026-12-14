@@ -4,6 +4,7 @@ import AppKit
 import AuthenticationServices
 import CryptoKit
 import Foundation
+import ImageIO
 
 let DEFAULT_SERVER = URL(string: "https://tiny-harness.ivo-elbert1.workers.dev")!
 
@@ -105,10 +106,18 @@ final class API {
 		return (try? JSONDecoder().decode(List.self, from: data))?.providers ?? []
 	}
 
+	// Providers send a large photo. Drawn straight into a 30-point circle, fine detail such as an engraving turns to
+	// noise, so the app shrinks it once with ImageIO's filtered thumbnail, to the circle's size on a Retina screen.
 	func avatar() async -> NSImage? {
 		guard let (data, response) = try? await URLSession.shared.data(for: request("GET", "/auth/avatar")),
-		      (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-		return NSImage(data: data)
+		      (response as? HTTPURLResponse)?.statusCode == 200,
+		      let source = CGImageSourceCreateWithData(data as CFData, nil),
+		      let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+		      	kCGImageSourceCreateThumbnailFromImageAlways: true,
+		      	kCGImageSourceCreateThumbnailWithTransform: true,
+		      	kCGImageSourceThumbnailMaxPixelSize: 90,
+		      ] as CFDictionary) else { return nil }
+		return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
 	}
 
 	func signOut() async {

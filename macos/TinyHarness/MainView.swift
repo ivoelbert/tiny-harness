@@ -233,7 +233,7 @@ private struct AccountButton: View {
 				ZStack {
 					Circle().fill(Th.blue)
 					Text((profile?.name ?? "?").prefix(1).uppercased()).font(.jost(13.5, 600)).foregroundStyle(Th.white)
-					if let avatar = app.avatar { Image(nsImage: avatar).resizable().scaledToFill().clipShape(Circle()) }
+					if let avatar = app.avatar { Image(nsImage: avatar).resizable().interpolation(.high).scaledToFill().clipShape(Circle()) }
 				}
 				.frame(width: 30, height: 30)
 				VStack(alignment: .leading, spacing: 1) {

@@ -10,7 +10,6 @@ struct SignInView: View {
 			Poster(shown: shown)
 				.frame(maxWidth: .infinity, maxHeight: .infinity)
 				.background(Th.side)
-				.overlay(alignment: .trailing) { Rectangle().fill(Th.ink).frame(width: 2) }
 				.clipped()
 			card
 				.frame(width: 360)
@@ -45,7 +44,6 @@ struct SignInView: View {
 				Text("No way of signing in is set up yet. Whoever runs this tiny-harness adds Google or GitHub with npm run sign-in.")
 					.font(.jost(13.5)).foregroundStyle(Th.ink2)
 			}
-			Text(app.api.base.host() ?? "").font(.jost(13)).foregroundStyle(Th.ink3).padding(.top, 8)
 		}
 		.padding(.vertical, 32).padding(.horizontal, 24)
 		.opacity(shown ? 1 : 0).offset(y: shown ? 0 : 6)
@@ -103,8 +101,6 @@ private struct Poster: View {
 					.rise(shown, delay: 0.08)
 				Triangle().fill(Th.yellow).frame(width: 46 * m, height: 46 * m * 0.866).offset(x: 52 * m, y: top + 46 * m - 39.8 * m)
 					.rise(shown, delay: 0.16)
-				Rectangle().fill(Th.ink).frame(width: box.size.width, height: max(8, 1.6 * m)).offset(y: top + 90 * m)
-					.rise(shown, delay: 0.24)
 			}
 			.frame(width: box.size.width, height: box.size.height, alignment: .topLeading)
 		}
