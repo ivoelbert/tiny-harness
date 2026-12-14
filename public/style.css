@@ -3,9 +3,11 @@
      blue and the circle are the person: their messages, their avatar, the button that sends;
      yellow and the triangle are the agent at work: the step it is running, what it is thinking, the session that runs;
      red and the square act and stop: a new session, the one primary button of a dialog, stopping a turn, and failure.
-   Everything else is black on unbleached paper, or paper on black at night, held together by two-pixel rules. The
-   harness speaks in Jost, a geometric sans after Futura, and the headings it writes itself are lowercase, as Herbert
-   Bayer set them. What people and the agent wrote is set in Geist, a grotesk that stays easy to read line after line. Every color, size, and curve below comes from the tokens in this first section. */
+   Everything else is black on unbleached paper, or paper on black at night. A two-pixel black edge means you can act
+   there; areas are divided by tone and space, or a hairline. The harness speaks in Jost, a geometric sans after
+   Futura, and the headings it writes itself are lowercase, as Herbert Bayer set them. What people and the agent wrote
+   is set in Geist, a grotesk that stays easy to read line after line. Every color, size, and curve below comes from
+   the tokens in this first section. */
 
 @font-face { font-family: "Jost"; src: url("/fonts/jost.woff2") format("woff2"); font-weight: 400 800; font-display: swap; }
 @font-face { font-family: "Geist"; src: url("/fonts/geist.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
@@ -225,7 +227,7 @@ input:read-only { color: var(--ink-2); }
 
 #app { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); height: 100dvh; }
 
-#sidebar { display: flex; flex-direction: column; min-height: 0; background: var(--side); border-right: var(--rule); }
+#sidebar { display: flex; flex-direction: column; min-height: 0; background: var(--side); }
 .side-top { display: flex; align-items: center; padding: 12px 12px 10px; }
 #find { margin-left: auto; }
 #close-sidebar { display: none; }
@@ -244,12 +246,10 @@ input:read-only { color: var(--ink-2); }
 }
 
 #sessions { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 12px 16px; scrollbar-width: thin; scrollbar-color: var(--fill-strong) transparent; }
-/* A group's name, then a hairline to the edge, as on a timetable. */
+/* A group's name, standing alone above its rows. */
 .group-label { display: flex; align-items: center; gap: 10px; margin: 16px 0 4px; padding: 0 2px; font: 600 12.5px/1.5 var(--sans); color: var(--ink); text-transform: lowercase; }
-.group-label::after { content: ""; flex: 1; height: 2px; background: var(--ink); }
 .group-label:first-child { margin-top: 8px; }
 #sessions .group-label { padding: 0 6px; text-transform: none; }
-#sessions .group-label::after { min-width: 24px; }
 #sessions section + section { margin-top: 16px; }
 .session {
 	position: relative; display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 8px; margin: 0 -2px;
@@ -275,7 +275,7 @@ input:read-only { color: var(--ink-2); }
 .sessions-empty { margin: 14px 4px; font-size: 13.5px; color: var(--ink-3); }
 .rename-field { height: 26px !important; margin-left: -6px; padding: 0 6px !important; font-size: 14px !important; font-weight: 500; background: var(--surface) !important; }
 
-.side-bottom { display: grid; gap: 2px; padding: 12px; border-top: var(--rule); }
+.side-bottom { display: grid; gap: 2px; padding: 12px; }
 #usage { display: grid; gap: 10px; padding: 4px 4px 12px; }
 .meter { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 4px 8px; font-size: 12.5px; color: var(--ink-2); }
 .meter-value { font: 700 22px/1 var(--sans); letter-spacing: -0.03em; color: var(--ink); }
@@ -300,7 +300,7 @@ input:read-only { color: var(--ink-2); }
 /* ---- The open session ---- */
 
 #main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-#bar { display: flex; align-items: center; gap: 10px; height: 54px; flex: none; padding: 0 12px 0 28px; border-bottom: var(--rule); background: var(--bg); }
+#bar { display: flex; align-items: center; gap: 10px; height: 54px; flex: none; padding: 0 12px 0 28px; border-bottom: var(--hair); background: var(--bg); }
 #menu { display: none; margin-left: -6px; }
 #title { min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 600 16.5px/1.2 var(--sans); letter-spacing: -0.015em; }
 #title.renaming { flex: 1; max-width: 520px; }
@@ -393,21 +393,22 @@ input:read-only { color: var(--ink-2); }
 .assistant a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--red); text-decoration-thickness: 2px; text-underline-offset: 3px; transition: text-decoration-color 0.15s; }
 .assistant a:hover { text-decoration-color: var(--ink); }
 .assistant blockquote { padding: 2px 0 2px 16px; box-shadow: inset 4px 0 0 var(--blue-mark); color: var(--ink-2); }
-.assistant hr { border: 0; border-top: var(--rule); margin: 28px 0; }
+.assistant hr { border: 0; border-top: var(--hair); margin: 28px 0; }
 .assistant :not(pre) > code { padding: 1px 5px; background: var(--fill); font-size: 0.88em; }
-.assistant .table { overflow-x: auto; box-shadow: inset 0 0 0 2px var(--ink); }
+.assistant .table { overflow-x: auto; }
 .assistant table { border-collapse: collapse; width: 100%; font-size: 13.5px; line-height: 1.4; overflow-wrap: normal; }
 .assistant th, .assistant td { padding: 6px 12px; text-align: left; vertical-align: top; border-bottom: var(--hair); }
-.assistant th { border-bottom: var(--rule); font-weight: 650; }
-.assistant th:first-child, .assistant td:first-child { padding-left: 14px; }
+.assistant th { font-weight: 650; }
+.assistant th:first-child, .assistant td:first-child { padding-left: 0; }
+.assistant th:last-child, .assistant td:last-child { padding-right: 0; }
 .assistant tr:last-child td { border-bottom: 0; }
-.assistant .code { box-shadow: inset 0 0 0 2px var(--ink); background: var(--code-bg); }
-.code-head { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px 0 14px; border-bottom: var(--rule); font-size: 12.5px; font-weight: 600; color: var(--ink-2); text-transform: lowercase; }
+.assistant .code { background: var(--code-bg); }
+.code-head { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px 0 14px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); text-transform: lowercase; }
 .copy { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; font-size: 12.5px; font-weight: 500; color: var(--ink-2); transition: background-color 0.15s, color 0.15s; }
 .copy:hover { background: var(--fill); color: var(--ink); }
 .copy .icon { width: 13px; height: 13px; }
 .copy.done { color: var(--blue-mark); }
-.assistant pre { margin: 0; padding: 12px 14px; overflow-x: auto; font-size: 12.75px; line-height: 1.6; tab-size: 4; }
+.assistant pre { margin: 0; padding: 2px 14px 12px; overflow-x: auto; font-size: 12.75px; line-height: 1.6; tab-size: 4; }
 #live:empty { display: none; }
 
 /* What the agent thought, folded to one line. */
@@ -473,7 +474,7 @@ input:read-only { color: var(--ink-2); }
 .note { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 14px; font-size: 13.5px; color: var(--ink-3); }
 .note .icon { margin-top: 2px; }
 .note.divider { align-items: center; gap: 12px; margin: 24px 0; font-size: 12.5px; }
-.note.divider::before, .note.divider::after { content: ""; flex: 1; height: 2px; background: var(--ink); }
+.note.divider::before, .note.divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .problem { display: flex; gap: 10px; margin: 0 0 16px; padding: 12px 14px; background: var(--danger-soft); box-shadow: inset 4px 0 0 var(--danger); font-size: 14px; color: var(--ink); overflow-wrap: anywhere; }
 .problem .icon { margin-top: 2px; color: var(--danger); }
 
@@ -622,7 +623,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 #library.directory .sheet-head { padding-right: 164px; }
 #library.directory .sheet-head .icon-btn { position: absolute; right: 16px; top: 21px; margin: 0; }
 #library.directory .library-actions { position: absolute; top: 20px; right: 56px; padding: 0; }
-#library.directory #library-list { margin: 2px 24px 0; padding-inline: 0; padding-top: 0; border-top: var(--rule); }
+#library.directory #library-list { margin: 2px 24px 0; padding-inline: 0; padding-top: 0; border-top: var(--hair); }
 #library.directory #library-list .sheet-lede { margin-top: 16px; }
 #all-projects { gap: 2px; margin: -6px 0 10px -8px; color: var(--ink-2); }
 #all-projects .icon { transform: rotate(180deg); }

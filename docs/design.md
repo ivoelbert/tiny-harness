@@ -14,7 +14,7 @@ Kandinsky's 1923 Bauhaus questionnaire paired the yellow triangle, the red squar
 | Yellow triangle | **The agent at work** | The command it is running now, what it thought, the open session in the list, text selection, server marks |
 | Red square | **Act, stop, or fail** | New session, the one primary button of a dialog, Stop, a failed step, the top bar of every dialog, the logo |
 
-Everything else is **black on paper by day, paper on black at night**: text, two-pixel rules, card edges, and finished steps.
+Everything else is **black on paper by day, paper on black at night**: text, the edges of controls, and finished steps.
 
 How to apply it:
 
@@ -44,7 +44,8 @@ These are the places where the system shows its character. Keep them, and keep t
 ## Geometry
 
 - **Square corners everywhere.** The only curves are circles and the person's half circle. Do not add a border radius to make something softer.
-- Structure is drawn with **two-pixel black rules**: the sidebar's edge, the header, card edges, group labels that run to the edge like a timetable. Rows inside a card are divided by one-pixel hairlines in `--line`. In the conversation, **a black frame holds what the agent tells you, and a hairline holds what it did**: tables and code blocks get the two-pixel rule, while a run of steps sits in a one-pixel `--line` frame so it never competes with the answer.
+- **A two-pixel black edge means you can act here**: the composer, buttons, fields, menus, and dialogs. Nothing that only divides gets one, the same way a primary color carries only its own meaning.
+- **Areas are divided by tone and space first**, and by a one-pixel hairline in `--line` only when those are not enough. The sidebar is a darker paper with no edge, group labels stand alone above their rows, and the header keeps a hairline so content scrolling under it has an edge. In the conversation, steps sit in a hairline frame, tables are ruled by hairlines with no frame, and code blocks are a block of `--code-bg` with no lines at all.
 - No soft shadows, except the one that lifts a dialog. Depth is a hard block offset (`--block`).
 
 ## Density
