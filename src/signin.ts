@@ -86,10 +86,38 @@ const cookie = (name: string, value: string, maxAgeSeconds: number) => `${name}=
 export const sessionCookie = (user: string, secret: string) => cookie(SESSION_COOKIE, `${user}.${secret}`, SESSION_DAYS * 86_400);
 export const clearSessionCookie = () => cookie(SESSION_COOKIE, "", 0);
 
+// The Mac app sends the same value as `Authorization: Bearer`, since it has no cookie jar of the page's.
 export function sessionOf(request: Request): { user: string; secret: string } | undefined {
-	const value = cookiesOf(request).get(SESSION_COOKIE) ?? "";
+	const bearer = /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
+	const value = bearer ?? cookiesOf(request).get(SESSION_COOKIE) ?? "";
 	const match = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([A-Za-z0-9_-]{43})$/.exec(value);
 	return match ? { user: match[1], secret: match[2] } : undefined;
+}
+
+// ---- Signing in the Mac app ----
+
+// The app signs in through the system's browser sheet, with `next` set to /auth/native?challenge=<its PKCE
+// challenge>. The provider's callback then answers the app's address, tinyharness://signed-in, with a grant instead
+// of setting a cookie: the new sign-in and the challenge, sealed, for two minutes. The app trades the grant and its
+// verifier for the sign-in at /auth/native/token. Only the app holds the verifier, so a grant another app intercepts
+// is worth nothing.
+export const NATIVE_CALLBACK = "tinyharness://signed-in";
+const GRANT_MS = 2 * 60_000;
+
+// The challenge of a sign-in the Mac app started, read from where the sign-in goes next.
+export const nativeChallenge = (next: string) => /^\/auth\/native\?challenge=([A-Za-z0-9_-]{43})$/.exec(next)?.[1];
+
+export const nativeGrant = (key: string, token: string, challenge: string, now = Date.now()) => seal(key, "native-sign-in", JSON.stringify({ token, challenge, at: now }));
+
+// The sign-in a grant holds, `<account>.<secret>` as the cookie holds it, when the grant is fresh and the verifier
+// matches its challenge.
+export async function redeemGrant(key: string, grant: string, verifier: string, now = Date.now()): Promise<string | undefined> {
+	try {
+		const { token, challenge, at } = JSON.parse(await unseal(key, "native-sign-in", grant)) as { token: string; challenge: string; at: number };
+		return now - at < GRANT_MS && sameText(await sha256(verifier), challenge) ? token : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 export const randomToken = () => base64url(crypto.getRandomValues(new Uint8Array(32)));

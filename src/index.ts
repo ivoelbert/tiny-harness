@@ -16,6 +16,10 @@ import {
 	clearSessionCookie,
 	finishSignIn,
 	isProvider,
+	NATIVE_CALLBACK,
+	nativeChallenge,
+	nativeGrant,
+	redeemGrant,
 	safeNext,
 	sameText,
 	sessionCookie,
@@ -112,6 +116,13 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 		if (!response?.ok || !/^image\/(png|jpeg|gif|webp)$/.test(type)) return new Response(null, { status: 404 });
 		return new Response(response.body, { headers: { "content-type": type, "cache-control": "private, max-age=86400" } });
 	}
+	// The Mac app trades the grant its sign-in ended with, and the verifier only it holds, for that sign-in.
+	if (step === "native" && sub === "token" && request.method === "POST") {
+		const { grant, verifier } = ((await request.json().catch(() => null)) ?? {}) as { grant?: unknown; verifier?: unknown };
+		const token = typeof grant === "string" && typeof verifier === "string" ? await redeemGrant(key, grant, verifier) : undefined;
+		if (!token) return json({ error: "This sign-in has ended. Sign in again." }, 400);
+		return json({ token });
+	}
 	if (!isProvider(step) || request.method !== "GET") return new Response("Not found\n", { status: 404 });
 	const provider = step;
 	const app = apps[provider];
@@ -122,13 +133,16 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 	}
 	if (sub !== "callback") return new Response("Not found\n", { status: 404 });
 	const finished = await finishSignIn(provider, app, request, key);
-	const back = (refused: Refusal, next: string) => redirect(`/signin?${new URLSearchParams({ error: refused, ...(next !== "/" ? { next } : {}) })}`, [clearFlowCookie()]);
+	// A sign-in the Mac app started ends at the app, with its refusal or its grant, instead of at the page.
+	const back = (refused: Refusal, next: string) => nativeChallenge(next) ? redirect(`${NATIVE_CALLBACK}?error=${refused}`, [clearFlowCookie()]) : redirect(`/signin?${new URLSearchParams({ error: refused, ...(next !== "/" ? { next } : {}) })}`, [clearFlowCookie()]);
 	if ("refused" in finished) return back(finished.refused, finished.next);
 	// ALLOWED_EMAILS is an optional variable of the Worker; see mayJoin().
 	const { ALLOWED_EMAILS: allowed } = env as { ALLOWED_EMAILS?: string };
 	const account = await env.ACCOUNTS.getByName("main").signIn(finished.identity, allowed);
 	if ("refused" in account) return back(account.refused, finished.next);
 	const secret = await env.REGISTRY.getByName(account.user).signedIn(finished.identity);
+	const challenge = nativeChallenge(finished.next);
+	if (challenge) return redirect(`${NATIVE_CALLBACK}?${new URLSearchParams({ grant: await nativeGrant(key, `${account.user}.${secret}`, challenge) })}`, [clearFlowCookie()]);
 	return redirect(safeNext(finished.next), [clearFlowCookie(), sessionCookie(account.user, secret)]);
 }
 
