@@ -260,8 +260,12 @@ input:read-only { color: var(--ink-2); }
 .session-title.renamed, #title.renamed { animation: fade 0.5s var(--ease); }
 .session-title.renaming { overflow: visible; }
 .session .morph { margin-right: 2px; }
-/* Keep a thin ink edge when the triangle and the selection are both yellow. */
-.session[aria-current] .morph { background: var(--black); }
+/* Keep a thin ink edge while the triangle and the selection are both yellow; the square and circle need none. */
+.session[aria-current] .morph { background: var(--black); animation: morph 2.4s var(--ease) infinite, morph-edge 2.4s var(--ease) infinite; }
+@keyframes morph-edge {
+	0%, 22%, 100% { background: var(--black); }
+	33%, 88% { background: currentColor; }
+}
 .session[aria-current] .morph::before {
 	content: ""; display: block; width: 100%; height: 100%; background: currentColor; clip-path: inherit; transform: scale(0.78);
 }
@@ -794,5 +798,5 @@ details.sub .form-grid { margin-top: 12px; }
 
 @media (prefers-reduced-motion: reduce) {
 	*, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
-	.morph { animation: none; }
+	.morph, .session[aria-current] .morph { animation: none; }
 }

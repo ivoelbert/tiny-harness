@@ -24,10 +24,8 @@ export function icon(name, className = "") {
 
 // A rebuilt session row joins the same document clock as the title and status, even mid-cycle.
 document.addEventListener("animationstart", (event) => {
-	if (event.animationName !== "morph") return;
-	for (const animation of event.target.getAnimations()) {
-		if (animation.animationName === "morph") animation.startTime = 0;
-	}
+	if (!event.animationName.startsWith("morph")) return;
+	for (const animation of event.target.getAnimations()) animation.startTime = 0;
 });
 
 let toastTimer;
