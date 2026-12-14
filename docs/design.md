@@ -48,7 +48,7 @@ These are the places where the system shows its character. Keep them, and keep t
 
 ## Density
 
-Bold does not mean big. Rows are 34 to 38 pixels, as in any dense tool: sessions, command steps, menu items. A run of commands folds into one card, a run of MCP calls to one server into one row, and a step opens on demand. Space is generous where people read (the conversation, the welcome) and tight where they scan (the sidebar, the steps, menus).
+Bold does not mean big. Rows are 34 to 38 pixels, as in any dense tool: sessions, command steps, menu items. A run of commands folds into one card, a run of MCP calls to one server into one row, and a step opens on demand. The conversation is set to read comfortably without going airy: replies and messages share one size and weight, so hierarchy comes from the blue block and the shapes, not from type. Steps are set smaller and quieter than the reply, because people scan them. Space is generous on the welcome and tight where people scan (the sidebar, the steps, menus).
 
 ## Motion
 
