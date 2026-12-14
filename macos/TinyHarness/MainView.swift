@@ -25,6 +25,17 @@ struct MainView: View {
 			}
 			.animation(Th.ease(0.15), value: modelMenu)
 		}
+		.overlay {
+			if app.showingClaude && app.connected {
+				ZStack {
+					Th.scrim.contentShape(Rectangle()).onTapGesture { app.showingClaude = false }
+					ClaudeSheet()
+				}
+				.onExitCommand { app.showingClaude = false }
+				.transition(.opacity)
+			}
+		}
+		.animation(Th.ease(0.2), value: app.showingClaude && app.connected)
 		.overlay(alignment: .bottom) { Toast() }
 	}
 }
@@ -70,14 +81,7 @@ struct Sidebar: View {
 			}
 			.scrollIndicators(.never)
 
-			VStack(alignment: .leading, spacing: 2) {
-				if !app.usage.isEmpty {
-					VStack(spacing: 10) { ForEach(app.usage, id: \.name) { Meter(name: $0.name, percent: $0.percent) } }
-						.padding(.horizontal, 4).padding(.top, 4).padding(.bottom, 12)
-				}
-				AccountButton()
-			}
-			.padding(12)
+			AccountButton().padding(12)
 		}
 		.background(Th.side)
 	}
@@ -207,8 +211,7 @@ private struct AccountButton: View {
 		let state = app.claudeState
 		Menu {
 			Section(profile?.email ?? "") {
-				Button(state == "connected" ? "Claude: Connected" : state == "ended" ? "Reconnect Claude…" : "Connect Claude…") { app.openClaudeInBrowser() }
-					.disabled(state == "connected")
+				Button(state == "connected" ? "Claude Plan…" : state == "ended" ? "Reconnect Claude…" : "Connect Claude…") { app.openClaude() }
 				Button("Open in Browser") { NSWorkspace.shared.open(app.api.base) }
 			}
 			Divider()
@@ -423,6 +426,79 @@ private struct ConnectCard: View {
 			PrimaryButton(title: ended ? "Reconnect" : "Connect") { app.openClaudeInBrowser() }
 		}
 		.padding(16).background(Th.surface).edge()
+	}
+}
+
+// The connected plan, as the page's Claude dialog shows it: how much of its limits is used, when it was connected,
+// and Disconnect. Connecting runs in the browser, so this sheet only ever shows a connected plan.
+private struct ClaudeSheet: View {
+	@Environment(AppModel.self) private var app
+	@State private var hoverDisconnect = false
+
+	private func day(_ ms: Double?) -> String {
+		guard let ms else { return "" }
+		return Date(timeIntervalSince1970: ms / 1000).formatted(.dateTime.month(.wide).day().year())
+	}
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 0) {
+			HStack(alignment: .top) {
+				Icon(name: "spark").foregroundStyle(Th.white).frame(width: 36, height: 36).background(Th.red)
+				Spacer()
+				Button { app.showingClaude = false } label: {
+					Icon(name: "x").foregroundStyle(Th.ink2).frame(width: 32, height: 32).contentShape(Rectangle())
+				}
+				.buttonStyle(.plain)
+				.help("Close")
+				.offset(x: 2, y: -4)
+			}
+			.padding(.bottom, 18)
+			Text("claude is connected").font(.jost(22, 700)).tracking(-0.66).padding(.bottom, 8)
+			Text("Every session runs on your plan. What the agent does counts toward your plan's limits, as Claude Code on your computer would.")
+				.font(.jost(14)).lineSpacing(3).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
+			if !app.usage.isEmpty {
+				VStack(spacing: 14) { ForEach(app.usage, id: \.name) { Meter(name: $0.name, percent: $0.percent) } }
+					.padding(.top, 20).padding(.bottom, 2)
+			}
+			Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+				row("Plan", "Your Claude plan")
+				Rectangle().fill(Th.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+				row("Connected", day(app.me?.claude?.connectedAt))
+				Rectangle().fill(Th.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+				row("Good until", day(app.me?.claude?.expiresAt))
+			}
+			.edge()
+			.padding(.top, 18)
+			HStack(spacing: 8) {
+				Button { Task { await app.disconnectClaude() } } label: {
+					Text("Disconnect").font(.jost(14, 600)).foregroundStyle(Th.danger)
+						.padding(.horizontal, 14).frame(height: 34)
+						.background(hoverDisconnect ? Th.dangerSoft : .clear)
+						.contentShape(Rectangle())
+				}
+				.buttonStyle(.plain)
+				.onHover { hoverDisconnect = $0 }
+				Spacer()
+				PrimaryButton(title: "Done") { app.showingClaude = false }
+					.keyboardShortcut(.defaultAction)
+			}
+			.padding(.top, 22)
+		}
+		.padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 18)
+		.frame(width: 420)
+		.background(Th.bg)
+		.edge()
+		.overlay(alignment: .top) { Th.red.frame(height: 10) }
+		.compositingGroup()
+		.shadow(color: .black.opacity(0.3), radius: 28, y: 14)
+	}
+
+	private func row(_ name: String, _ value: String) -> some View {
+		GridRow {
+			Text(name).font(.jost(14)).foregroundStyle(Th.ink3).padding(.horizontal, 14).padding(.vertical, 9)
+			Text(value).font(.jost(14, 500)).padding(.horizontal, 14).padding(.vertical, 9)
+				.frame(maxWidth: .infinity, alignment: .leading)
+		}
 	}
 }
 

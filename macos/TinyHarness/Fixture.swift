@@ -1,8 +1,8 @@
 // Debug builds only: TH_FIXTURE names a directory of saved API answers and session logs, so the app's states can be
 // looked at without signing in. It holds me.json, sessions.json, projects.json, usage.json, and <session>.jsonl,
 // one stored event per line as /ops/sessions/<id>/events returns them. TH_OPEN opens a session, TH_PHASE=signedOut
-// shows signing in, TH_ERROR a refusal, TH_RUNNING leaves the open session's turn running, and TH_SESSIONS names
-// another list of sessions.
+// shows signing in, TH_ERROR a refusal, TH_RUNNING leaves the open session's turn running, TH_CLAUDE opens the
+// Claude sheet, and TH_SESSIONS names another list of sessions.
 #if DEBUG
 import Foundation
 
@@ -29,6 +29,7 @@ enum Fixture {
 		app.projects = decode("projects.json", as: [Project].self) ?? []
 		if let dir, let data = try? Data(contentsOf: dir.appending(path: "usage.json")) { app.showUsage(try? JSONSerialization.jsonObject(with: data) as? [String: Any]) }
 		app.phase = .signedIn
+		app.showingClaude = env["TH_CLAUDE"] != nil
 		app.open(env["TH_OPEN"], projectId: env["TH_PROJECT"])
 	}
 

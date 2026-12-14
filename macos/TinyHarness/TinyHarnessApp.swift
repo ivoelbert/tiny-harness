@@ -53,8 +53,8 @@ struct TinyHarnessApp: App {
 				}
 			}
 			CommandGroup(after: .appSettings) {
-				Button(app.connected ? "Claude Is Connected" : "Connect Claude…") { app.openClaudeInBrowser() }
-					.disabled(app.phase != .signedIn || app.connected)
+				Button(app.connected ? "Claude Plan…" : "Connect Claude…") { app.openClaude() }
+					.disabled(app.phase != .signedIn)
 				Button("Sign Out") { Task { await app.signOut() } }
 					.disabled(app.phase != .signedIn)
 			}

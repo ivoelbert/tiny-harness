@@ -276,13 +276,6 @@ input:read-only { color: var(--ink-2); }
 .rename-field { height: 26px !important; margin-left: -6px; padding: 0 6px !important; font-size: 14px !important; font-weight: 500; background: var(--surface) !important; }
 
 .side-bottom { display: grid; gap: 2px; padding: 12px; }
-#usage { display: grid; gap: 10px; padding: 4px 4px 12px; }
-.meter { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 4px 8px; font-size: 12.5px; color: var(--ink-2); }
-.meter-value { font: 700 22px/1 var(--sans); letter-spacing: -0.03em; color: var(--ink); }
-.meter-track { grid-column: 1 / -1; height: 6px; background: var(--fill-strong); overflow: hidden; }
-.meter-fill { width: calc(var(--used, 0) * 100%); height: 100%; background: var(--ink); transition: width 0.8s var(--ease-out); }
-.meter.warn .meter-fill, .meter.full .meter-fill { background: var(--red); }
-.meter.full .meter-value { color: var(--danger); }
 .side-link { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 8px; font-size: 14px; color: var(--ink-2); transition: background-color 0.12s, color 0.12s; }
 .side-link:hover { background: var(--fill); color: var(--ink); }
 .side-count { margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; display: grid; place-items: center; background: var(--ink); color: var(--bg); font-size: 11.5px; font-weight: 600; }
@@ -687,6 +680,14 @@ dialog:not([open])::backdrop { opacity: 0; }
 .key-card dt { color: var(--ink-3); }
 .key-card dd { font-weight: 500; }
 .key-card :is(dt, dd):not(:nth-last-child(-n + 2)) { box-shadow: inset 0 -1px 0 var(--line); }
+/* How much of the plan's limits is used, from the last turn in this browser. */
+#usage { display: grid; gap: 14px; margin: 20px 0 2px; }
+.meter { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 4px 8px; font-size: 12.5px; color: var(--ink-2); }
+.meter-value { font: 700 22px/1 var(--sans); letter-spacing: -0.03em; color: var(--ink); }
+.meter-track { grid-column: 1 / -1; height: 6px; background: var(--fill-strong); overflow: hidden; }
+.meter-fill { width: calc(var(--used, 0) * 100%); height: 100%; background: var(--ink); transition: width 0.8s var(--ease-out); }
+.meter.warn .meter-fill, .meter.full .meter-fill { background: var(--red); }
+.meter.full .meter-value { color: var(--danger); }
 
 /* Connections. */
 .banner { display: flex; gap: 10px; margin: 0 0 14px; padding: 10px 12px; font-size: 13.5px; }

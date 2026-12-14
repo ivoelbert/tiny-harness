@@ -20,6 +20,7 @@ final class AppModel {
 	var signInError: String?
 	var signingInWith: String?
 	var usage: [(name: String, percent: Int)] = []
+	var showingClaude = false
 	var toastText: String?
 	var toastFailed = false
 	var renaming: String?
@@ -142,6 +143,7 @@ final class AppModel {
 		avatar = nil
 		sessions = []
 		usage = []
+		showingClaude = false
 		current = blank(nil)
 		showSignIn()
 	}
@@ -293,6 +295,26 @@ final class AppModel {
 	func openClaudeInBrowser() {
 		NSWorkspace.shared.open(api.base)
 		toast("Connect Claude in your browser, then come back")
+	}
+
+	// A connected plan opens its own sheet: its usage, when it was connected, and Disconnect.
+	func openClaude() {
+		if connected { showingClaude = true } else { openClaudeInBrowser() }
+	}
+
+	func disconnectClaude() async {
+		let alert = NSAlert()
+		alert.messageText = "Disconnect Claude?"
+		alert.informativeText = "Sessions stop running on your plan until you connect it again. Your sessions and their files stay. To revoke the connection at Anthropic too, open claude.ai, then Settings, then Claude Code."
+		alert.addButton(withTitle: "Disconnect").hasDestructiveAction = true
+		alert.addButton(withTitle: "Cancel")
+		guard alert.runModal() == .alertFirstButtonReturn else { return }
+		do { try await api.call("DELETE", "/claude") } catch { return toast(error.localizedDescription, failed: true) }
+		UserDefaults.standard.removeObject(forKey: usageKey)
+		usage = []
+		showingClaude = false
+		me?.claude = nil
+		toast("Claude is disconnected")
 	}
 
 	func openInBrowser() {
