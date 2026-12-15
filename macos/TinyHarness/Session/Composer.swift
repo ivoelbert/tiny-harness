@@ -182,7 +182,7 @@ private struct ModelChip: View {
 		}
 		.buttonStyle(.chip(active: open))
 		.disabled(session.sending && session.id == nil)
-		.popover(isPresented: $open, arrowEdge: .top) { ModelMenu(session: session).paperMenu() }
+		.popover(isPresented: $open, attachmentAnchor: .chipStart, arrowEdge: .top) { ModelMenu(session: session).paperMenu() }
 		.help("Model and effort")
 		.accessibilityIdentifier("model")
 	}
@@ -255,6 +255,12 @@ private struct EffortStepStyle: ButtonStyle {
 
 // ---- Pieces of a paper menu ----
 
+extension PopoverAttachmentAnchor {
+	// A chip's menu hangs from the chip's first word, not its middle. What is chosen in the menu changes the chip's
+	// words and so its width, and a menu hung from the middle would slide under the pointer with every choice.
+	static var chipStart: PopoverAttachmentAnchor { .rect(.rect(CGRect(x: 0, y: 0, width: 72, height: 30))) }
+}
+
 // A menu's lowercase label.
 struct MenuLabel: View {
 	let text: String
@@ -266,20 +272,20 @@ struct MenuLabel: View {
 	}
 }
 
-// The quiet second line of a menu row, which turns with the row under the pointer.
+// The quiet second line of a menu row.
 struct MenuHint: View {
-	@Environment(\.menuRowLit) private var lit
 	let text: String
-	var body: some View { Text(text).font(.jost(12.5)).foregroundStyle(lit ? Th.bg : Th.ink3) }
+	var body: some View { Text(text).font(.jost(12.5)).foregroundStyle(Th.ink3) }
 }
 
 struct ChosenMark: View {
-	@Environment(\.menuRowLit) private var lit
-	var body: some View { Circle().fill(lit ? Th.bg : Th.blueMark).frame(width: 10, height: 10).accessibilityHidden(true) }
+	var body: some View { Circle().fill(Th.blueMark).frame(width: 10, height: 10).accessibilityHidden(true) }
 }
 
+// A hairline between two parts of a menu. It only divides, so it is not the black edge of something to act on, and
+// it stops short of the popover's rounded sides.
 struct MenuRule: View {
-	var body: some View { Rectangle().fill(Th.ink).frame(height: 2).padding(.horizontal, -6).padding(.vertical, 6) }
+	var body: some View { Rectangle().fill(Th.line).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 6) }
 }
 
 // ---- The session's connections ----
@@ -305,7 +311,7 @@ private struct ConnectionsChip: View {
 			}
 			.buttonStyle(.chip(active: open, tone: on.isEmpty ? Th.ink3 : Th.ink))
 			.disabled(session.sending)
-			.popover(isPresented: $open, arrowEdge: .top) {
+			.popover(isPresented: $open, attachmentAnchor: .chipStart, arrowEdge: .top) {
 				ConnectionsMenu(session: session) {
 					open = false
 					app.sheet = .connections(source?.id)
@@ -347,21 +353,21 @@ private struct ConnectionsMenu: View {
 			ScrollView {
 				VStack(spacing: 0) {
 					ForEach(mcp.usable(for: session)) { server in
-						let enabled = on.contains(server.name)
-						Button { mcp.toggle(server.name, for: session) } label: {
+						// The name keeps one weight on and off, so nothing but the switch moves.
+						Toggle(isOn: Binding { on.contains(server.name) } set: { _ in mcp.toggle(server.name, for: session) }) {
 							HStack(spacing: 10) {
 								ServerMark(name: server.name, title: server.shownTitle)
-								Text(server.shownTitle).font(.jost(14, enabled ? 600 : 400)).lineLimit(1).truncationMode(.tail)
-								Spacer(minLength: 0)
-								SwitchMark(on: enabled)
+								Text(server.shownTitle).lineLimit(1).truncationMode(.tail)
 							}
 						}
-						.buttonStyle(.menuRow)
-						.accessibilityAddTraits(.isToggle)
-						.accessibilityValue(enabled ? "On" : "Off")
+						.toggleStyle(.paper(row: true))
+						.accessibilityLabel(server.shownTitle)
 					}
 				}
+				// Room for a row's focus ring, which the scroll view would otherwise cut off at its edges.
+				.padding(4)
 			}
+			.padding(-4)
 			.frame(maxHeight: 320)
 			.fixedSize(horizontal: false, vertical: true)
 			Text("Switch off connections when the agent reads content you don’t trust.")

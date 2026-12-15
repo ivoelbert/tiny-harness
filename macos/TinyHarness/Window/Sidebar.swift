@@ -174,7 +174,6 @@ private struct GroupHeader: View {
 // One session's row: its name, which turns into a field to rename it, and whether it is at work or holds a draft.
 private struct SessionLabel: View {
 	@Environment(AppModel.self) private var app
-	@Environment(\.colorScheme) private var scheme
 	let row: SessionRow
 	let busy: Bool
 
@@ -189,7 +188,7 @@ private struct SessionLabel: View {
 			}
 			Spacer(minLength: 0)
 			if busy {
-				Morph(size: 10, edged: scheme == .light).accessibilityLabel("Working").accessibilityHidden(false)
+				Morph(size: 10).accessibilityLabel("Working").accessibilityHidden(false)
 			} else if app.renaming != row.id && app.hasDraft(row.id) {
 				Text("Draft").font(.caption).foregroundStyle(.secondary)
 			}

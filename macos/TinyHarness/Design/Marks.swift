@@ -92,8 +92,6 @@ struct Icon: View {
 // the marks by the title, in the list, and beside the timer move together.
 struct Morph: View {
 	var size: CGFloat = 14
-	// On the open session's yellow row, the triangle keeps a thin ink edge so it does not vanish into the row.
-	var edged = false
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	static let period = 2.4
@@ -107,18 +105,15 @@ struct Morph: View {
 
 	var body: some View {
 		TimelineView(.animation(paused: reduceMotion)) { context in
-			let (outline, color, edge) = reduceMotion ? (Self.triangle, Th.yellow, 1.0) : Self.frame(at: context.date)
-			ZStack {
-				if edged && edge > 0 { MorphShape(points: outline).fill(Th.black.opacity(edge)) }
-				MorphShape(points: outline).fill(color).scaleEffect(edged ? 1 - 0.22 * edge : 1)
-			}
-			.frame(width: size, height: size)
+			// The shape is its color and nothing else: no edge, in the list or anywhere.
+			let (outline, color) = reduceMotion ? (Self.triangle, Th.yellow) : Self.frame(at: context.date)
+			MorphShape(points: outline).fill(color).frame(width: size, height: size)
 		}
 		.frame(width: size, height: size)
 		.accessibilityHidden(true)
 	}
 
-	static func frame(at date: Date) -> ([CGPoint], Color, Double) {
+	static func frame(at date: Date) -> ([CGPoint], Color) {
 		let t = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
 		let shapes = [triangle, square, circle]
 		let colors = [Th.yellow, Th.red, Th.blueMark]
@@ -127,8 +122,7 @@ struct Morph: View {
 		let f = b.at > a.at ? Bezier.ease.y(at: (t - a.at) / (b.at - a.at)) : 0
 		let from = shapes[a.shape], to = shapes[b.shape]
 		let outline = zip(from, to).map { CGPoint(x: $0.x + ($1.x - $0.x) * f, y: $0.y + ($1.y - $0.y) * f) }
-		let edge = (a.shape == 0 ? 1 - f : 0) + (b.shape == 0 ? f : 0)
-		return (outline, colors[a.shape].mix(with: colors[b.shape], by: f), a.shape == b.shape ? (a.shape == 0 ? 1 : 0) : edge)
+		return (outline, colors[a.shape].mix(with: colors[b.shape], by: f))
 	}
 }
 

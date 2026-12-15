@@ -163,12 +163,36 @@ final class SessionTests: AppTestCase {
 		chip.click()
 		let sonnet = app.popovers.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Sonnet")).firstMatch
 		appears(sonnet, "The menu")
+		let place = app.popovers.firstMatch.frame
 		sonnet.click()
 		XCTAssertTrue(chip.label.contains("Sonnet"), chip.label)
 		app.popovers.buttons["Max"].click()
 		XCTAssertTrue(chip.label.contains("Max"), chip.label)
+		// Each choice changes the chip's width. The menu stays where it is, under the pointer.
+		XCTAssertEqual(app.popovers.firstMatch.frame, place)
 		app.typeKey(.escape, modifierFlags: [])
 		goes(app.popovers.firstMatch, "The menu")
+	}
+
+	func testTheConnectionsMenuSwitchesAServerOffAndOpensItsSheet() {
+		launch()
+		let chip = app.buttons["connections"]
+		XCTAssertEqual(chip.label, "3 connections")
+		chip.click()
+		// Each connection is a real switch, which the Mac reads as a checkbox that is 1 when on.
+		let slack = app.popovers.checkBoxes["Slack"]
+		appears(slack, "The menu")
+		XCTAssertEqual(slack.value as? Int, 1)
+		let place = app.popovers.firstMatch.frame
+		slack.click()
+		// The menu stays open, so several can be switched, and the chip keeps count.
+		XCTAssertEqual(slack.value as? Int, 0)
+		XCTAssertEqual(chip.label, "2 of 3 connections")
+		// The chip grew with its words. The menu stays where it is, under the pointer.
+		XCTAssertEqual(app.popovers.firstMatch.frame, place)
+		app.popovers.buttons["Manage connections"].click()
+		goes(app.popovers.firstMatch, "The menu")
+		appears(app.sheets.staticTexts["Account Connections"], "The connections sheet")
 	}
 
 	func testWithoutAPlanSendingOpensClaudeAndKeepsTheWords() {

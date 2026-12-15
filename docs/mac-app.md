@@ -37,6 +37,8 @@ These are decisions, not gaps. Do not "fix" them toward the page.
 - **A sheet's confirming button is the system's default button**, in the person's blue. Red stays on paper, for the one action of a place, such as New session on a project's page or Start schedule on a proposal.
 - **There are no toasts.** A failure is an alert, or a line in the sheet that is open. A success shows in the interface itself: the row appears, the switch moves.
 - **Find is the field at the top of the sidebar**, not a dialog. ⌘K puts the keyboard there, the list shows the matches as you type, Return opens the first, and the down arrow walks into them.
+- **The composer's two menus are paper inside the system's popover.** Their rows answer the pointer with the quiet fill, not by turning black as the page's do, and a hairline divides them: a black block or a black rule inside a rounded popover fights its shape. A menu hangs from the start of its chip, so it stays still while a choice in it changes the chip's words.
+- **The working shape has no edge.** In the sidebar it is its color alone, as everywhere else.
 - **Moving a session and choosing a project are menus**, as are a session's other actions, offered in the toolbar, on a right click, and in the Session menu.
 - **The calendar's view, its project filter, and New Schedule are in the toolbar**, as in Calendar. The month's name and its arrows stay on the paper.
 - **Text passing under the toolbar is cut at a hard edge**, not faded, so half-faded words never sit behind the session's name.

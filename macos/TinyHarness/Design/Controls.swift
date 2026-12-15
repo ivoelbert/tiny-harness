@@ -175,8 +175,11 @@ extension ButtonStyle where Self == RowStyle {
 	static func row(inset: Bool = false, active: Bool = false) -> RowStyle { RowStyle(inset: inset, active: active) }
 }
 
-// ---- A row of a paper menu: it turns black under the pointer, as cut paper does ----
+// ---- A row of a paper menu ----
 
+// A menu here is the Mac's own rounded popover with paper inside (`paperMenu`). Its rows answer the pointer with the
+// quiet fill, as every other row on paper does. The page's rows turn black, which suits its square menu with a hard
+// edge; a black block inside a rounded popover fights the popover's shape.
 struct MenuRowStyle: ButtonStyle {
 	var danger = false
 
@@ -184,11 +187,10 @@ struct MenuRowStyle: ButtonStyle {
 		ControlStyle { label, state in
 			label
 				.font(.jost(14))
-				.foregroundStyle(state.lit || state.down ? (danger ? Th.white : Th.bg) : state.enabled ? (danger ? Th.danger : Th.ink) : Th.ink3)
+				.foregroundStyle(state.enabled ? (danger ? Th.danger : Th.ink) : Th.ink3)
 				.padding(.horizontal, 10).padding(.vertical, 6)
 				.frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-				.background(state.down ? (danger ? Th.red : Th.ink).opacity(0.8) : state.lit ? (danger ? Th.red : Th.ink) : .clear)
-				.environment(\.menuRowLit, state.lit || state.down)
+				.background(state.down ? (danger ? Th.danger.opacity(0.2) : Th.fillStrong) : state.lit ? (danger ? Th.dangerSoft : Th.fill) : .clear)
 		}
 		.makeBody(configuration: configuration)
 	}
@@ -197,11 +199,6 @@ struct MenuRowStyle: ButtonStyle {
 extension ButtonStyle where Self == MenuRowStyle {
 	static var menuRow: MenuRowStyle { MenuRowStyle() }
 	static func menuRow(danger: Bool) -> MenuRowStyle { MenuRowStyle(danger: danger) }
-}
-
-// A menu row's quieter parts (a hint, a state) read this to turn with the row.
-extension EnvironmentValues {
-	@Entry var menuRowLit = false
 }
 
 // ---- A link in the harness's own words ----
@@ -281,19 +278,26 @@ struct SwitchMark: View {
 	}
 }
 
-// A toggle on paper: the switch, then what it turns on.
+// A toggle on paper: the switch, then what it turns on. As a row of a menu it is as wide as the menu, with what it
+// turns on first and the switch at the far edge, and a click anywhere on the row turns it.
 struct PaperSwitchStyle: ToggleStyle {
+	var row = false
+
 	func makeBody(configuration: Configuration) -> some View {
 		Button { configuration.isOn.toggle() } label: {
 			HStack(spacing: 10) {
-				SwitchMark(on: configuration.isOn)
+				if !row { SwitchMark(on: configuration.isOn) }
 				configuration.label
+				if row {
+					Spacer(minLength: 0)
+					SwitchMark(on: configuration.isOn)
+				}
 			}
 		}
 		.buttonStyle(ControlStyle { label, state in
 			label
-				.font(.jost(13.5, 500))
-				.padding(.horizontal, 8).frame(minHeight: 30)
+				.font(.jost(row ? 14 : 13.5, 500))
+				.padding(.horizontal, row ? 10 : 8).frame(maxWidth: row ? .infinity : nil, minHeight: row ? 34 : 30)
 				.background(state.down ? Th.fillStrong : state.lit ? Th.fill : .clear)
 				.opacity(state.enabled ? 1 : 0.5)
 		})
@@ -304,6 +308,7 @@ struct PaperSwitchStyle: ToggleStyle {
 
 extension ToggleStyle where Self == PaperSwitchStyle {
 	static var paper: PaperSwitchStyle { PaperSwitchStyle() }
+	static func paper(row: Bool) -> PaperSwitchStyle { PaperSwitchStyle(row: row) }
 }
 
 // ---- Small pieces on paper ----
@@ -387,6 +392,6 @@ extension View {
 
 	// A paper menu inside the Mac's own popover, which places it and closes it on Esc or a click anywhere else.
 	func paperMenu(width: CGFloat = 288) -> some View {
-		padding(6).frame(width: width).foregroundStyle(Th.ink).presentationBackground(Th.surface)
+		padding(8).frame(width: width).foregroundStyle(Th.ink).presentationBackground(Th.surface)
 	}
 }
