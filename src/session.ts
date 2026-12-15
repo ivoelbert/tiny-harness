@@ -5,15 +5,19 @@
 // follows that file, copies the events into its SQLite log, and forwards them to open pages.
 import { DurableObject } from "cloudflare:workers";
 import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
-import { ANTHROPIC_HOST, GITHUB_HOSTS, SCHEDULES_HOST } from "./egress";
+import { ANTHROPIC_HOST, GITHUB_HOSTS, SCHEDULES_HOST, THREADS_HOST } from "./egress";
 import { LineReader, classify, toStored, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
 import type { Preferences, Project, Setup } from "./projects";
-import { SCHEDULED_RUN, SYSTEM_PROMPT } from "./prompt";
+import { SCHEDULED_RUN, SYSTEM_PROMPT, THREAD } from "./prompt";
+import { replyOf, type ThreadReply } from "./threads";
 
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
-export type Message = Preferences & { text: string; branch?: string; timezone?: string };
-type Connections = { on: string[] } | { off: string[] };
+// `agent` is set for a message the agent of a thread's session wrote, instead of the person.
+export type Message = Preferences & { text: string; branch?: string; timezone?: string; agent?: boolean };
+export type Connections = { on: string[] } | { off: string[] };
+// What starts a session without the person writing its first message: a schedule's run, or a session's thread.
+export type Origin = "schedule" | "thread";
 
 // Builders share the container image with sessions, but have their own machines, no session owner,
 // and no entry in the registry's session list. They never run Claude or restore a user's disk.
@@ -176,14 +180,16 @@ export class Session extends DurableObject<Env> {
 				}
 			}
 			this.kv.put("turns", n);
+			this.kv.put("name", id);
 			this.kv.delete("inspectOnly");
 			// A schedule's run starts with the message the person saved, sent by the harness.
 			const scheduled = n === 1 && this.kv.get<boolean>("scheduled") === true;
+			const origin: Origin | undefined = scheduled ? "schedule" : this.kv.get<boolean>("thread") ? "thread" : undefined;
 			this.kv.put<Preferences>("preferences", { model: message.model, effort: message.effort });
-			this.append({ type: "harness.user", turn: n, text: message.text, model: message.model, effort: message.effort, ...(scheduled ? { scheduled } : {}) });
+			this.append({ type: "harness.user", turn: n, text: message.text, model: message.model, effort: message.effort, ...(scheduled ? { scheduled } : {}), ...(message.agent ? { agent: true } : {}) });
 			try {
 				if (!needsCheckout) await this.ensureContainer();
-				const launched = await this.run(LAUNCH, [turnDir(n), this.claudeSession(), ...claudeCommand(message, setup, scheduled)], { stdin: message.text, cwd: "/workspace" });
+				const launched = await this.run(LAUNCH, [turnDir(n), this.claudeSession(), ...claudeCommand(message, setup, origin)], { stdin: message.text, cwd: "/workspace" });
 				if (launched.exitCode !== 0) throw new Error(`The turn did not start: ${launched.text.slice(0, 500)}`);
 			} catch (error) {
 				this.append({ type: "harness.turn_end", turn: n, exitCode: null, error: String(error) });
@@ -265,6 +271,32 @@ export class Session extends DurableObject<Env> {
 		if (this.owner()) this.append({ type: "harness.schedule_answer", proposal, started });
 	}
 
+	// Called by the threads gateway when the agent starts a thread or writes to one again, so the conversation
+	// shows it and the page learns that the list of sessions changed.
+	async recordThread(thread: { thread: string; name: string; again: boolean }): Promise<void> {
+		this.append({ type: "harness.thread", ...thread });
+	}
+
+	// What a thread of this session starts from: the same repository, branch, and connections, and the model and
+	// effort of its latest message. `id` is the session's ID in its account's registry, and `thread` is true for
+	// a session that is itself a thread, which starts none.
+	threadBase(): { id: string | undefined; thread: boolean; setup: Setup | undefined; connections: Connections; preferences: Partial<Preferences> } {
+		return {
+			id: this.kv.get<string>("name") ?? this.turn?.id,
+			thread: this.kv.get<boolean>("thread") === true,
+			setup: this.kv.get<Setup>("setup"),
+			connections: this.connections(),
+			preferences: this.kv.get<Preferences>("preferences") ?? {},
+		};
+	}
+
+	// How the latest turn went and what the agent said last, for the session that started this thread.
+	reply(): ThreadReply {
+		// A turn's result and end are the last events of its log, but for a name or a note that came after.
+		const rows = this.sql.exec<{ json: string }>("SELECT json FROM events ORDER BY seq DESC LIMIT 30").toArray();
+		return replyOf(rows.map((row) => JSON.parse(row.json)), { running: Boolean(this.turn), started: this.kv.get<number>("turns") !== undefined });
+	}
+
 	// What a schedule proposed from this session starts from: the session's project, and the model and effort of
 	// its latest message.
 	scheduleDefaults(): Partial<Preferences> & { scope?: string } {
@@ -276,10 +308,11 @@ export class Session extends DurableObject<Env> {
 		return this.kv.get<string>("owner");
 	}
 
-	// `scheduled` marks a session a schedule starts, whose first message the harness sends.
-	setOwner(user: string, setup?: Setup, off?: string[], scheduled = false): void {
+	// `origin` marks a session a schedule or another session's agent starts, whose first message the harness sends.
+	setOwner(user: string, setup?: Setup, off?: string[], origin?: Origin): void {
 		this.kv.put("owner", user);
-		if (scheduled) this.kv.put("scheduled", true);
+		if (origin === "schedule") this.kv.put("scheduled", true);
+		if (origin === "thread") this.kv.put("thread", true);
 		if (setup) {
 			this.kv.put("setup", setup);
 			this.setConnections({ on: setup.connections });
@@ -597,6 +630,7 @@ export class Session extends DurableObject<Env> {
 		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user } }));
 		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props: { session: this.ctx.id.toString(), user } }));
 		await this.container.interceptOutboundHttp(SCHEDULES_HOST, this.ctx.exports.SchedulesEgress({ props: { session: this.ctx.id.toString(), user } }));
+		await this.container.interceptOutboundHttp(THREADS_HOST, this.ctx.exports.ThreadsEgress({ props: { session: this.ctx.id.toString(), user } }));
 		const github = this.ctx.exports.GitHubEgress({ props: { session: this.ctx.id.toString(), user } });
 		for (const host of GITHUB_HOSTS) await this.container.interceptOutboundHttps(host, github);
 	}
@@ -730,8 +764,8 @@ const turnDir = (n: number) => `${TURNS_DIR}/${n}`;
 const roomIn = (client: Client) => (client.controller.desiredSize ?? 0) > 0;
 
 // Stock Claude Code, one prompt, the shell as its only tool, events as JSON lines.
-function claudeCommand(message: Message, setup?: Setup, scheduled = false): string[] {
-	const prompt = SYSTEM_PROMPT + (scheduled ? SCHEDULED_RUN : "");
+function claudeCommand(message: Message, setup?: Setup, origin?: Origin): string[] {
+	const prompt = SYSTEM_PROMPT + (origin === "schedule" ? SCHEDULED_RUN : origin === "thread" ? THREAD : "");
 	return [
 		"claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--tools", "Bash",

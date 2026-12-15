@@ -7,10 +7,18 @@ export const projectHooks = {};
 const unfiled = { id: null, name: "No project" };
 export const projectOf = (id) => state.projects.find((project) => project.id === id) ?? null;
 
+// The session whose agent started the open one, when the open one is a thread.
+const above = () => {
+	const row = state.sessions.find((session) => session.id === state.current.id);
+	return row?.parentId ? state.sessions.find((session) => session.id === row.parentId) : undefined;
+};
+
 export function renderProjectHeader() {
 	const { project, current } = state;
-	$("parent").hidden = !project;
-	$("parent").textContent = project?.name ?? "";
+	// A thread is read under its session, and a session under its project.
+	const session = above();
+	$("parent").hidden = !project && !session;
+	$("parent").textContent = session ? titleText(session.title) : project?.name ?? "";
 	$("choose-project").hidden = !!current.id || current.sending;
 	$("choose-project").replaceChildren(icon("folder"), project ? "Change project" : "Choose project", icon("chevron-down", "icon-sm"));
 	$("poster").textContent = project?.name ?? "what should we work on?";
@@ -59,7 +67,7 @@ export function showProjects(project = null) {
 	const list = $("library-list");
 	list.replaceChildren();
 	if (project) {
-		const sessions = state.sessions.filter((s) => s.projectId === project.id && !s.run);
+		const sessions = state.sessions.filter((s) => s.projectId === project.id && !s.run && !s.parentId);
 		list.append(el("p", "group-label", "Sessions"));
 		for (const session of sessions) {
 			const date = new Date(session.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
@@ -77,7 +85,7 @@ export function showProjects(project = null) {
 			if (!group.length) continue;
 			if (archived) list.append(el("p", "group-label", "Archived"));
 			for (const p of group) {
-				const count = state.sessions.filter((s) => s.projectId === p.id && !s.run).length;
+				const count = state.sessions.filter((s) => s.projectId === p.id && !s.run && !s.parentId).length;
 				const item = row(p.name, plural(count, "session"), () => showProjects(p), "folder");
 				item.append(icon("chevron-right", "icon-sm"));
 				list.append(item);
@@ -90,7 +98,7 @@ export function showProjects(project = null) {
 	else start.focus({ preventScroll: true });
 }
 $("projects").onclick = $("all-projects").onclick = () => showProjects();
-$("parent").onclick = () => showProjects(state.project);
+$("parent").onclick = () => (above() ? projectHooks.open(above().id) : showProjects(state.project));
 $("project-services").onclick = () => openConnections(null, browsing);
 $("project-schedules").onclick = () => {
 	library.close();

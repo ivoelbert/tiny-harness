@@ -5,21 +5,24 @@ import { auth } from "@modelcontextprotocol/client";
 import { CATALOG, catalogEntry, ready, urlFor, urlsOf, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
-import { connectionRegistry, startingPoint, type Project, type NewSession, type Preferences } from "./projects";
+import { connectionRegistry, startingPoint, type Project, type NewSession, type Preferences, type Setup } from "./projects";
 import { describe, nextAfter, occurrences, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
+import type { Connections } from "./session";
 import { SESSION_MS, mayJoin, randomToken, sha256, type Identity } from "./signin";
+import type { NewThread, ThreadMessage } from "./threads";
 import { seal, unseal } from "./vault";
 
 // `scheduleId` names the schedule that started a session. `run` is true until the person writes in it: until then
 // it is filed with its schedule instead of with the project's sessions, and only the newest runs are kept.
-export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean };
+// `parentId` names the session whose agent started this one as a thread. A thread is filed under that session.
+export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean; parentId: string | null };
 export type Profile = { name: string; email: string; provider: Identity["provider"]; avatar: string | null };
 // The account's Claude connection, as the page may see it. `endedAt` is set once Anthropic refused the token,
 // such as after the person revoked it, so the page asks them to connect again.
 export type ClaudeInfo = { connectedAt: number; expiresAt: number; endedAt?: number };
 type StoredClaude = ClaudeInfo & { sealed: string };
 
-type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number };
+type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number; parent_id: string | null };
 type McpRow = { name: string; title: string | null; url: string; header_names: string; tools: string | null };
 // `app` and `scope` are set for a built-in server. Every method that may use the deployment's OAuth apps
 // takes them from its caller as `apps`; see appsOf() for why the Registry does not read them itself.
@@ -58,6 +61,11 @@ const REFUSED = { busy: "The previous run is still going.", claude: "Connect Cla
 
 const shown = (settings: ScheduleSettings): Shown => ({ ...settings, when: describe(settings.repeat) });
 
+const info = (row: Row): SessionInfo => ({
+	id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at, projectId: row.project_id, running: Boolean(row.running),
+	scheduleId: row.schedule_id, run: Boolean(row.run), parentId: row.parent_id, ...(row.preferences && JSON.parse(row.preferences)),
+});
+
 export class Registry extends DurableObject<Env> {
 	private readonly sql: SqlStorage;
 	// The last task of each MCP server's queue. Tasks that read and then write a server's record run one at a time.
@@ -81,6 +89,7 @@ export class Registry extends DurableObject<Env> {
 		if (!columns.includes("running")) this.sql.exec("ALTER TABLE sessions ADD COLUMN running INTEGER NOT NULL DEFAULT 0");
 		if (!columns.includes("schedule_id")) this.sql.exec("ALTER TABLE sessions ADD COLUMN schedule_id TEXT");
 		if (!columns.includes("run")) this.sql.exec("ALTER TABLE sessions ADD COLUMN run INTEGER NOT NULL DEFAULT 0");
+		if (!columns.includes("parent_id")) this.sql.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
 		// `settings` and `proposal` are ScheduleSettings as JSON. `next` is the next run the alarm starts.
 		this.sql.exec("CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, settings TEXT, proposal TEXT, next INTEGER, created_at INTEGER NOT NULL)");
 		// What happened at each run. `at` is when it was due, and `session_id` the session it ran in.
@@ -209,21 +218,18 @@ export class Registry extends DurableObject<Env> {
 		return this.projects().find((project) => project.id === id && !project.archived);
 	}
 
-	move(id: string, projectId: string | null): boolean {
-		if (projectId !== null && !this.activeProject(projectId)) return false;
-		return this.sql.exec("UPDATE sessions SET project_id = ? WHERE id = ?", projectId, id).rowsWritten > 0;
+	// A session's threads are filed with it, so they move with it, and a thread does not move by itself.
+	move(id: string, projectId: string | null): { moved: true } | { error: string } {
+		if (projectId !== null && !this.activeProject(projectId)) return { error: "This project is no longer available." };
+		if (this.sessionRow(id)?.parent_id) return { error: "A thread stays with its session. Move the session instead." };
+		this.sql.exec("UPDATE sessions SET project_id = ? WHERE id = ? OR parent_id = ?", projectId, id, id);
+		return { moved: true };
 	}
 
 	// ---- Sessions ----
 
 	list(): SessionInfo[] {
-		return this.sql
-			.exec<Row>("SELECT * FROM sessions ORDER BY updated_at DESC")
-			.toArray()
-			.map((row) => ({
-				id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at, projectId: row.project_id, running: Boolean(row.running),
-				scheduleId: row.schedule_id, run: Boolean(row.run), ...(row.preferences && JSON.parse(row.preferences)),
-			}));
+		return this.sql.exec<Row>("SELECT * FROM sessions ORDER BY updated_at DESC").toArray().map(info);
 	}
 
 	// `run` is set for a session a schedule starts, which is named after its schedule.
@@ -231,13 +237,21 @@ export class Registry extends DurableObject<Env> {
 		const { projectId } = options;
 		const project = projectId ? this.activeProject(projectId) : undefined;
 		if (projectId && !project) return;
-		const choice = { model: options.model, effort: options.effort };
-		const session: SessionInfo = { id: crypto.randomUUID(), title: run?.title ?? "", createdAt: Date.now(), updatedAt: Date.now(), projectId, running: false, scheduleId: run?.schedule ?? null, run: Boolean(run), ...choice };
-		this.sql.exec(
-			"INSERT INTO sessions (id, title, created_at, updated_at, project_id, preferences, schedule_id, run) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-			session.id, session.title, session.createdAt, session.updatedAt, projectId, JSON.stringify(choice), session.scheduleId, Number(session.run),
-		);
+		const session = this.insert({ title: run?.title ?? "", projectId, scheduleId: run?.schedule ?? null, run: Boolean(run), parentId: null, model: options.model, effort: options.effort });
 		return { session, setup: project && startingPoint(project, options) };
+	}
+
+	private insert(given: Pick<SessionInfo, "title" | "projectId" | "scheduleId" | "run" | "parentId" | "model" | "effort">): SessionInfo {
+		const session: SessionInfo = { id: crypto.randomUUID(), createdAt: Date.now(), updatedAt: Date.now(), running: false, ...given };
+		this.sql.exec(
+			"INSERT INTO sessions (id, title, created_at, updated_at, project_id, preferences, schedule_id, run, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			session.id, session.title, session.createdAt, session.updatedAt, session.projectId, JSON.stringify({ model: session.model, effort: session.effort }), session.scheduleId, Number(session.run), session.parentId,
+		);
+		return session;
+	}
+
+	private sessionRow(id: string): Row | undefined {
+		return this.sql.exec<Row>("SELECT * FROM sessions WHERE id = ?", id).toArray()[0];
 	}
 
 	setPreferences(id: string, { model, effort }: Preferences): void {
@@ -280,9 +294,69 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	// A run whose session is deleted is over, so its schedule is free to run again.
-	remove(id: string): void {
+	private remove(id: string): void {
 		this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
 		this.sql.exec("UPDATE runs SET state = 'stopped', ended_at = ? WHERE session_id = ? AND state = 'running'", Date.now(), id);
+	}
+
+	// Deletes a session with its machine, its files, and its conversation, and its threads with it.
+	async erase(id: string): Promise<void> {
+		for (const thread of this.threads(id)) await this.erase(thread.id);
+		await this.env.SESSION.getByName(id).erase();
+		this.remove(id);
+	}
+
+	// ---- Threads ----
+
+	// The threads a session's agent started, in the order it started them.
+	threads(parent: string): SessionInfo[] {
+		return this.sql.exec<Row>("SELECT * FROM sessions WHERE parent_id = ? ORDER BY created_at, rowid", parent).toArray().map(info);
+	}
+
+	// Starts a thread of `parent` as the page starts a session, with what the parent's session has: its project,
+	// its repository and branch in `setup`, and its `connections`. Then sends the agent's prompt as the first message.
+	async threadStart(user: string, parent: string, thread: NewThread, setup: Setup | undefined, connections: Connections): Promise<{ thread: SessionInfo; failed: boolean } | { error: string }> {
+		const row = this.sessionRow(parent);
+		if (!row) return { error: "This session is gone." };
+		if (row.parent_id) return { error: "This session is a thread, and a thread cannot start threads. Do the work here." };
+		const blocked = this.threadBlocked();
+		if (blocked) return { error: blocked };
+		const { name, prompt, model, effort } = thread;
+		const created = this.insert({ title: name, projectId: row.project_id, scheduleId: null, run: false, parentId: parent, model, effort });
+		try {
+			const session = this.env.SESSION.getByName(created.id);
+			await session.setOwner(user, setup, undefined, "thread");
+			await session.setConnections(connections);
+			const result = await session.send({ text: prompt, model, effort, agent: true }, created.id);
+			if (!result.accepted) {
+				// Nothing was written to the thread, as when the repository could not be checked out.
+				await this.erase(created.id);
+				return { error: result.reason };
+			}
+			return { thread: { ...created, running: !result.failed }, failed: Boolean(result.failed) };
+		} catch (error) {
+			console.error(JSON.stringify({ threads: "thread did not start", parent, error: String(error) }));
+			await this.erase(created.id).catch(() => undefined);
+			return { error: "The thread could not start." };
+		}
+	}
+
+	// The agent of `parent` writes to one of its threads again.
+	async threadSend(parent: string, id: string, { prompt, model, effort }: ThreadMessage): Promise<{ sent: true; failed: boolean } | { error: string }> {
+		if (this.sessionRow(id)?.parent_id !== parent) return { error: "No such thread." };
+		const blocked = this.threadBlocked();
+		if (blocked) return { error: blocked };
+		const result = await this.env.SESSION.getByName(id).send({ text: prompt, model, effort, agent: true }, id);
+		if (!result.accepted) return { error: result.reason };
+		this.sql.exec("UPDATE sessions SET updated_at = ?, preferences = ? WHERE id = ?", Date.now(), JSON.stringify({ model, effort }), id);
+		return { sent: true, failed: Boolean(result.failed) };
+	}
+
+	// Why a session cannot set a thread to work now, if it cannot. A session starts as many threads as its agent
+	// asks for: the person's plan is the only limit on how many run at once.
+	private threadBlocked(): string | undefined {
+		const claude = this.claudeInfo();
+		if (!claude || claude.endedAt || claude.expiresAt <= Date.now()) return "Claude is not connected. Only the user can connect it, in tiny-harness.";
 	}
 
 	// ---- Schedules ----
@@ -347,7 +421,7 @@ export class Registry extends DurableObject<Env> {
 		this.sql.exec("DELETE FROM schedules WHERE id = ?", id);
 		this.sql.exec("DELETE FROM runs WHERE schedule_id = ?", id);
 		await this.arm();
-		await Promise.all(sessions.map((session) => this.eraseSession(session.id)));
+		await Promise.all(sessions.map((session) => this.erase(session.id)));
 	}
 
 	// Starts a run now, whether or not the schedule is on.
@@ -434,16 +508,16 @@ export class Registry extends DurableObject<Env> {
 			sessionId = created.session.id;
 			this.sql.exec("UPDATE runs SET session_id = ? WHERE id = ?", sessionId, run);
 			const session = this.env.SESSION.getByName(sessionId);
-			await session.setOwner(user, created.setup, projectId ? undefined : [], true);
+			await session.setOwner(user, created.setup, projectId ? undefined : [], "schedule");
 			const result = await session.send({ text: settings.prompt, model, effort }, sessionId);
 			if (!result.accepted) {
 				// Nothing was written to the session, as when the repository could not be checked out.
-				await this.eraseSession(sessionId);
+				await this.erase(sessionId);
 				failed(result.reason, null);
 			} else if (result.failed) failed(null, sessionId);
 		} catch (error) {
 			console.error(JSON.stringify({ schedules: "run did not start", schedule: id, error: String(error) }));
-			if (sessionId) await this.eraseSession(sessionId).catch(() => undefined);
+			if (sessionId) await this.erase(sessionId).catch(() => undefined);
 			failed("The run could not start.", null);
 		}
 		return run;
@@ -453,12 +527,7 @@ export class Registry extends DurableObject<Env> {
 	private async prune(schedule: string): Promise<void> {
 		this.sql.exec("DELETE FROM runs WHERE at < ?", Date.now() - KEEP_RECORDS_MS);
 		const old = this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE schedule_id = ? AND run = 1 AND running = 0 ORDER BY created_at DESC LIMIT -1 OFFSET ?", schedule, KEEP_RUN_SESSIONS).toArray();
-		for (const { id } of old) await this.eraseSession(id).catch((error: unknown) => console.error(JSON.stringify({ schedules: "erase failed", session: id, error: String(error) })));
-	}
-
-	private async eraseSession(id: string): Promise<void> {
-		await this.env.SESSION.getByName(id).erase();
-		this.remove(id);
+		for (const { id } of old) await this.erase(id).catch((error: unknown) => console.error(JSON.stringify({ schedules: "erase failed", session: id, error: String(error) })));
 	}
 
 	// Sets the alarm for the next thing to do: a run to start, or a run that has gone on too long to stop.

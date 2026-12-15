@@ -4,7 +4,7 @@
 // transcript.js (drawing one session). This one ties them together.
 import { api, onSignedOut } from "./api.js";
 import { state, MODELS, EFFORTS } from "./state.js";
-import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText } from "./ui.js";
+import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
 import { openClaude, claudeHooks } from "./claude.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, showSetup, find } from "./projects.js";
@@ -314,16 +314,80 @@ scheduleHooks.openSession = async (id) => {
 let renamed = null;
 let renaming = false;
 
+// The sessions whose threads the person folded away, kept for this browser.
+const folded = new Set(JSON.parse(localStorage.getItem("folded") ?? "[]"));
+
+// A session's entry in the list. `busy` shows the running mark, which a session also wears while a thread of it runs.
+function sessionLink(session, open, busy = session.running) {
+	// A link, so it can open in another tab. A plain click switches here.
+	const link = el("a", "session");
+	link.href = pathOf(session.id);
+	link.title = titleText(session.title);
+	if (session.id === open) link.setAttribute("aria-current", "page");
+	link.append(el("span", `session-title${session.id === renamed ? " renamed" : ""}`, link.title));
+	if (busy) link.append(el("span", "morph small"));
+	else if (session.draft?.text) link.append(el("span", "draft", "draft"));
+	link.addEventListener("contextmenu", (event) => openContextMenu(event, link, session.id));
+	link.addEventListener("click", (event) => {
+		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+		event.preventDefault();
+		if (event.target.closest(".rename-field")) return;
+		void openSession(session.id, { history: "push" });
+	});
+	return link;
+}
+
+// A session with its threads under it, in the order the agent started them, so a thread keeps its place while
+// others work. The button at the end of the session's row counts them and folds them away.
+function family(session, threads, open) {
+	const node = el("div", "family");
+	const head = el("div", "family-head");
+	const inner = el("div");
+	const list = el("div", "threads");
+	list.append(inner);
+	inner.append(...threads.map((thread) => sessionLink(thread, open)));
+	const fold = el("button", "fold");
+	fold.type = "button";
+	fold.append(el("span", "", String(threads.length)), icon("chevron-down", "icon-sm"));
+	// The open thread always shows, whatever was folded.
+	const set = (shut) => {
+		node.classList.toggle("folded", shut);
+		inner.inert = shut;
+		fold.setAttribute("aria-expanded", String(!shut));
+		fold.setAttribute("aria-label", `${shut ? "Show" : "Hide"} ${plural(threads.length, "thread")}`);
+	};
+	set(folded.has(session.id) && !threads.some((thread) => thread.id === open));
+	fold.addEventListener("click", () => {
+		const shut = !node.classList.contains("folded");
+		if (shut) folded.add(session.id);
+		else folded.delete(session.id);
+		localStorage.setItem("folded", JSON.stringify([...folded].filter(listed)));
+		set(shut);
+	});
+	head.append(sessionLink(session, open, session.running || threads.some((thread) => thread.running)), fold);
+	node.append(head, list);
+	return node;
+}
+
 function renderSessions() {
 	// The list is drawn again when a session's name or state changes, which would end a rename in progress.
 	if (renaming) return;
 	const { current } = state;
 	const open = state.view === "schedules" ? null : current.id;
+	const threads = new Map();
+	for (const session of state.sessions) {
+		if (!listed(session.parentId)) continue;
+		if (!threads.has(session.parentId)) threads.set(session.parentId, []);
+		threads.get(session.parentId).push(session);
+	}
+	for (const list of threads.values()) list.sort((a, b) => a.createdAt - b.createdAt);
 	// Sessions arrive newest first, so the first row for each project also orders the groups.
 	const groups = new Map();
 	for (const session of state.sessions) {
+		if (listed(session.parentId)) continue;
 		const project = projectOf(session.projectId);
-		if ((project?.archived || session.run) && session.id !== open) continue;
+		const under = threads.get(session.id) ?? [];
+		if ((project?.archived || session.run) && session.id !== open && !under.some((thread) => thread.id === open)) continue;
 		if (!groups.has(project)) {
 			const group = el("section");
 			const heading = el("h2", "group-label");
@@ -334,22 +398,7 @@ function renderSessions() {
 			group.append(heading);
 			groups.set(project, group);
 		}
-		// A link, so it can open in another tab. A plain click switches here.
-		const link = el("a", "session");
-		link.href = pathOf(session.id);
-		link.title = titleText(session.title);
-		if (session.id === open) link.setAttribute("aria-current", "page");
-		link.append(el("span", `session-title${session.id === renamed ? " renamed" : ""}`, link.title));
-		if (session.running) link.append(el("span", "morph small"));
-		else if (session.draft?.text) link.append(el("span", "draft", "draft"));
-		link.addEventListener("contextmenu", (event) => openContextMenu(event, link, session.id));
-		link.addEventListener("click", (event) => {
-			if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-			event.preventDefault();
-			if (event.target.closest(".rename-field")) return;
-			void openSession(session.id, { history: "push" });
-		});
-		groups.get(project).append(link);
+		groups.get(project).append(under.length ? family(session, under, open) : sessionLink(session, open));
 	}
 	if (groups.size) $("sessions").replaceChildren(...groups.values());
 	else $("sessions").replaceChildren(el("p", "sessions-empty", "Your sessions appear here."));
@@ -450,6 +499,8 @@ function openSession(id, { history: how = "replace", projectId = null } = {}) {
 	$("title").textContent = titleText(row?.title);
 	document.title = id || state.project ? `${id ? $("title").textContent : state.project.name} · tiny-harness` : "tiny-harness";
 	$("session-menu-button").hidden = !id;
+	// A thread stays with its session, so it does not move by itself.
+	$("session-menu").querySelector('[data-action="move"]').hidden = !!row?.parentId;
 	showWelcome(!session.sending && (!id || session.started === false));
 	setLive(session.liveText ? "text" : "", session.liveText ?? "");
 	input.value = session.draft.text ?? "";
@@ -488,23 +539,47 @@ async function loadSetup(session) {
 	}
 }
 
-// Only the open session needs a live stream. Refresh the small index while another one is working.
-setInterval(async () => {
-	if (!state.me || document.hidden || !state.sessions.some((s) => s.running && s.id !== state.current.id)) return;
-	try {
-		let changed = false;
-		for (const item of await api("GET", "/sessions")) {
-			const row = listed(item.id);
-			if (!row || item.id === state.current.id || opened.get(item.id)?.sending) continue;
-			if (row.running !== item.running || row.title !== item.title) {
-				row.running = item.running;
-				row.title = item.title;
-				changed = true;
-			}
+// Reads the list of sessions again: the ones that are new, such as a thread the agent just started, and the
+// names and states of the others.
+async function refreshSessions() {
+	let changed = false;
+	for (const item of await api("GET", SESSIONS)) {
+		const row = listed(item.id);
+		if (!row) {
+			state.sessions.push(item);
+			changed = true;
+		} else if (item.id !== state.current.id && !opened.get(item.id)?.sending && (row.running !== item.running || row.title !== item.title)) {
+			row.running = item.running;
+			row.title = item.title;
+			changed = true;
 		}
-		if (changed) renderSessions();
-	} catch {}
+	}
+	if (!changed) return;
+	state.sessions.sort((a, b) => b.updatedAt - a.updatedAt);
+	renderWorkspace();
+}
+
+// Only the open session needs a live stream. Refresh the small index while another one is working.
+setInterval(() => {
+	if (!state.me || document.hidden || !state.sessions.some((s) => s.running && s.id !== state.current.id)) return;
+	void refreshSessions().catch(() => {});
 }, 4000);
+
+// The agent started a thread or wrote to one. Several in a row are read with one request.
+let threadsTimer;
+hooks.threads = () => {
+	clearTimeout(threadsTimer);
+	threadsTimer = setTimeout(() => void refreshSessions().catch(() => {}), 300);
+};
+hooks.openThread = async (id) => {
+	try {
+		if (!listed(id)) await refreshSessions();
+		if (!listed(id)) return toast("That thread is gone.", "alert");
+		openSession(id, { history: "push" });
+	} catch (error) {
+		toast(error.message, "alert");
+	}
+};
 
 projectHooks.fresh = (projectId, carryDraft) => {
 	const { current } = state;
@@ -530,6 +605,8 @@ projectHooks.move = async (row, projectId) => {
 	try {
 		await api("PATCH", `/sessions/${row.id}`, { projectId });
 		row.projectId = projectId;
+		// A session's threads are filed with it.
+		for (const thread of state.sessions) if (thread.parentId === row.id) thread.projectId = projectId;
 		if (state.current.id === row.id) {
 			state.current.projectId = projectId;
 			state.project = projectOf(projectId);
@@ -582,6 +659,7 @@ contextMenu.addEventListener("toggle", (event) => {
 function openContextMenu(event, entry, id) {
 	event.preventDefault();
 	contextFor = id;
+	contextMenu.querySelector('[data-action="move"]').hidden = !!listed(id)?.parentId;
 	if (contextMenu.matches(":popover-open")) contextMenu.hidePopover();
 	document.querySelector(".session.menu-target")?.classList.remove("menu-target");
 	entry.classList.add("menu-target");
@@ -597,19 +675,27 @@ function openContextMenu(event, entry, id) {
 }
 
 async function deleteSession(id) {
-	const ok = await confirmAction({ title: "delete this session?", text: "Its container, its files, and its conversation are deleted. This cannot be undone.", ok: "Delete session" });
+	const under = state.sessions.filter((session) => session.parentId === id);
+	const thread = !!listed(id)?.parentId;
+	const ok = await confirmAction({
+		title: `delete this ${thread ? "thread" : "session"}?`,
+		text: `Its container, its files, and its conversation are deleted${under.length ? `, and so ${under.length === 1 ? "is its thread" : `are its ${under.length} threads`}` : ""}. This cannot be undone.`,
+		ok: thread ? "Delete thread" : "Delete session",
+	});
 	if (!ok) return;
 	try {
 		await api("DELETE", `/sessions/${id}`);
 	} catch (error) {
 		return toast(error.message, "alert");
 	}
-	const projectId = listed(id).projectId;
-	state.sessions = state.sessions.filter((session) => session.id !== id);
-	opened.delete(id);
-	if (state.current.id === id) openSession(null, { projectId });
+	const { projectId, parentId } = listed(id);
+	const gone = new Set([id, ...under.map((session) => session.id)]);
+	state.sessions = state.sessions.filter((session) => !gone.has(session.id));
+	for (const each of gone) opened.delete(each);
+	// Deleting the open thread goes back to its session.
+	if (gone.has(state.current.id)) openSession(thread && listed(parentId) ? parentId : null, { projectId });
 	else renderSessions();
-	toast("Session deleted");
+	toast(thread ? "Thread deleted" : "Session deleted");
 }
 
 // Turns a session's name into a text field where the menu was opened: its entry in the list, or the header.
@@ -784,6 +870,7 @@ $("composer").addEventListener("submit", async (event) => {
 			const session = await api("POST", "/sessions", { projectId, model, effort, branch, ...choice });
 			session.draft = current.draft;
 			session.running = true;
+			state.sessions = state.sessions.filter((other) => other.id !== session.id);
 			state.sessions.unshift(session);
 			blanks.delete(projectId);
 			current.id = session.id;

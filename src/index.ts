@@ -32,7 +32,7 @@ import { TITLE_LENGTH, nameFor } from "./title";
 
 export { Accounts } from "./accounts";
 export { GitEgress } from "./checkout";
-export { AnthropicEgress, GitHubEgress, McpEgress, SchedulesEgress } from "./egress";
+export { AnthropicEgress, GitHubEgress, McpEgress, SchedulesEgress, ThreadsEgress } from "./egress";
 export { ClaudeLogin } from "./login";
 export { Registry } from "./registry";
 export { Session } from "./session";
@@ -376,8 +376,13 @@ export default {
 		}
 		if (collection !== "sessions" || extra) return json({ error: "Not found" }, 404);
 		if (!id) {
-			// A schedule's runs are filed with their schedule, so the list leaves them out unless asked.
-			if (method === "GET") return json((await registry.list()).filter((session) => !session.run || url.searchParams.has("runs")));
+			// A schedule's runs are filed with their schedule, so the list leaves them and their threads out unless asked.
+			if (method === "GET") {
+				const sessions = await registry.list();
+				if (url.searchParams.has("runs")) return json(sessions);
+				const runs = new Set(sessions.filter((session) => session.run).map((session) => session.id));
+				return json(sessions.filter((session) => !runs.has(session.id) && !runs.has(session.parentId ?? "")));
+			}
 			if (method === "POST") {
 				const empty = !request.body || request.headers.get("content-length") === "0";
 				const options = parseSession(empty ? {} : await request.json().catch(() => null));
@@ -410,8 +415,8 @@ export default {
 			}
 			const { title, projectId } = data as { title?: unknown; projectId?: unknown };
 			if (projectId === null || typeof projectId === "string") {
-				if (!(await registry.move(id, projectId))) return json({ error: "This project is no longer available." }, 404);
-				return json({ projectId });
+				const moved = await registry.move(id, projectId);
+				return "error" in moved ? json(moved, 409) : json({ projectId });
 			}
 			const name = typeof title === "string" ? title.trim().replace(/\s+/g, " ") : "";
 			if (!name || name.length > TITLE_LENGTH) return json({ error: `Send {"title": "..."} with a name of 1 to ${TITLE_LENGTH} characters.` }, 400);
@@ -421,8 +426,7 @@ export default {
 			return json({ title: name });
 		}
 		if (!action && method === "DELETE") {
-			await session.erase();
-			await registry.remove(id);
+			await registry.erase(id);
 			return json({ deleted: true });
 		}
 		if (action === "messages" && method === "POST") {

@@ -271,6 +271,22 @@ input:read-only { color: var(--ink-2); }
 .session[aria-current] .morph::before {
 	content: ""; display: block; width: 100%; height: 100%; background: currentColor; clip-path: inherit; transform: scale(0.78);
 }
+/* A session's threads sit under it, set in from a hairline. The button at the end of its row counts and folds them. */
+.family-head { position: relative; }
+.family-head > .session { padding-right: 50px; }
+.fold {
+	position: absolute; top: 50%; right: 2px; display: flex; align-items: center; justify-content: flex-end; gap: 2px; width: 42px; height: 26px; margin-top: -13px; padding: 0 4px;
+	font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ink-3); transition: background-color 0.12s, color 0.12s;
+}
+.fold:hover { background: var(--fill-strong); color: var(--ink); }
+.fold .icon { transition: transform 0.2s var(--ease); }
+.folded .fold .icon { transform: rotate(-90deg); }
+.session[aria-current="page"] + .fold { color: var(--black); }
+.session[aria-current="page"] + .fold:hover { background: oklch(0 0 0 / 0.1); }
+.threads { display: grid; grid-template-rows: 1fr; margin-left: 13px; box-shadow: inset 1px 0 0 var(--line); transition: grid-template-rows 0.2s var(--ease); }
+.folded .threads { grid-template-rows: 0fr; }
+.threads > div { min-height: 0; overflow: hidden; padding-left: 5px; }
+.threads .session { height: 32px; margin: 0; font-size: 13.5px; }
 .sessions-empty { margin: 14px 4px; font-size: 13.5px; color: var(--ink-3); }
 .rename-field { height: 26px !important; margin-left: -6px; padding: 0 6px !important; font-size: 14px !important; font-weight: 500; background: var(--surface) !important; }
 
@@ -349,6 +365,8 @@ input:read-only { color: var(--ink-2); }
 	font: 450 15px/1.45 var(--text); letter-spacing: -0.006em; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .user::selection { background: var(--yellow); color: var(--black); }
+/* A message an agent wrote to its thread is not the person's: no blue, and no half circle. */
+.user.from-agent { padding-left: 14px; border-radius: 0; background: var(--fill); color: var(--ink); }
 .turn-meta { font-size: 12px; color: var(--ink-3); }
 
 .assistant { margin: 0 0 16px; font: 400 15px/1.6 var(--text); letter-spacing: -0.006em; overflow-wrap: anywhere; text-wrap: pretty; }
@@ -436,6 +454,11 @@ input:read-only { color: var(--ink-2); }
 .call-key { color: var(--ink-2); }
 .call-ms { color: var(--ink-3); }
 .call-error { grid-column: 2 / -1; font-size: 12.5px; color: var(--danger); overflow-wrap: anywhere; }
+.thread-link { width: 100%; grid-template-columns: 14px minmax(0, 1fr) auto; text-align: left; transition: background-color 0.12s; }
+.thread-link:hover { background: var(--fill); }
+.thread-link:focus-visible { outline-offset: -2px; }
+.thread-link .call-status { color: var(--ink-3); }
+.thread-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 500 12.5px var(--text); }
 .pictures { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 12px 12px; }
 .picture { display: block; max-width: 100%; box-shadow: 0 0 0 2px var(--ink); background: var(--code-bg); transition: transform 0.15s var(--ease); }
 .picture:hover { transform: translate(-2px, -2px); box-shadow: 0 0 0 2px var(--ink), var(--block); }

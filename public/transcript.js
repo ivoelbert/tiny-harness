@@ -7,7 +7,7 @@ import { sessionServers, titleOf, MARKS } from "./connections.js";
 import { showProposal, settleProposal } from "./schedules.js";
 
 // What the rest of the page does when the transcript learns something; app.js sets them.
-export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {} };
+export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {}, threads: () => {}, openThread: () => {} };
 
 // A session as the page shows it: its ID, the last stored event shown, the request that carries its event stream,
 // and its transcript element. `connections` is the choice of servers, which a new session keeps until it is
@@ -215,11 +215,14 @@ function stepsCard() {
 }
 
 // `scheduled` is set for the first message of a schedule's run: the person's saved words, sent by the harness.
-export function showUserMessage(text, modelName, effortName, scheduled) {
+// `agent` is set for a message to a thread from the agent of its session. Those are not the person's words, so
+// they are not set in the person's blue.
+export function showUserMessage(text, modelName, effortName, scheduled, agent) {
 	$("welcome").hidden = true;
 	const turn = el("div", "turn-start");
-	turn.append(el("div", "user", text));
-	if (modelName) turn.append(el("div", "turn-meta", `${scheduled ? "Sent by its schedule · " : ""}${MODEL_NAMES[modelName] ?? modelName} · ${EFFORT_NAMES[effortName] ?? effortName} effort`));
+	turn.append(el("div", agent ? "user from-agent" : "user", text));
+	const sender = scheduled ? "Sent by its schedule · " : agent ? "Sent by its session’s agent · " : "";
+	if (modelName) turn.append(el("div", "turn-meta", `${sender}${MODEL_NAMES[modelName] ?? modelName} · ${EFFORT_NAMES[effortName] ?? effortName} effort`));
 	append(state.current.log, turn);
 	if (state.current.ready) toBottom();
 	return turn;
@@ -324,6 +327,32 @@ function showMcpCall(event) {
 }
 
 // A picture a command returned to the agent. Only the formats Claude Code produces are drawn, as data in the page.
+// Threads the agent started or wrote to again. A run of them shares one row of the steps card, which names them
+// and opens to list each one, where a click opens the thread.
+function showThread(event) {
+	const card = stepsCard();
+	let group = card.lastElementChild;
+	if (!group?.classList.contains("thread-group")) {
+		group = stepRow(icon("threads"), "Threads", "", "thread-group");
+		group.threads = [];
+		group.querySelector(".tool-body > div").append(el("div", "calls"));
+		append(card, group);
+	}
+	group.threads.push(event);
+	const again = group.threads.filter((thread) => thread.again).length;
+	const started = group.threads.length - again;
+	group.querySelector(".tool-cmd").textContent = [...new Set(group.threads.map((thread) => thread.name))].join(", ");
+	group.querySelector(".tool-meta").textContent = [started ? `${started} started` : "", again ? `${again} written to` : ""].filter(Boolean).join(" · ");
+	const row = el("button", "call thread-link");
+	row.type = "button";
+	row.title = event.name;
+	row.append(icon("chevron-right", "call-status"), el("span", "thread-name", event.name), el("span", "call-ms", event.again ? "Written to again" : "Started"));
+	row.addEventListener("click", () => hooks.openThread(event.thread));
+	group.querySelector(".calls").append(row);
+	// The list of sessions on the left learns of the thread from here.
+	hooks.threads();
+}
+
 const PICTURE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const isPicture = (part) =>
 	part?.type === "image" && part.source?.type === "base64" && PICTURE_TYPES.includes(part.source.media_type) && typeof part.source.data === "string" && /^[A-Za-z0-9+/]+=*$/.test(part.source.data);
@@ -428,7 +457,7 @@ export function show(event) {
 			current.sent = null;
 			if (shown?.text !== event.text) {
 				shown?.node.remove();
-				showUserMessage(event.text, event.model, event.effort, event.scheduled);
+				showUserMessage(event.text, event.model, event.effort, event.scheduled, event.agent);
 			}
 			// A turn runs from the user's message to its turn_end event.
 			current.started = true;
@@ -472,6 +501,9 @@ export function show(event) {
 			break;
 		case "harness.mcp":
 			showMcpCall(event);
+			break;
+		case "harness.thread":
+			showThread(event);
 			break;
 		case "harness.schedule":
 			append(current.log, showProposal(event, current.ready));

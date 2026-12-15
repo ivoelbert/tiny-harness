@@ -66,6 +66,16 @@ Schedules are read on a calendar, and the calendar is black on paper. It uses th
 - Times are 24-hour. A timezone is named only when it is not the person's own.
 - **The Mac app draws the same calendar** (`macos/TinyHarness/Schedules.swift`), in place of the open session, so Back returns from a run to the month. It becomes the list when the month would have less than 644 points, and its bar takes two lines when one does not fit.
 
+## Threads
+
+A session's agent can start threads: sessions of their own that work at the same time. They are sessions, so they look like sessions.
+
+- **A thread sits under its session in the list**, set in from a hairline, in the order the agent started them, so a row keeps its place while others work. Threads go one level deep.
+- **The button at the end of the session's row counts its threads and folds them away.** The open thread always shows. A session wears the running shape while any thread of it runs, so a folded session still says it is at work.
+- **In the conversation, threads the agent started in a row fold into one row of the steps card**, like calls to one MCP server. It opens to list each thread, and a thread opens from there.
+- **What an agent wrote to its thread is not blue.** Blue is the person, so that message is a square block of `--fill`, and the line under it says who sent it. When the person writes in a thread, their message is blue as anywhere.
+- **In a thread, the header reads its session, then its name**, and the session's name goes back to it.
+
 ## Motion
 
 Motion explains a change and stops. Use the curves in the tokens (`--ease`, `--ease-out`, `--spring`). Only new things animate: the person's message slides in from the right, new output rises, the welcome composes once. History drawn while a session loads appears whole, without entrances. The morphing shape and the blinking cursor are the only motion that loops, and only while a turn runs. Everything respects `prefers-reduced-motion`.
