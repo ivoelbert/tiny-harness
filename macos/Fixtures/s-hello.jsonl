@@ -1,0 +1,5 @@
+{"type": "harness.user", "turn": 1, "text": "Hello!", "model": "opus", "effort": "low"}
+{"type": "harness.title", "title": "Say hello"}
+{"type": "assistant", "timestamp": "2026-12-09T11:30:04.000Z", "message": {"content": [{"type": "text", "text": "Hello! What should we work on?"}]}}
+{"type": "result", "subtype": "success", "is_error": false, "duration_ms": 2000, "num_turns": 1}
+{"type": "harness.turn_end", "turn": 1, "exitCode": 0}

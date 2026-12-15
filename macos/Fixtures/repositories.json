@@ -1,0 +1,72 @@
+[
+	{
+		"repo": "acme/harness",
+		"branch": "main",
+		"private": true
+	},
+	{
+		"repo": "acme/website",
+		"branch": "main",
+		"private": false
+	},
+	{
+		"repo": "acme/experiments",
+		"branch": "trunk",
+		"private": true
+	},
+	{
+		"repo": "acme/design-tokens",
+		"branch": "main",
+		"private": false
+	},
+	{
+		"repo": "acme/billing",
+		"branch": "main",
+		"private": true
+	},
+	{
+		"repo": "acme/docs",
+		"branch": "main",
+		"private": false
+	},
+	{
+		"repo": "ada/dotfiles",
+		"branch": "main",
+		"private": false
+	},
+	{
+		"repo": "ada/advent-of-code",
+		"branch": "main",
+		"private": false
+	},
+	{
+		"repo": "ada/recipes",
+		"branch": "main",
+		"private": true
+	},
+	{
+		"repo": "ada/a-repository-with-a-name-so-long-that-it-must-be-cut-short-in-the-list",
+		"branch": "develop",
+		"private": false
+	},
+	{
+		"repo": "acme/mobile",
+		"branch": "main",
+		"private": true
+	},
+	{
+		"repo": "acme/infra",
+		"branch": "main",
+		"private": true
+	},
+	{
+		"repo": "acme/handbook",
+		"branch": "main",
+		"private": false
+	},
+	{
+		"repo": "acme/status-page",
+		"branch": "main",
+		"private": false
+	}
+]

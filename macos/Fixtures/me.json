@@ -1,0 +1,12 @@
+{
+	"profile": {
+		"name": "Ada Morgan",
+		"email": "ada@example.com",
+		"avatar": null
+	},
+	"claude": {
+		"state": "connected",
+		"connectedAt": 1795521600000,
+		"expiresAt": 1826712000000
+	}
+}

@@ -1,0 +1,233 @@
+// Creating a project, or changing its name, repository, and starting branch, and archiving it. Choosing a repository
+// opens a second sheet over this one, as an Open panel would. Core/Projects.swift saves the project and searches
+// GitHub.
+import SwiftUI
+
+struct ProjectEditorSheet: View {
+	@Environment(AppModel.self) private var app
+	@Environment(\.dismiss) private var dismiss
+	let projectId: String?
+	@State private var name = ""
+	@State private var repo = ""
+	@State private var branch = "main"
+	@State private var accountCheckout = false
+	@State private var error: String?
+	@State private var saving = false
+	@State private var picking = false
+	@FocusState private var naming: Bool
+
+	private var project: Project? { app.projects.first { $0.id == projectId } }
+
+	var body: some View {
+		SheetPage(title: projectId == nil ? "New Project" : "Project Settings", lede: projectId == nil ? "Group related sessions and give them their own repository and connections." : nil) {
+			Section {
+				TextField("Name", text: $name)
+					.focused($naming)
+					.onSubmit(submit)
+					.onChange(of: name) { if name.count > 64 { name = String(name.prefix(64)) } }
+					.accessibilityIdentifier("project-name")
+			}
+			Section {
+				LabeledContent("Repository") {
+					HStack(spacing: 8) {
+						if !repo.isEmpty { Text(repo).lineLimit(1).truncationMode(.middle).help(repo) }
+						Button(repo.isEmpty ? "Choose from GitHub…" : "Change…") { picking = true }
+							.accessibilityIdentifier("choose-repo")
+						if !repo.isEmpty {
+							Button { removeRepo() } label: { Image(systemName: "xmark.circle.fill") }
+								.buttonStyle(.borderless)
+								.help("Remove the repository")
+								.accessibilityLabel("Remove the repository")
+						}
+					}
+				}
+				// The branch of an existing project can change. A new one starts on the repository's default.
+				if projectId != nil && !repo.isEmpty {
+					TextField("Starting branch", text: $branch)
+						.autocorrectionDisabled()
+						.onSubmit(submit)
+						.onChange(of: branch) { if branch.count > 200 { branch = String(branch.prefix(200)) } }
+				}
+			} footer: {
+				if repo.isEmpty {
+					SheetNote(text: "Optional. Without one, sessions start in an empty workspace.")
+				} else {
+					SheetNote(text: projectId != nil ? "Changes apply to new sessions only." : "New sessions start on \(branch)\(accountCheckout ? " using your GitHub account" : "").")
+				}
+			}
+			if let error { Section { SheetError(text: error) } }
+		}
+		.toolbar {
+			if projectId != nil {
+				ToolbarItem(placement: .destructiveAction) { Button("Archive", role: .destructive, action: archive).disabled(saving) }
+			}
+			ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+			ToolbarItem(placement: .confirmationAction) {
+				Button(projectId == nil ? "Create" : "Save", action: submit).disabled(saving)
+			}
+		}
+		.sheet(isPresented: $picking) { RepoPicker(search: RepoSearch(app: app), pick: choose) }
+		.onAppear {
+			if let project {
+				name = project.name
+				repo = project.repo
+				branch = project.branch
+				accountCheckout = project.accountCheckout
+			}
+			naming = true
+		}
+	}
+
+	private func choose(_ item: Repo, _ account: Bool) {
+		repo = item.repo
+		branch = item.branch
+		accountCheckout = account
+		if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+			name = String((item.repo.split(separator: "/").last ?? "").prefix(64))
+		}
+	}
+
+	private func removeRepo() {
+		repo = ""
+		branch = "main"
+		accountCheckout = false
+	}
+
+	// The Worker checks every field and words what is wrong (parseProject in src/projects.ts), so the form sends what
+	// it has and shows that answer.
+	private func submit() {
+		guard !saving else { return }
+		save(["name": name, "repo": repo, "accountCheckout": accountCheckout, "branch": branch.trimmingCharacters(in: .whitespacesAndNewlines)])
+	}
+
+	// Archiving keeps the project as it was saved, not what is in the form.
+	private func archive() {
+		guard let project, !saving else { return }
+		save(project.fields.merging(["archived": true]) { $1 })
+	}
+
+	private func save(_ data: [String: Any]) {
+		saving = true
+		let creating = projectId == nil
+		Task {
+			do {
+				let saved = try await app.saveProject(project, data)
+				dismiss()
+				// A new project is there to work in: a new session starts in it, with the words already written.
+				if creating { app.fresh(saved.id, carry: true) }
+			} catch is SignedOut {
+			} catch {
+				self.error = error.localizedDescription
+			}
+			saving = false
+		}
+	}
+}
+
+// ---- Choosing a GitHub repository ----
+
+// A list to choose from, as in an Open panel: a click selects, and Choose, Return, or a double click takes it.
+private struct RepoPicker: View {
+	@Environment(\.dismiss) private var dismiss
+	@State var search: RepoSearch
+	let pick: (Repo, Bool) -> Void
+	@State private var selected: String?
+	@FocusState private var typing: Bool
+
+	private var repos: [String: (Repo, Bool)] {
+		var found: [String: (Repo, Bool)] = [:]
+		for line in search.lines { if case .repo(let repo, let account) = line { found[repo.repo] = (repo, account) } }
+		return found
+	}
+
+	var body: some View {
+		VStack(spacing: 0) {
+			TextField("Find a GitHub repository", text: $search.query)
+				.textFieldStyle(.roundedBorder)
+				.controlSize(.large)
+				.autocorrectionDisabled()
+				.focused($typing)
+				// The arrow keys walk the list from the field, as they do in Spotlight.
+				.onKeyPress(.downArrow) { step(1); return .handled }
+				.onKeyPress(.upArrow) { step(-1); return .handled }
+				.onSubmit(choose)
+				.padding(16)
+				.accessibilityIdentifier("repo-search")
+			Divider()
+			ScrollViewReader { scroller in
+				List(selection: $selected) {
+					ForEach(search.lines) { line in row(line) }
+				}
+				.listStyle(.inset)
+				.contextMenu(forSelectionType: String.self) { _ in } primaryAction: { _ in choose() }
+				.onChange(of: selected) { if let selected { scroller.scrollTo("repo \(selected)") } }
+			}
+		}
+		.frame(width: 480, height: 440)
+		.toolbar {
+			ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+			ToolbarItem(placement: .confirmationAction) { Button("Choose", action: choose).disabled(selected.flatMap { repos[$0] } == nil) }
+		}
+		.task { await search.start() }
+		.onAppear { typing = true }
+		.onChange(of: search.query) { selected = nil }
+	}
+
+	@ViewBuilder private func row(_ line: RepoSearch.Line) -> some View {
+		switch line {
+		case .label(let text):
+			Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).selectionDisabled()
+		case .note(let text):
+			Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).selectionDisabled()
+		case .pending(let text):
+			HStack(spacing: 8) {
+				ProgressView().controlSize(.small)
+				Text(text).foregroundStyle(.secondary)
+			}
+			.selectionDisabled()
+		case .error(let text):
+			SheetError(text: text).selectionDisabled()
+		case .repo(let repo, _):
+			HStack(spacing: 8) {
+				Image(systemName: repo.isPrivate ? "lock" : "book.closed").foregroundStyle(.secondary).frame(width: 16)
+				Text(repo.repo).lineLimit(1).truncationMode(.middle)
+				Spacer(minLength: 12)
+				Text(repo.branch).foregroundStyle(.secondary).lineLimit(1)
+			}
+			.tag(repo.repo)
+			.help(repo.repo)
+		case .action(let title, let action):
+			Button(title) { Task { await search.run(action) } }
+				.buttonStyle(.link)
+				.disabled(search.paging || search.connecting)
+				.selectionDisabled()
+		}
+	}
+
+	private func step(_ by: Int) {
+		let names = search.lines.compactMap { line -> String? in
+			if case .repo(let repo, _) = line { return repo.repo }
+			return nil
+		}
+		guard !names.isEmpty else { return }
+		let at = selected.flatMap { names.firstIndex(of: $0) }
+		selected = names[at.map { min(max($0 + by, 0), names.count - 1) } ?? (by > 0 ? 0 : names.count - 1)]
+	}
+
+	private func choose() {
+		// Return in the field with nothing selected takes the only match, or searches by name.
+		let found = repos
+		if let selected, let (repo, account) = found[selected] {
+			pick(repo, account)
+			dismiss()
+		} else if found.count == 1, let (repo, account) = found.values.first {
+			pick(repo, account)
+			dismiss()
+		} else if let lookup = search.lines.compactMap({ line -> RepoSearch.Action? in
+			if case .action(_, let action) = line, case .search = action { return action }
+			return nil
+		}).first {
+			Task { await search.run(lookup) }
+		}
+	}
+}

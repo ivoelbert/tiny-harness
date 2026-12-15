@@ -1,0 +1,392 @@
+// Every control drawn on paper goes through this file, so each one answers the pointer, the press, the keyboard, and
+// being disabled the same way. A view never writes `.buttonStyle(.plain)` with its own `onHover`: it picks a style
+// here, or adds one here when none fits. Controls in the window's own chrome (toolbar, sidebar, sheets, menus) are the
+// system's and take no style at all. macos/AGENTS.md has the rules.
+import AppKit
+import SwiftUI
+
+// What a control's look may depend on.
+struct ControlState {
+	var hover = false
+	var pressed = false
+	var enabled = true
+	// The control's menu or popover is open, or it is the chosen one of a set.
+	var active = false
+
+	// A disabled control answers nothing.
+	var lit: Bool { enabled && (hover || active) }
+	var down: Bool { enabled && pressed }
+}
+
+// The one button style. It tracks the pointer and the press, and hands both to the closure that draws the control.
+// The named styles below are all made of it.
+struct ControlStyle<Body: View>: ButtonStyle {
+	var active = false
+	@ViewBuilder let draw: (ButtonStyleConfiguration.Label, ControlState) -> Body
+
+	func makeBody(configuration: Configuration) -> some View {
+		Tracked(configuration: configuration, active: active, draw: draw)
+	}
+
+	private struct Tracked: View {
+		let configuration: ButtonStyleConfiguration
+		let active: Bool
+		let draw: (ButtonStyleConfiguration.Label, ControlState) -> Body
+		@State private var hover = false
+		@Environment(\.isEnabled) private var enabled
+
+		var body: some View {
+			let state = ControlState(hover: hover, pressed: configuration.isPressed, enabled: enabled, active: active)
+			draw(configuration.label, state)
+				.contentShape(Rectangle())
+				.onHover { hover = $0 }
+				// A press shows at once and lets go softly. Hover eases both ways.
+				.animation(configuration.isPressed ? nil : Th.ease(0.12), value: configuration.isPressed)
+				.animation(Th.ease(0.12), value: hover)
+				.animation(Th.ease(0.15), value: active)
+		}
+	}
+}
+
+// ---- Buttons with words ----
+
+// The kinds of button the page has (.btn-* in public/style.css). A view has one `act`: the red means "this acts".
+enum ButtonKind { case act, plain, quiet, quietDanger, danger }
+
+struct PaperButtonStyle: ButtonStyle {
+	let kind: ButtonKind
+	var height: CGFloat = 34
+	var busy = false
+
+	func makeBody(configuration: Configuration) -> some View {
+		ControlStyle { label, state in
+			HStack(spacing: 8) {
+				label
+				if busy { Spinner(size: 9) }
+			}
+			.font(.jost(height < 32 ? 13 : 14, 600))
+			.lineLimit(1)
+			.foregroundStyle(foreground(state))
+			.padding(.horizontal, height < 32 ? 10 : 14)
+			.frame(height: height)
+			.background(background(state))
+			.overlay { if kind == .plain { Rectangle().strokeBorder(Th.ink, lineWidth: 2) } }
+			.opacity(state.enabled ? 1 : 0.45)
+			.offset(y: state.down ? 1 : 0)
+		}
+		.makeBody(configuration: configuration)
+	}
+
+	private func foreground(_ state: ControlState) -> Color {
+		switch kind {
+		case .act, .danger: Th.white
+		case .plain: Th.ink
+		case .quiet: state.lit || state.down ? Th.ink : Th.ink2
+		case .quietDanger: Th.danger
+		}
+	}
+
+	private func background(_ state: ControlState) -> Color {
+		switch kind {
+		case .act: state.down ? Th.red.mix(with: Th.black, by: 0.26) : state.lit ? Th.red.mix(with: Th.black, by: 0.14) : Th.red
+		case .danger: state.down ? Th.danger.mix(with: Th.black, by: 0.26) : state.lit ? Th.danger.mix(with: Th.black, by: 0.14) : Th.danger
+		case .plain: state.down ? Th.fillStrong : state.lit ? Th.fill : Th.surface
+		case .quiet: state.down ? Th.fillStrong : state.lit ? Th.fill : .clear
+		case .quietDanger: state.down ? Th.danger.opacity(0.2) : state.lit ? Th.dangerSoft : .clear
+		}
+	}
+}
+
+extension ButtonStyle where Self == PaperButtonStyle {
+	static func paper(_ kind: ButtonKind, height: CGFloat = 34, busy: Bool = false) -> PaperButtonStyle { PaperButtonStyle(kind: kind, height: height, busy: busy) }
+}
+
+// ---- A button that is only a mark ----
+
+// A square that lights on hover (.icon-btn). Give the button an accessibility label and `.help`.
+struct MarkButtonStyle: ButtonStyle {
+	var size: CGFloat = 30
+	var active = false
+
+	func makeBody(configuration: Configuration) -> some View {
+		ControlStyle(active: active) { label, state in
+			label
+				.foregroundStyle(state.lit || state.down ? Th.ink : Th.ink2)
+				.frame(width: size, height: size)
+				.background(state.down ? Th.fillStrong : state.lit ? Th.fill : .clear)
+				.opacity(state.enabled ? 1 : 0.4)
+		}
+		.makeBody(configuration: configuration)
+	}
+}
+
+extension ButtonStyle where Self == MarkButtonStyle {
+	static var mark: MarkButtonStyle { MarkButtonStyle() }
+	static func mark(size: CGFloat = 30, active: Bool = false) -> MarkButtonStyle { MarkButtonStyle(size: size, active: active) }
+}
+
+// ---- A chip: a mark and a word that opens a menu, as under the composer ----
+
+struct ChipStyle: ButtonStyle {
+	var active = false
+	var tone = Th.ink
+
+	func makeBody(configuration: Configuration) -> some View {
+		ControlStyle(active: active) { label, state in
+			label
+				.font(.jost(13.5, 500))
+				.lineLimit(1)
+				.foregroundStyle(tone)
+				.padding(.horizontal, 8)
+				.frame(height: 30)
+				.background(state.down ? Th.fillStrong : state.lit ? Th.fill : .clear)
+				.opacity(state.enabled ? 1 : 0.45)
+		}
+		.makeBody(configuration: configuration)
+	}
+}
+
+extension ButtonStyle where Self == ChipStyle {
+	static var chip: ChipStyle { ChipStyle() }
+	static func chip(active: Bool = false, tone: Color = Th.ink) -> ChipStyle { ChipStyle(active: active, tone: tone) }
+}
+
+// ---- A row that acts: a step of a card, a thread, a run, a project ----
+
+// The whole row is the button. It fills on hover and darkens while pressed. `inset` is for rows that already sit on a
+// filled block, where the hover has to be one tone stronger to show.
+struct RowStyle: ButtonStyle {
+	var inset = false
+	var active = false
+
+	func makeBody(configuration: Configuration) -> some View {
+		ControlStyle(active: active) { label, state in
+			label
+				.frame(maxWidth: .infinity, alignment: .leading)
+				.background(state.down ? Th.fillStrong : state.lit ? (inset ? Th.fillStrong.opacity(0.6) : Th.fill) : .clear)
+				.opacity(state.enabled ? 1 : 0.5)
+		}
+		.makeBody(configuration: configuration)
+	}
+}
+
+extension ButtonStyle where Self == RowStyle {
+	static var row: RowStyle { RowStyle() }
+	static func row(inset: Bool = false, active: Bool = false) -> RowStyle { RowStyle(inset: inset, active: active) }
+}
+
+// ---- A row of a paper menu: it turns black under the pointer, as cut paper does ----
+
+struct MenuRowStyle: ButtonStyle {
+	var danger = false
+
+	func makeBody(configuration: Configuration) -> some View {
+		ControlStyle { label, state in
+			label
+				.font(.jost(14))
+				.foregroundStyle(state.lit || state.down ? (danger ? Th.white : Th.bg) : state.enabled ? (danger ? Th.danger : Th.ink) : Th.ink3)
+				.padding(.horizontal, 10).padding(.vertical, 6)
+				.frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+				.background(state.down ? (danger ? Th.red : Th.ink).opacity(0.8) : state.lit ? (danger ? Th.red : Th.ink) : .clear)
+				.environment(\.menuRowLit, state.lit || state.down)
+		}
+		.makeBody(configuration: configuration)
+	}
+}
+
+extension ButtonStyle where Self == MenuRowStyle {
+	static var menuRow: MenuRowStyle { MenuRowStyle() }
+	static func menuRow(danger: Bool) -> MenuRowStyle { MenuRowStyle(danger: danger) }
+}
+
+// A menu row's quieter parts (a hint, a state) read this to turn with the row.
+extension EnvironmentValues {
+	@Entry var menuRowLit = false
+}
+
+// ---- A link in the harness's own words ----
+
+struct LinkStyle: ButtonStyle {
+	var tone = Th.ink
+
+	func makeBody(configuration: Configuration) -> some View {
+		ControlStyle { label, state in
+			label
+				.foregroundStyle(state.enabled ? tone : Th.ink3)
+				.underline(true, color: state.lit || state.down ? Th.ink : Th.red)
+				.opacity(state.down ? 0.6 : 1)
+		}
+		.makeBody(configuration: configuration)
+		// A link is the one control the Mac gives a pointing hand.
+		.pointerStyle(.link)
+	}
+}
+
+extension ButtonStyle where Self == LinkStyle {
+	// Not `.link`, which is the system's own, for a link in a sheet.
+	static var paperLink: LinkStyle { LinkStyle() }
+}
+
+// ---- A card that lifts: a hard black block appears behind it under the pointer ----
+
+struct LiftStyle: ButtonStyle {
+	func makeBody(configuration: Configuration) -> some View {
+		ControlStyle { label, state in
+			let lift: CGFloat = state.down ? 0 : state.lit ? 2 : 0
+			label
+				.background(Th.ink.offset(x: lift * 2, y: lift * 2))
+				.offset(x: -lift, y: -lift)
+		}
+		.makeBody(configuration: configuration)
+	}
+}
+
+extension ButtonStyle where Self == LiftStyle {
+	static var lift: LiftStyle { LiftStyle() }
+}
+
+// ---- A round button that floats over the content, such as the one that scrolls to the newest output ----
+
+struct FloatingStyle: ButtonStyle {
+	func makeBody(configuration: Configuration) -> some View {
+		ControlStyle { label, state in
+			label
+				.foregroundStyle(Th.bg)
+				.frame(width: 32, height: 32)
+				.background(Circle().fill(state.down ? Th.ink2 : Th.ink))
+				.offset(y: state.down ? 0 : state.lit ? -1 : 0)
+				.contentShape(Circle())
+		}
+		.makeBody(configuration: configuration)
+	}
+}
+
+extension ButtonStyle where Self == FloatingStyle {
+	static var floating: FloatingStyle { FloatingStyle() }
+}
+
+// ---- A switch on paper ----
+
+// A circle that slides along a square track, which is the person's blue when it is on.
+struct SwitchMark: View {
+	let on: Bool
+	var body: some View {
+		ZStack(alignment: on ? .trailing : .leading) {
+			Rectangle().fill(on ? Th.blueMark : Th.fillStrong)
+			Circle().fill(Th.white).frame(width: 12, height: 12).padding(3)
+		}
+		.frame(width: 30, height: 18)
+		.animation(Th.spring(0.25), value: on)
+		.accessibilityHidden(true)
+	}
+}
+
+// A toggle on paper: the switch, then what it turns on.
+struct PaperSwitchStyle: ToggleStyle {
+	func makeBody(configuration: Configuration) -> some View {
+		Button { configuration.isOn.toggle() } label: {
+			HStack(spacing: 10) {
+				SwitchMark(on: configuration.isOn)
+				configuration.label
+			}
+		}
+		.buttonStyle(ControlStyle { label, state in
+			label
+				.font(.jost(13.5, 500))
+				.padding(.horizontal, 8).frame(minHeight: 30)
+				.background(state.down ? Th.fillStrong : state.lit ? Th.fill : .clear)
+				.opacity(state.enabled ? 1 : 0.5)
+		})
+		.accessibilityAddTraits(.isToggle)
+		.accessibilityValue(configuration.isOn ? "On" : "Off")
+	}
+}
+
+extension ToggleStyle where Self == PaperSwitchStyle {
+	static var paper: PaperSwitchStyle { PaperSwitchStyle() }
+}
+
+// ---- Small pieces on paper ----
+
+// A heading the harness writes itself: lowercase, as Bayer set them.
+struct SectionLabel: View {
+	let text: String
+	var body: some View {
+		Text(text.lowercased()).font(.jost(12.5, 600)).foregroundStyle(Th.ink3).accessibilityAddTraits(.isHeader)
+	}
+}
+
+// What went wrong, where it went wrong: a red rule and the words.
+struct Problem: View {
+	let text: String
+	var body: some View {
+		HStack(alignment: .top, spacing: 10) {
+			Icon(name: "alert").foregroundStyle(Th.danger).padding(.top, 2)
+			Text(text).font(.jost(14)).foregroundStyle(Th.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+			Spacer(minLength: 0)
+		}
+		.padding(.vertical, 12).padding(.horizontal, 14)
+		.background(Th.dangerSoft)
+		.overlay(alignment: .leading) { Rectangle().fill(Th.danger).frame(width: 4) }
+	}
+}
+
+// Copies text, and says so on the button for a moment.
+struct CopyButton: View {
+	let text: String
+	var label = "Copy"
+	@State private var copied = false
+
+	var body: some View {
+		Button {
+			NSPasteboard.general.clearContents()
+			NSPasteboard.general.setString(text, forType: .string)
+			copied = true
+			Task {
+				try? await Task.sleep(for: .seconds(1.6))
+				copied = false
+			}
+		} label: {
+			HStack(spacing: 6) {
+				Icon(name: copied ? "check" : "copy", size: 13)
+				// Both words take the wider one's room, so the button never changes size.
+				ZStack(alignment: .leading) {
+					Text(label).opacity(copied ? 0 : 1)
+					Text("Copied").opacity(copied ? 1 : 0)
+				}
+			}
+		}
+		.buttonStyle(.paper(.quiet, height: 26))
+		.accessibilityLabel(copied ? "Copied" : label)
+	}
+}
+
+// A menu's label is not a button a style can draw, so the one in the sidebar's foot answers the pointer through this:
+// the system's own quiet fill, as a toolbar button has. It is for the window's chrome only. On paper, use a style.
+struct ChromeHover: ViewModifier {
+	@State private var hover = false
+	@Environment(\.isEnabled) private var enabled
+
+	func body(content: Content) -> some View {
+		content
+			.background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(hover && enabled ? 0.07 : 0)))
+			.contentShape(Rectangle())
+			.onHover { hover = $0 }
+			.animation(.easeOut(duration: 0.12), value: hover)
+	}
+}
+
+extension View {
+	// The paper every place in the window's detail column sits on.
+	// A place whose top is a scroll view lets its content pass under the toolbar, which the system then softens. One
+	// whose top stays put (the calendar's bar, sign-in) hides the toolbar's own band instead, with
+	// `.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)`, so the paper runs to the top of the window.
+	func onPaper() -> some View {
+		frame(maxWidth: .infinity, maxHeight: .infinity).background(Th.bg).foregroundStyle(Th.ink)
+	}
+
+	// A paper menu inside the Mac's own popover, which places it and closes it on Esc or a click anywhere else.
+	func paperMenu(width: CGFloat = 288) -> some View {
+		padding(6).frame(width: width).foregroundStyle(Th.ink).presentationBackground(Th.surface)
+	}
+}

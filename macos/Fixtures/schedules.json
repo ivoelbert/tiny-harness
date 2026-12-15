@@ -1,0 +1,111 @@
+[
+	{
+		"id": "sch-deps",
+		"settings": {
+			"projectId": "p-harness",
+			"name": "Check dependencies for updates",
+			"prompt": "Run `npm outdated`. If anything is more than a minor version behind, reply with a short list of what to update first and why.",
+			"repeat": {
+				"days": [
+					"mon",
+					"tue",
+					"wed",
+					"thu",
+					"fri"
+				],
+				"at": "09:00"
+			},
+			"timezone": "UTC",
+			"on": true,
+			"model": "opus",
+			"effort": "high",
+			"when": "Weekdays at 09:00"
+		},
+		"proposal": null
+	},
+	{
+		"id": "sch-digest",
+		"settings": {
+			"projectId": "p-harness",
+			"name": "Digest of new issues",
+			"prompt": "List the issues opened in acme/harness since the last run, grouped by label. Keep it under ten lines.",
+			"repeat": {
+				"hours": 6,
+				"at": "06:00"
+			},
+			"timezone": "UTC",
+			"on": true,
+			"model": "sonnet",
+			"effort": "medium",
+			"when": "Every 6 hours from 06:00"
+		},
+		"proposal": null
+	},
+	{
+		"id": "sch-links",
+		"settings": {
+			"projectId": "p-site",
+			"name": "Look for broken links",
+			"prompt": "Crawl the site from the home page, two levels deep, and list every link that does not answer 200.",
+			"repeat": {
+				"days": [
+					"mon"
+				],
+				"at": "07:15"
+			},
+			"timezone": "UTC",
+			"on": true,
+			"model": "opus",
+			"effort": "high",
+			"when": "Mon at 07:15"
+		},
+		"proposal": null
+	},
+	{
+		"id": "sch-invoice",
+		"settings": {
+			"projectId": null,
+			"name": "Monthly usage summary",
+			"prompt": "Summarize last month’s usage from the warehouse: sessions per day, and the five busiest accounts.",
+			"repeat": {
+				"monthDay": 1,
+				"at": "08:00"
+			},
+			"timezone": "UTC",
+			"on": false,
+			"model": "opus",
+			"effort": "high",
+			"when": "Day 1 of every month at 08:00"
+		},
+		"proposal": null
+	},
+	{
+		"id": "sch-proposed",
+		"settings": null,
+		"proposal": {
+			"id": "prop-nightly",
+			"settings": {
+				"projectId": "p-harness",
+				"name": "Nightly dependency check",
+				"prompt": "Run `npm outdated` in the repository. For each package that is a major version behind, read its changelog and say in one line what would break. Reply with a table of the packages, their current and latest versions, and that line. Open no pull requests.",
+				"repeat": {
+					"days": [
+						"mon",
+						"tue",
+						"wed",
+						"thu",
+						"fri",
+						"sat",
+						"sun"
+					],
+					"at": "02:30"
+				},
+				"timezone": "UTC",
+				"on": true,
+				"model": "opus",
+				"effort": "high",
+				"when": "Every day at 02:30"
+			}
+		}
+	}
+]

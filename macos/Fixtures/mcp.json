@@ -1,0 +1,93 @@
+[
+	{
+		"name": "github",
+		"title": null,
+		"url": "https://api.githubcopilot.com/mcp",
+		"headerNames": [],
+		"tools": null,
+		"oauth": {
+			"signedIn": true,
+			"issuer": "https://github.com"
+		},
+		"builtin": {
+			"title": "GitHub",
+			"ready": true
+		}
+	},
+	{
+		"name": "slack",
+		"title": null,
+		"url": "https://mcp.slack.com/mcp",
+		"headerNames": [],
+		"tools": null,
+		"oauth": {
+			"signedIn": true,
+			"issuer": "https://slack.com"
+		},
+		"builtin": {
+			"title": "Slack",
+			"ready": true
+		}
+	},
+	{
+		"name": "posthog",
+		"title": null,
+		"url": "",
+		"headerNames": [],
+		"tools": null,
+		"oauth": {
+			"signedIn": false,
+			"issuer": null
+		},
+		"builtin": {
+			"title": "PostHog",
+			"ready": true,
+			"regions": [
+				{
+					"id": "us",
+					"title": "United States",
+					"host": "us.posthog.com",
+					"url": "https://mcp.posthog.com/mcp"
+				},
+				{
+					"id": "eu",
+					"title": "Europe",
+					"host": "eu.posthog.com",
+					"url": "https://mcp-eu.posthog.com/mcp"
+				}
+			]
+		}
+	},
+	{
+		"name": "datadog",
+		"title": null,
+		"url": "",
+		"headerNames": [],
+		"tools": null,
+		"oauth": {
+			"signedIn": false,
+			"issuer": null
+		},
+		"builtin": {
+			"title": "Datadog",
+			"ready": false
+		}
+	},
+	{
+		"name": "warehouse",
+		"title": "Warehouse",
+		"url": "https://mcp.warehouse.example/mcp",
+		"headerNames": [
+			"Authorization"
+		],
+		"tools": [
+			"run_query",
+			"list_tables"
+		],
+		"oauth": {
+			"signedIn": false,
+			"issuer": null
+		},
+		"builtin": null
+	}
+]

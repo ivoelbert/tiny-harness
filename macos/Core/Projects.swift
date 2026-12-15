@@ -1,0 +1,211 @@
+// Projects: saving one, and a repository as the picker lists it.
+import Foundation
+import Observation
+
+// A repository as GET /api/repositories lists it (repositories in src/checkout.ts).
+struct Repo: Decodable {
+	let repo: String
+	let branch: String
+	let isPrivate: Bool
+
+	init(from decoder: Decoder) throws {
+		let c = try decoder.container(keyedBy: CodingKeys.self)
+		repo = try c.decode(String.self, forKey: .repo)
+		branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? "main"
+		isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
+	}
+
+	private enum CodingKeys: String, CodingKey { case repo, branch, isPrivate = "private" }
+}
+
+extension Project {
+	// The project as PUT /api/projects/:id takes it back whole, for archiving and restoring.
+	var fields: [String: Any] { ["name": name, "repo": repo, "branch": branch, "archived": archived, "accountCheckout": accountCheckout] }
+}
+
+extension AppModel {
+	// POST /api/projects creates a project and PUT /api/projects/:id replaces one. The Worker answers the project as
+	// it saved it, which replaces the app's copy.
+	func saveProject(_ project: Project?, _ data: [String: Any]) async throws -> Project {
+		let answer = try await api.call(project == nil ? "POST" : "PUT", project.map { "/projects/\($0.id)" } ?? "/projects", data)
+		let saved = try JSONDecoder().decode(Project.self, from: answer)
+		if let index = projects.firstIndex(where: { $0.id == saved.id }) { projects[index] = saved } else { projects.append(saved) }
+		// The new session being written in this project starts where the project now does, as the page's
+		// projectHooks.updated does. An archived project takes no new sessions, so the window leaves it.
+		projectSaved(saved)
+		if current.id == nil && current.projectId == saved.id && saved.archived { open(nil, history: false) }
+		if saved.archived && place == .project(saved.id) { place = .projects }
+		return saved
+	}
+}
+
+// Choosing a GitHub repository for a project, as the page's picker does (public/projects.js): the person's own
+// repositories, a page at a time, filtered as they type; public repositories by name on request; and, without a
+// GitHub sign-in, a way to connect one. Each platform draws `lines` in its own list.
+@MainActor @Observable
+final class RepoSearch {
+	enum Action { case retry(Int, String), more(Int, String), search(String), connect, connections }
+	enum Line: Identifiable {
+		case label(String)
+		case note(String)
+		case pending(String)
+		case error(String)
+		// A repository to choose. `account` says it is cloned with the person's GitHub sign-in; public ones need none.
+		case repo(Repo, account: Bool)
+		case action(String, Action)
+
+		var id: String {
+			switch self {
+			case .label(let text): "label \(text)"
+			case .note(let text): "note \(text)"
+			case .pending(let text): "pending \(text)"
+			case .error(let text): "error \(text)"
+			case .repo(let repo, _): "repo \(repo.repo)"
+			case .action(let title, _): "action \(title)"
+			}
+		}
+	}
+
+	var query = "" { didSet { if query != oldValue { typed() } } }
+	private(set) var connected: Bool
+	private(set) var connecting = false
+	// A later page is on its way. The list stays as it is meanwhile.
+	private(set) var paging = false
+	private var mine: [Repo] = []
+	// The next page of the person's repositories, or nil once there is none.
+	private var next: Int?
+	// Public repositories found by name, shown instead of the person's own until the search changes.
+	private var found: (repos: [Repo], search: String, more: Int?)?
+	private var loading: Bool
+	private var failure: (message: String, page: Int, search: String)?
+	private var connectError: String?
+	// Whether the deployment has GitHub sign-in set up at all.
+	private let ready: Bool
+	// Each request is numbered, so an answer that arrives after the search changed is dropped.
+	@ObservationIgnored private var request = 0
+	@ObservationIgnored private let app: AppModel
+
+	private struct Page: Decodable { let repos: [Repo]; let more: Bool }
+	private static let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+
+	init(app: AppModel) {
+		self.app = app
+		let github = app.servers.first { $0.name == "github" }
+		let signedIn = github?.oauth.signedIn ?? false
+		ready = github?.builtin?.ready ?? false
+		connected = signedIn
+		next = signedIn ? 1 : nil
+		// Signed in, the first page is on its way from the start, so the words for no account never flash.
+		loading = signedIn
+	}
+
+	// What the list shows, in the page's order.
+	var lines: [Line] {
+		if loading { return [.pending("Loading repositories…")] }
+		if let failure {
+			return [.error(failure.message), .action("Try Again", .retry(failure.page, failure.search)), .action("Account Connections…", .connections)]
+		}
+		if let connectError { return [.error(connectError), .action("Connect GitHub…", .connect)] }
+		let search = found?.search ?? ""
+		let items = found?.repos ?? mine
+		let more: Int? = found != nil ? found!.more : next
+		let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		var lines: [Line] = []
+		if connected || !search.isEmpty {
+			lines.append(.label(search.isEmpty ? "Your repositories" : "Public repositories"))
+			let shown = search.isEmpty && !needle.isEmpty ? items.filter { $0.repo.lowercased().contains(needle) } : items
+			lines += shown.map { .repo($0, account: search.isEmpty) }
+			if shown.isEmpty { lines.append(.note(more != nil ? "No matches on these pages." : "No repositories found.")) }
+			if let more { lines.append(.action("Load More", .more(more, search))) }
+		} else {
+			lines.append(.note(ready
+				? "Search public repositories by name, or connect GitHub to browse yours. Sessions without a project can also use this connection."
+				: "Search public repositories by name. Private repositories require GitHub sign-in on this deployment."))
+			if ready { lines.append(.action("Connect GitHub…", .connect)) }
+		}
+		if !needle.isEmpty && search.isEmpty {
+			let lookup = Line.action("Search Public Repositories for “\(needle)”", .search(needle))
+			if connected { lines.append(lookup) } else { lines.insert(lookup, at: 0) }
+		}
+		return lines
+	}
+
+	func start() async {
+		if connected { await load(1, "") }
+	}
+
+	func run(_ action: Action) async {
+		guard !paging else { return }
+		switch action {
+		case .retry(let page, let search), .more(let page, let search): await load(page, search)
+		case .search(let name): await load(1, name)
+		case .connect: await connect()
+		case .connections: app.sheet = .connections(nil)
+		}
+	}
+
+	// Typing filters the pages already here and drops any search on its way, except while the first page loads.
+	private func typed() {
+		if query.count > 140 { query = String(query.prefix(140)); return }
+		if next == 1 && mine.isEmpty { return }
+		request += 1
+		found = nil
+		failure = nil
+		connectError = nil
+		loading = false
+		paging = false
+	}
+
+	// A first page replaces the list. A later one adds to it.
+	private func load(_ page: Int, _ search: String) async {
+		request += 1
+		let id = request
+		failure = nil
+		connectError = nil
+		if page == 1 { loading = true } else { paging = true }
+		let q = search.addingPercentEncoding(withAllowedCharacters: Self.unreserved) ?? ""
+		do {
+			let data = try await app.api.get("/repositories?page=\(page)&q=\(q)", as: Page.self)
+			guard id == request else { return }
+			loading = false
+			paging = false
+			let more = data.more ? page + 1 : nil
+			if search.isEmpty {
+				mine += data.repos
+				next = more
+				found = nil
+			} else {
+				found = (page == 1 ? data.repos : (found?.repos ?? []) + data.repos, search, more)
+			}
+		} catch {
+			guard id == request else { return }
+			loading = false
+			paging = false
+			if next == 1 { next = nil }
+			if !(error is SignedOut) { failure = (error.localizedDescription, page, search) }
+		}
+	}
+
+	private func connect() async {
+		guard !connecting else { return }
+		connecting = true
+		connectError = nil
+		defer { connecting = false }
+		do {
+			try await app.mcp.signIn("github", project: nil, region: nil)
+		} catch is WebSheet.Cancelled {
+			return
+		} catch is SignedOut {
+			return
+		} catch {
+			connectError = error.localizedDescription
+			return
+		}
+		guard app.servers.first(where: { $0.name == "github" })?.oauth.signedIn == true else { return }
+		connected = true
+		mine = []
+		found = nil
+		next = 1
+		await load(1, "")
+	}
+}

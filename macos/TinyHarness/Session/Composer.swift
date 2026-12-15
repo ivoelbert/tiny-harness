@@ -1,0 +1,429 @@
+// Writing to the agent: the composer, its two menus (model and effort, and the session's connections), and the one
+// button that sends and stops. The composer is paper with the black edge. Its text is the Mac's own text view.
+import AppKit
+import SwiftUI
+
+struct Composer: View {
+	@Environment(AppModel.self) private var app
+	@Environment(Shell.self) private var shell
+	@Bindable var session: SessionModel
+	@State private var focused = false
+	@State private var height: CGFloat = 24
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 8) {
+			ZStack(alignment: .topLeading) {
+				if session.draft.isEmpty {
+					Text("Ask the agent to build, fix, or explore something").font(.geist(15)).foregroundStyle(Th.ink3).padding(.top, 2)
+						.allowsHitTesting(false).accessibilityHidden(true)
+				}
+				ComposerText(text: $session.draft, focused: $focused, height: $height, writing: shell.writing) { Task { await session.send() } }
+					.frame(height: height)
+			}
+			HStack(spacing: 4) {
+				ModelChip(session: session).fixedSize()
+				// It gives way first when the composer is narrow.
+				ConnectionsChip(session: session)
+				Spacer(minLength: 0)
+				ActButton(session: session)
+			}
+			.padding(.leading, -6)
+			// A project's servers load the first time one of its sessions needs them.
+			.task(id: app.mcp.scope(of: session)) { await app.mcp.ensure(app.mcp.scope(of: session)) }
+		}
+		.padding(.top, 12).padding(.trailing, 12).padding(.bottom, 10).padding(.leading, 16)
+		.background(Th.surface)
+		.edge()
+		// Focus shows as the person's blue, a bar under the composer.
+		.background(Th.blueMark.offset(y: focused ? 4 : 0))
+		.animation(Th.ease(0.2), value: focused)
+		.frame(maxWidth: Th.column)
+		.padding(.horizontal, 28).padding(.bottom, 20)
+		.frame(maxWidth: .infinity)
+	}
+}
+
+// The composer's text. Return sends and Shift-Return starts a new line. It grows with its text up to a limit, then
+// scrolls.
+struct ComposerText: NSViewRepresentable {
+	@Binding var text: String
+	@Binding var focused: Bool
+	@Binding var height: CGFloat
+	// Changes when the person asked to write: a new session, or Return on a session in the list.
+	let writing: Int
+	let onSubmit: () -> Void
+
+	final class Field: NSTextView {
+		var onFocus: (Bool) -> Void = { _ in }
+
+		override func becomeFirstResponder() -> Bool {
+			let became = super.becomeFirstResponder()
+			if became { onFocus(true) }
+			return became
+		}
+
+		override func resignFirstResponder() -> Bool {
+			let resigned = super.resignFirstResponder()
+			if resigned { onFocus(false) }
+			return resigned
+		}
+
+		// A session that opens takes the keyboard only when nothing else holds it. The person may be walking the
+		// sidebar with the arrow keys, and each row they pass opens a session.
+		override func viewDidMoveToWindow() {
+			super.viewDidMoveToWindow()
+			DispatchQueue.main.async { [weak self] in
+				guard let self, let window, window.firstResponder === window else { return }
+				window.makeFirstResponder(self)
+			}
+		}
+	}
+
+	func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+	func makeNSView(context: Context) -> NSScrollView {
+		let field = Field()
+		field.delegate = context.coordinator
+		field.onFocus = { value in DispatchQueue.main.async { context.coordinator.parent.focused = value } }
+		field.drawsBackground = false
+		field.isRichText = false
+		field.allowsUndo = true
+		field.isAutomaticQuoteSubstitutionEnabled = false
+		field.isAutomaticDashSubstitutionEnabled = false
+		field.isAutomaticTextReplacementEnabled = false
+		field.textContainerInset = NSSize(width: 0, height: 2)
+		field.textContainer?.lineFragmentPadding = 0
+		field.textContainer?.widthTracksTextView = true
+		field.isVerticallyResizable = true
+		field.autoresizingMask = [.width]
+		let style = NSMutableParagraphStyle()
+		style.minimumLineHeight = 22.5
+		style.maximumLineHeight = 22.5
+		let font = Fonts.nsFont("Geist", 15, 400)
+		field.font = font
+		field.defaultParagraphStyle = style
+		field.typingAttributes = [.font: font, .paragraphStyle: style, .foregroundColor: Th.NS.ink, .baselineOffset: 2.5]
+		field.textColor = Th.NS.ink
+		field.insertionPointColor = Th.NS.ink
+		field.selectedTextAttributes = [.backgroundColor: Th.NS.yellow, .foregroundColor: Th.NS.black]
+		field.string = text
+		field.setAccessibilityLabel("Message")
+		field.setAccessibilityIdentifier("composer")
+
+		let scroll = NSScrollView()
+		scroll.drawsBackground = false
+		scroll.hasVerticalScroller = true
+		scroll.autohidesScrollers = true
+		scroll.scrollerStyle = .overlay
+		scroll.documentView = field
+		context.coordinator.writing = writing
+		DispatchQueue.main.async { context.coordinator.measure(field) }
+		return scroll
+	}
+
+	func updateNSView(_ scroll: NSScrollView, context: Context) {
+		context.coordinator.parent = self
+		guard let field = scroll.documentView as? Field else { return }
+		if context.coordinator.writing != writing {
+			context.coordinator.writing = writing
+			DispatchQueue.main.async { field.window?.makeFirstResponder(field) }
+		}
+		guard field.string != text else { return }
+		field.string = text
+		field.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+		DispatchQueue.main.async { context.coordinator.measure(field) }
+	}
+
+	final class Coordinator: NSObject, NSTextViewDelegate {
+		var parent: ComposerText
+		var writing = 0
+		init(_ parent: ComposerText) { self.parent = parent }
+
+		func textDidChange(_ notification: Notification) {
+			guard let field = notification.object as? NSTextView else { return }
+			parent.text = field.string
+			measure(field)
+		}
+
+		func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+			guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+			if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+				textView.insertNewlineIgnoringFieldEditor(nil)
+			} else {
+				parent.onSubmit()
+			}
+			return true
+		}
+
+		func measure(_ field: NSTextView) {
+			guard let layout = field.layoutManager, let container = field.textContainer else { return }
+			layout.ensureLayout(for: container)
+			let used = layout.usedRect(for: container).height + field.textContainerInset.height * 2
+			let limit = max(120, (field.window?.frame.height ?? 800) * 0.4)
+			let height = min(max(24, ceil(used)), limit)
+			if parent.height != height { parent.height = height }
+		}
+	}
+}
+
+// ---- The model and effort ----
+
+private struct ModelChip: View {
+	let session: SessionModel
+	@State private var open = false
+
+	var body: some View {
+		Button { open.toggle() } label: {
+			HStack(spacing: 6) {
+				Text(MODELS.first { $0.value == session.model }?.label ?? session.model)
+				Text(EFFORTS.first { $0.value == session.effort }?.name ?? session.effort).font(.jost(13.5)).foregroundStyle(Th.ink2)
+				Icon(name: "chevron-down", size: 14).foregroundStyle(Th.ink3)
+			}
+		}
+		.buttonStyle(.chip(active: open))
+		.disabled(session.sending && session.id == nil)
+		.popover(isPresented: $open, arrowEdge: .top) { ModelMenu(session: session).paperMenu() }
+		.help("Model and effort")
+		.accessibilityIdentifier("model")
+	}
+}
+
+// Effort is a stair of five steps, lit up to the one chosen, with the chosen step in red.
+private struct ModelMenu: View {
+	@Environment(AppModel.self) private var app
+	let session: SessionModel
+
+	var body: some View {
+		let level = EFFORTS.firstIndex { $0.value == session.effort } ?? 2
+		VStack(alignment: .leading, spacing: 0) {
+			MenuLabel(text: "model")
+			ForEach(MODELS, id: \.value) { option in
+				let chosen = option.value == session.model
+				Button { app.choose(model: option.value, effort: session.effort) } label: {
+					HStack(spacing: 10) {
+						VStack(alignment: .leading, spacing: 1) {
+							Text(option.label).font(.jost(14, chosen ? 600 : 400))
+							MenuHint(text: option.hint)
+						}
+						Spacer(minLength: 0)
+						// The chosen option is marked by the person's blue circle.
+						ChosenMark().opacity(chosen ? 1 : 0)
+					}
+				}
+				.buttonStyle(.menuRow)
+				.accessibilityAddTraits(chosen ? .isSelected : [])
+			}
+			MenuRule()
+			MenuLabel(text: "effort")
+			HStack(spacing: 4) {
+				ForEach(Array(EFFORTS.enumerated()), id: \.element.value) { index, option in
+					Button { app.choose(model: session.model, effort: option.value) } label: { Text(option.label) }
+						.buttonStyle(EffortStepStyle(index: index, chosen: index == level, below: index < level))
+						.help(option.name)
+						.accessibilityLabel(option.name)
+						.accessibilityAddTraits(index == level ? .isSelected : [])
+				}
+			}
+			.padding(.horizontal, 4).padding(.top, 2)
+			Text(EFFORTS[level].hint).font(.jost(12.5)).foregroundStyle(Th.ink3).padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
+		}
+	}
+}
+
+private struct EffortStepStyle: ButtonStyle {
+	let index: Int
+	let chosen: Bool
+	let below: Bool
+
+	func makeBody(configuration: Configuration) -> some View {
+		ControlStyle { label, state in
+			VStack(spacing: 6) {
+				Rectangle()
+					.fill(chosen ? Th.red : below ? Th.ink : state.lit ? Th.ink3 : Th.fillStrong)
+					.frame(maxWidth: 36).frame(height: CGFloat(index + 1) * 6)
+					.frame(height: 30, alignment: .bottom)
+				label.font(.jost(12, chosen ? 600 : 400)).foregroundStyle(chosen || state.lit ? Th.ink : Th.ink3)
+			}
+			.padding(.top, 6).padding(.bottom, 4)
+			.frame(maxWidth: .infinity)
+			.background(state.down ? Th.fillStrong : state.lit ? Th.fill : .clear)
+			.animation(Th.ease(0.2), value: chosen)
+		}
+		.makeBody(configuration: configuration)
+	}
+}
+
+// ---- Pieces of a paper menu ----
+
+// A menu's lowercase label.
+struct MenuLabel: View {
+	let text: String
+	var body: some View {
+		Text(text.lowercased()).font(.jost(12.5, 600)).lineLimit(2)
+			.fixedSize(horizontal: false, vertical: true)
+			.padding(.horizontal, 10).padding(.vertical, 6)
+			.accessibilityAddTraits(.isHeader)
+	}
+}
+
+// The quiet second line of a menu row, which turns with the row under the pointer.
+struct MenuHint: View {
+	@Environment(\.menuRowLit) private var lit
+	let text: String
+	var body: some View { Text(text).font(.jost(12.5)).foregroundStyle(lit ? Th.bg : Th.ink3) }
+}
+
+struct ChosenMark: View {
+	@Environment(\.menuRowLit) private var lit
+	var body: some View { Circle().fill(lit ? Th.bg : Th.blueMark).frame(width: 10, height: 10).accessibilityHidden(true) }
+}
+
+struct MenuRule: View {
+	var body: some View { Rectangle().fill(Th.ink).frame(height: 2).padding(.horizontal, -6).padding(.vertical, 6) }
+}
+
+// ---- The session's connections ----
+
+// Which of the usable servers the agent may use in this session.
+private struct ConnectionsChip: View {
+	@Environment(AppModel.self) private var app
+	let session: SessionModel
+	@State private var open = false
+
+	var body: some View {
+		let mcp = app.mcp!
+		let usable = mcp.usable(for: session)
+		let on = mcp.enabled(for: session)
+		let source = app.projects.first { $0.id == mcp.scope(of: session) }
+		if !usable.isEmpty && !mcp.isLoading(session) {
+			Button { open.toggle() } label: {
+				HStack(spacing: 6) {
+					Icon(name: "plug", size: 16)
+					Text(Self.label(on: on, usable: usable)).truncationMode(.tail)
+					Icon(name: "chevron-down", size: 14).foregroundStyle(Th.ink3)
+				}
+			}
+			.buttonStyle(.chip(active: open, tone: on.isEmpty ? Th.ink3 : Th.ink))
+			.disabled(session.sending)
+			.popover(isPresented: $open, arrowEdge: .top) {
+				ConnectionsMenu(session: session) {
+					open = false
+					app.sheet = .connections(source?.id)
+				}
+				.paperMenu()
+			}
+			.help(on.isEmpty ? "The agent can use no connections in this session" : "The agent can use \(on.map(\.shownTitle).joined(separator: ", ")) in this session")
+			.accessibilityIdentifier("connections")
+		} else if let source, mcp.byProject[source.id] != nil, usable.isEmpty, session.id == nil, !session.sending {
+			Button { app.sheet = .connections(source.id) } label: {
+				HStack(spacing: 6) {
+					Icon(name: "plug", size: 16)
+					Text("Add connection")
+				}
+			}
+			.buttonStyle(.chip(tone: Th.ink2))
+		}
+	}
+
+	static func label(on: [Server], usable: [Server]) -> String {
+		if on.isEmpty { return "Connections off" }
+		if on.count == usable.count { return usable.count == 1 ? usable[0].shownTitle : "\(usable.count) connections" }
+		return "\(on.count) of \(usable.count) connections"
+	}
+}
+
+// A switch for each usable server of the session's scope. A switch that is on is the person's blue.
+private struct ConnectionsMenu: View {
+	@Environment(AppModel.self) private var app
+	let session: SessionModel
+	let manage: () -> Void
+
+	var body: some View {
+		let mcp = app.mcp!
+		let on = Set(mcp.enabled(for: session).map(\.name))
+		let source = app.projects.first { $0.id == mcp.scope(of: session) }
+		VStack(alignment: .leading, spacing: 0) {
+			MenuLabel(text: "\(source?.name ?? "Account") connections in this session")
+			ScrollView {
+				VStack(spacing: 0) {
+					ForEach(mcp.usable(for: session)) { server in
+						let enabled = on.contains(server.name)
+						Button { mcp.toggle(server.name, for: session) } label: {
+							HStack(spacing: 10) {
+								ServerMark(name: server.name, title: server.shownTitle)
+								Text(server.shownTitle).font(.jost(14, enabled ? 600 : 400)).lineLimit(1).truncationMode(.tail)
+								Spacer(minLength: 0)
+								SwitchMark(on: enabled)
+							}
+						}
+						.buttonStyle(.menuRow)
+						.accessibilityAddTraits(.isToggle)
+						.accessibilityValue(enabled ? "On" : "Off")
+					}
+				}
+			}
+			.frame(maxHeight: 320)
+			.fixedSize(horizontal: false, vertical: true)
+			Text("Switch off connections when the agent reads content you don’t trust.")
+				.font(.jost(12.5)).lineSpacing(2).foregroundStyle(Th.ink3)
+				.fixedSize(horizontal: false, vertical: true)
+				.padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
+			MenuRule()
+			Button(action: manage) {
+				HStack(spacing: 10) {
+					Icon(name: "plug")
+					Text("Manage connections")
+				}
+			}
+			.buttonStyle(.menuRow)
+		}
+	}
+}
+
+// ---- Send and Stop ----
+
+// One button: a blue circle with an arrow, which becomes a red square while a turn runs, so the control never moves.
+private struct ActButton: View {
+	let session: SessionModel
+
+	var body: some View {
+		let running = session.running && session.ready
+		let disabled = running
+			? session.id == nil || (session.sending && !session.started) || session.stopping
+			: !session.ready || session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+		Button {
+			Task { if running { await session.stop() } else { await session.send() } }
+		} label: {
+			ZStack {
+				Icon(name: "arrow-up", size: 17, weight: 2.4)
+					.opacity(running ? 0 : 1).offset(y: running ? -6 : 0)
+				RoundedRectangle(cornerRadius: 2.5).frame(width: 12, height: 12)
+					.opacity(running ? 1 : 0).scaleEffect(running ? 1 : 0.4)
+			}
+		}
+		.buttonStyle(ActStyle(running: running))
+		.disabled(disabled)
+		.animation(Th.spring(0.35), value: running)
+		.help(running ? "Stop (⌘.)" : "Send (Return)")
+		.accessibilityLabel(running ? "Stop" : "Send")
+		.accessibilityIdentifier("act")
+	}
+}
+
+private struct ActStyle: ButtonStyle {
+	let running: Bool
+
+	func makeBody(configuration: Configuration) -> some View {
+		ControlStyle { label, state in
+			let color: Color = running ? Th.red : state.enabled ? Th.blueMark : Th.fillStrong
+			label
+				.foregroundStyle(state.enabled || running ? Th.white : Th.ink3)
+				.frame(width: 34, height: 34)
+				.background(RoundedRectangle(cornerRadius: running ? 0 : 17).fill(state.down ? color.mix(with: Th.black, by: 0.28) : state.lit ? color.mix(with: Th.black, by: 0.14) : color))
+				.opacity(running && !state.enabled ? 0.6 : 1)
+				.scaleEffect(state.down ? 0.94 : 1)
+				.contentShape(.focusEffect, RoundedRectangle(cornerRadius: running ? 0 : 17))
+		}
+		.makeBody(configuration: configuration)
+	}
+}

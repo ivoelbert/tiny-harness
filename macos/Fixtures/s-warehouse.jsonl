@@ -1,0 +1,6 @@
+{"type": "harness.user", "turn": 1, "text": "How many accounts signed up last week? Ask the warehouse.", "model": "opus", "effort": "high"}
+{"type": "harness.title", "title": "Count last week’s signups in the warehouse"}
+{"type": "harness.mcp", "server": "warehouse", "tool": "list_tables", "ok": true, "ms": 220, "arguments": "{}"}
+{"type": "harness.mcp", "server": "warehouse", "tool": "run_query", "ok": false, "ms": 30000, "arguments": "{\"sql\": \"select count(*) from accounts where created_at >= now() - interval 7 day\"}", "error": "The query timed out after 30 seconds."}
+{"type": "assistant", "timestamp": "2026-12-13T11:30:04.000Z", "message": {"content": [{"type": "text", "text": "The warehouse did not answer in time, so I have no number yet."}]}}
+{"type": "harness.turn_end", "turn": 1, "exitCode": 1, "error": "Claude Code stopped: the connection to Anthropic was lost. Send the message again to retry."}

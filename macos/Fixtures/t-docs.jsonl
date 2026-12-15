@@ -1,0 +1,4 @@
+{"type": "harness.user", "turn": 1, "text": "Bring docs/retry.md up to date with the new optional sleep argument.", "model": "sonnet", "effort": "medium", "agent": true}
+{"type": "assistant", "timestamp": "2026-12-15T11:30:02.000Z", "message": {"content": [{"type": "tool_use", "id": "toolu_01", "name": "Bash", "input": {"command": "wc -l docs/retry.md"}}]}}
+{"type": "user", "timestamp": "2026-12-15T11:30:02.200Z", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_01", "content": "42 docs/retry.md", "is_error": false}]}}
+{"type": "assistant", "timestamp": "2026-12-15T11:30:04.200Z", "message": {"content": [{"type": "tool_use", "id": "toolu_02", "name": "Bash", "input": {"command": "npm run docs:check", "description": "Check the docs build"}}]}}

@@ -17,8 +17,8 @@ final class Updater {
 
 	func watch() async {
 		#if DEBUG
-		// A debug build is never one of the releases.
-		if Fixture.update { state = .available }
+		// A debug build is never one of the releases. TH_DEMO_UPDATE shows what an update looks like.
+		if ProcessInfo.processInfo.environment["TH_DEMO_UPDATE"] != nil { state = .available }
 		return
 		#else
 		while !Task.isCancelled {

@@ -20,6 +20,8 @@ The details. Text that turns into a field keeps its exact place. Focus rings are
 
 Look at what you made, in light and dark and at phone width, next to the best tools you know. If you would not be proud to show it, it is not done.
 
+The Mac app in `macos/` draws the same system inside a window that is the Mac's own. Read `macos/AGENTS.md` and `docs/mac-app.md` before you change it.
+
 # Shipping
 
 Several threads work on this repository at once, each in its own checkout. Production is whatever is on `origin/main`, and nothing else reaches it:

@@ -1,0 +1,183 @@
+// Signing in, the sheets, projects, and the calendar.
+import XCTest
+
+final class PlacesTests: AppTestCase {
+	func testSigningInOpensTheWindow() {
+		launch(state: "signed-out")
+		let github = app.buttons["Continue with GitHub"]
+		appears(github, "The way in")
+		XCTAssertTrue(app.buttons["Continue with Google"].exists)
+		github.click()
+		appears(sidebar("Projects"), "The signed-in window", timeout: 10)
+		menu("tiny-harness", "Sign Out")
+		appears(app.buttons["Continue with GitHub"], "Signing in again")
+	}
+
+	func testEverySheetClosesOnEscape() {
+		launch()
+		for item in ["Claude Plan…", "Connections…"] {
+			menu("tiny-harness", item)
+			appears(app.sheets.firstMatch, "The sheet of \(item)")
+			app.typeKey(.escape, modifierFlags: [])
+			goes(app.sheets.firstMatch, "The sheet of \(item)")
+		}
+		for item in ["New Project…", "New Schedule…"] {
+			menu("File", item)
+			appears(app.sheets.firstMatch, "The sheet of \(item)")
+			app.typeKey(.escape, modifierFlags: [])
+			goes(app.sheets.firstMatch, "The sheet of \(item)")
+		}
+	}
+
+	func testConnectingClaudeWithACode() {
+		launch(state: "no-claude")
+		menu("tiny-harness", "Connect Claude…")
+		let code = app.sheets.textFields["claude-code"]
+		appears(code, "The code's field")
+		let connect = app.sheets.buttons["Connect"]
+		XCTAssertFalse(connect.isEnabled, "Connect is offered with no code.")
+		code.click()
+		// A code Claude refuses is said in the sheet, which stays open for another.
+		app.typeText("wrong\r")
+		appears(app.sheets.descendants(matching: .any)["sheet-error"], "Why the code was refused")
+		code.click()
+		app.typeText("abc123\r")
+		appears(app.sheets.staticTexts["Claude Is Connected"], "The connected plan")
+		app.sheets.buttons["Done"].click()
+		goes(app.sheets.firstMatch, "The sheet")
+	}
+
+	func testANewProjectIsMadeWithReturnAndOpensASessionInIt() {
+		launch()
+		sidebar("Projects").click()
+		app.buttons["new-project"].click()
+		appears(app.sheets.textFields["project-name"], "The name's field")
+		// The name has the keyboard when the sheet opens.
+		app.typeText("Field notes\r")
+		goes(app.sheets.firstMatch, "The sheet")
+		titled("New Session")
+		appears(words("Field notes"), "The new project's welcome")
+		sidebar("Projects").click()
+		appears(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Field notes")).firstMatch, "The project in the directory")
+	}
+
+	func testAProjectTakesARepositoryChosenFromGitHub() {
+		launch()
+		menu("File", "New Project…")
+		appears(app.textFields["project-name"], "The name's field")
+		app.typeText("Billing")
+		app.buttons["choose-repo"].click()
+		let search = app.textFields["repo-search"]
+		appears(search, "The repository picker")
+		appears(app.staticTexts["acme/website"], "The person's repositories")
+		// Typing narrows the list, and the arrows walk it from the field.
+		app.typeText("acme/b")
+		goes(app.staticTexts["acme/website"], "A repository that does not match")
+		app.typeKey(.downArrow, modifierFlags: [])
+		app.typeKey(.return, modifierFlags: [])
+		goes(search, "The picker")
+		// The project's sheet is still open, now with the repository.
+		appears(app.sheets.staticTexts["acme/billing"], "The chosen repository")
+		app.sheets.buttons["Create"].click()
+		goes(app.sheets.firstMatch, "The sheet")
+		titled("New Session")
+		let start = app.buttons["starting-point"]
+		appears(start, "Where the new project's sessions start")
+		XCTAssertTrue(start.label.contains("acme/billing"), start.label)
+	}
+
+	func testAProjectsPageOpensItsSessionsAndStartsOneThere() {
+		launch()
+		sidebar("Projects").click()
+		app.buttons["project-p-site"].click()
+		titled("Website")
+		app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Tighten the landing page copy")).firstMatch.click()
+		titled("Tighten the landing page copy")
+		toolbar("Back").click()
+		titled("Website")
+		app.buttons["new-session-here"].click()
+		titled("New Session")
+		appears(words("Website"), "The project's welcome")
+		appears(app.buttons["starting-point"], "Where the session starts")
+	}
+
+	func testAddingAServerSaysWhatIsMissingThenSavesIt() {
+		launch()
+		menu("tiny-harness", "Connections…")
+		let sheet = app.sheets.firstMatch
+		appears(sheet.staticTexts["GitHub"], "The built-in services")
+		sheet.buttons["add-server"].click()
+		let save = sheet.buttons["save-server"]
+		appears(save, "The form")
+		save.click()
+		appears(sheet.descendants(matching: .any)["sheet-error"], "What is missing")
+		sheet.textFields["server-url"].click()
+		app.typeText("https://mcp.tracker.example/mcp")
+		// The name is taken from the address.
+		XCTAssertEqual(sheet.textFields["server-name"].value as? String, "Tracker")
+		save.click()
+		appears(sheet.staticTexts["Tracker"], "The saved server")
+	}
+
+	func testTheCalendarTurnsItsMonthsAndListsItsDays() {
+		launch()
+		sidebar("Schedules").click()
+		titled("Schedules")
+		let month = app.staticTexts["month"]
+		appears(month, "The month's name")
+		let now = month.label
+		appears(app.descendants(matching: .any)["month-grid"], "The month")
+		app.buttons["Next month"].click()
+		let turned = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", now), object: month)
+		XCTAssertEqual(XCTWaiter().wait(for: [turned], timeout: 5), .completed, "The month did not turn.")
+		app.buttons["Today"].click()
+		let back = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", now), object: month)
+		XCTAssertEqual(XCTWaiter().wait(for: [back], timeout: 5), .completed, "Today did not come back.")
+		app.radioButtons["List"].click()
+		appears(app.descendants(matching: .any)["agenda"], "The list")
+		goes(app.descendants(matching: .any)["month-grid"], "The month")
+	}
+
+	func testAScheduleOpensWithItsRunsAndARunOpensItsSession() {
+		launch()
+		sidebar("Schedules").click()
+		let row = app.buttons["schedule-sch-deps"]
+		appears(row, "The schedule's row")
+		row.click()
+		let sheet = app.sheets.firstMatch
+		appears(sheet.staticTexts["Check dependencies for updates"], "The schedule")
+		let open = sheet.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Open the run")).firstMatch
+		appears(open, "A run with a session")
+		open.click()
+		titled("Check dependencies for updates")
+		// Back returns from the run to the calendar.
+		toolbar("Back").click()
+		titled("Schedules")
+	}
+
+	func testAnsweringAProposalStartsTheSchedule() {
+		launch()
+		sidebar("Schedules").click()
+		let start = app.buttons["Start schedule"]
+		appears(start, "The proposal")
+		start.click()
+		goes(start, "The proposal")
+		appears(app.buttons["schedule-sch-proposed"], "The started schedule's row")
+	}
+
+	func testANewScheduleSaysWhatIsWrongThenSaves() {
+		launch()
+		sidebar("Schedules").click()
+		menu("File", "New Schedule…")
+		let sheet = app.sheets.firstMatch
+		appears(sheet.textFields["schedule-name"], "The name's field")
+		app.typeText("Weekly tidy")
+		sheet.buttons["Create"].click()
+		appears(sheet.descendants(matching: .any)["sheet-error"], "What is missing")
+		sheet.textViews["schedule-prompt"].click()
+		app.typeText("Tidy the issue tracker.")
+		sheet.buttons["Create"].click()
+		goes(sheet, "The sheet")
+		appears(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Weekly tidy")).firstMatch, "The new schedule")
+	}
+}

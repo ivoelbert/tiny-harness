@@ -4,6 +4,8 @@ tiny-harness is set as a Bauhaus page: black rules on unbleached paper, a geomet
 
 This document records the system so every change keeps it. The tokens and rules live in `public/style.css`; its header repeats the core of what follows.
 
+The Mac app sets this system on the paper inside a window that macOS draws. `docs/mac-app.md` says where that line runs.
+
 ## Three shapes, three meanings
 
 Kandinsky's 1923 Bauhaus questionnaire paired the yellow triangle, the red square, and the blue circle. The page gives each pair one job:
@@ -64,7 +66,7 @@ Schedules are read on a calendar, and the calendar is black on paper. It uses th
 - **The list starts today.** The days already over fold into one row above it, so nothing scrolls when the list opens and what waits for the person stays on top. Below 760 pixels the calendar is always the list, because a month cannot hold names there.
 - **What the agent proposed is a card with the black edge**, because the person acts on it: its name, when it would run, and the whole message every run would start with. Once answered, the card keeps its place and says what happened.
 - Times are 24-hour. A timezone is named only when it is not the person's own.
-- **The Mac app draws the same calendar** (`macos/TinyHarness/Schedules.swift`), in place of the open session, so Back returns from a run to the month. It becomes the list when the month would have less than 644 points, and its bar takes two lines when one does not fit.
+- **The Mac app draws the same calendar** (`macos/TinyHarness/Places/SchedulesPlace.swift`), in the window's main column, so Back returns from a run to the month. It becomes the list when the month would have less than 644 points. The choice of view, the project shown, and New Schedule are in the window's toolbar.
 
 ## Threads
 
@@ -75,7 +77,7 @@ A session's agent can start threads: sessions of their own that work at the same
 - **In the conversation, threads the agent started in a row fold into one row of the steps card**, like calls to one MCP server. It opens to list each thread, and a thread opens from there. A thread the agent deleted keeps its row, marked with the trash can and set in `--ink-2`, and opens nothing; the list of sessions lets it go.
 - **What an agent wrote to its thread is not blue.** Blue is the person, so that message is a square block of `--fill`, and the line under it says who sent it. When the person writes in a thread, their message is blue as anywhere.
 - **In a thread, the header reads its session, then its name**, and the session's name goes back to it.
-- **The Mac app files threads the same way** (`Family` in `macos/TinyHarness/MainView.swift`), and remembers what is folded on that Mac. It does not notify when a thread finishes, only when its session does.
+- **The Mac app files threads the same way** (`Family` in `macos/Core/Listing.swift`), and remembers what is folded on that Mac. It does not notify when a thread finishes, only when its session does.
 
 ## Motion
 

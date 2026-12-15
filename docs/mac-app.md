@@ -1,0 +1,61 @@
+# The Mac app's design
+
+The Mac app is a Mac app first and a Bauhaus page second. **macOS draws the window and everything that frames it; we draw only what is on the paper inside.** This document says where that line runs and why, so every change keeps it. `docs/design.md` records the Bauhaus system itself, and `macos/AGENTS.md` says how to work on the code.
+
+The first Mac app drew everything itself: its own title bar, sidebar, dialogs, menus, and buttons, each a copy of the page's CSS. Every one of those copies lacked something the Mac gives for free, such as a press state, arrow keys, a focus ring, a pointer that changes, or Esc. Fixing them one at a time never ended, and the app felt like a port. The rebuild gave those parts back to the system and kept our hand for the content, where it means something.
+
+## What macOS draws
+
+| Part | What it is | What follows from that |
+|---|---|---|
+| The window | A standard window with a unified toolbar | It drags, zooms, tiles, and goes full screen as any window does. The smallest it gets is 760 by 520 points. |
+| The sidebar | `NavigationSplitView` with a source `List` | Selection, arrow keys, disclosure of threads, context menus, and the translucent material are the system's. |
+| The toolbar | System toolbar items | Back and Forward, New Session, and each place's own items. The window's title is the name of what it shows, and the subtitle is where that is. |
+| Sheets | A grouped `Form` of system controls in the system font | Return presses the confirming button and Esc closes. A sheet never grows past its window; its form scrolls instead. |
+| Alerts | `NSAlert` attached to the window | Every question before something that cannot be undone, and every failure of something the person asked for. |
+| Menus | The menu bar, context menus, and toolbar menus | Everything in the window is also in the menu bar, with its shortcut. |
+| Popovers | The system popover | It places itself, points at its control, and closes on Esc or a click elsewhere. What is inside it is paper. |
+| Settings | A Settings scene, opened with ⌘, | Appearance and the account. |
+
+Nothing in this table takes a custom font, color, corner, or button style. If a system control looks wrong next to the paper, the answer is not to restyle it.
+
+The app's accent color is the person's blue, so the system's own selection, switches, and default buttons already speak the system: what the person chose is blue.
+
+## What we draw
+
+Each place in the window's main column is paper (`.onPaper()`): the session with its transcript and composer, the welcome, the projects directory, a project's page, and the calendar. On paper, `docs/design.md` applies in full: black on unbleached paper, Jost for the harness and Geist for what people and the agent wrote, square corners, the two-point black edge on what can be acted on, and the three shapes with their three meanings.
+
+Controls on paper are ours, and they are real buttons. Each takes a style from `macos/TinyHarness/Design/Controls.swift`, which gives it hover, a press that shows at once, and a disabled look. The system draws the keyboard's focus ring around them and offers them to VoiceOver, because they are `Button`s and `Toggle`s underneath.
+
+Three marks of ours appear in the system's chrome, because each carries its meaning there: the morphing shape on a session at work in the sidebar, the person's blue avatar at its foot, and the pictures of the services in Connections.
+
+## Where the Mac differs from the page
+
+These are decisions, not gaps. Do not "fix" them toward the page.
+
+- **Dialogs are sheets.** They have no red bar and no black block, and their headings are in the system font in title case. Lowercase Jost headings belong to paper.
+- **A sheet's confirming button is the system's default button**, in the person's blue. Red stays on paper, for the one action of a place, such as New session on a project's page or Start schedule on a proposal.
+- **There are no toasts.** A failure is an alert, or a line in the sheet that is open. A success shows in the interface itself: the row appears, the switch moves.
+- **Find is the field at the top of the sidebar**, not a dialog. ⌘K puts the keyboard there, the list shows the matches as you type, Return opens the first, and the down arrow walks into them.
+- **Moving a session and choosing a project are menus**, as are a session's other actions, offered in the toolbar, on a right click, and in the Session menu.
+- **The calendar's view, its project filter, and New Schedule are in the toolbar**, as in Calendar. The month's name and its arrows stay on the paper.
+- **Text passing under the toolbar is cut at a hard edge**, not faded, so half-faded words never sit behind the session's name.
+
+## The keyboard
+
+A person can do everything without the pointer. These hold in every state, and `macos/UITests` checks most of them:
+
+- ⌘N starts a new session with the keyboard in the composer. Return sends, and Shift-Return starts a new line. ⌘. stops a turn.
+- ⌘K finds. ⌘[ and ⌘] go back and forward. ⇧⌘P shows projects, and ⇧⌘S shows schedules.
+- In the sidebar, the arrows walk the sessions and open each one passed, and Return goes on to write in the one selected.
+- A sheet that has a field opens with the keyboard in it. Return confirms, and Esc closes.
+
+Opening a session never takes the keyboard from where the person is working: the composer takes it only when nothing else holds it, or when the person asked to write.
+
+## Widths
+
+The window is designed at 1180 points wide and must hold together down to 760, with the sidebar open. The conversation's column is at most 760 points and prose stops at 640. Below 644 points of column, the calendar is the list, because a month cannot hold names there. Long names truncate at their end with the whole name in a tooltip.
+
+## The iPhone
+
+The iPhone app will draw the line in the same place: iOS draws navigation, lists, sheets, and menus, and we draw the conversation, the composer, and the calendar on paper. Everything that is not a view already lives in `macos/Core`, which builds for the iPhone today. The control styles and the tokens in `Design/` use AppKit only for the text views and will move with small changes.

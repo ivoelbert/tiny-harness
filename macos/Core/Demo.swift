@@ -1,0 +1,510 @@
+// The demo: a stand-in for the Worker that lives inside debug builds, so the app can be run, looked at, and tested
+// without signing in. It answers the same /api routes from the saved answers in macos/Fixtures and keeps what the
+// person changes in memory: sessions can be renamed, moved, and deleted, a message gets a short scripted turn back,
+// and schedules, projects, and connections save. Nothing reaches the network. Run the app with TH_DEMO=<the Fixtures
+// directory>; macos/AGENTS.md lists what TH_DEMO_STATE can set up. The UI tests run on it (macos/UITests).
+#if DEBUG
+import Foundation
+
+actor Demo: Transport {
+	// What TH_DEMO_STATE asks for, separated by commas: "signed-out", "no-claude", "claude-ended", and "empty" (an
+	// account with no sessions, projects, or schedules).
+	private let state: Set<String>
+	private var me: [String: Any]
+	private var sessions: [[String: Any]]
+	private var projects: [[String: Any]]
+	private var servers: [[String: Any]]
+	private var projectServers: [String: [[String: Any]]] = [:]
+	private var schedules: [[String: Any]]
+	private let repos: [[String: Any]]
+	private let dir: URL
+	private var logs: [String: [(seq: Int, event: [String: Any])]] = [:]
+	private var listeners: [String: [UUID: AsyncThrowingStream<String, Error>.Continuation]] = [:]
+	private var turns: [String: Task<Void, Never>] = [:]
+	private var choices: [String: [String: Any]] = [:]
+	private var counter = 0
+
+	init(directory: URL, state: Set<String> = []) {
+		func read(_ name: String) -> Any? { (try? Data(contentsOf: directory.appending(path: name))).flatMap { try? JSONSerialization.jsonObject(with: $0) } }
+		dir = directory
+		self.state = state
+		let empty = state.contains("empty")
+		var me = read("me.json") as? [String: Any] ?? [:]
+		if state.contains("no-claude") { me["claude"] = NSNull() }
+		if state.contains("claude-ended"), var claude = me["claude"] as? [String: Any] { claude["state"] = "ended"; me["claude"] = claude }
+		self.me = me
+		sessions = empty ? [] : read("sessions.json") as? [[String: Any]] ?? []
+		projects = empty ? [] : read("projects.json") as? [[String: Any]] ?? []
+		servers = read("mcp.json") as? [[String: Any]] ?? []
+		// A schedule keeps its times where the person is, so the calendar reads the same on any machine.
+		schedules = (empty ? [] : read("schedules.json") as? [[String: Any]] ?? []).map { schedule in
+			var schedule = schedule
+			for key in ["settings", "proposal"] {
+				guard var holder = schedule[key] as? [String: Any] else { continue }
+				if key == "settings" { holder["timezone"] = TimeZone.current.identifier } else if var settings = holder["settings"] as? [String: Any] {
+					settings["timezone"] = TimeZone.current.identifier
+					holder["settings"] = settings
+				}
+				schedule[key] = holder
+			}
+			return schedule
+		}
+		repos = read("repositories.json") as? [[String: Any]] ?? []
+	}
+
+	// The browser sheet's part: every sign-in ends at once, the way it does when the person finishes it.
+	@MainActor static func web(_ page: URL) async throws -> URL {
+		try? await Task.sleep(for: .milliseconds(150))
+		let parts = URLComponents(url: page, resolvingAgainstBaseURL: true)
+		if parts?.path.hasPrefix("/auth/") == true { return URL(string: "tinyharness://signed-in?grant=demo")! }
+		let server = parts?.queryItems?.first { $0.name == "server" }?.value ?? ""
+		return URL(string: "tinyharness://oauth?code=demo&state=\(server).app.demo")!
+	}
+
+	// ---- Answers ----
+
+	private struct Refusal: Error { let message: String; var code: String?; var status = 400 }
+
+	func data(for request: URLRequest) async throws -> (Data, Int) {
+		// Long enough that a view which shows too early would flash, short enough that tests stay quick.
+		try? await Task.sleep(for: .milliseconds(30))
+		do {
+			let value = try answer(request)
+			return (try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]), 200)
+		} catch let refusal as Refusal {
+			var body: [String: Any] = ["error": refusal.message]
+			if let code = refusal.code { body["code"] = code }
+			return (try JSONSerialization.data(withJSONObject: body), refusal.status)
+		}
+	}
+
+	private func answer(_ request: URLRequest) throws -> Any {
+		let parts = URLComponents(url: request.url!.absoluteURL, resolvingAgainstBaseURL: true)!
+		let query = Dictionary((parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { $1 }
+		let body = (request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] ?? [:]
+		let method = request.httpMethod ?? "GET"
+		var path = parts.path.split(separator: "/").map { $0.removingPercentEncoding ?? String($0) }
+		let none = Refusal(message: "Not found.", code: "404", status: 404)
+
+		if path.first == "auth" {
+			switch path.dropFirst().joined(separator: "/") {
+			case "providers": return ["providers": [["id": "google", "title": "Google"], ["id": "github", "title": "GitHub"]]]
+			case "native/token": return ["token": "demo"]
+			case "signout": return [:] as [String: Any]
+			default: throw none
+			}
+		}
+		guard path.first == "api" else { throw none }
+		path.removeFirst()
+		let project = query["project"]
+		let at = { (index: Int) in index < path.count ? path[index] : nil }
+
+		switch (method, at(0), path.count) {
+		case ("GET", "me", 1): return me
+		case ("GET", "projects", 1): return projects
+		case ("POST", "projects", 1): return try save(project: nil, body)
+		case ("PUT", "projects", 2): return try save(project: at(1), body)
+		case ("GET", "repositories", 1): return try repositories(page: Int(query["page"] ?? "") ?? 1, search: query["q"] ?? "")
+
+		case ("GET", "sessions", 1): return sessions.filter { query["runs"] == "1" || $0["run"] as? Bool != true }
+		case ("POST", "sessions", 1): return create(body)
+		case ("GET", "sessions", 2): return try view(of: at(1)!)
+		case ("PATCH", "sessions", 2):
+			let index = try session(at(1)!)
+			for key in ["title", "projectId", "model", "effort"] where body[key] != nil { sessions[index][key] = body[key] }
+			if body["projectId"] != nil { for i in sessions.indices where sessions[i]["parentId"] as? String == at(1) { sessions[i]["projectId"] = body["projectId"] } }
+			return sessions[index]
+		case ("DELETE", "sessions", 2):
+			let gone = Set([at(1)!] + sessions.filter { $0["parentId"] as? String == at(1) }.compactMap { $0["id"] as? String })
+			_ = try session(at(1)!)
+			sessions.removeAll { gone.contains($0["id"] as? String ?? "") }
+			for id in gone {
+				turns[id]?.cancel()
+				for listener in (listeners[id] ?? [:]).values { listener.finish(throwing: Refusal(message: "No such session", code: "404", status: 404)) }
+				listeners[id] = nil
+			}
+			return [:] as [String: Any]
+		case ("POST", "sessions", 3) where at(2) == "messages": return try message(at(1)!, body)
+		case ("POST", "sessions", 3) where at(2) == "stop":
+			turns[at(1)!]?.cancel()
+			return [:] as [String: Any]
+		case ("PUT", "sessions", 3) where at(2) == "mcp":
+			choices[at(1)!] = body
+			return body
+
+		case ("GET", "mcp", 1): return list(project)
+		case ("POST", "mcp", 3) where at(2) == "signin":
+			let found = try server(at(1)!, project)
+			if let region = body["region"] as? String, let builtin = found["builtin"] as? [String: Any], let regions = builtin["regions"] as? [[String: Any]],
+			   let url = regions.first(where: { $0["id"] as? String == region })?["url"] { change(at(1)!, project) { $0["url"] = url } }
+			return ["url": "https://demo.invalid/oauth?server=\(at(1)!)"]
+		case ("POST", "oauth", 2) where at(1) == "finish":
+			let state = URLComponents(string: "?\(body["query"] as? String ?? "")")?.queryItems?.first { $0.name == "state" }?.value ?? ""
+			let name = String(state.split(separator: ".").first ?? "")
+			let found = try server(name, project)
+			change(name, project) { $0["oauth"] = ["signedIn": true, "issuer": "https://\(name).example"] }
+			return ["server": name, "title": (found["builtin"] as? [String: Any])?["title"] ?? found["title"] ?? name]
+		case ("POST", "mcp", 3) where at(2) == "signout":
+			_ = try server(at(1)!, project)
+			change(at(1)!, project) { $0["oauth"] = ["signedIn": false] }
+			return [:] as [String: Any]
+		case ("DELETE", "mcp", 2):
+			_ = try server(at(1)!, project)
+			if let project { projectServers[project] = list(project).filter { $0["name"] as? String != at(1) } } else { servers.removeAll { $0["name"] as? String == at(1) } }
+			return [:] as [String: Any]
+		case ("PUT", "mcp", 2):
+			guard let url = body["url"] as? String, url.hasPrefix("https://") else { throw Refusal(message: "Enter the server’s address, starting with https://.") }
+			let title = at(1)!
+			let name = title.lowercased().filter { $0.isLetter || $0.isNumber }
+			let saved: [String: Any] = ["name": name, "title": title, "url": url, "headerNames": Array((body["headers"] as? [String: Any] ?? [:]).keys), "tools": body["tools"] ?? NSNull(), "oauth": ["signedIn": false]]
+			var all = list(project).filter { $0["name"] as? String != name }
+			all.append(saved)
+			if let project { projectServers[project] = all } else { servers = all }
+			return saved
+
+		case ("POST", "claude", 1): return ["step": "open", "url": "https://claude.ai/demo"]
+		case ("POST", "claude", 2) where at(1) == "code":
+			if body["code"] as? String == "wrong" { return ["step": "refused", "reason": "code", "again": "https://claude.ai/demo"] }
+			let claude: [String: Any] = ["state": "connected", "connectedAt": now(), "expiresAt": now() + 30 * 86_400_000]
+			me["claude"] = claude
+			return ["step": "connected", "claude": claude]
+		case ("DELETE", "claude", 1):
+			me["claude"] = NSNull()
+			return [:] as [String: Any]
+
+		case ("GET", "schedules", 1): return schedules.map(listed)
+		case ("POST", "schedules", 1): return try save(schedule: nil, body)
+		case ("GET", "schedules", 2) where at(1) == "calendar": return calendar(from: Double(query["from"] ?? "") ?? 0, to: Double(query["to"] ?? "") ?? 0)
+		case ("PUT", "schedules", 2): return try save(schedule: at(1), body)
+		case ("DELETE", "schedules", 2):
+			schedules.removeAll { $0["id"] as? String == at(1) }
+			return [:] as [String: Any]
+		case ("GET", "schedules", 3) where at(2) == "runs":
+			guard let schedule = schedules.first(where: { $0["id"] as? String == at(1) }) else { throw none }
+			let before = Double(query["before"] ?? "") ?? now()
+			return Array(runs(of: schedule, from: before - 120 * 86_400_000, to: before).reversed().prefix(30))
+		case ("POST", "schedules", 3) where at(2) == "run": return [:] as [String: Any]
+		case ("POST", "schedules", 3) where at(2) == "start" || at(2) == "dismiss":
+			guard let index = schedules.firstIndex(where: { $0["id"] as? String == at(1) }), let proposal = schedules[index]["proposal"] as? [String: Any],
+			      proposal["id"] as? String == body["proposal"] as? String else { throw Refusal(message: "That proposal is no longer waiting.") }
+			schedules[index]["proposal"] = NSNull()
+			if at(2) == "start" { schedules[index]["settings"] = proposal["settings"] }
+			if schedules[index]["settings"] is NSNull || schedules[index]["settings"] == nil {
+				schedules.remove(at: index)
+				return ["schedule": NSNull()]
+			}
+			return ["schedule": listed(schedules[index])]
+		default: throw none
+		}
+	}
+
+	private func now() -> Double { (Date().timeIntervalSince1970 * 1000).rounded() }
+
+	private func id(_ prefix: String) -> String {
+		counter += 1
+		return "\(prefix)-\(counter)"
+	}
+
+	// ---- Sessions ----
+
+	private func session(_ id: String) throws -> Int {
+		guard let index = sessions.firstIndex(where: { $0["id"] as? String == id }) else { throw Refusal(message: "No such session", code: "404", status: 404) }
+		return index
+	}
+
+	private func log(_ id: String) -> [(seq: Int, event: [String: Any])] {
+		if let log = logs[id] { return log }
+		let text = (try? String(contentsOf: dir.appending(path: "\(id).jsonl"), encoding: .utf8)) ?? ""
+		var log: [(seq: Int, event: [String: Any])] = []
+		for line in text.split(separator: "\n") {
+			guard let event = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
+			log.append((log.count + 1, event))
+		}
+		logs[id] = log
+		return log
+	}
+
+	private func setup(_ row: [String: Any]) -> [String: Any] {
+		let project = projects.first { $0["id"] as? String == row["projectId"] as? String }
+		var setup: [String: Any] = ["repo": project?["repo"] ?? "", "branch": row["branch"] ?? project?["branch"] ?? ""]
+		if let project {
+			setup["scope"] = project["id"]
+			setup["connections"] = list(project["id"] as? String).filter(Self.usable).compactMap { $0["name"] as? String }
+		}
+		return setup
+	}
+
+	private func view(of id: String) throws -> [String: Any] {
+		let row = sessions[try session(id)]
+		let made = setup(row)
+		return ["setup": made, "started": !log(id).isEmpty, "connections": choices[id] ?? (made["connections"].map { ["on": $0] } ?? ["off": [String]()])]
+	}
+
+	private func create(_ body: [String: Any]) -> [String: Any] {
+		var row: [String: Any] = ["id": id("session"), "title": "", "createdAt": now(), "updatedAt": now(), "running": false, "run": false, "model": body["model"] ?? "opus", "effort": body["effort"] ?? "high"]
+		if let project = body["projectId"] { row["projectId"] = project }
+		if let branch = body["branch"] { row["branch"] = branch }
+		sessions.insert(row, at: 0)
+		logs[row["id"] as! String] = []
+		var made = setup(row)
+		if let on = body["connections"] { made["connections"] = on }
+		row["setup"] = made
+		return row
+	}
+
+	private func emit(_ id: String, _ event: [String: Any]) {
+		var log = log(id)
+		let seq = (log.last?.seq ?? 0) + 1
+		log.append((seq, event))
+		logs[id] = log
+		for listener in (listeners[id] ?? [:]).values { Self.send(listener, seq, event) }
+	}
+
+	private static func send(_ listener: AsyncThrowingStream<String, Error>.Continuation, _ seq: Int?, _ event: [String: Any]) {
+		guard let data = try? JSONSerialization.data(withJSONObject: event), let text = String(data: data, encoding: .utf8) else { return }
+		if let seq { listener.yield("id: \(seq)") }
+		listener.yield("data: \(text)")
+	}
+
+	private func running(_ id: String, _ value: Bool) {
+		if let index = sessions.firstIndex(where: { $0["id"] as? String == id }) { sessions[index]["running"] = value }
+	}
+
+	// A message gets a short scripted turn: one command, then a reply written a word at a time. A message that says
+	// "slow" keeps its command running until it is stopped, one that says "fail" ends in an error, one that says
+	// "no branch" is refused the way a missing branch is, and one that says "delete thread" has the agent delete the
+	// session's threads whose turns have ended.
+	private func message(_ id: String, _ body: [String: Any]) throws -> [String: Any] {
+		let index = try session(id)
+		let text = body["text"] as? String ?? ""
+		if me["claude"] is NSNull || (me["claude"] as? [String: Any])?["state"] as? String != "connected" {
+			return ["accepted": false, "reason": "Connect your Claude plan to send messages.", "code": "claude-missing"]
+		}
+		if text.contains("no branch") { return ["accepted": false, "reason": "The branch “\(body["branch"] as? String ?? "main")” does not exist in this repository.", "code": "checkout"] }
+		let first = log(id).isEmpty
+		sessions[index]["updatedAt"] = now()
+		sessions[index]["run"] = false
+		running(id, true)
+		emit(id, ["type": "harness.user", "text": text, "model": body["model"] ?? "opus", "effort": body["effort"] ?? "high"])
+		turns[id] = Task { await self.turn(id, text, first: first) }
+		return ["accepted": true]
+	}
+
+	private func stamp() -> String { ISO8601DateFormatter().string(from: Date()) }
+
+	private func turn(_ id: String, _ text: String, first: Bool) async {
+		let pause = { (ms: Int) async -> Bool in (try? await Task.sleep(for: .milliseconds(ms))) != nil }
+		let tool = self.id("toolu")
+		var stopped = !(await pause(200))
+		if !stopped {
+			if first {
+				let title = String(text.split(whereSeparator: \.isNewline).first ?? "").prefix(48)
+				if let index = sessions.firstIndex(where: { $0["id"] as? String == id }) { sessions[index]["title"] = String(title) }
+				emit(id, ["type": "harness.title", "title": String(title)])
+			}
+			emit(id, ["type": "assistant", "timestamp": stamp(), "message": ["content": [["type": "tool_use", "id": tool, "name": "Bash", "input": ["command": "ls -la", "description": "List the workspace"]]]]])
+			stopped = !(await pause(text.contains("slow") ? 120_000 : 350))
+		}
+		if !stopped {
+			emit(id, ["type": "user", "timestamp": stamp(), "message": ["content": [["type": "tool_result", "tool_use_id": tool, "content": "README.md\nsrc\ntest"]]]])
+			if text.contains("delete thread") {
+				// The Worker lets an agent delete only its own threads, and never one whose turn is running.
+				for thread in sessions.filter({ $0["parentId"] as? String == id && $0["running"] as? Bool != true }) {
+					guard let gone = thread["id"] as? String else { continue }
+					sessions.removeAll { $0["id"] as? String == gone }
+					emit(id, ["type": "harness.thread", "thread": gone, "name": thread["title"] as? String ?? "", "deleted": true])
+				}
+			}
+			let reply = "This is the demo, so nothing ran. You wrote: \(text)"
+			emit(id, ["type": "stream_event", "event": ["type": "content_block_start", "content_block": ["type": "text"]]])
+			for word in reply.split(separator: " ", omittingEmptySubsequences: false) {
+				if !(await pause(12)) { stopped = true; break }
+				emit(id, ["type": "stream_event", "event": ["type": "content_block_delta", "delta": ["type": "text_delta", "text": word + " "]]])
+			}
+			if !stopped {
+				emit(id, ["type": "assistant", "timestamp": stamp(), "message": ["content": [["type": "text", "text": reply]]]])
+				if !text.contains("fail") { emit(id, ["type": "result", "duration_ms": 1400.0, "num_turns": 2]) }
+			}
+		}
+		running(id, false)
+		var end: [String: Any] = ["type": "harness.turn_end", "exitCode": 0]
+		if stopped { end["stopped"] = true } else if text.contains("fail") { end["error"] = "The demo turn failed, as the message asked." }
+		emit(id, end)
+		turns[id] = nil
+	}
+
+	// A session's stream: its stored events, then what a turn adds while the stream stays open.
+	func lines(for request: URLRequest) async throws -> (AsyncThrowingStream<String, Error>, Int) {
+		let parts = URLComponents(url: request.url!.absoluteURL, resolvingAgainstBaseURL: true)!
+		let path = parts.path.split(separator: "/").map(String.init)
+		let id = path.count > 2 ? path[2] : ""
+		let after = Int(parts.queryItems?.first { $0.name == "after" }?.value ?? "") ?? 0
+		guard let row = sessions.first(where: { $0["id"] as? String == id }) else { return (AsyncThrowingStream { $0.finish() }, 404) }
+		let key = UUID()
+		let (stream, listener) = AsyncThrowingStream<String, Error>.makeStream()
+		for entry in log(id) where entry.seq > after { Self.send(listener, entry.seq, entry.event) }
+		Self.send(listener, nil, ["type": "harness.caught_up", "running": row["running"] as? Bool ?? false])
+		listeners[id, default: [:]][key] = listener
+		// The Worker says it is still there every few seconds, and the app takes a silent stream for a dead one.
+		let alive = Task {
+			while (try? await Task.sleep(for: .seconds(5))) != nil { listener.yield(": keep-alive") }
+		}
+		listener.onTermination = { _ in
+			alive.cancel()
+			Task { await self.forget(id, key) }
+		}
+		return (stream, 200)
+	}
+
+	private func forget(_ id: String, _ key: UUID) { listeners[id]?[key] = nil }
+
+	// ---- Projects ----
+
+	private func save(project id: String?, _ body: [String: Any]) throws -> [String: Any] {
+		let name = (body["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+		if name.isEmpty { throw Refusal(message: "Give the project a name.") }
+		let branch = (body["branch"] as? String ?? "").isEmpty ? "main" : body["branch"] as? String ?? "main"
+		if branch.contains(" ") { throw Refusal(message: "Enter a valid branch name.") }
+		let saved: [String: Any] = ["id": id ?? self.id("project"), "name": name, "repo": body["repo"] ?? "", "branch": branch, "archived": body["archived"] ?? false, "accountCheckout": body["accountCheckout"] ?? false]
+		if let index = projects.firstIndex(where: { $0["id"] as? String == id }) { projects[index] = saved } else { projects.append(saved) }
+		return saved
+	}
+
+	private func repositories(page: Int, search: String) throws -> [String: Any] {
+		if !search.isEmpty {
+			return ["repos": ["\(search)/\(search)", "example/\(search)", "\(search)-labs/core"].map { ["repo": $0, "branch": "main", "private": false] }, "more": false]
+		}
+		guard servers.contains(where: { $0["name"] as? String == "github" && Self.usable($0) }) else { throw Refusal(message: "Connect GitHub to browse your repositories.") }
+		let size = 6
+		let slice = repos.dropFirst((page - 1) * size).prefix(size)
+		return ["repos": Array(slice), "more": page * size < repos.count]
+	}
+
+	// ---- Connections ----
+
+	private static func usable(_ server: [String: Any]) -> Bool {
+		server["builtin"] == nil || server["builtin"] is NSNull || (server["oauth"] as? [String: Any])?["signedIn"] as? Bool == true
+	}
+
+	// A project starts with the catalog's servers, none of them signed in.
+	private func list(_ project: String?) -> [[String: Any]] {
+		guard let project else { return servers }
+		if let own = projectServers[project] { return own }
+		let own = servers.filter { !($0["builtin"] == nil || $0["builtin"] is NSNull) }.map { server in
+			var server = server
+			server["oauth"] = ["signedIn": false]
+			return server
+		}
+		projectServers[project] = own
+		return own
+	}
+
+	private func server(_ name: String, _ project: String?) throws -> [String: Any] {
+		guard let found = list(project).first(where: { $0["name"] as? String == name }) else { throw Refusal(message: "No such server.", status: 404) }
+		if let builtin = found["builtin"] as? [String: Any], builtin["ready"] as? Bool == false { throw Refusal(message: "That service is not set up on this deployment yet.") }
+		return found
+	}
+
+	private func change(_ name: String, _ project: String?, _ edit: (inout [String: Any]) -> Void) {
+		var all = list(project)
+		guard let index = all.firstIndex(where: { $0["name"] as? String == name }) else { return }
+		edit(&all[index])
+		if let project { projectServers[project] = all } else { servers = all }
+	}
+
+	// ---- Schedules ----
+
+	private static let weekdays = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+
+	// When a schedule is due between two times, as the Worker works it out from its recurrence.
+	private func due(_ settings: [String: Any], from: Double, to: Double) -> [Double] {
+		guard let rule = settings["repeat"] as? [String: Any], let at = rule["at"] as? String, to > from else { return [] }
+		let calendar = Calendar.current
+		let clock = at.split(separator: ":").compactMap { Int($0) }
+		guard clock.count == 2 else { return [] }
+		var times: [Double] = []
+		var day = calendar.startOfDay(for: Date(timeIntervalSince1970: from / 1000))
+		while day.timeIntervalSince1970 * 1000 < to {
+			let first = calendar.date(bySettingHour: clock[0], minute: clock[1], second: 0, of: day) ?? day
+			if let hours = rule["hours"] as? Int, hours > 0 {
+				var time = first
+				while calendar.isDate(time, inSameDayAs: day) {
+					times.append(time.timeIntervalSince1970 * 1000)
+					time = time.addingTimeInterval(Double(hours) * 3600)
+				}
+			} else if let monthDay = rule["monthDay"] as? Int {
+				if calendar.component(.day, from: day) == monthDay { times.append(first.timeIntervalSince1970 * 1000) }
+			} else if (rule["days"] as? [String] ?? []).contains(Self.weekdays[calendar.component(.weekday, from: day) - 1]) {
+				times.append(first.timeIntervalSince1970 * 1000)
+			}
+			day = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
+		}
+		return times.filter { $0 >= from && $0 < to }
+	}
+
+	// The runs a schedule has had: one for each time it was due, most of them done, now and then one that failed or
+	// was skipped, so every state shows somewhere.
+	private func runs(of schedule: [String: Any], from: Double, to: Double) -> [[String: Any]] {
+		guard let settings = schedule["settings"] as? [String: Any], let id = schedule["id"] as? String else { return [] }
+		let kept = sessions.first { $0["scheduleId"] as? String == id }?["id"]
+		let times = due(settings, from: from, to: min(to, now()))
+		return times.enumerated().map { index, at in
+			let number = Int(at / 60_000)
+			let state = number % 11 == 0 ? "failed" : number % 13 == 0 ? "skipped" : "done"
+			var run: [String: Any] = ["id": number, "schedule": id, "at": at, "state": state]
+			if state == "skipped" { run["reason"] = "Claude was not connected" } else {
+				run["startedAt"] = at + 2000
+				run["endedAt"] = at + 2000 + Double(40 + number % 200) * 1000
+			}
+			// The newest run keeps its session, so a run can be opened.
+			if index == times.count - 1, state != "skipped", let kept { run["session"] = kept }
+			return run
+		}
+	}
+
+	private func calendar(from: Double, to: Double) -> [String: Any] {
+		var planned: [String: [Double]] = [:]
+		var all: [[String: Any]] = []
+		for schedule in schedules {
+			guard let settings = schedule["settings"] as? [String: Any], let id = schedule["id"] as? String else { continue }
+			all += runs(of: schedule, from: from, to: to)
+			if settings["on"] as? Bool == true { planned[id] = due(settings, from: max(from, now()), to: to) }
+		}
+		return ["runs": all, "planned": planned]
+	}
+
+	// A schedule as the list shows it, with the time of its next run.
+	private func listed(_ schedule: [String: Any]) -> [String: Any] {
+		var schedule = schedule
+		if let settings = schedule["settings"] as? [String: Any], settings["on"] as? Bool == true {
+			schedule["next"] = due(settings, from: now(), to: now() + 62 * 86_400_000).first ?? NSNull()
+		} else {
+			schedule["next"] = NSNull()
+		}
+		return schedule
+	}
+
+	private static func words(_ rule: [String: Any]) -> String {
+		let at = rule["at"] as? String ?? ""
+		if let hours = rule["hours"] as? Int { return hours == 1 ? "Every hour from \(at)" : "Every \(hours) hours from \(at)" }
+		if let day = rule["monthDay"] as? Int { return "Day \(day) of every month at \(at)" }
+		let days = rule["days"] as? [String] ?? []
+		if days == ["mon", "tue", "wed", "thu", "fri"] { return "Weekdays at \(at)" }
+		if days.count == 7 { return "Every day at \(at)" }
+		return "\(days.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: ", ")) at \(at)"
+	}
+
+	private func save(schedule id: String?, _ body: [String: Any]) throws -> [String: Any] {
+		var settings = body
+		if (settings["name"] as? String ?? "").isEmpty { throw Refusal(message: "Give the schedule a name.") }
+		settings["when"] = Self.words(settings["repeat"] as? [String: Any] ?? [:])
+		if let index = schedules.firstIndex(where: { $0["id"] as? String == id }) {
+			schedules[index]["settings"] = settings
+			return listed(schedules[index])
+		}
+		let made: [String: Any] = ["id": self.id("schedule"), "settings": settings, "proposal": NSNull()]
+		schedules.append(made)
+		return listed(made)
+	}
+}
+#endif

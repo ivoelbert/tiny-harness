@@ -1,0 +1,34 @@
+[
+	{
+		"id": "p-harness",
+		"name": "harness",
+		"archived": false,
+		"repo": "acme/harness",
+		"branch": "main",
+		"accountCheckout": true
+	},
+	{
+		"id": "p-site",
+		"name": "Website",
+		"archived": false,
+		"repo": "acme/website",
+		"branch": "main",
+		"accountCheckout": false
+	},
+	{
+		"id": "p-notes",
+		"name": "Scratch notes",
+		"archived": false,
+		"repo": "",
+		"branch": "main",
+		"accountCheckout": false
+	},
+	{
+		"id": "p-old",
+		"name": "Old experiments",
+		"archived": true,
+		"repo": "acme/experiments",
+		"branch": "trunk",
+		"accountCheckout": false
+	}
+]

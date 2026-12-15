@@ -1,0 +1,215 @@
+// MCP connections for the account (a nil project) or for one project: the built-in services with one button each,
+// the person's own servers, and a form that adds one. Core/Connections.swift holds the servers and the form's rules.
+import SwiftUI
+
+struct ConnectionsSheet: View {
+	@Environment(AppModel.self) private var app
+	@Environment(\.dismiss) private var dismiss
+	let projectId: String?
+
+	@State private var error: String?
+	@State private var loading = false
+	// The server whose sign-in page is open, and the one signing out or being removed.
+	@State private var opening: String?
+	@State private var busy: String?
+	@State private var adding = false
+	@State private var form = ServerForm()
+	@State private var saving = false
+	@State private var incomplete = false
+
+	private var project: Project? { app.projects.first { $0.id == projectId } }
+	private var servers: [Server] { app.mcp.servers(for: projectId) }
+
+	var body: some View {
+		SheetPage(
+			title: project.map { "\($0.name) Connections" } ?? "Account Connections",
+			lede: project == nil
+				? "Sessions without a project use these services. Your GitHub account also lets you pick and clone repositories."
+				: "New sessions in this project can use these services. Connect a different account in each project.",
+			width: 560
+		) {
+			if let error { Section { SheetError(text: error) } }
+			Section {
+				ForEach(servers) { row($0) }
+				if servers.isEmpty {
+					if loading { ProgressView().controlSize(.small).frame(maxWidth: .infinity) } else { Text("No connections yet.").foregroundStyle(.secondary) }
+				}
+			}
+			// Adding a server is a button that turns into its form, so the whole of it can be clicked.
+			if adding {
+				Section("New Server") { fields }
+			} else {
+				Section {
+					LabeledContent {
+						Button("Add Server…") { adding = true }.accessibilityIdentifier("add-server")
+					} label: {
+						SheetNote(text: "Any MCP server the agent can reach over HTTPS.")
+					}
+				}
+			}
+		}
+		.toolbar {
+			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+		}
+		.task(id: projectId) { await load() }
+	}
+
+	// A project's servers load the first time they are needed.
+	private func load() async {
+		guard let projectId, app.mcp.byProject[projectId] == nil else { return }
+		loading = true
+		do { try await app.mcp.load(projectId) } catch is SignedOut {} catch {
+			if !Task.isCancelled { self.error = error.localizedDescription }
+		}
+		loading = false
+	}
+
+	// ---- One server ----
+
+	private func row(_ server: Server) -> some View {
+		HStack(spacing: 12) {
+			ServerMark(name: server.name, title: server.shownTitle, size: 32)
+			VStack(alignment: .leading, spacing: 2) {
+				HStack(spacing: 8) {
+					Text(server.shownTitle).fontWeight(.medium)
+					// Blue, because connecting it is what the person did.
+					if server.oauth.signedIn { Label("Connected", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.tint).labelStyle(.titleAndIcon) }
+				}
+				details(server).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+			}
+			Spacer(minLength: 8)
+			actions(server)
+		}
+		.padding(.vertical, 2)
+		.accessibilityElement(children: .contain)
+		.accessibilityIdentifier("server-\(server.name)")
+	}
+
+	@ViewBuilder private func details(_ server: Server) -> some View {
+		if let builtin = server.builtin {
+			// A built-in service has nothing to fill in: where it is connected, or that the deployment lacks it.
+			if server.oauth.signedIn, let region = builtin.regions?.first(where: { $0.url == server.url }) { Text(region.host) }
+			if !server.oauth.signedIn && !builtin.ready {
+				Text("Not set up on this deployment yet. Whoever runs it sets it up once with `npm run oauth-app \(server.name)`.").textSelection(.enabled)
+			}
+		} else {
+			// A server of the person's own: where the agent calls it and where that goes, then how it signs in.
+			Text("mcp.internal/\(server.name) · \(MCP.host(server.url))").help(server.url)
+			Text(MCP.facts(server)).help(MCP.facts(server))
+		}
+	}
+
+	@ViewBuilder private func actions(_ server: Server) -> some View {
+		let builtin = server.builtin != nil
+		let opens = opening == server.name
+		if server.oauth.signedIn {
+			Button(builtin ? "Disconnect" : "Sign Out") { act(server, signIn: false, region: nil) }
+				.disabled(busy == server.name)
+		} else if let regions = server.builtin?.regions, server.builtin?.ready != false {
+			// A service with a server per region first asks where the person uses it.
+			Menu(opens ? "Opening…" : "Connect") {
+				Section("Where do you use \(server.shownTitle)?") {
+					ForEach(regions) { region in
+						Button("\(region.host) (\(region.title))") { act(server, signIn: true, region: region.id) }
+					}
+				}
+			}
+			.menuStyle(.button)
+			.fixedSize()
+			// The browser shows one sign-in at a time.
+			.disabled(opening != nil)
+		} else {
+			Button(opens ? "Opening…" : builtin ? "Connect" : "Sign In") { act(server, signIn: true, region: nil) }
+				.disabled(busy == server.name || opening != nil || server.builtin?.ready == false)
+		}
+		if !builtin {
+			Button(role: .destructive) { remove(server) } label: { Image(systemName: "trash") }
+				.buttonStyle(.borderless)
+				.disabled(busy == server.name)
+				.help("Remove \(server.shownTitle)")
+				.accessibilityLabel("Remove \(server.shownTitle)")
+		}
+	}
+
+	// A failure shows in this sheet while it is still the one open, and in an alert once it has closed.
+	private func failed(_ error: Error, scope: String?) {
+		if error is SignedOut || error is WebSheet.Cancelled { return }
+		if app.sheet == .connections(scope) { self.error = error.localizedDescription } else { app.report(error) }
+	}
+
+	private func act(_ server: Server, signIn: Bool, region: String?) {
+		let scope = projectId
+		error = nil
+		if signIn { opening = server.name } else { busy = server.name }
+		Task {
+			do {
+				if signIn { _ = try await app.mcp.connect(server.name, project: scope, region: region) } else { try await app.mcp.signOut(server.name, project: scope) }
+			} catch { failed(error, scope: scope) }
+			if signIn { opening = nil } else { busy = nil }
+		}
+	}
+
+	private func remove(_ server: Server) {
+		let scope = projectId
+		Task {
+			let sure = await Platform.confirm(Question(title: "Remove \(server.shownTitle)?", message: "Its stored credential is deleted, and sessions can no longer use it.", confirm: "Remove"))
+			guard sure else { return }
+			error = nil
+			busy = server.name
+			do { try await app.mcp.remove(server.name, project: scope) } catch { failed(error, scope: scope) }
+			busy = nil
+		}
+	}
+
+	// ---- Adding a server ----
+
+	@ViewBuilder private var fields: some View {
+		TextField("URL", text: $form.url, prompt: Text("https://example.com/mcp"))
+			.autocorrectionDisabled()
+			.onSubmit(save)
+			.accessibilityIdentifier("server-url")
+		TextField("Name", text: $form.name, prompt: Text("Example"))
+			.onSubmit(save)
+			.accessibilityIdentifier("server-name")
+		LabeledContent("The agent reaches it at", value: form.address)
+		TextField("Allowed tools", text: $form.tools, prompt: Text("All tools, or names separated by commas"))
+			.autocorrectionDisabled()
+			.onSubmit(save)
+		Toggle("Use a token in a header instead of OAuth", isOn: $form.token)
+		if form.token {
+			TextField("Header", text: $form.header).autocorrectionDisabled()
+			SecureField("Value", text: $form.value, prompt: Text("Bearer …")).onSubmit(save)
+		}
+		if incomplete && form.entry == nil { SheetError(text: "Enter the server’s URL and a name for it.") }
+		LabeledContent {
+			Button("Cancel") {
+				adding = false
+				incomplete = false
+				form = ServerForm()
+			}
+			.disabled(saving)
+			Button { save() } label: { BusyLabel(title: "Save Server", busy: saving) }
+				.disabled(saving)
+				.accessibilityIdentifier("save-server")
+		} label: {
+			SheetNote(text: "A server that uses OAuth needs nothing more. Save it, then sign in.")
+		}
+	}
+
+	private func save() {
+		guard !saving else { return }
+		guard let entry = form.entry else { return incomplete = true }
+		let scope = projectId
+		incomplete = false
+		error = nil
+		saving = true
+		Task {
+			do {
+				try await app.mcp.save(title: entry.title, url: entry.url, headers: entry.headers, tools: entry.tools, project: scope)
+				form = ServerForm()
+				adding = false
+			} catch { failed(error, scope: scope) }
+			saving = false
+		}
+	}
+}
