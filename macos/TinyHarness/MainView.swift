@@ -437,60 +437,34 @@ struct WelcomeView: View {
 	@Environment(AppModel.self) private var app
 	let session: SessionModel
 	@State private var composed = false
-	@State private var hovered: String?
-
-	static let ideas = [
-		("circle", "Build a tiny web page and show me a screenshot"),
-		("square", "Clone a GitHub repo and run its tests"),
-		("triangle", "Write a Python script that charts some data"),
-	]
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 0) {
 			ZStack(alignment: .topLeading) {
 				Circle().fill(Th.blue).frame(width: 116, height: 116)
-					.offset(y: hovered == "circle" ? -6 : 0)
 					.compose(composed, from: CGSize(width: -24, height: 0), delay: 0)
 				Rectangle().fill(Th.red).frame(width: 76, height: 76)
-					.rotationEffect(.degrees(hovered == "square" ? -8 : 0))
 					.offset(x: 88, y: 40)
 					.compose(composed, from: CGSize(width: 0, height: -24), delay: 0.07)
 				Triangle().fill(Th.yellow).frame(width: 88, height: 76)
-					.offset(x: 172, y: hovered == "triangle" ? 32 : 40)
+					.offset(x: 172, y: 40)
 					.compose(composed, from: CGSize(width: 24, height: 0), delay: 0.14)
 				Rectangle().fill(Th.ink).frame(width: composed ? 264 : 0, height: 8).offset(y: 124)
 					.opacity(composed ? 1 : 0)
 					.animation(Th.easeOut(0.7).delay(0.2), value: composed)
 			}
 			.frame(width: 264, height: 132, alignment: .topLeading)
-			.animation(Th.spring(0.4), value: hovered)
 			.padding(.bottom, 36)
 			.accessibilityHidden(true)
 
-			Headline(text: app.project?.name ?? "what should the agent work on?", size: 46, tracking: -0.04)
+			Headline(text: app.project?.name ?? "what should we work on?", size: 46, tracking: -0.04)
 				.padding(.bottom, 12)
-			if let setup = session.setup, !setup.repo.isEmpty {
+			let repo = session.setup.map { !$0.repo.isEmpty } ?? false
+			if let setup = session.setup, repo {
 				StartingPoint(repo: setup.repo, branch: setup.branch) { app.dialog = .settings }
 					.padding(.leading, -8).padding(.bottom, 18)
 			}
-			if app.project == nil {
-				Text("Each session is its own Linux machine with Node, Python, git, and Chromium. Its files are kept between turns.")
-					.font(.jost(15.5)).foregroundStyle(Th.ink2)
-					.frame(maxWidth: 440, alignment: .leading)
-					.fixedSize(horizontal: false, vertical: true)
-					.padding(.bottom, 28)
-			}
-			if app.connected {
-				if app.project == nil {
-					HStack(spacing: 12) {
-						ForEach(Self.ideas, id: \.0) { shape, text in
-							IdeaButton(shape: shape, text: text, hovered: $hovered) { session.draft = text }
-						}
-					}
-				}
-			} else {
-				ConnectCard()
-			}
+			if !app.connected { ConnectCard().padding(.top, repo ? 0 : 16) }
 		}
 		.padding(.top, 72).padding(.bottom, 24)
 		.onAppear { composed = true }
@@ -500,41 +474,6 @@ struct WelcomeView: View {
 private extension View {
 	func compose(_ composed: Bool, from: CGSize, delay: Double) -> some View {
 		opacity(composed ? 1 : 0).offset(composed ? .zero : from).animation(Th.easeOut(0.7).delay(delay), value: composed)
-	}
-}
-
-private struct IdeaButton: View {
-	let shape: String
-	let text: String
-	@Binding var hovered: String?
-	let action: () -> Void
-
-	var body: some View {
-		let on = hovered == shape
-		let color = shape == "circle" ? Th.blue : shape == "square" ? Th.red : Th.yellow
-		Button(action: action) {
-			VStack(alignment: .leading, spacing: 22) {
-				Group {
-					switch shape {
-					case "circle": Circle().fill(on ? Th.white : Th.ink)
-					case "square": Rectangle().fill(on ? Th.white : Th.ink)
-					default: Triangle().fill(on ? Th.black : Th.ink)
-					}
-				}
-				.frame(width: 16, height: 16)
-				Spacer(minLength: 0)
-				Text(text).font(.jost(14.5, 500)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-			}
-			.foregroundStyle(on ? (shape == "triangle" ? Th.black : Th.white) : Th.ink)
-			.padding(14)
-			.frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
-			.background(on ? color : .clear)
-			.edge()
-			.contentShape(Rectangle())
-		}
-		.buttonStyle(.plain)
-		.onHover { hovered = $0 ? shape : (hovered == shape ? nil : hovered) }
-		.animation(Th.ease(0.15), value: on)
 	}
 }
 
