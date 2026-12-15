@@ -8,6 +8,7 @@ import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText 
 import { openClaude, claudeHooks } from "./claude.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, showSetup, find } from "./projects.js";
+import { scheduleHooks, setSchedules, openCalendar, calendarPath, timezone } from "./schedules.js";
 import { hooks, blankSession, show, mount, readingPosition, loader, showUserMessage, setRunning, paintRunning, setLive, showUsage, usageKey, setStatus, updateAct, stopTimer } from "./transcript.js";
 
 // Three ideas for a first message, each set on one of the three shapes.
@@ -111,7 +112,7 @@ async function showSignIn(reason = "") {
 	document.title = "Sign in · tiny-harness";
 	const params = new URLSearchParams(location.search);
 	// Where to come back to: the session that was open, or the one a link named.
-	const next = /^\/[sp]\//.test(location.pathname) ? location.pathname : params.get("next") ?? "/";
+	const next = /^\/[sp]\//.test(location.pathname) ? location.pathname : location.pathname === "/schedules" ? location.pathname + location.search : params.get("next") ?? "/";
 	if (location.pathname !== "/signin") history.replaceState(null, "", next === "/" ? "/signin" : `/signin?next=${encodeURIComponent(next)}`);
 	$("signin-error").replaceChildren(...(SIGN_IN_ERRORS[reason] ? [icon("info"), el("span", "", SIGN_IN_ERRORS[reason])] : []));
 	providers ??= await fetch("/auth/providers").then((response) => response.json()).then((body) => body.providers, () => []);
@@ -145,7 +146,9 @@ async function start() {
 	const params = new URLSearchParams(location.search);
 	if (location.pathname === "/signin" && params.has("error")) return showSignIn(params.get("error"));
 	try {
-		[state.me, state.sessions, state.servers, state.projects] = await Promise.all([api("GET", "/me"), api("GET", "/sessions"), api("GET", "/mcp"), api("GET", "/projects")]);
+		let schedules;
+		[state.me, state.sessions, state.servers, state.projects, schedules] = await Promise.all([api("GET", "/me"), api("GET", SESSIONS), api("GET", "/mcp"), api("GET", "/projects"), api("GET", "/schedules")]);
+		setSchedules(schedules);
 	} catch {
 		return;
 	}
@@ -267,6 +270,10 @@ $("open-mcp").addEventListener("click", () => {
 // Existing /s/ links and old hash links still open the session, wherever it is filed now.
 const pathOf = (id, projectId) => id ? `/s/${id}` : projectId ? `/p/${projectId}` : "/";
 function openLocation() {
+	if (location.pathname === "/schedules") {
+		const project = new URLSearchParams(location.search).get("project");
+		return showCalendar(project === "none" ? null : projectOf(project)?.id, false);
+	}
 	const id = /^\/s\/([^/]+)$/.exec(location.pathname)?.[1] ?? location.hash.slice(1);
 	const project = projectOf(/^\/p\/([^/]+)$/.exec(location.pathname)?.[1]);
 	openSession(listed(id)?.id ?? null, { projectId: project?.id });
@@ -276,6 +283,41 @@ window.addEventListener("popstate", () => {
 	if (!$("app").hidden) openLocation();
 });
 
+// The list of sessions with the runs of schedules, which the Worker leaves out unless asked. The page keeps them
+// so a run opens like any session, and files them with their schedule.
+const SESSIONS = "/sessions?runs=1";
+
+// Schedules take the open session's place. The session stays as it is underneath, and opening any session comes back.
+function showCalendar(project, push = true) {
+	for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+	state.view = "schedules";
+	$("app").classList.add("schedules");
+	$("app").classList.remove("menu-open");
+	$("open-schedules").setAttribute("aria-current", "page");
+	const path = calendarPath(project);
+	if (push && location.pathname + location.search !== path) history.pushState(null, "", path);
+	document.title = "Schedules · tiny-harness";
+	renderSessions();
+	openCalendar(project);
+}
+$("open-schedules").addEventListener("click", (event) => {
+	if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+	event.preventDefault();
+	showCalendar(undefined);
+});
+projectHooks.schedules = (project) => showCalendar(project.id);
+// A run the calendar knows may have started after the page last listed sessions.
+scheduleHooks.openSession = async (id) => {
+	try {
+		if (!listed(id)) for (const row of await api("GET", SESSIONS)) if (!listed(row.id)) state.sessions.push(row);
+		if (!listed(id)) return toast("That run's session is gone.", "alert");
+		state.sessions.sort((a, b) => b.updatedAt - a.updatedAt);
+		openSession(id, { history: "push" });
+	} catch (error) {
+		toast(error.message, "alert");
+	}
+};
+
 // A session's name arrives a moment after its first message, and fades in where "New session" was.
 let renamed = null;
 let renaming = false;
@@ -284,11 +326,12 @@ function renderSessions() {
 	// The list is drawn again when a session's name or state changes, which would end a rename in progress.
 	if (renaming) return;
 	const { current } = state;
+	const open = state.view === "schedules" ? null : current.id;
 	// Sessions arrive newest first, so the first row for each project also orders the groups.
 	const groups = new Map();
 	for (const session of state.sessions) {
 		const project = projectOf(session.projectId);
-		if (project?.archived && session.id !== current.id) continue;
+		if ((project?.archived || session.run) && session.id !== open) continue;
 		if (!groups.has(project)) {
 			const group = el("section");
 			const heading = el("h2", "group-label");
@@ -303,7 +346,7 @@ function renderSessions() {
 		const link = el("a", "session");
 		link.href = pathOf(session.id);
 		link.title = titleText(session.title);
-		if (session.id === current.id) link.setAttribute("aria-current", "page");
+		if (session.id === open) link.setAttribute("aria-current", "page");
 		link.append(el("span", `session-title${session.id === renamed ? " renamed" : ""}`, link.title));
 		if (session.running) link.append(el("span", "morph small"));
 		else if (session.draft?.text) link.append(el("span", "draft", "draft"));
@@ -383,6 +426,9 @@ function renderWorkspace() {
 }
 
 function openSession(id, { history: how = "replace", projectId = null } = {}) {
+	state.view = "session";
+	$("app").classList.remove("schedules");
+	$("open-schedules").removeAttribute("aria-current");
 	const previous = state.current;
 	const row = listed(id);
 	if (row) projectId = row.projectId;
@@ -776,11 +822,12 @@ $("composer").addEventListener("submit", async (event) => {
 			}
 			renderSessions();
 		}
-		const answer = await api("POST", `/sessions/${current.id}/messages`, { text, model, effort, branch });
+		const answer = await api("POST", `/sessions/${current.id}/messages`, { text, model, effort, branch, timezone });
 		if (!answer.accepted) throw Object.assign(new Error(answer.reason), { code: answer.code });
 		current.started = true;
 		const session = listed(current.id);
-		if (session) session.updatedAt = Date.now();
+		// A run the person writes in becomes one of the project's sessions.
+		if (session) Object.assign(session, { updatedAt: Date.now(), run: false });
 		state.sessions.sort((a, b) => b.updatedAt - a.updatedAt);
 		renderSessions();
 	} catch (error) {

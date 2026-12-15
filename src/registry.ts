@@ -1,22 +1,25 @@
 // One account's Durable Object, named after the account's ID: who the person is, their browser sign-ins, their
-// Claude connection, their sessions, and the MCP servers they connected.
+// Claude connection, their sessions, the MCP servers they connected, and their schedules, whose runs it starts.
 import { DurableObject } from "cloudflare:workers";
 import { auth } from "@modelcontextprotocol/client";
 import { CATALOG, catalogEntry, ready, urlFor, urlsOf, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
-import { startingPoint, type Project, type NewSession, type Preferences } from "./projects";
+import { connectionRegistry, startingPoint, type Project, type NewSession, type Preferences } from "./projects";
+import { describe, nextAfter, occurrences, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
 import { SESSION_MS, mayJoin, randomToken, sha256, type Identity } from "./signin";
 import { seal, unseal } from "./vault";
 
-export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean };
+// `scheduleId` names the schedule that started a session. `run` is true until the person writes in it: until then
+// it is filed with its schedule instead of with the project's sessions, and only the newest runs are kept.
+export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean };
 export type Profile = { name: string; email: string; provider: Identity["provider"]; avatar: string | null };
 // The account's Claude connection, as the page may see it. `endedAt` is set once Anthropic refused the token,
 // such as after the person revoked it, so the page asks them to connect again.
 export type ClaudeInfo = { connectedAt: number; expiresAt: number; endedAt?: number };
 type StoredClaude = ClaudeInfo & { sealed: string };
 
-type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number };
+type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number };
 type McpRow = { name: string; title: string | null; url: string; header_names: string; tools: string | null };
 // `app` and `scope` are set for a built-in server. Every method that may use the deployment's OAuth apps
 // takes them from its caller as `apps`; see appsOf() for why the Registry does not read them itself.
@@ -24,6 +27,36 @@ type OAuthLoaded = { url: string; app: OAuthApp | undefined; scope: string | und
 
 // An access token this close to its end is renewed before it is used.
 const RENEW_BEFORE_MS = 60_000;
+
+// A schedule as the page sees it. `settings` is null until the person starts a schedule the agent proposed, and
+// `proposal` holds what the agent asked for, a new schedule or a change, until the person answers. `when` says the
+// recurrence in words. `next` is the next run, or null while the schedule is off or its project is archived.
+type Shown = ScheduleSettings & { when: string };
+export type ScheduleInfo = { id: string; createdAt: number; settings: Shown | null; proposal: { id: string; at: number; settings: Shown } | null; next: number | null };
+type ScheduleRow = { id: string; settings: string | null; proposal: string | null; next: number | null; created_at: number };
+// A proposal as stored. `session` is the Durable Object ID of the session whose agent made it, which is told the answer.
+type Proposal = { id: string; at: number; session: string; settings: ScheduleSettings };
+type RunRow = { id: number; schedule_id: string; at: number; state: RunState; session_id: string | null; reason: string | null; started_at: number | null; ended_at: number | null; live: string | null };
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+const MAX_SCHEDULES = 50;
+// Proposals the person has not answered. More would be an agent filling the calendar's waiting list.
+const MAX_WAITING = 10;
+// A run still going after this long is stopped: a turn has no time limit of its own, and nobody watches a run.
+const RUN_LIMIT_MS = HOUR_MS;
+// A run this late is skipped instead, as after an outage.
+const LATE_MS = HOUR_MS;
+// Each run's session keeps a saved disk, so only a schedule's newest runs keep their sessions. What happened in
+// every run is kept for a year, for the calendar.
+const KEEP_RUN_SESSIONS = 20;
+const KEEP_RECORDS_MS = 365 * DAY_MS;
+const CALENDAR_MS = 62 * DAY_MS;
+
+const SKIPPED = { busy: "The previous run was still going.", claude: "Claude was not connected.", late: "tiny-harness could not start it on time." };
+const REFUSED = { busy: "The previous run is still going.", claude: "Connect Claude to run this schedule." };
+
+const shown = (settings: ScheduleSettings): Shown => ({ ...settings, when: describe(settings.repeat) });
 
 export class Registry extends DurableObject<Env> {
 	private readonly sql: SqlStorage;
@@ -46,6 +79,24 @@ export class Registry extends DurableObject<Env> {
 		if (!columns.includes("project_id")) this.sql.exec("ALTER TABLE sessions ADD COLUMN project_id TEXT REFERENCES projects(id)");
 		if (!columns.includes("preferences")) this.sql.exec("ALTER TABLE sessions ADD COLUMN preferences TEXT");
 		if (!columns.includes("running")) this.sql.exec("ALTER TABLE sessions ADD COLUMN running INTEGER NOT NULL DEFAULT 0");
+		if (!columns.includes("schedule_id")) this.sql.exec("ALTER TABLE sessions ADD COLUMN schedule_id TEXT");
+		if (!columns.includes("run")) this.sql.exec("ALTER TABLE sessions ADD COLUMN run INTEGER NOT NULL DEFAULT 0");
+		// `settings` and `proposal` are ScheduleSettings as JSON. `next` is the next run the alarm starts.
+		this.sql.exec("CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, settings TEXT, proposal TEXT, next INTEGER, created_at INTEGER NOT NULL)");
+		// What happened at each run. `at` is when it was due, and `session_id` the session it ran in.
+		this.sql.exec(
+			`CREATE TABLE IF NOT EXISTS runs (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				schedule_id TEXT NOT NULL,
+				at INTEGER NOT NULL,
+				state TEXT NOT NULL,
+				session_id TEXT,
+				reason TEXT,
+				started_at INTEGER,
+				ended_at INTEGER
+			)`,
+		);
+		this.sql.exec("CREATE INDEX IF NOT EXISTS runs_by_schedule ON runs (schedule_id, at)");
 		// `sealed` is the server's headers, encrypted. `header_names` repeats their names so the page can show them.
 		this.sql.exec(
 			`CREATE TABLE IF NOT EXISTS mcp_servers (
@@ -169,16 +220,23 @@ export class Registry extends DurableObject<Env> {
 		return this.sql
 			.exec<Row>("SELECT * FROM sessions ORDER BY updated_at DESC")
 			.toArray()
-			.map((row) => ({ id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at, projectId: row.project_id, running: Boolean(row.running), ...(row.preferences && JSON.parse(row.preferences)) }));
+			.map((row) => ({
+				id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at, projectId: row.project_id, running: Boolean(row.running),
+				scheduleId: row.schedule_id, run: Boolean(row.run), ...(row.preferences && JSON.parse(row.preferences)),
+			}));
 	}
 
-	create(options: NewSession) {
+	// `run` is set for a session a schedule starts, which is named after its schedule.
+	create(options: NewSession, run?: { schedule: string; title: string }) {
 		const { projectId } = options;
 		const project = projectId ? this.activeProject(projectId) : undefined;
 		if (projectId && !project) return;
 		const choice = { model: options.model, effort: options.effort };
-		const session: SessionInfo = { id: crypto.randomUUID(), title: "", createdAt: Date.now(), updatedAt: Date.now(), projectId, running: false, ...choice };
-		this.sql.exec("INSERT INTO sessions (id, title, created_at, updated_at, project_id, preferences) VALUES (?, '', ?, ?, ?, ?)", session.id, session.createdAt, session.updatedAt, projectId, JSON.stringify(choice));
+		const session: SessionInfo = { id: crypto.randomUUID(), title: run?.title ?? "", createdAt: Date.now(), updatedAt: Date.now(), projectId, running: false, scheduleId: run?.schedule ?? null, run: Boolean(run), ...choice };
+		this.sql.exec(
+			"INSERT INTO sessions (id, title, created_at, updated_at, project_id, preferences, schedule_id, run) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+			session.id, session.title, session.createdAt, session.updatedAt, projectId, JSON.stringify(choice), session.scheduleId, Number(session.run),
+		);
 		return { session, setup: project && startingPoint(project, options) };
 	}
 
@@ -186,8 +244,12 @@ export class Registry extends DurableObject<Env> {
 		this.sql.exec("UPDATE sessions SET preferences = ? WHERE id = ?", JSON.stringify({ model, effort }), id);
 	}
 
-	setRunning(id: string, running: boolean): void {
+	// A session says when a turn starts and ends. The end of a run's first turn is how the run went.
+	setRunning(id: string, running: boolean, outcome?: { ok: boolean; stopped: boolean }): void {
 		this.sql.exec("UPDATE sessions SET running = ? WHERE id = ?", Number(running), id);
+		if (running) return;
+		const state: RunState = outcome?.stopped ? "stopped" : outcome?.ok ? "done" : "failed";
+		this.sql.exec("UPDATE runs SET state = ?, ended_at = ? WHERE session_id = ? AND state = 'running'", state, Date.now(), id);
 	}
 
 	// An older session may have no saved choices. Only a missing row means this isn't our session.
@@ -196,10 +258,16 @@ export class Registry extends DurableObject<Env> {
 		return row && JSON.parse(row.preferences ?? "{}");
 	}
 
-	// Records activity, and says whether the session still needs a name.
-	touch(id: string): boolean {
-		const [row] = this.sql.exec<{ title: string }>("UPDATE sessions SET updated_at = ? WHERE id = ? RETURNING title", Date.now(), id).toArray();
+	// Records a message the person sent, and says whether the session still needs a name. A run the person writes
+	// in becomes one of the project's sessions. `timezone` is where they are, for schedules the agent proposes.
+	touch(id: string, timezone?: string): boolean {
+		if (validTimezone(timezone)) this.ctx.storage.kv.put("timezone", timezone);
+		const [row] = this.sql.exec<{ title: string }>("UPDATE sessions SET updated_at = ?, run = 0 WHERE id = ? RETURNING title", Date.now(), id).toArray();
 		return row?.title === "";
+	}
+
+	timezone(): string | undefined {
+		return this.ctx.storage.kv.get<string>("timezone");
 	}
 
 	rename(id: string, title: string): void {
@@ -211,8 +279,210 @@ export class Registry extends DurableObject<Env> {
 		return this.sql.exec("UPDATE sessions SET title = ? WHERE id = ? AND title = ''", title, id).rowsWritten > 0;
 	}
 
+	// A run whose session is deleted is over, so its schedule is free to run again.
 	remove(id: string): void {
 		this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
+		this.sql.exec("UPDATE runs SET state = 'stopped', ended_at = ? WHERE session_id = ? AND state = 'running'", Date.now(), id);
+	}
+
+	// ---- Schedules ----
+
+	schedules(): ScheduleInfo[] {
+		const active = new Set(this.projects().filter((project) => !project.archived).map((project) => project.id));
+		return this.sql.exec<ScheduleRow>("SELECT * FROM schedules ORDER BY created_at, id").toArray().map((row) => {
+			const settings = row.settings ? (JSON.parse(row.settings) as ScheduleSettings) : null;
+			const proposal = row.proposal ? (JSON.parse(row.proposal) as Proposal) : null;
+			const idle = !!settings?.projectId && !active.has(settings.projectId);
+			return { id: row.id, createdAt: row.created_at, settings: settings && shown(settings), proposal: proposal && { id: proposal.id, at: proposal.at, settings: shown(proposal.settings) }, next: idle ? null : row.next };
+		});
+	}
+
+	// The person's own schedule or change. It takes effect at once and replaces a proposal that was waiting.
+	// `user` is this account's ID, which the registry needs when it starts a run by itself.
+	async scheduleSave(user: string, id: string | null, settings: ScheduleSettings): Promise<ScheduleInfo | { error: string }> {
+		this.ctx.storage.kv.put("user", user);
+		if (settings.projectId && !this.activeProject(settings.projectId)) return { error: "This project is no longer available." };
+		if (id ? !this.scheduleRow(id) : this.scheduleCount() >= MAX_SCHEDULES) return { error: id ? "No such schedule." : `An account holds up to ${MAX_SCHEDULES} schedules. Delete one first.` };
+		const key = id ?? crypto.randomUUID();
+		const next = settings.on ? nextAfter(settings.repeat, settings.timezone, Date.now()) : null;
+		this.sql.exec(
+			"INSERT INTO schedules (id, settings, next, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings, proposal = NULL, next = excluded.next",
+			key, JSON.stringify(settings), next, Date.now(),
+		);
+		await this.arm();
+		return this.schedules().find((schedule) => schedule.id === key)!;
+	}
+
+	// What the agent of `session` asks for through the gateway: a new schedule, or with `id` a change to one.
+	// Nothing runs or changes until the person accepts it with scheduleAnswer().
+	schedulePropose(user: string, id: string | null, settings: ScheduleSettings, session: string): { schedule: ScheduleInfo; proposal: string } | { error: string } {
+		this.ctx.storage.kv.put("user", user);
+		if (id ? !this.scheduleRow(id) : this.scheduleCount() >= MAX_SCHEDULES) return { error: id ? "No such schedule." : `This account already holds ${MAX_SCHEDULES} schedules, the most it can. The user can delete one in Schedules.` };
+		const waiting = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM schedules WHERE proposal IS NOT NULL AND id IS NOT ?", id).one().n;
+		if (waiting >= MAX_WAITING) return { error: `${waiting} earlier proposals still wait for the user. They start or dismiss each one on its card, or in Schedules.` };
+		const proposal: Proposal = { id: crypto.randomUUID(), at: Date.now(), session, settings };
+		const key = id ?? crypto.randomUUID();
+		this.sql.exec("INSERT INTO schedules (id, proposal, created_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET proposal = excluded.proposal", key, JSON.stringify(proposal), proposal.at);
+		return { schedule: this.schedules().find((schedule) => schedule.id === key)!, proposal: proposal.id };
+	}
+
+	// The person's answer to a proposal. Answers the schedule, which is null when dismissing removed one that never
+	// started, and the session to tell.
+	async scheduleAnswer(user: string, id: string, proposal: string, accept: boolean): Promise<{ schedule: ScheduleInfo | null; session: string } | { error: string }> {
+		const row = this.scheduleRow(id);
+		const waiting = row?.proposal ? (JSON.parse(row.proposal) as Proposal) : undefined;
+		if (!row || waiting?.id !== proposal) return { error: "This proposal is no longer waiting." };
+		if (accept) {
+			const saved = await this.scheduleSave(user, id, waiting.settings);
+			return "error" in saved ? saved : { schedule: saved, session: waiting.session };
+		}
+		if (row.settings) this.sql.exec("UPDATE schedules SET proposal = NULL WHERE id = ?", id);
+		else this.sql.exec("DELETE FROM schedules WHERE id = ?", id);
+		return { schedule: this.schedules().find((schedule) => schedule.id === id) ?? null, session: waiting.session };
+	}
+
+	// Deletes a schedule, what is recorded of its runs, and the sessions of the runs the person never wrote in.
+	async scheduleRemove(id: string): Promise<void> {
+		const sessions = this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE schedule_id = ? AND run = 1", id).toArray();
+		this.sql.exec("DELETE FROM schedules WHERE id = ?", id);
+		this.sql.exec("DELETE FROM runs WHERE schedule_id = ?", id);
+		await this.arm();
+		await Promise.all(sessions.map((session) => this.eraseSession(session.id)));
+	}
+
+	// Starts a run now, whether or not the schedule is on.
+	async scheduleRun(id: string): Promise<RunInfo | { error: string }> {
+		const row = this.scheduleRow(id);
+		if (!row?.settings) return { error: "No such schedule." };
+		const blocked = this.blocked(id);
+		if (blocked) return { error: REFUSED[blocked] };
+		const run = await this.start(id, JSON.parse(row.settings), Date.now());
+		await this.arm();
+		return this.runRows("r.id = ?", run)[0];
+	}
+
+	// What the calendar shows from `from` up to `to`: the runs that happened, and the times of the runs to come,
+	// by schedule. A run's `session` is null once its session is gone.
+	calendar(from: number, to: number): { runs: RunInfo[]; planned: Record<string, number[]> } {
+		const end = Math.min(to, from + CALENDAR_MS);
+		const planned: Record<string, number[]> = {};
+		for (const { id, settings, next } of this.schedules()) {
+			if (settings?.on && next !== null) planned[id] = occurrences(settings.repeat, settings.timezone, Math.max(from, next), end);
+		}
+		return { runs: this.runRows("r.at >= ? AND r.at < ? ORDER BY r.at, r.id", from, end), planned };
+	}
+
+	// A schedule's runs before `before`, the newest first.
+	runsOf(id: string, before: number, limit: number): RunInfo[] {
+		return this.runRows("r.schedule_id = ? AND r.at < ? ORDER BY r.at DESC, r.id DESC LIMIT ?", id, before, limit);
+	}
+
+	// Starts the runs that are due and stops the ones that ran too long. An alarm that throws is run again,
+	// which would start the same runs twice, so this one never throws.
+	async alarm(): Promise<void> {
+		try {
+			await this.fire(Date.now());
+		} catch (error) {
+			console.error(JSON.stringify({ schedules: "alarm failed", error: String(error) }));
+		}
+		await this.arm().catch((error: unknown) => console.error(JSON.stringify({ schedules: "no alarm set", error: String(error) })));
+	}
+
+	private async fire(now: number): Promise<void> {
+		for (const run of this.sql.exec<{ id: number; session_id: string | null }>("SELECT id, session_id FROM runs WHERE state = 'running' AND started_at <= ?", now - RUN_LIMIT_MS).toArray()) {
+			const [state, reason] = run.session_id ? ["stopped", "It ran for an hour and was stopped."] : ["failed", "The run did not start."];
+			this.sql.exec("UPDATE runs SET state = ?, reason = ?, ended_at = ? WHERE id = ?", state, reason, now, run.id);
+			if (run.session_id) await this.env.SESSION.getByName(run.session_id).stop().catch((error: unknown) => console.error(JSON.stringify({ schedules: "stop failed", error: String(error) })));
+		}
+		const starting: Promise<void>[] = [];
+		for (const row of this.sql.exec<ScheduleRow>("SELECT * FROM schedules WHERE settings IS NOT NULL AND next <= ?", now).toArray()) {
+			const settings = JSON.parse(row.settings!) as ScheduleSettings;
+			const at = row.next!;
+			// The run after this one is stored first, so nothing that fails below can start this one again.
+			this.sql.exec("UPDATE schedules SET next = ? WHERE id = ?", settings.on ? nextAfter(settings.repeat, settings.timezone, Math.max(now, at)) : null, row.id);
+			// A schedule of an archived project rests without a word, as its project does.
+			if (!settings.on || (settings.projectId && !this.activeProject(settings.projectId))) continue;
+			const blocked = now - at > LATE_MS ? "late" : this.blocked(row.id);
+			if (blocked) this.sql.exec("INSERT INTO runs (schedule_id, at, state, reason, ended_at) VALUES (?, ?, 'skipped', ?, ?)", row.id, at, SKIPPED[blocked], now);
+			else starting.push(this.start(row.id, settings, at).then(() => this.prune(row.id)));
+		}
+		await Promise.all(starting);
+	}
+
+	// Why a schedule cannot run now, if it cannot.
+	private blocked(id: string): "busy" | "claude" | undefined {
+		if (this.sql.exec("SELECT 1 FROM runs WHERE schedule_id = ? AND state = 'running' LIMIT 1", id).toArray().length > 0) return "busy";
+		const claude = this.claudeInfo();
+		if (!claude || claude.endedAt || claude.expiresAt <= Date.now()) return "claude";
+	}
+
+	// Starts a run as the page starts a session: a new session in the schedule's project with the project's
+	// connections, then the saved prompt as its first message. Answers the run's ID, and never throws.
+	private async start(id: string, settings: ScheduleSettings, at: number): Promise<number> {
+		const run = this.sql.exec<{ id: number }>("INSERT INTO runs (schedule_id, at, state, started_at) VALUES (?, ?, 'running', ?) RETURNING id", id, at, Date.now()).one().id;
+		const failed = (reason: string | null, session: string | null) =>
+			this.sql.exec("UPDATE runs SET state = 'failed', reason = ?, session_id = ?, ended_at = ? WHERE id = ? AND state = 'running'", reason, session, Date.now(), run);
+		let sessionId: string | undefined;
+		try {
+			const user = this.ctx.storage.kv.get<string>("user");
+			if (!user) throw new Error("The registry does not know its account.");
+			const { projectId, model, effort } = settings;
+			// Which connections are usable does not depend on the deployment's OAuth apps, so none are passed.
+			const connections = projectId ? await this.env.REGISTRY.getByName(connectionRegistry(user, projectId)).mcpUsable({}) : undefined;
+			const created = this.create({ projectId, model, effort, connections }, { schedule: id, title: settings.name });
+			if (!created) throw new Error("The project is gone.");
+			sessionId = created.session.id;
+			this.sql.exec("UPDATE runs SET session_id = ? WHERE id = ?", sessionId, run);
+			const session = this.env.SESSION.getByName(sessionId);
+			await session.setOwner(user, created.setup, projectId ? undefined : [], true);
+			const result = await session.send({ text: settings.prompt, model, effort }, sessionId);
+			if (!result.accepted) {
+				// Nothing was written to the session, as when the repository could not be checked out.
+				await this.eraseSession(sessionId);
+				failed(result.reason, null);
+			} else if (result.failed) failed(null, sessionId);
+		} catch (error) {
+			console.error(JSON.stringify({ schedules: "run did not start", schedule: id, error: String(error) }));
+			if (sessionId) await this.eraseSession(sessionId).catch(() => undefined);
+			failed("The run could not start.", null);
+		}
+		return run;
+	}
+
+	// Keeps a schedule's newest run sessions and a year of what happened.
+	private async prune(schedule: string): Promise<void> {
+		this.sql.exec("DELETE FROM runs WHERE at < ?", Date.now() - KEEP_RECORDS_MS);
+		const old = this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE schedule_id = ? AND run = 1 AND running = 0 ORDER BY created_at DESC LIMIT -1 OFFSET ?", schedule, KEEP_RUN_SESSIONS).toArray();
+		for (const { id } of old) await this.eraseSession(id).catch((error: unknown) => console.error(JSON.stringify({ schedules: "erase failed", session: id, error: String(error) })));
+	}
+
+	private async eraseSession(id: string): Promise<void> {
+		await this.env.SESSION.getByName(id).erase();
+		this.remove(id);
+	}
+
+	// Sets the alarm for the next thing to do: a run to start, or a run that has gone on too long to stop.
+	private async arm(): Promise<void> {
+		const { next } = this.sql.exec<{ next: number | null }>("SELECT MIN(next) AS next FROM schedules WHERE settings IS NOT NULL").one();
+		const { started } = this.sql.exec<{ started: number | null }>("SELECT MIN(started_at) AS started FROM runs WHERE state = 'running'").one();
+		const times = [next, started === null ? null : started + RUN_LIMIT_MS].filter((time) => time !== null);
+		if (times.length === 0) await this.ctx.storage.deleteAlarm();
+		else await this.ctx.storage.setAlarm(Math.max(Math.min(...times), Date.now() + 1000));
+	}
+
+	private scheduleRow(id: string): ScheduleRow | undefined {
+		return this.sql.exec<ScheduleRow>("SELECT * FROM schedules WHERE id = ?", id).toArray()[0];
+	}
+
+	private scheduleCount(): number {
+		return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM schedules").one().n;
+	}
+
+	private runRows(where: string, ...bindings: (string | number)[]): RunInfo[] {
+		return this.sql
+			.exec<RunRow>(`SELECT r.*, s.id AS live FROM runs r LEFT JOIN sessions s ON s.id = r.session_id WHERE ${where}`, ...bindings)
+			.toArray()
+			.map((row) => ({ id: row.id, schedule: row.schedule_id, at: row.at, state: row.state, session: row.live, reason: row.reason, startedAt: row.started_at, endedAt: row.ended_at }));
 	}
 
 	// ---- MCP servers ----

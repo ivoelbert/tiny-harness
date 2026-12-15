@@ -8,6 +8,8 @@ import { authorize, claudeFor } from "./claude";
 import { MCP_HOST, parseRoute, redact, summary, toKey } from "./mcp";
 import { connectionRegistry } from "./projects";
 import { checkModelRequest } from "./policy";
+import type { ScheduleInfo } from "./registry";
+import { HOUR_STEPS, MAX_PROMPT_CHARS, WEEKDAYS, localLabel, nextAfter, parseSchedule } from "./schedules";
 
 export const ANTHROPIC_HOST = "anthropic.internal";
 
@@ -203,6 +205,117 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 			return reply(502, { error: `The MCP server ${name} did not answer the request: ${String(error)}` }, secrets);
 		}
 	}
+}
+
+export const SCHEDULES_HOST = "schedules.internal";
+const SCHEDULES = `http://${SCHEDULES_HOST}`;
+// What the agent may set on a schedule. The project is the session's, and only the person switches one on or off.
+const SCHEDULE_FIELDS = ["name", "prompt", "repeat", "timezone", "model", "effort"];
+
+// Receives what a session's container sends to http://schedules.internal, where the agent reads its project's
+// schedules and proposes new ones. A proposal changes nothing by itself. It shows the person a card in the
+// conversation, and the schedule starts when they say so, because anything running in the container can reach
+// this handler, including a command steered by a page the agent read, and a schedule keeps using the person's
+// plan and connections long after that session.
+export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; user?: string }> {
+	async fetch(request: Request): Promise<Response> {
+		const url = new URL(request.url);
+		const { session: sessionId, user } = this.ctx.props ?? {};
+		if (!sessionId || !user) return reply(503, { error: "The schedules gateway lost track of this session. It works again after the container restarts." });
+		const [id, extra] = url.pathname.split("/").filter(Boolean);
+		const method = request.method;
+		if (url.hostname !== SCHEDULES_HOST || extra || (method !== "GET" && method !== "POST")) return reply(404, { error: `No such address. GET ${SCHEDULES}/ explains what exists.` });
+
+		const session = this.env.SESSION.get(this.env.SESSION.idFromString(sessionId));
+		const registry = this.env.REGISTRY.getByName(user);
+		const [defaults, all, projects, known] = await Promise.all([session.scheduleDefaults(), registry.schedules(), registry.projects(), registry.timezone()]);
+		// A session reads and proposes only its own project's schedules, or the ones without a project.
+		const projectId = defaults.scope ?? null;
+		const timezone = known ?? "UTC";
+		const mine = all.filter((schedule) => (schedule.settings ?? schedule.proposal?.settings)?.projectId === projectId);
+		const existing = id ? mine.find((schedule) => schedule.id === id) : undefined;
+		if (id && !existing) return reply(404, { error: `No schedule ${JSON.stringify(id)} in this project. GET ${SCHEDULES}/ lists its schedules.` });
+
+		if (method === "GET" && existing) {
+			const current = (existing.settings ?? existing.proposal?.settings)!;
+			const runs = await registry.runsOf(existing.id, Number.MAX_SAFE_INTEGER, 10);
+			return reply(200, {
+				...view(existing),
+				prompt: current.prompt,
+				model: current.model,
+				effort: current.effort,
+				"latest runs": runs.map((run) => ({ at: localLabel(run.at, current.timezone), state: run.state, ...(run.reason ? { reason: run.reason } : {}) })),
+			});
+		}
+		if (method === "GET") {
+			return reply(200, {
+				project: projects.find((project) => project.id === projectId)?.name ?? null,
+				timezone,
+				now: localLabel(Date.now(), timezone),
+				schedules: mine.map(view),
+				usage: [
+					"A schedule sends a saved prompt to a new session on a recurrence. Each run is its own session in this session's project, on a new machine with a fresh checkout and the project's connections. It sees nothing of this conversation.",
+					`POST ${SCHEDULES}/ proposes a schedule. The body is one JSON object, for example: curl -s ${SCHEDULES}/ -d '{"name": "Close stale issues", "prompt": "In owner/repo, close every open issue with no activity for two months, with a comment that says why. Reply with the issues you closed.", "repeat": {"days": ["mon", "tue", "wed", "thu", "fri"], "at": "09:00"}}'`,
+					`"repeat" is one of: {"days": [...], "at": "HH:MM"} with days from ${WEEKDAYS.join(", ")}, all seven for every day; {"hours": N, "at": "HH:MM"} for every N hours, with N of ${HOUR_STEPS.join(", ")}; or {"monthDay": D, "at": "HH:MM"} for day D of each month. No schedule runs more often than hourly.`,
+					known
+						? `Times are 24-hour and in the user's timezone, ${timezone}. Send "timezone" with an IANA name only when the user names another one.`
+						: `The user's timezone is not known yet, so times are read as UTC. Ask the user where they are and send "timezone" with the IANA name, such as "Europe/Berlin".`,
+					`"prompt" is the whole first message of every run. Write it for an agent that has not seen this conversation: what to do, in which repository or service, and what to reply with.`,
+					`Optional: "model" (opus, fable, or sonnet) and "effort" (low, medium, high, xhigh, or max). Without them a run uses this session's.`,
+					"A proposal runs nothing. The user sees it as a card in this conversation, with its prompt, and starts or dismisses it there. Tell them that you proposed it and that it waits for them.",
+					`POST ${SCHEDULES}/<id> proposes a change to a schedule: send only the fields that change. GET ${SCHEDULES}/<id> shows one schedule with its prompt and latest runs.`,
+					"Only the user can start, pause, run, or delete a schedule, in Schedules in the harness.",
+				],
+			});
+		}
+
+		const text = await request.text();
+		if (text.length > 2 * MAX_PROMPT_CHARS) return reply(413, { error: `A schedule's prompt holds up to ${MAX_PROMPT_CHARS} characters.` });
+		let body: unknown;
+		try {
+			body = JSON.parse(text);
+		} catch {
+			body = undefined;
+		}
+		if (typeof body !== "object" || body === null || Array.isArray(body)) return reply(400, { error: `Send the schedule as one JSON object in the request body. GET ${SCHEDULES}/ shows an example.` });
+		const unknown = Object.keys(body).filter((key) => !SCHEDULE_FIELDS.includes(key));
+		if (unknown.length > 0) return reply(400, { error: `A schedule has no ${unknown.map((key) => JSON.stringify(key)).join(", ")}. Its fields are ${SCHEDULE_FIELDS.join(", ")}.` });
+
+		const { when: _when, ...base } = existing?.settings ?? existing?.proposal?.settings ?? { when: "", timezone, model: defaults.model, effort: defaults.effort };
+		const settings = parseSchedule({ ...base, ...body, projectId, on: existing?.settings?.on ?? true });
+		if ("error" in settings) return reply(400, settings);
+		const proposed = await registry.schedulePropose(user, existing?.id ?? null, settings, sessionId);
+		if ("error" in proposed) return reply(409, proposed);
+		const proposal = proposed.schedule.proposal!;
+		const change = Boolean(existing?.settings);
+		await session.recordSchedule({ schedule: proposed.schedule.id, proposal: proposal.id, change, name: settings.name, when: proposal.settings.when, prompt: settings.prompt });
+		const runs: number[] = [];
+		for (let after = Date.now(); runs.length < 3; after = runs[runs.length - 1]) runs.push(nextAfter(settings.repeat, settings.timezone, after));
+		return reply(existing ? 200 : 201, {
+			id: proposed.schedule.id,
+			state: change ? "waiting for the user to apply the change" : "waiting for the user to start it",
+			name: settings.name,
+			when: proposal.settings.when,
+			timezone: settings.timezone,
+			"first runs once started": runs.map((run) => localLabel(run, settings.timezone)),
+			note: `Nothing ${change ? "changed" : "runs"} yet. The user now sees this as a card in the conversation, with its prompt, and ${change ? "applies" : "starts"} or dismisses it there.`,
+		});
+	}
+}
+
+// A schedule as the agent reads it.
+function view({ id, settings, proposal, next }: ScheduleInfo) {
+	const current = (settings ?? proposal?.settings)!;
+	return {
+		id,
+		name: current.name,
+		repeat: current.repeat,
+		when: current.when,
+		timezone: current.timezone,
+		state: !settings ? "waiting for the user to start it" : settings.on ? "on" : "off",
+		...(settings && next !== null ? { next: localLabel(next, settings.timezone) } : {}),
+		...(settings && proposal ? { change: "a change you proposed waits for the user" } : {}),
+	};
 }
 
 type Connection = { url: string; headers: Record<string, string>; auth?: AuthProvider };

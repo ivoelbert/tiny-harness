@@ -4,6 +4,7 @@ import { render } from "./markdown.js";
 import { state, MODELS, EFFORTS } from "./state.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { sessionServers, titleOf, MARKS } from "./connections.js";
+import { showProposal, settleProposal } from "./schedules.js";
 
 // What the rest of the page does when the transcript learns something; app.js sets them.
 export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {} };
@@ -213,11 +214,12 @@ function stepsCard() {
 	return steps;
 }
 
-export function showUserMessage(text, modelName, effortName) {
+// `scheduled` is set for the first message of a schedule's run: the person's saved words, sent by the harness.
+export function showUserMessage(text, modelName, effortName, scheduled) {
 	$("welcome").hidden = true;
 	const turn = el("div", "turn-start");
 	turn.append(el("div", "user", text));
-	if (modelName) turn.append(el("div", "turn-meta", `${MODEL_NAMES[modelName] ?? modelName} · ${EFFORT_NAMES[effortName] ?? effortName} effort`));
+	if (modelName) turn.append(el("div", "turn-meta", `${scheduled ? "Sent by its schedule · " : ""}${MODEL_NAMES[modelName] ?? modelName} · ${EFFORT_NAMES[effortName] ?? effortName} effort`));
 	append(state.current.log, turn);
 	if (state.current.ready) toBottom();
 	return turn;
@@ -426,7 +428,7 @@ export function show(event) {
 			current.sent = null;
 			if (shown?.text !== event.text) {
 				shown?.node.remove();
-				showUserMessage(event.text, event.model, event.effort);
+				showUserMessage(event.text, event.model, event.effort, event.scheduled);
 			}
 			// A turn runs from the user's message to its turn_end event.
 			current.started = true;
@@ -470,6 +472,12 @@ export function show(event) {
 			break;
 		case "harness.mcp":
 			showMcpCall(event);
+			break;
+		case "harness.schedule":
+			append(current.log, showProposal(event, current.ready));
+			break;
+		case "harness.schedule_answer":
+			settleProposal(event.proposal, event.started, current.ready);
 			break;
 		case "harness.title":
 			hooks.title(event.title);

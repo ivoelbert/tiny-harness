@@ -52,6 +52,9 @@
 	<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></symbol>
 	<symbol id="i-selector" viewBox="0 0 24 24"><path d="m8 9.5 4-4 4 4M8 14.5l4 4 4-4"/></symbol>
 	<symbol id="i-appearance" viewBox="0 0 24 24"><path d="M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"/></symbol>
+	<symbol id="i-calendar" viewBox="0 0 24 24"><path d="M3.5 5.5h17v15h-17zM3.5 10.5h17M8 3v5M16 3v5"/></symbol>
+	<symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m14 7-5 5 5 5"/></symbol>
+	<symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></symbol>
 	<symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13M17 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h4"/></symbol>
 </svg>
 
@@ -89,6 +92,11 @@
 				<svg class="icon" aria-hidden="true"><use href="#i-projects"/></svg>
 				projects
 			</button>
+			<a id="open-schedules" class="side-link" href="/schedules">
+				<svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>
+				<span>schedules</span>
+				<span id="schedules-count" class="side-count" hidden></span>
+			</a>
 		</div>
 		<nav id="sessions" aria-label="Sessions"></nav>
 		<div class="side-bottom">
@@ -118,6 +126,7 @@
 				<button id="parent" class="cut" hidden></button>
 				<h1 id="title">New session</h1>
 			</div>
+			<h1 id="schedules-title">schedules</h1>
 			<span id="live-mark" class="morph small" hidden aria-hidden="true"></span>
 			<span class="grow"></span>
 			<button id="choose-project" class="chip" aria-haspopup="dialog" hidden></button>
@@ -136,6 +145,34 @@
 				<svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>
 				<span>Delete session</span>
 			</button>
+		</div>
+
+		<!-- Schedules: what ran and what will, in place of the open session. -->
+		<section id="calendar" aria-labelledby="calendar-title">
+			<div class="cal-page">
+				<header class="cal-head">
+					<button id="cal-prev" type="button" class="icon-btn" aria-label="Previous month"><svg class="icon" aria-hidden="true"><use href="#i-chevron-left"/></svg></button>
+					<button id="cal-today" type="button" class="chip">Today</button>
+					<button id="cal-next" type="button" class="icon-btn" aria-label="Next month"><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+					<h2 id="calendar-title"></h2>
+					<span class="grow"></span>
+					<button id="cal-filter" type="button" class="chip" popovertarget="cal-filter-menu" aria-haspopup="menu">
+						<svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>
+						<span id="cal-filter-label" class="cut">All projects</span>
+						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+					</button>
+					<div id="cal-mode" class="segmented" role="radiogroup" aria-label="View"></div>
+					<button id="new-schedule" type="button" class="btn btn-secondary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New schedule</button>
+				</header>
+				<p id="cal-empty" class="sheet-lede" hidden>Nothing is scheduled yet. Ask the agent in any session, such as “every weekday at 9, close issues older than two months”, or make a schedule here.</p>
+				<div id="cal-waiting"></div>
+				<div id="cal-body"></div>
+				<div id="cal-schedules"></div>
+			</div>
+		</section>
+		<div id="cal-filter-menu" class="menu" popover>
+			<p class="menu-label">Show schedules of</p>
+			<div id="cal-filter-options" role="radiogroup" aria-label="Project"></div>
 		</div>
 
 		<div id="scroll">
@@ -224,6 +261,7 @@
 	</header>
 	<div class="library-actions">
 		<button id="project-start" class="btn btn-primary"></button>
+		<button id="project-schedules" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>Schedules</button>
 		<button id="project-services" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>Connections</button>
 		<button id="edit-project" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Settings</button>
 	</div>
@@ -443,6 +481,73 @@
 			</form>
 		</details>
 	</div>
+</dialog>
+
+<dialog id="schedule" class="sheet" aria-labelledby="schedule-title">
+	<header class="sheet-head">
+		<div>
+			<h2 id="schedule-title"></h2>
+			<p id="schedule-when" class="sheet-lede"></p>
+		</div>
+		<button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+	</header>
+	<div class="schedule-actions">
+		<button id="schedule-switch" type="button" class="chip" role="switch"><span class="switch"></span><span id="schedule-state"></span></button>
+		<span class="grow"></span>
+		<button id="schedule-run" type="button" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Run now</button>
+		<button id="schedule-edit" type="button" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg>Edit</button>
+		<button id="schedule-delete" type="button" class="chip chip-danger"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete</button>
+	</div>
+	<div class="sheet-body" tabindex="-1" autofocus>
+		<div id="schedule-change"></div>
+		<p class="group-label">Prompt</p>
+		<p id="schedule-prompt"></p>
+		<p class="group-label">Runs</p>
+		<div id="schedule-runs"></div>
+	</div>
+</dialog>
+
+<dialog id="schedule-editor" class="sheet" aria-labelledby="schedule-heading">
+	<header class="sheet-head">
+		<div><h2 id="schedule-heading">New schedule</h2></div>
+		<button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+	</header>
+	<form class="sheet-body" id="schedule-form" autocomplete="off">
+		<div class="form-grid form-grid-url">
+			<label class="field"><span class="field-label">Name</span><input name="name" required maxlength="64" placeholder="Close stale issues" spellcheck="false" autofocus></label>
+			<label class="field"><span class="field-label">Project</span><select name="project"></select></label>
+		</div>
+		<label class="field">
+			<span class="field-label">Prompt</span>
+			<textarea name="prompt" required maxlength="20000" placeholder="What each run should do, where, and what to reply with"></textarea>
+		</label>
+		<p class="field-help">Each run is a new session that starts with this message. It sees nothing of earlier runs.</p>
+		<div class="field">
+			<span class="field-label" id="repeat-label">Repeats</span>
+			<div id="repeat-kind" class="segmented" role="radiogroup" aria-labelledby="repeat-label"></div>
+		</div>
+		<div class="form-grid form-grid-url">
+			<div class="field" id="repeat-days-field">
+				<span class="field-label" id="repeat-days-label">On</span>
+				<div id="repeat-days" class="weekdays" role="group" aria-labelledby="repeat-days-label"></div>
+			</div>
+			<label class="field" id="repeat-hours-field"><span class="field-label">Every</span><select name="hours"></select></label>
+			<label class="field" id="repeat-month-field"><span class="field-label">Day of the month</span><input name="monthDay" type="number" min="1" max="31" inputmode="numeric"></label>
+			<label class="field"><span class="field-label" id="repeat-at-label">At</span><input name="at" type="time" required></label>
+		</div>
+		<p class="field-help" id="schedule-zone"></p>
+		<div class="form-grid">
+			<label class="field"><span class="field-label">Model</span><select name="model"></select></label>
+			<label class="field"><span class="field-label">Effort</span><select name="effort"></select></label>
+		</div>
+	</form>
+	<footer class="project-actions">
+		<p id="schedule-error" class="field-error" role="alert"></p>
+		<div class="sheet-actions">
+			<button type="button" class="btn btn-ghost" data-close>Cancel</button>
+			<button id="schedule-submit" class="btn btn-primary" form="schedule-form">Create schedule</button>
+		</div>
+	</footer>
 </dialog>
 
 <dialog id="confirm" class="sheet sheet-small" aria-labelledby="confirm-title">

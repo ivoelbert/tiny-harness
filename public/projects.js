@@ -47,7 +47,7 @@ export function showProjects(project = null) {
 	$("library-repo").replaceChildren(icon("github"), el("span", "cut", project?.repo), icon("branch"), el("span", "cut", project?.branch));
 	library.classList.toggle("directory", !project);
 	$("edit-project").hidden = !project || project.archived;
-	$("project-services").hidden = !project;
+	$("project-services").hidden = $("project-schedules").hidden = !project;
 	const start = $("project-start");
 	start.replaceChildren(...(project?.archived ? ["Restore project"] : [icon("plus"), project ? "New session" : "New project"]));
 	start.onclick = () => {
@@ -59,7 +59,7 @@ export function showProjects(project = null) {
 	const list = $("library-list");
 	list.replaceChildren();
 	if (project) {
-		const sessions = state.sessions.filter((s) => s.projectId === project.id);
+		const sessions = state.sessions.filter((s) => s.projectId === project.id && !s.run);
 		list.append(el("p", "group-label", "Sessions"));
 		for (const session of sessions) {
 			const date = new Date(session.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
@@ -77,7 +77,7 @@ export function showProjects(project = null) {
 			if (!group.length) continue;
 			if (archived) list.append(el("p", "group-label", "Archived"));
 			for (const p of group) {
-				const count = state.sessions.filter((s) => s.projectId === p.id).length;
+				const count = state.sessions.filter((s) => s.projectId === p.id && !s.run).length;
 				const item = row(p.name, plural(count, "session"), () => showProjects(p), "folder");
 				item.append(icon("chevron-right", "icon-sm"));
 				list.append(item);
@@ -92,6 +92,10 @@ export function showProjects(project = null) {
 $("projects").onclick = $("all-projects").onclick = () => showProjects();
 $("parent").onclick = () => showProjects(state.project);
 $("project-services").onclick = () => openConnections(null, browsing);
+$("project-schedules").onclick = () => {
+	library.close();
+	projectHooks.schedules(browsing);
+};
 $("edit-project").onclick = () => edit(browsing);
 
 // ---- Project name and repository ----
@@ -321,7 +325,7 @@ export function find(mode = "all", moving = null) {
 			for (const session of state.sessions) {
 				const name = projectOf(session.projectId)?.name ?? "";
 				const title = titleText(session.title);
-				if (!matches(`${name} ${title}`)) continue;
+				if (session.run || !matches(`${name} ${title}`)) continue;
 				if (first) results.append(el("p", "group-label", "Sessions"));
 				first = false;
 				results.append(row(title, name, () => choose(() => projectHooks.open(session.id))));

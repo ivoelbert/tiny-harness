@@ -1,6 +1,8 @@
 // What the page knows, shared by its modules: who is signed in (their profile, and their Claude connection or null),
-// their projects, sessions and MCP servers, and the session that is open.
-export const state = { me: null, projects: [], project: null, sessions: [], servers: [], current: null };
+// their projects, sessions, MCP servers and schedules, and the session that is open. `view` is "schedules" while the
+// calendar takes the open session's place. A session with `run` set is a schedule's run that nobody wrote in: it
+// is filed with its schedule, not in the lists of sessions.
+export const state = { me: null, projects: [], project: null, sessions: [], servers: [], schedules: [], current: null, view: "session" };
 
 export const MODELS = [
 	{ value: "opus", label: "Opus", hint: "Strong all-rounder for long tasks" },

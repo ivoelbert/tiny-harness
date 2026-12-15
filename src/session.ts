@@ -5,13 +5,14 @@
 // follows that file, copies the events into its SQLite log, and forwards them to open pages.
 import { DurableObject } from "cloudflare:workers";
 import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
-import { ANTHROPIC_HOST, GITHUB_HOSTS } from "./egress";
+import { ANTHROPIC_HOST, GITHUB_HOSTS, SCHEDULES_HOST } from "./egress";
 import { LineReader, classify, toStored, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
 import type { Preferences, Project, Setup } from "./projects";
-import { SYSTEM_PROMPT } from "./prompt";
+import { SCHEDULED_RUN, SYSTEM_PROMPT } from "./prompt";
 
-export type Message = Preferences & { text: string; branch?: string };
+// `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
+export type Message = Preferences & { text: string; branch?: string; timezone?: string };
 type Connections = { on: string[] } | { off: string[] };
 
 // Builders share the container image with sessions, but have their own machines, no session owner,
@@ -153,7 +154,8 @@ export class Session extends DurableObject<Env> {
 
 	// ---- Called by the Worker ----
 
-	async send(message: Message, id: string): Promise<{ accepted: true; turn: number } | { accepted: false; reason: string; code?: string }> {
+	// `failed` is set when the turn was recorded but could not start, which the session's log explains.
+	async send(message: Message, id: string): Promise<{ accepted: true; turn: number; failed?: true } | { accepted: false; reason: string; code?: string }> {
 		return this.exclusive(async () => {
 			await this.settle();
 			if (this.turn) return { accepted: false, reason: "A turn is running. Stop it or wait for it to finish." };
@@ -175,14 +177,17 @@ export class Session extends DurableObject<Env> {
 			}
 			this.kv.put("turns", n);
 			this.kv.delete("inspectOnly");
-			this.append({ type: "harness.user", turn: n, text: message.text, model: message.model, effort: message.effort });
+			// A schedule's run starts with the message the person saved, sent by the harness.
+			const scheduled = n === 1 && this.kv.get<boolean>("scheduled") === true;
+			this.kv.put<Preferences>("preferences", { model: message.model, effort: message.effort });
+			this.append({ type: "harness.user", turn: n, text: message.text, model: message.model, effort: message.effort, ...(scheduled ? { scheduled } : {}) });
 			try {
 				if (!needsCheckout) await this.ensureContainer();
-				const launched = await this.run(LAUNCH, [turnDir(n), this.claudeSession(), ...claudeCommand(message, setup)], { stdin: message.text, cwd: "/workspace" });
+				const launched = await this.run(LAUNCH, [turnDir(n), this.claudeSession(), ...claudeCommand(message, setup, scheduled)], { stdin: message.text, cwd: "/workspace" });
 				if (launched.exitCode !== 0) throw new Error(`The turn did not start: ${launched.text.slice(0, 500)}`);
 			} catch (error) {
 				this.append({ type: "harness.turn_end", turn: n, exitCode: null, error: String(error) });
-				return { accepted: true, turn: n };
+				return { accepted: true, turn: n, failed: true };
 			}
 			this.turn = { id, n, offset: 0, stopping: false };
 			this.kv.put("turn", this.turn);
@@ -249,13 +254,32 @@ export class Session extends DurableObject<Env> {
 		this.append({ type: "harness.mcp", ...call });
 	}
 
+	// Called by the schedules gateway when the agent proposes a schedule or a change to one, so the conversation
+	// shows a card where the person starts or dismisses it.
+	async recordSchedule(proposal: { schedule: string; proposal: string; change: boolean; name: string; when: string; prompt: string }): Promise<void> {
+		this.append({ type: "harness.schedule", ...proposal });
+	}
+
+	// The person started or dismissed a proposal, so its card says so on every device.
+	async recordScheduleAnswer(proposal: string, started: boolean): Promise<void> {
+		if (this.owner()) this.append({ type: "harness.schedule_answer", proposal, started });
+	}
+
+	// What a schedule proposed from this session starts from: the session's project, and the model and effort of
+	// its latest message.
+	scheduleDefaults(): Partial<Preferences> & { scope?: string } {
+		return { scope: this.kv.get<Setup>("setup")?.scope, ...this.kv.get<Preferences>("preferences") };
+	}
+
 	// The account the session belongs to. The Worker sets it when it creates the session.
 	owner(): string | undefined {
 		return this.kv.get<string>("owner");
 	}
 
-	setOwner(user: string, setup?: Setup, off?: string[]): void {
+	// `scheduled` marks a session a schedule starts, whose first message the harness sends.
+	setOwner(user: string, setup?: Setup, off?: string[], scheduled = false): void {
 		this.kv.put("owner", user);
+		if (scheduled) this.kv.put("scheduled", true);
 		if (setup) {
 			this.kv.put("setup", setup);
 			this.setConnections({ on: setup.connections });
@@ -363,10 +387,11 @@ export class Session extends DurableObject<Env> {
 
 	// ---- Turn lifecycle ----
 
-	// The project list can show background work without opening every session or its event stream.
-	private async reportRunning(id: string, running: boolean): Promise<void> {
+	// The project list can show background work without opening every session or its event stream. How a turn
+	// ended is how a schedule's run went.
+	private async reportRunning(id: string, running: boolean, outcome?: { ok: boolean; stopped: boolean }): Promise<void> {
 		const user = this.owner();
-		if (user && id) await this.env.REGISTRY.getByName(user).setRunning(id, running).catch((error) => this.problem("session list", error));
+		if (user && id) await this.env.REGISTRY.getByName(user).setRunning(id, running, outcome).catch((error) => this.problem("session list", error));
 	}
 
 	private async tick(): Promise<void> {
@@ -455,7 +480,7 @@ export class Session extends DurableObject<Env> {
 			});
 			this.turn = undefined;
 			this.kv.delete("turn");
-			await this.reportRunning(turn.id, false);
+			await this.reportRunning(turn.id, false, { ok: false, stopped: false });
 			return;
 		}
 
@@ -472,7 +497,7 @@ export class Session extends DurableObject<Env> {
 		this.kv.delete("turn");
 		this.kv.put("idleSince", Date.now());
 		await this.ctx.storage.setAlarm(Date.now() + IDLE_STOP_MS);
-		await this.reportRunning(turn.id, false);
+		await this.reportRunning(turn.id, false, { ok: exitCode === 0, stopped: turn.stopping });
 		try {
 			await this.snapshot();
 		} catch (error) {
@@ -571,6 +596,7 @@ export class Session extends DurableObject<Env> {
 		if (!user) return;
 		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user } }));
 		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props: { session: this.ctx.id.toString(), user } }));
+		await this.container.interceptOutboundHttp(SCHEDULES_HOST, this.ctx.exports.SchedulesEgress({ props: { session: this.ctx.id.toString(), user } }));
 		const github = this.ctx.exports.GitHubEgress({ props: { session: this.ctx.id.toString(), user } });
 		for (const host of GITHUB_HOSTS) await this.container.interceptOutboundHttps(host, github);
 	}
@@ -704,11 +730,12 @@ const turnDir = (n: number) => `${TURNS_DIR}/${n}`;
 const roomIn = (client: Client) => (client.controller.desiredSize ?? 0) > 0;
 
 // Stock Claude Code, one prompt, the shell as its only tool, events as JSON lines.
-function claudeCommand(message: Message, setup?: Setup): string[] {
+function claudeCommand(message: Message, setup?: Setup, scheduled = false): string[] {
+	const prompt = SYSTEM_PROMPT + (scheduled ? SCHEDULED_RUN : "");
 	return [
 		"claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--tools", "Bash",
-		"--system-prompt", setup?.instructions ? `${SYSTEM_PROMPT}\n# Project instructions\n\n${setup.instructions}` : SYSTEM_PROMPT,
+		"--system-prompt", setup?.instructions ? `${prompt}\n# Project instructions\n\n${setup.instructions}` : prompt,
 		"--setting-sources", "",
 		"--strict-mcp-config",
 		"--permission-mode", "bypassPermissions",

@@ -1,0 +1,171 @@
+// Schedules: a saved message the harness sends on a recurrence, each time to a new session. This file has no
+// storage or network code. It checks what a schedule may hold, says in words when one runs, and works out the
+// instants of its runs in the person's timezone. The account's registry stores schedules and starts their runs.
+//
+// A recurrence is one of three shapes, never cron syntax, so every schedule reads back as a short phrase, a small
+// form can edit it, and none can run more often than once an hour:
+//   { days: ["mon", "wed"], at: "09:00" }  on these weekdays, and every day when all seven are named
+//   { hours: 6, at: "03:00" }              every 6 hours; `at` is the day's first run
+//   { monthDay: 31, at: "09:00" }          on that day of each month, or on the last day of a shorter month
+
+// With its extension, so that Node can load this file in the tests.
+import { preferences, type Preferences } from "./projects.ts";
+
+export const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
+export type Weekday = (typeof WEEKDAYS)[number];
+// The gaps that divide a day evenly, so a schedule runs at the same hours every day.
+export const HOUR_STEPS = [1, 2, 3, 4, 6, 8, 12];
+
+export type Repeat = { days: Weekday[]; at: string } | { hours: number; at: string } | { monthDay: number; at: string };
+export type ScheduleSettings = Preferences & { projectId: string | null; name: string; prompt: string; repeat: Repeat; timezone: string; on: boolean };
+
+// A run is "running" from its start to the end of its session's first turn. "skipped" is a run the harness did
+// not start, and `reason` says why.
+export type RunState = "running" | "done" | "failed" | "stopped" | "skipped";
+export type RunInfo = { id: number; schedule: string; at: number; state: RunState; session: string | null; reason: string | null; startedAt: number | null; endedAt: number | null };
+
+export const MAX_PROMPT_CHARS = 20_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+
+// ---- Checking ----
+
+const REPEAT_HELP = `"repeat" is one of {"days": ["mon", "wed", "fri"], "at": "09:00"}, {"hours": 6, "at": "09:00"} with hours of ${HOUR_STEPS.join(", ")}, or {"monthDay": 1, "at": "09:00"}. Times are 24-hour HH:MM.`;
+
+const clock = (at: unknown) => (typeof at === "string" ? /^([01]\d|2[0-3]):([0-5]\d)$/.exec(at) : null);
+const two = (n: number) => String(n).padStart(2, "0");
+
+// Returns the recurrence in its one stored form: weekdays in week order, and an hourly rule's first run of the day.
+export function parseRepeat(input: unknown): Repeat | undefined {
+	if (typeof input !== "object" || input === null) return undefined;
+	const { days, hours, monthDay, at } = input as Record<string, unknown>;
+	const time = clock(at);
+	if (!time || [days, hours, monthDay].filter((value) => value !== undefined).length !== 1) return undefined;
+	if (days !== undefined) {
+		if (!Array.isArray(days) || days.length === 0 || !days.every((day) => WEEKDAYS.includes(day))) return undefined;
+		return { days: WEEKDAYS.filter((day) => days.includes(day)), at: time[0] };
+	}
+	if (hours !== undefined) {
+		if (typeof hours !== "number" || !HOUR_STEPS.includes(hours)) return undefined;
+		return { hours, at: `${two(Number(time[1]) % hours)}:${time[2]}` };
+	}
+	if (typeof monthDay !== "number" || !Number.isInteger(monthDay) || monthDay < 1 || monthDay > 31) return undefined;
+	return { monthDay, at: time[0] };
+}
+
+export function validTimezone(timezone: unknown): timezone is string {
+	if (typeof timezone !== "string" || timezone.length > 64) return false;
+	try {
+		new Intl.DateTimeFormat("en-US", { timeZone: timezone });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+// Checks what the page or the agent sent for a schedule. Each refusal says what to send instead, because the
+// agent reads it too.
+export function parseSchedule(input: unknown): ScheduleSettings | { error: string } {
+	if (typeof input !== "object" || input === null || Array.isArray(input)) return { error: `Send one JSON object with "name", "prompt", and "repeat".` };
+	const { name, prompt, repeat, timezone, projectId = null, model = "opus", effort = "high", on = true } = input as Record<string, unknown>;
+	const title = typeof name === "string" ? name.trim().replace(/\s+/g, " ") : "";
+	if (!title || title.length > 64 || /\p{Cc}/u.test(title)) return { error: `"name" is a name of 1 to 64 characters, such as "Close stale issues".` };
+	if (typeof prompt !== "string" || prompt.trim() === "" || prompt.length > MAX_PROMPT_CHARS) return { error: `"prompt" is the message each run starts with, up to ${MAX_PROMPT_CHARS} characters.` };
+	const rule = parseRepeat(repeat);
+	if (!rule) return { error: REPEAT_HELP };
+	if (!validTimezone(timezone)) return { error: `"timezone" is an IANA timezone, such as "America/Argentina/Cordoba".` };
+	if (projectId !== null && (typeof projectId !== "string" || !projectId)) return { error: "No such project." };
+	const choice = { model, effort };
+	if (!preferences(choice)) return { error: `"model" is opus, fable, or sonnet, and "effort" is low, medium, high, xhigh, or max.` };
+	if (typeof on !== "boolean") return { error: `"on" is true or false.` };
+	return { projectId: projectId as string | null, name: title, prompt: prompt.trim(), repeat: rule, timezone, ...choice, on };
+}
+
+// ---- In words ----
+
+const DAY_NAMES: Record<Weekday, string> = { sun: "Sunday", mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday" };
+const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
+
+// When a schedule runs, as the page and the agent read it: "every day · 09:00".
+export function describe(repeat: Repeat): string {
+	if ("hours" in repeat) return repeat.hours === 1 ? `every hour at :${repeat.at.slice(3)}` : `every ${repeat.hours} hours from ${repeat.at}`;
+	if ("monthDay" in repeat) return `monthly on the ${ordinal(repeat.monthDay)} · ${repeat.at}`;
+	const days = repeat.days.join(" ");
+	const which =
+		repeat.days.length === 7 ? "every day"
+		: days === "mon tue wed thu fri" ? "weekdays"
+		: days === "sun sat" ? "weekends"
+		: repeat.days.length === 1 ? `every ${DAY_NAMES[repeat.days[0]]}`
+		: repeat.days.map((day) => DAY_NAMES[day].slice(0, 3)).join(", ");
+	return `${which} · ${repeat.at}`;
+}
+
+// An instant as a person in that timezone reads it: "Tue 15 Dec 2026, 09:00".
+export function localLabel(ms: number, timezone: string): string {
+	return new Intl.DateTimeFormat("en-GB", { timeZone: timezone, weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ms).replace(",", "");
+}
+
+// ---- When ----
+
+const formats = new Map<string, Intl.DateTimeFormat>();
+
+// The wall clock a timezone shows at an instant, as the instant at which UTC shows the same.
+function wallAt(ms: number, timezone: string): number {
+	let format = formats.get(timezone);
+	if (!format) {
+		format = new Intl.DateTimeFormat("en-US", { timeZone: timezone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+		formats.set(timezone, format);
+	}
+	const parts: Record<string, number> = {};
+	for (const part of format.formatToParts(ms)) if (part.type !== "literal") parts[part.type] = Number(part.value);
+	return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+}
+
+const offsetAt = (ms: number, timezone: string) => wallAt(ms, timezone) - Math.floor(ms / 1000) * 1000;
+
+// The instant a timezone's clock shows `wall`. A time the clock skips, when it is set forward, runs as much later
+// as the clock moved. A time the clock shows twice, when it is set back, runs the first time.
+function instantOf(wall: number, timezone: string, before: number, after: number): number {
+	if (before === after) return wall - before;
+	const [first, second] = [wall - before, wall - after];
+	const shown = (ms: number) => wallAt(ms, timezone) === wall;
+	if (shown(first) && shown(second)) return Math.min(first, second);
+	return shown(second) ? second : first;
+}
+
+// The times of day a recurrence runs on a calendar day, in minutes after midnight, or none when it skips the day.
+function minutesOn(repeat: Repeat, day: Date): number[] {
+	const [hour, minute] = repeat.at.split(":").map(Number);
+	const start = hour * 60 + minute;
+	if ("hours" in repeat) return Array.from({ length: 24 / repeat.hours }, (_, index) => start + index * repeat.hours * 60);
+	if ("days" in repeat) return repeat.days.includes(WEEKDAYS[day.getUTCDay()]) ? [start] : [];
+	const lastDay = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 0)).getUTCDate();
+	return day.getUTCDate() === Math.min(repeat.monthDay, lastDay) ? [start] : [];
+}
+
+// Every run of a recurrence from `from` up to, not including, `to`, in order.
+export function occurrences(repeat: Repeat, timezone: string, from: number, to: number): number[] {
+	const found = new Set<number>();
+	// Calendar days are counted as UTC midnights of the timezone's own dates. A day early and a day late cover
+	// the hours by which the timezone's date differs from UTC's.
+	const firstDay = Math.floor(wallAt(from, timezone) / DAY_MS) * DAY_MS - DAY_MS;
+	const lastDay = Math.floor(wallAt(to, timezone) / DAY_MS) * DAY_MS + DAY_MS;
+	for (let midnight = firstDay; midnight <= lastDay; midnight += DAY_MS) {
+		const minutes = minutesOn(repeat, new Date(midnight));
+		if (minutes.length === 0) continue;
+		// The clock's offset well before and well after this day. They differ only around a change of the clock.
+		const before = offsetAt(midnight - DAY_MS, timezone);
+		const after = offsetAt(midnight + 2 * DAY_MS, timezone);
+		for (const minute of minutes) {
+			const at = instantOf(midnight + minute * 60_000, timezone, before, after);
+			if (at >= from && at < to) found.add(at);
+		}
+	}
+	return [...found].sort((a, b) => a - b);
+}
+
+// The first run after `after`. Every recurrence runs at least once a month.
+export function nextAfter(repeat: Repeat, timezone: string, after: number): number {
+	const soon = occurrences(repeat, timezone, after + 1, after + 2 * DAY_MS);
+	return soon[0] ?? occurrences(repeat, timezone, after + 1, after + 63 * DAY_MS)[0];
+}

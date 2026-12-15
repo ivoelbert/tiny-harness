@@ -6,6 +6,7 @@ import { claudeFor, looksLikeCode } from "./claude";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { connectionRegistry, EFFORTS, MODELS, parseProject, parseSession, preferences, serverNames, validBranch, type Preferences, type Project } from "./projects";
+import { parseSchedule, validTimezone } from "./schedules";
 import { projectBase, type Message } from "./session";
 import {
 	PROVIDERS,
@@ -31,7 +32,7 @@ import { TITLE_LENGTH, nameFor } from "./title";
 
 export { Accounts } from "./accounts";
 export { GitEgress } from "./checkout";
-export { AnthropicEgress, GitHubEgress, McpEgress } from "./egress";
+export { AnthropicEgress, GitHubEgress, McpEgress, SchedulesEgress } from "./egress";
 export { ClaudeLogin } from "./login";
 export { Registry } from "./registry";
 export { Session } from "./session";
@@ -63,11 +64,11 @@ const sameOrigin = (request: Request, url: URL) => {
 
 function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | undefined {
 	if (typeof body !== "object" || body === null) return undefined;
-	const { text, model = defaults.model ?? "opus", effort = defaults.effort ?? "high", branch } = body as Record<string, unknown>;
+	const { text, model = defaults.model ?? "opus", effort = defaults.effort ?? "high", branch, timezone } = body as Record<string, unknown>;
 	if (typeof text !== "string" || text.trim() === "" || text.length > MAX_MESSAGE_CHARS) return undefined;
 	if (branch !== undefined && !validBranch(branch)) return undefined;
 	const choice = { model, effort };
-	return preferences(choice) ? { text, ...choice, branch } : undefined;
+	return preferences(choice) ? { text, ...choice, branch, timezone: validTimezone(timezone) ? timezone : undefined } : undefined;
 }
 
 function prepareProjects(env: Env, user: string, projects: Project[], maintenance = false) {
@@ -220,8 +221,9 @@ export default {
 		}
 		if (root === "auth") return handleAuth(request, env, url, collection, id);
 		if (root === "ops") return handleOps(request, env, url, collection, id, action, extra);
-		// A session's address and the sign-in page are the page itself; the page decides what to show.
-		if ((((root === "s" || root === "p") && collection && !id) || (root === "signin" && !collection)) && (request.method === "GET" || request.method === "HEAD")) {
+		// A session's address, the calendar's, and the sign-in page are the page itself; the page decides what to show.
+		const page = ((root === "s" || root === "p") && collection && !id) || (root === "schedules" && !id) || (root === "signin" && !collection);
+		if (page && (request.method === "GET" || request.method === "HEAD")) {
 			return env.ASSETS.fetch(new Request(new URL("/", url), request));
 		}
 		if (root !== "api") return new Response("Not found\n", { status: 404 });
@@ -332,9 +334,50 @@ export default {
 				return json(project, "error" in project ? 409 : id ? 200 : 201);
 			}
 		}
+		// Schedules. The person's own schedules and changes take effect at once. What the agent proposes through
+		// its gateway (SchedulesEgress) waits here for "start" or "dismiss".
+		if (collection === "schedules" && !extra) {
+			const body = method === "GET" || method === "DELETE" ? null : await request.json().catch(() => null);
+			if (!id && method === "GET") return json(await registry.schedules());
+			if (id === "calendar" && !action && method === "GET") {
+				const from = Number(url.searchParams.get("from"));
+				const to = Number(url.searchParams.get("to"));
+				if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to <= from) return json({ error: "Send from and to as times in milliseconds." }, 400);
+				return json(await registry.calendar(from, to));
+			}
+			if ((!id && method === "POST") || (id && !action && method === "PUT")) {
+				const settings = parseSchedule(body);
+				if ("error" in settings) return json(settings, 400);
+				const saved = await registry.scheduleSave(user, id ?? null, settings);
+				return json(saved, "error" in saved ? 409 : id ? 200 : 201);
+			}
+			if (id && !action && method === "DELETE") {
+				await registry.scheduleRemove(id);
+				return json({ deleted: id });
+			}
+			if (id && action === "runs" && method === "GET") {
+				const before = Number(url.searchParams.get("before")) || Number.MAX_SAFE_INTEGER;
+				return json(await registry.runsOf(id, before, 30));
+			}
+			if (id && action === "run" && method === "POST") {
+				const run = await registry.scheduleRun(id);
+				return json(run, "error" in run ? 409 : 202);
+			}
+			if (id && (action === "start" || action === "dismiss") && method === "POST") {
+				const { proposal } = (body ?? {}) as { proposal?: unknown };
+				const answered = await registry.scheduleAnswer(user, id, typeof proposal === "string" ? proposal : "", action === "start");
+				if ("error" in answered) return json(answered, 409);
+				// The session that proposed it shows the answer on its card. That session may be gone by now.
+				const told = Promise.resolve().then(() => env.SESSION.get(env.SESSION.idFromString(answered.session)).recordScheduleAnswer(proposal as string, action === "start"));
+				ctx.waitUntil(told.catch((error: unknown) => console.error("recording a schedule answer failed", String(error))));
+				return json({ schedule: answered.schedule });
+			}
+			return json({ error: "Not found" }, 404);
+		}
 		if (collection !== "sessions" || extra) return json({ error: "Not found" }, 404);
 		if (!id) {
-			if (method === "GET") return json(await registry.list());
+			// A schedule's runs are filed with their schedule, so the list leaves them out unless asked.
+			if (method === "GET") return json((await registry.list()).filter((session) => !session.run || url.searchParams.has("runs")));
 			if (method === "POST") {
 				const empty = !request.body || request.headers.get("content-length") === "0";
 				const options = parseSession(empty ? {} : await request.json().catch(() => null));
@@ -389,7 +432,9 @@ export default {
 			if (!token) return json({ error: "Connect Claude to send a message.", code: "claude-missing" }, 409);
 			// Don't name a session for a message that failed checkout and went back to the composer.
 			const result = await session.send(message, id);
-			if (result.accepted && await registry.touch(id)) {
+			// Where the person is, from their browser or else their address, for schedules the agent proposes.
+			const timezone = message.timezone ?? (request.cf?.timezone as string | undefined);
+			if (result.accepted && await registry.touch(id, timezone)) {
 				ctx.waitUntil(
 					(async () => {
 						const title = await nameFor(token, message.text);

@@ -52,6 +52,19 @@ These are the places where the system shows its character. Keep them, and keep t
 
 Bold does not mean big. Rows are 34 to 38 pixels, as in any dense tool: sessions, command steps, menu items. A run of commands folds into one card, a run of MCP calls to one server into one row, and a step opens on demand. The conversation is set to read comfortably without going airy: replies and messages share one size and weight, so hierarchy comes from the blue block and the shapes, not from type. Steps are set smaller and quieter than the reply, because people scan them. Space is generous on the welcome and tight where people scan (the sidebar, the steps, menus).
 
+## The calendar
+
+Schedules are read on a calendar, and the calendar is black on paper. It uses the three primaries only where they already mean something:
+
+- **A run is a small square, and its fill says how it went.** An outline is planned, solid black is done, red failed or was stopped, and a short dash was skipped. A run going now is the morphing shape, on the same clock as every running turn (`.run-mark`, `.morph`).
+- **Schedules are told apart by name, never by color.** A color for each schedule would be a primary that means nothing, and a fourth color the page does not have.
+- **The person's part is blue**: the switch that turns a schedule on, and the line on a card that says they started it. **The one red action is Start schedule**, on the card of what the agent proposed. New schedule is a secondary button, so the red stays with what waits for an answer.
+- **A day holds three rows**: three runs, or two and "+2 more", which opens the list at that day. A schedule's runs in one day fold into one row with their count, and the row takes the state that most needs a look: running, then failed, stopped, planned, done, skipped. When a day's column is narrow, the time goes before the name does.
+- **The month never changes height.** It is always six weeks, so the page keeps its place from month to month, and a month not seen yet is drawn whole when the Worker has answered. The bar with the month and the views stays in view.
+- **The list starts today.** The days already over fold into one row above it, so nothing scrolls when the list opens and what waits for the person stays on top. Below 760 pixels the calendar is always the list, because a month cannot hold names there.
+- **What the agent proposed is a card with the black edge**, because the person acts on it: its name, when it would run, and the whole message every run would start with. Once answered, the card keeps its place and says what happened.
+- Times are 24-hour. A timezone is named only when it is not the person's own.
+
 ## Motion
 
 Motion explains a change and stops. Use the curves in the tokens (`--ease`, `--ease-out`, `--spring`). Only new things animate: the person's message slides in from the right, new output rises, the welcome composes once. History drawn while a session loads appears whole, without entrances. The morphing shape and the blinking cursor are the only motion that loops, and only while a turn runs. Everything respects `prefers-reduced-motion`.
@@ -62,10 +75,11 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
 
 ## Where it lives in the code
 
-- `public/style.css`: the tokens at the top, then base, controls, sign-in, documents, the app, the open session, the composer, menus, dialogs, and narrow screens, in that order.
+- `public/style.css`: the tokens at the top, then base, controls, sign-in, documents, the app, the open session, the composer, menus, dialogs, schedules, and narrow screens, in that order.
 - `public/index.html`: the page's markup and its icon sprite.
 - `public/app.js` ties the page together: sign-in, the account, the session list, and the composer. The other modules each own one part:
   - `transcript.js` draws a session's events.
+  - `schedules.js` draws the calendar, a schedule and its runs, and the card of a proposed schedule.
   - `connections.js` holds MCP servers.
   - `claude.js` connects Claude.
   - `ui.js` has the small shared pieces.
