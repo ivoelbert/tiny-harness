@@ -18,7 +18,7 @@ struct TranscriptView: View {
 	// Changes whenever something is added at the end of the transcript.
 	private var growth: String {
 		let last = session.items.last
-		return "\(session.items.count) \(last?.steps.count ?? 0) \(last?.steps.last?.output != nil) \(last?.steps.last?.calls.count ?? 0) \(session.live.count) \(session.showStatus)"
+		return "\(session.items.count) \(last?.steps.count ?? 0) \(last?.steps.last?.output != nil) \(last?.steps.last?.calls.count ?? 0) \(last?.steps.last?.threads.count ?? 0) \(session.live.count) \(session.showStatus)"
 	}
 
 	// History lays out over a few passes, so the jump to the end repeats once the layout has settled.
@@ -113,11 +113,12 @@ private struct ItemView: View {
 			switch item.kind {
 			case .user:
 				VStack(alignment: .trailing, spacing: 6) {
+					// What an agent wrote to its thread is a plain square block: the blue and its half circle are the person's.
 					Text(item.text)
-						.font(.geist(15, 450)).lineSpacing(6.5).foregroundStyle(Th.white)
+						.font(.geist(15, 450)).lineSpacing(6.5).foregroundStyle(item.fromAgent ? Th.ink : Th.white)
 						.textSelection(.enabled)
-						.padding(.vertical, 8).padding(.leading, 20).padding(.trailing, 14)
-						.background(UnevenRoundedRectangle(topLeadingRadius: 20, bottomLeadingRadius: 20).fill(Th.blue))
+						.padding(.vertical, 8).padding(.leading, item.fromAgent ? 14 : 20).padding(.trailing, 14)
+						.background(UnevenRoundedRectangle(topLeadingRadius: item.fromAgent ? 0 : 20, bottomLeadingRadius: item.fromAgent ? 0 : 20).fill(item.fromAgent ? Th.fill : Th.blue))
 						.frame(maxWidth: 560, alignment: .trailing)
 						.enter(item, session, from: CGSize(width: 32, height: 0), duration: 0.45)
 					if !item.meta.isEmpty { Text(item.meta).font(.jost(12)).foregroundStyle(Th.ink3).enter(item, session, duration: 0.4) }
@@ -297,6 +298,14 @@ private struct StepRowView: View {
 									.padding(.vertical, 10).padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading).background(Th.codeBg)
 							}
 						}
+					} else if step.kind == .threads {
+						VStack(spacing: 0) {
+							ForEach(Array(step.threads.enumerated()), id: \.element.id) { index, link in
+								if index > 0 { Rectangle().fill(Th.line).frame(height: 1) }
+								ThreadRow(link: link)
+							}
+						}
+						.background(Th.codeBg)
 					} else {
 						VStack(spacing: 0) {
 							ForEach(Array(step.calls.enumerated()), id: \.element.id) { index, call in
@@ -331,6 +340,7 @@ private struct StepRowView: View {
 				if ServerMark.logos.contains(step.server) { Image(step.server).renderingMode(.template).resizable().scaledToFit().frame(width: 12, height: 12) }
 				else { Text(step.title.prefix(1).uppercased()).font(.jost(11.5, 700)) }
 			}
+			else if step.kind == .threads { Icon(name: "threads", size: 13, weight: 2) }
 			else { Icon(name: step.failed ? "x" : "terminal", size: 13, weight: 2) }
 		}
 		.foregroundStyle(step.failed ? Th.white : step.running ? Th.black : Th.ink)
@@ -358,6 +368,30 @@ private struct OutputText: View {
 		.fixedSize(horizontal: false, vertical: true)
 		.background(Th.codeBg)
 		.overlay(alignment: .leading) { if ruled { Rectangle().fill(Th.ink).frame(width: 3) } }
+	}
+}
+
+// One thread of a run the agent started. A click opens it.
+private struct ThreadRow: View {
+	@Environment(AppModel.self) private var app
+	let link: ThreadLink
+	@State private var hover = false
+
+	var body: some View {
+		Button { Task { await app.openThread(link.thread) } } label: {
+			HStack(spacing: 10) {
+				Icon(name: "chevron-right", size: 12, weight: 2.4).foregroundStyle(Th.ink3)
+				Text(link.name).font(.geist(12.5, 500)).lineLimit(1)
+				Spacer(minLength: 0)
+				Text(link.again ? "Written to again" : "Started").font(.jost(12.5)).foregroundStyle(Th.ink3).fixedSize()
+			}
+			.padding(.vertical, 7).padding(.horizontal, 12)
+			.background(hover ? Th.fill : .clear)
+			.contentShape(Rectangle())
+		}
+		.buttonStyle(.plain)
+		.onHover { hover = $0 }
+		.help(link.name)
 	}
 }
 

@@ -49,17 +49,23 @@ struct MainView: View {
 struct Sidebar: View {
 	@Environment(AppModel.self) private var app
 
-	private var groups: [(key: String, project: Project?, rows: [SessionRow])] {
+	private var groups: [(key: String, project: Project?, rows: [Family])] {
 		var order: [String] = []
-		var rows: [String: [SessionRow]] = [:]
+		var rows: [String: [Family]] = [:]
 		// A schedule's run stays out of the list until the person writes in it, unless it is the session on show.
 		let open = app.showingSchedules ? nil : app.current.id
+		// A thread is listed under its session, in the order the agent started them, so it keeps its place.
+		let listed = Set(app.sessions.map(\.id))
+		var threads: [String: [SessionRow]] = [:]
+		for session in app.sessions { if let parent = session.parentId, listed.contains(parent) { threads[parent, default: []].append(session) } }
 		for session in app.sessions {
+			if let parent = session.parentId, listed.contains(parent) { continue }
+			let under = (threads[session.id] ?? []).sorted { $0.createdAt < $1.createdAt }
 			let project = app.projects.first { $0.id == session.projectId }
-			if (project?.archived == true || session.run) && session.id != open { continue }
+			if (project?.archived == true || session.run) && session.id != open && !under.contains(where: { $0.id == open }) { continue }
 			let key = project?.id ?? ""
 			if rows[key] == nil { order.append(key) }
-			rows[key, default: []].append(session)
+			rows[key, default: []].append(Family(session: session, threads: under))
 		}
 		return order.map { key in (key, app.projects.first { $0.id == key }, rows[key]!) }
 	}
@@ -100,7 +106,9 @@ struct Sidebar: View {
 					}
 					ForEach(Array(groups.enumerated()), id: \.element.key) { index, group in
 						GroupLabel(project: group.project).padding(.top, index == 0 ? 8 : 32)
-						ForEach(group.rows) { row in SessionRowView(row: row) }
+						ForEach(group.rows) { family in
+							if family.threads.isEmpty { SessionRowView(row: family.session) } else { FamilyView(family: family) }
+						}
 					}
 				}
 				.padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 16)
@@ -185,9 +193,76 @@ private struct GroupLabel: View {
 	}
 }
 
+// A session with the threads its agent started.
+private struct Family: Identifiable {
+	let session: SessionRow
+	let threads: [SessionRow]
+	var id: String { session.id }
+}
+
+// A session with its threads under it, set in from a hairline. The button at the end of the session's row counts
+// them and folds them away. The session wears the running shape while any thread of it runs.
+private struct FamilyView: View {
+	@Environment(AppModel.self) private var app
+	let family: Family
+
+	var body: some View {
+		let open = app.showingSchedules ? nil : app.current.id
+		// The open thread always shows, whatever was folded.
+		let folded = app.folded.contains(family.session.id) && !family.threads.contains { $0.id == open }
+		VStack(alignment: .leading, spacing: 0) {
+			SessionRowView(row: family.session, busy: family.session.running || family.threads.contains { $0.running }, threads: family.threads.count, folded: folded)
+			if !folded {
+				VStack(alignment: .leading, spacing: 0) {
+					ForEach(family.threads) { thread in SessionRowView(row: thread, thread: true) }
+				}
+				.padding(.leading, 5)
+				.overlay(alignment: .leading) { Rectangle().fill(Th.line).frame(width: 1) }
+				.padding(.leading, 13)
+				.transition(.opacity)
+			}
+		}
+		.animation(Th.ease(0.2), value: folded)
+	}
+}
+
+private struct FoldButton: View {
+	@Environment(AppModel.self) private var app
+	let id: String
+	let count: Int
+	let folded: Bool
+	let selected: Bool
+	@State private var hover = false
+
+	var body: some View {
+		let hint = "\(folded ? "Show" : "Hide") \(Words.plural(count, "thread"))"
+		Button { app.fold(id) } label: {
+			HStack(spacing: 2) {
+				Text("\(count)").font(.jost(12, 500)).monospacedDigit()
+				Icon(name: "chevron-down", size: 14).rotationEffect(.degrees(folded ? -90 : 0))
+			}
+			.foregroundStyle(selected ? Th.black : hover ? Th.ink : Th.ink3)
+			.padding(.horizontal, 4).frame(width: 42, height: 26, alignment: .trailing)
+			.background(hover ? (selected ? Color.black.opacity(0.1) : Th.fillStrong) : .clear)
+			.contentShape(Rectangle())
+		}
+		.buttonStyle(.plain)
+		.onHover { hover = $0 }
+		.help(hint)
+		.accessibilityLabel(hint)
+	}
+}
+
 private struct SessionRowView: View {
 	@Environment(AppModel.self) private var app
 	let row: SessionRow
+	// Whether to show the running shape, when that is not only the row's own turn.
+	var busy: Bool?
+	// How many threads the session has, and whether they are folded away.
+	var threads = 0
+	var folded = false
+	// A row under its session.
+	var thread = false
 	@State private var hover = false
 	@State private var name = ""
 	@FocusState private var editing: Bool
@@ -202,10 +277,14 @@ private struct SessionRowView: View {
 		.help(Words.title(row.title))
 		.contextMenu {
 			Button("Rename") { app.renaming = row.id }
-			Button("Move to project") { app.find(.move, moving: row.id) }
+			// A thread stays with its session, so it does not move by itself.
+			if row.parentId == nil { Button("Move to project") { app.find(.move, moving: row.id) } }
 			Button("Open in Browser") { NSWorkspace.shared.open(URL(string: "/s/\(row.id)", relativeTo: app.api.base)!) }
 			Divider()
-			Button("Delete session", role: .destructive) { Task { await app.delete(row.id) } }
+			Button(row.parentId == nil ? "Delete session" : "Delete thread", role: .destructive) { Task { await app.delete(row.id) } }
+		}
+		.overlay(alignment: .trailing) {
+			if threads > 0 { FoldButton(id: row.id, count: threads, folded: folded, selected: app.current.id == row.id && !app.showingSchedules) }
 		}
 	}
 
@@ -229,15 +308,17 @@ private struct SessionRowView: View {
 					.transition(.opacity.animation(Th.ease(0.5)))
 			}
 			Spacer(minLength: 0)
-			if row.running { Morph(size: 10, edged: selected).padding(.trailing, 2) }
+			if busy ?? row.running { Morph(size: 10, edged: selected).padding(.trailing, 2) }
 			else if app.hasDraft(row.id) { Text("draft").font(Font(Fonts.nsFont("Jost", 12, 400, slanted: true))) }
+			// Room for the button that counts and folds the threads.
+			if threads > 0 { Color.clear.frame(width: 32, height: 1) }
 		}
-		.font(.jost(14, selected ? 600 : 400))
+		.font(.jost(thread ? 13.5 : 14, selected ? 600 : 400))
 		.foregroundStyle(selected ? Th.black : hover ? Th.ink : Th.ink2)
-		.padding(.horizontal, 8).frame(height: 36)
+		.padding(.horizontal, 8).frame(height: thread ? 32 : 36)
 		.background(selected ? Th.yellow : hover ? Th.fill : .clear)
 		.contentShape(Rectangle())
-		.padding(.horizontal, -2)
+		.padding(.horizontal, thread ? 0 : -2)
 	}
 }
 
@@ -364,7 +445,15 @@ private struct Header: View {
 	var body: some View {
 		let row = app.sessions.first { $0.id == session.id }
 		HStack(spacing: 10) {
-			if let project = app.project {
+			// A thread is read under its session, and a session under its project.
+			if let above = app.parent(of: session.id) {
+				Button { app.open(above.id) } label: {
+					Text(Words.title(above.title)).font(.jost(14)).foregroundStyle(Th.ink2).lineLimit(1)
+				}
+				.buttonStyle(.plain)
+				.help("Open \(Words.title(above.title))")
+				Text("/").font(.jost(16.5)).foregroundStyle(Th.ink3)
+			} else if let project = app.project {
 				Button { app.dialog = .project(project.id) } label: {
 					Text(project.name).font(.jost(14)).foregroundStyle(Th.ink2).lineLimit(1)
 				}
@@ -389,10 +478,10 @@ private struct Header: View {
 				Menu {
 					Button("Rename") { app.renamingTitle = true }
 					Button("Session settings") { app.dialog = .settings }
-					Button("Move to project") { app.find(.move, moving: id) }
+					if row?.parentId == nil { Button("Move to project") { app.find(.move, moving: id) } }
 					Button("Open in Browser") { app.openInBrowser() }
 					Divider()
-					Button("Delete session", role: .destructive) { Task { await app.delete(id) } }
+					Button(row?.parentId == nil ? "Delete session" : "Delete thread", role: .destructive) { Task { await app.delete(id) } }
 				} label: {
 					Icon(name: "more").foregroundStyle(Th.ink2).frame(width: 32, height: 32).contentShape(Rectangle())
 				}

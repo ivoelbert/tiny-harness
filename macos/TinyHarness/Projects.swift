@@ -93,7 +93,7 @@ struct ProjectsSheet: View {
 			if !group.isEmpty {
 				if archived { ListLabel(text: "Archived", first: !app.projects.contains { !$0.archived }) }
 				ForEach(Array(group.enumerated()), id: \.element.id) { index, project in
-					let count = app.sessions.filter { $0.projectId == project.id && !$0.run }.count
+					let count = app.sessions.filter { $0.projectId == project.id && !$0.run && $0.parentId == nil }.count
 					LibraryRow(icon: "folder", title: project.name, detail: Words.plural(count, "session"), chevron: true, divided: index > 0) {
 						browse(project.id)
 					}
@@ -141,7 +141,7 @@ struct ProjectsSheet: View {
 	}
 
 	@ViewBuilder private func sessions(_ project: Project) -> some View {
-		let rows = app.sessions.filter { $0.projectId == project.id && !$0.run }
+		let rows = app.sessions.filter { $0.projectId == project.id && !$0.run && $0.parentId == nil }
 		ListLabel(text: "Sessions", first: true)
 		ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
 			LibraryRow(title: Words.title(row.title), detail: app.hasDraft(row.id) ? "Draft" : day(row.updatedAt), running: row.running, divided: index > 0) {

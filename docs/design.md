@@ -75,6 +75,7 @@ A session's agent can start threads: sessions of their own that work at the same
 - **In the conversation, threads the agent started in a row fold into one row of the steps card**, like calls to one MCP server. It opens to list each thread, and a thread opens from there.
 - **What an agent wrote to its thread is not blue.** Blue is the person, so that message is a square block of `--fill`, and the line under it says who sent it. When the person writes in a thread, their message is blue as anywhere.
 - **In a thread, the header reads its session, then its name**, and the session's name goes back to it.
+- **The Mac app files threads the same way** (`Family` in `macos/TinyHarness/MainView.swift`), and remembers what is folded on that Mac. It does not notify when a thread finishes, only when its session does.
 
 ## Motion
 

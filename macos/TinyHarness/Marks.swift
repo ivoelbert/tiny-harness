@@ -55,6 +55,7 @@ struct Icon: View {
 		case "search": ring(10, 10, 7); line((15, 15), (21, 21))
 		case "projects": for (x, y) in [(3.0, 3.0), (14, 3), (3, 14), (14, 14)] { stroke.addRect(CGRect(x: x * s, y: y * s, width: 7 * s, height: 7 * s)) }
 		case "folder": line((2.5, 5), (9.5, 5), (12, 8), (21.5, 8), (21.5, 19), (2.5, 19)); stroke.closeSubpath()
+		case "threads": line((6, 4), (6, 20)); line((6, 9), (18, 9)); line((6, 16), (18, 16))
 		case "branch":
 			ring(6, 18, 2.5); ring(18, 6, 2.5); line((6, 3), (6, 15))
 			stroke.move(to: p(18, 9)); stroke.addQuadCurve(to: p(9, 17), control: p(18, 15))

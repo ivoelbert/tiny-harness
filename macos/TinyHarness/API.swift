@@ -25,6 +25,8 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 	// sessions until the person writes in it (SessionInfo in src/registry.ts).
 	var scheduleId: String?
 	var run: Bool
+	// The session whose agent started this one as a thread. A thread is filed under that session.
+	var parentId: String?
 
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -38,9 +40,10 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 		effort = try c.decodeIfPresent(String.self, forKey: .effort)
 		scheduleId = try c.decodeIfPresent(String.self, forKey: .scheduleId)
 		run = try c.decodeIfPresent(Bool.self, forKey: .run) ?? false
+		parentId = try c.decodeIfPresent(String.self, forKey: .parentId)
 	}
 
-	private enum CodingKeys: String, CodingKey { case id, title, createdAt, updatedAt, projectId, running, model, effort, scheduleId, run }
+	private enum CodingKeys: String, CodingKey { case id, title, createdAt, updatedAt, projectId, running, model, effort, scheduleId, run, parentId }
 }
 // A schedule's recurrence, one of three shapes (src/schedules.ts): on weekdays, every few hours, or on a day of the
 // month. `at` is a 24-hour HH:MM in the schedule's timezone.

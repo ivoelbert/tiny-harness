@@ -14,9 +14,17 @@ struct Call: Identifiable {
 	var error: String?
 }
 
-// One row of a steps card: a command the agent ran, or a run of calls to one MCP server.
+// A thread the agent started, or wrote to again, as its row of the steps card names it.
+struct ThreadLink: Identifiable {
+	let id: Int
+	var thread: String
+	var name: String
+	var again: Bool
+}
+
+// One row of a steps card: a command the agent ran, a run of calls to one MCP server, or a run of threads it started.
 struct Step: Identifiable {
-	enum Kind { case command, mcp }
+	enum Kind { case command, mcp, threads }
 	let id: Int
 	var kind: Kind
 	var title: String
@@ -31,6 +39,7 @@ struct Step: Identifiable {
 	var started: Double?
 	var server = ""
 	var calls: [Call] = []
+	var threads: [ThreadLink] = []
 }
 
 struct Item: Identifiable {
@@ -42,6 +51,8 @@ struct Item: Identifiable {
 	var steps: [Step] = []
 	// The schedule the agent proposed here, which the person answers on its card (Schedules.swift).
 	var proposal: ProposalInfo?
+	// A message to a thread from the agent of its session. It is not the person's, so it is not set in their blue.
+	var fromAgent = false
 	// Arrived while the person watched, so it animates in. History drawn while the session loads appears whole.
 	var fresh = false
 }
@@ -221,8 +232,11 @@ final class SessionModel {
 			if let shown = sent, shown.text == text {} else {
 				if let shown = sent { items.removeAll { $0.id == shown.id } }
 				// The first message of a schedule's run is the person's saved words, sent by the harness.
-				let sender = event["scheduled"] as? Bool == true ? "Sent by its schedule · " : ""
-				items.append(make(.user, text: text, meta: sender + Self.meta(event["model"] as? String, event["effort"] as? String)))
+				let agent = event["agent"] as? Bool == true
+				let sender = event["scheduled"] as? Bool == true ? "Sent by its schedule · " : agent ? "Sent by its session’s agent · " : ""
+				var item = make(.user, text: text, meta: sender + Self.meta(event["model"] as? String, event["effort"] as? String))
+				item.fromAgent = agent
+				items.append(item)
 			}
 			sent = nil
 			started = true
@@ -260,6 +274,8 @@ final class SessionModel {
 			}
 		case "harness.mcp":
 			mcpCall(event)
+		case "harness.thread":
+			threadEvent(event)
 		case "harness.title":
 			if let id, let title = event["title"] as? String { app?.titled(id, title) }
 		case "harness.schedule":
@@ -414,6 +430,30 @@ final class SessionModel {
 		group.meta = ([group.calls.count == 1 ? Words.short(ms) : Words.plural(group.calls.count, "call")] + (failed > 0 ? ["\(failed) failed"] : [])).joined(separator: " · ")
 		group.failed = failed > 0
 		items[card].steps[index] = group
+	}
+
+	// Threads the agent started or wrote to again. A run of them shares one row of the steps card, which names them
+	// and opens to list each one, where a click opens the thread.
+	private func threadEvent(_ event: [String: Any]) {
+		guard let thread = event["thread"] as? String else { return }
+		let card = stepsCard()
+		if items[card].steps.last?.kind != .threads {
+			var step = Step(id: newID(), kind: .threads, title: "Threads")
+			step.detail = ""
+			items[card].steps.append(step)
+		}
+		let index = items[card].steps.count - 1
+		var group = items[card].steps[index]
+		group.threads.append(ThreadLink(id: newID(), thread: thread, name: event["name"] as? String ?? "", again: event["again"] as? Bool ?? false))
+		var names: [String] = []
+		for link in group.threads where !names.contains(link.name) { names.append(link.name) }
+		group.detail = names.joined(separator: ", ")
+		let again = group.threads.filter(\.again).count
+		let started = group.threads.count - again
+		group.meta = [started > 0 ? "\(started) started" : "", again > 0 ? "\(again) written to" : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+		items[card].steps[index] = group
+		// The list of sessions learns of the thread from here.
+		app?.threadsChanged(thread, live: ready)
 	}
 
 	// A command that never got a result, because the turn ended first.

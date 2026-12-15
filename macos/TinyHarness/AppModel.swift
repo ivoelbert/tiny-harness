@@ -71,6 +71,47 @@ final class AppModel {
 	var connected: Bool { claudeState == "connected" }
 	var project: Project? { projects.first { $0.id == current?.projectId } }
 
+	// The sessions whose threads the person folded away, kept for this Mac.
+	private(set) var folded = Set(UserDefaults.standard.stringArray(forKey: "folded") ?? [])
+	@ObservationIgnored private var threadsTask: Task<Void, Never>?
+
+	func fold(_ id: String) {
+		if folded.remove(id) == nil { folded.insert(id) }
+		UserDefaults.standard.set(folded.filter { id in sessions.contains { $0.id == id } }.sorted(), forKey: "folded")
+	}
+
+	// The session whose agent started `id`, when `id` is a thread.
+	func parent(of id: String?) -> SessionRow? {
+		guard let parent = sessions.first(where: { $0.id == id })?.parentId else { return nil }
+		return sessions.first { $0.id == parent }
+	}
+
+	// The agent started a thread or wrote to one. Several in a row are read with one request. History names
+	// threads the list already holds, which need no request.
+	func threadsChanged(_ thread: String, live: Bool) {
+		#if DEBUG
+		if Fixture.active { return }
+		#endif
+		guard live || !sessions.contains(where: { $0.id == thread }) else { return }
+		threadsTask?.cancel()
+		threadsTask = Task {
+			try? await Task.sleep(for: .milliseconds(300))
+			guard !Task.isCancelled, let listed = try? await api.get(Self.sessionsPath, as: [SessionRow].self) else { return }
+			var changed = false
+			for item in listed {
+				if let index = sessions.firstIndex(where: { $0.id == item.id }) {
+					if item.id != current.id, sessions[index].running != item.running { sessions[index].running = item.running; changed = true }
+				} else {
+					sessions.append(item)
+					changed = true
+				}
+			}
+			if changed { sessions.sort { $0.updatedAt > $1.updatedAt } }
+		}
+	}
+
+	func openThread(_ id: String) async { await openRun(id, gone: "That thread is gone.") }
+
 	init() {
 		let server = UserDefaults.standard.string(forKey: "server").flatMap(URL.init(string:)) ?? DEFAULT_SERVER
 		api = API(base: server, token: SavedSignIn.read(server.absoluteString))
@@ -257,8 +298,11 @@ final class AppModel {
 	// Moving files the session elsewhere; its machine keeps its files and the connections it started with.
 	func move(_ id: String, to projectId: String?) async {
 		do { try await api.call("PATCH", "/sessions/\(id)", ["projectId": projectId.map { $0 as Any } ?? NSNull()]) } catch { return toast(error.localizedDescription, failed: true) }
-		if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index].projectId = projectId }
-		opened[id]?.projectId = projectId
+		// A session's threads are filed with it.
+		for index in sessions.indices where sessions[index].id == id || sessions[index].parentId == id {
+			sessions[index].projectId = projectId
+			opened[sessions[index].id]?.projectId = projectId
+		}
 		toast("Moved to \(projects.first { $0.id == projectId }?.name ?? "No project")")
 	}
 
@@ -315,7 +359,7 @@ final class AppModel {
 	}
 
 	// Opens the session of a run. One the calendar knows may have started after the app last listed sessions.
-	func openRun(_ id: String) async {
+	func openRun(_ id: String, gone: String = "That run’s session is gone.") async {
 		if !sessions.contains(where: { $0.id == id }) {
 			do {
 				let listed = try await api.get(Self.sessionsPath, as: [SessionRow].self)
@@ -327,7 +371,7 @@ final class AppModel {
 				return toast(error.localizedDescription, failed: true)
 			}
 		}
-		guard sessions.contains(where: { $0.id == id }) else { return toast("That run’s session is gone.", failed: true) }
+		guard sessions.contains(where: { $0.id == id }) else { return toast(gone, failed: true) }
 		open(id)
 	}
 
@@ -420,18 +464,27 @@ final class AppModel {
 
 	func delete(_ id: String) async {
 		let alert = NSAlert()
-		alert.messageText = "Delete this session?"
-		alert.informativeText = "Its container, its files, and its conversation are deleted. This cannot be undone."
-		alert.addButton(withTitle: "Delete Session").hasDestructiveAction = true
+		let row = sessions.first { $0.id == id }
+		let under = sessions.filter { $0.parentId == id }
+		let thread = row?.parentId != nil
+		alert.messageText = thread ? "Delete this thread?" : "Delete this session?"
+		let too = under.isEmpty ? "" : under.count == 1 ? ", and so is its thread" : ", and so are its \(under.count) threads"
+		alert.informativeText = "Its container, its files, and its conversation are deleted\(too). This cannot be undone."
+		alert.addButton(withTitle: thread ? "Delete Thread" : "Delete Session").hasDestructiveAction = true
 		alert.addButton(withTitle: "Cancel")
 		guard alert.runModal() == .alertFirstButtonReturn else { return }
 		do { try await api.call("DELETE", "/sessions/\(id)") } catch { return toast(error.localizedDescription, failed: true) }
-		let projectId = sessions.first { $0.id == id }?.projectId
-		sessions.removeAll { $0.id == id }
-		opened[id]?.unfollow()
-		opened[id] = nil
-		if current.id == id { open(nil, projectId: projectId) }
-		toast("Session deleted")
+		let gone = Set([id] + under.map(\.id))
+		sessions.removeAll { gone.contains($0.id) }
+		for each in gone {
+			opened[each]?.unfollow()
+			opened[each] = nil
+		}
+		// Deleting the open thread goes back to its session.
+		if let shown = current.id, gone.contains(shown) {
+			if thread, let parent = row?.parentId, sessions.contains(where: { $0.id == parent }) { open(parent) } else { open(nil, projectId: row?.projectId) }
+		}
+		toast(thread ? "Thread deleted" : "Session deleted")
 	}
 
 	// Only the open session has a live stream. The list refreshes while another session is working.
@@ -449,7 +502,8 @@ final class AppModel {
 						self.sessions[index].running = item.running
 						self.sessions[index].title = item.title
 					}
-					if was && !item.running { self.notify(item.id, title: item.title, body: "The agent finished.") }
+					// A thread's end is its session's agent's to read. The person hears when that session finishes.
+					if was && !item.running && item.parentId == nil { self.notify(item.id, title: item.title, body: "The agent finished.") }
 				}
 			}
 		}
