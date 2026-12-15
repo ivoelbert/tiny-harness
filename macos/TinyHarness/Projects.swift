@@ -93,7 +93,7 @@ struct ProjectsSheet: View {
 			if !group.isEmpty {
 				if archived { ListLabel(text: "Archived", first: !app.projects.contains { !$0.archived }) }
 				ForEach(Array(group.enumerated()), id: \.element.id) { index, project in
-					let count = app.sessions.filter { $0.projectId == project.id }.count
+					let count = app.sessions.filter { $0.projectId == project.id && !$0.run }.count
 					LibraryRow(icon: "folder", title: project.name, detail: Words.plural(count, "session"), chevron: true, divided: index > 0) {
 						browse(project.id)
 					}
@@ -132,6 +132,7 @@ struct ProjectsSheet: View {
 				RedButton(title: project.archived ? "Restore project" : "New session", icon: project.archived ? nil : "plus") { start(project) }
 					.disabled(saving)
 				Spacer(minLength: 0)
+				Chip(title: "Schedules", icon: "calendar") { app.showSchedules(.project(project.id)) }
 				Chip(title: "Connections", icon: "plug") { app.dialog = .connections(project.id) }
 				if !project.archived { Chip(title: "Settings", icon: "settings") { openEditor(project.id) } }
 			}
@@ -140,7 +141,7 @@ struct ProjectsSheet: View {
 	}
 
 	@ViewBuilder private func sessions(_ project: Project) -> some View {
-		let rows = app.sessions.filter { $0.projectId == project.id }
+		let rows = app.sessions.filter { $0.projectId == project.id && !$0.run }
 		ListLabel(text: "Sessions", first: true)
 		ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
 			LibraryRow(title: Words.title(row.title), detail: app.hasDraft(row.id) ? "Draft" : day(row.updatedAt), running: row.running, divided: index > 0) {
@@ -738,7 +739,7 @@ private struct LibraryRow: View {
 }
 
 // A group's name in a list, lowercase as the harness writes its headings.
-private struct ListLabel: View {
+struct ListLabel: View {
 	let text: String
 	var first = false
 
@@ -749,7 +750,7 @@ private struct ListLabel: View {
 }
 
 // What a list says when it has nothing to show.
-private struct Note: View {
+struct Note: View {
 	let text: String
 
 	var body: some View {
@@ -760,7 +761,7 @@ private struct Note: View {
 }
 
 // A wait worth mentioning: the words fade in only after a fifth of a second, so a quick answer never shows them.
-private struct Pending: View {
+struct Pending: View {
 	let text: String
 	@State private var shown = false
 
@@ -772,7 +773,7 @@ private struct Pending: View {
 }
 
 // The red primary action, with an icon where the page has one, dimmed while it cannot act.
-private struct RedButton: View {
+struct RedButton: View {
 	let title: String
 	var icon: String?
 	let action: () -> Void

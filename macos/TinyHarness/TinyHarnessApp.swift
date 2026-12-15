@@ -9,6 +9,8 @@ struct TinyHarnessApp: App {
 	@State private var app: AppModel
 	// Auto follows the Mac. There are no other themes: the app is Bauhaus.
 	@AppStorage("appearance") private var appearance = "auto"
+	// The session the window shows, which the Session menu acts on. The calendar of schedules shows none.
+	private var shown: String? { app.showingSchedules ? nil : app.current.id }
 
 	init() {
 		Fonts.register()
@@ -43,26 +45,29 @@ struct TinyHarnessApp: App {
 				Button("Projects") { app.dialog = .projects }
 					.keyboardShortcut("p", modifiers: [.command, .shift])
 					.disabled(app.phase != .signedIn)
+				Button("Schedules") { app.showSchedules() }
+					.keyboardShortcut("s", modifiers: [.command, .shift])
+					.disabled(app.phase != .signedIn)
 				Button("Connections") { app.dialog = .connections(nil) }
 					.disabled(app.phase != .signedIn)
 			}
 			CommandMenu("Session") {
 				Button("Stop") { Task { await app.current.stop() } }
 					.keyboardShortcut(".")
-					.disabled(!app.current.running || app.current.id == nil)
+					.disabled(!app.current.running || shown == nil)
 				Divider()
 				Button("Rename") { app.renamingTitle = true }
-					.disabled(app.current.id == nil)
+					.disabled(shown == nil)
 				Button(app.current.id == nil || !app.current.started ? "Starting Point…" : "Session Settings…") { app.dialog = .settings }
-					.disabled(app.phase != .signedIn || (app.current.id == nil && app.current.setup == nil))
+					.disabled(app.phase != .signedIn || app.showingSchedules || (app.current.id == nil && app.current.setup == nil))
 				Button("Move to Project…") { if let id = app.current.id { app.find(.move, moving: id) } }
-					.disabled(app.current.id == nil)
+					.disabled(shown == nil)
 				Button("Open in Browser") { app.openInBrowser() }
 					.keyboardShortcut("o", modifiers: [.command, .shift])
 					.disabled(app.phase != .signedIn)
 				Divider()
 				Button("Delete…") { if let id = app.current.id { Task { await app.delete(id) } } }
-					.disabled(app.current.id == nil)
+					.disabled(shown == nil)
 				Divider()
 				Button("Back") { app.goBack() }
 					.keyboardShortcut("[")

@@ -430,7 +430,7 @@ struct ConnectionsMenu: View {
 }
 
 // A menu's lowercase label, as the page's .menu-label.
-private struct MenuLabel: View {
+struct MenuLabel: View {
 	let text: String
 	var body: some View {
 		Text(text.lowercased()).font(.jost(12.5, 600)).lineLimit(2)
@@ -440,7 +440,7 @@ private struct MenuLabel: View {
 }
 
 // A row of a menu cut from paper: ink under the pointer, with the words in paper. `muted` is a switch that is off.
-private struct PaperRow<Label: View>: View {
+struct PaperRow<Label: View>: View {
 	var muted = false
 	let action: () -> Void
 	let label: (Bool) -> Label
@@ -467,7 +467,7 @@ private struct PaperRow<Label: View>: View {
 }
 
 // The page's .switch: a circle that slides along a square track, and the track turns blue when it is on.
-private struct OnSwitch: View {
+struct OnSwitch: View {
 	let on: Bool
 	var body: some View {
 		Rectangle().fill(on ? Th.blueMark : Th.fillStrong)

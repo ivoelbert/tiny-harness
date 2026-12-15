@@ -44,6 +44,13 @@ struct Icon: View {
 		case "alert": ring(12, 12, 8.5); line((12, 8), (12, 12.5)); dot(12, 16)
 		case "info": ring(12, 12, 8.5); line((12, 11), (12, 16)); dot(12, 8)
 		case "logout": line((10, 20), (4.5, 20), (4.5, 4), (10, 4)); line((15, 16), (19, 12), (15, 8)); line((19, 12), (9.5, 12))
+		case "calendar": stroke.addRect(CGRect(x: 3.5 * s, y: 5.5 * s, width: 17 * s, height: 15 * s)); line((3.5, 10.5), (20.5, 10.5)); line((8, 3), (8, 8)); line((16, 3), (16, 8))
+		case "play": line((8, 5.5), (8, 18.5), (18.5, 12)); stroke.closeSubpath()
+		case "pencil":
+			stroke.move(to: p(4.5, 19.5)); stroke.addLine(to: p(8.5, 19.5)); stroke.addLine(to: p(18.5, 9.5))
+			stroke.addArc(center: p(16.5, 7.5), radius: 2.83 * s, startAngle: .degrees(45), endAngle: .degrees(-135), clockwise: true)
+			stroke.addLine(to: p(4.5, 15.5)); stroke.closeSubpath()
+			line((13, 7), (17, 11))
 		case "trash": line((4, 7), (20, 7)); line((10, 11), (10, 17)); line((14, 11), (14, 17)); line((5.5, 7), (6.5, 21), (17.5, 21), (18.5, 7)); line((9, 7), (9, 3.5), (15, 3.5), (15, 7))
 		case "search": ring(10, 10, 7); line((15, 15), (21, 21))
 		case "projects": for (x, y) in [(3.0, 3.0), (14, 3), (3, 14), (14, 14)] { stroke.addRect(CGRect(x: x * s, y: y * s, width: 7 * s, height: 7 * s)) }

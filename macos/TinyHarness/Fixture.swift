@@ -3,7 +3,9 @@
 // one stored event per line as /ops/sessions/<id>/events returns them. TH_OPEN opens a session, TH_PHASE=signedOut
 // shows signing in, TH_ERROR a refusal, TH_RUNNING leaves the open session's turn running, TH_CLAUDE opens the
 // Claude sheet, TH_SESSIONS names another list of sessions, mcp.json lists MCP servers, TH_UPDATE offers an update, and TH_DIALOG opens
-// find, new, move, settings, projects, project, editor, create, connections, or project-connections.
+// find, new, move, settings, projects, project, editor, create, connections, project-connections, schedule, or
+// new-schedule. schedules.json, calendar.json, and runs.json hold what GET /api/schedules, its /calendar, and a
+// schedule's /runs answer, and TH_VIEW=schedules shows the calendar.
 #if DEBUG
 import Foundation
 
@@ -29,6 +31,7 @@ enum Fixture {
 		app.sessions = decode(env["TH_SESSIONS"] ?? "sessions.json", as: [SessionRow].self) ?? []
 		app.projects = decode("projects.json", as: [Project].self) ?? []
 		app.servers = servers
+		app.schedules.set(decode("schedules.json", as: [Schedule].self) ?? [])
 		if let dir, let data = try? Data(contentsOf: dir.appending(path: "usage.json")) { app.showUsage(try? JSONSerialization.jsonObject(with: data) as? [String: Any]) }
 		app.phase = .signedIn
 		if env["TH_CLAUDE"] != nil { app.dialog = .claude }
@@ -43,10 +46,20 @@ enum Fixture {
 		case "create": app.dialog = .projectEditor(nil)
 		case "project-connections": app.dialog = .connections(app.projects.first?.id)
 		case "connections": app.dialog = .connections(nil)
+		case "schedule": app.dialog = .schedule(app.schedules.all.first { $0.settings != nil }?.id ?? "")
+		case "new-schedule": app.dialog = .scheduleEditor
 		default: break
 		}
+		let dialog = app.dialog
 		app.open(env["TH_OPEN"], projectId: env["TH_PROJECT"])
+		if env["TH_VIEW"] == "schedules" {
+			app.showSchedules()
+			app.dialog = dialog
+		}
 	}
+
+	static var calendar: CalendarData { decode("calendar.json", as: CalendarData.self) ?? CalendarData(runs: [], planned: [:]) }
+	static var runs: [Run] { decode("runs.json", as: [Run].self) ?? [] }
 
 	static func events(_ id: String) -> [(seq: Int, at: Double, event: [String: Any])]? {
 		guard let dir, let text = try? String(contentsOf: dir.appending(path: "\(id).jsonl"), encoding: .utf8) else { return nil }

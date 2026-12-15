@@ -64,6 +64,7 @@ Schedules are read on a calendar, and the calendar is black on paper. It uses th
 - **The list starts today.** The days already over fold into one row above it, so nothing scrolls when the list opens and what waits for the person stays on top. Below 760 pixels the calendar is always the list, because a month cannot hold names there.
 - **What the agent proposed is a card with the black edge**, because the person acts on it: its name, when it would run, and the whole message every run would start with. Once answered, the card keeps its place and says what happened.
 - Times are 24-hour. A timezone is named only when it is not the person's own.
+- **The Mac app draws the same calendar** (`macos/TinyHarness/Schedules.swift`), in place of the open session, so Back returns from a run to the month. It becomes the list when the month would have less than 644 points, and its bar takes two lines when one does not fit.
 
 ## Motion
 

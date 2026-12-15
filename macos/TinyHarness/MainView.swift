@@ -3,13 +3,19 @@ import SwiftUI
 
 struct MainView: View {
 	@Environment(AppModel.self) private var app
+	@State private var height: CGFloat = 800
 
 	var body: some View {
 		HStack(spacing: 0) {
 			Sidebar().frame(width: 272)
-			SessionColumn(session: app.current)
-				.id(ObjectIdentifier(app.current))
+			if app.showingSchedules {
+				CalendarColumn()
+			} else {
+				SessionColumn(session: app.current)
+					.id(ObjectIdentifier(app.current))
+			}
 		}
+		.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
 		.overlay {
 			if let dialog = app.dialog {
 				ZStack {
@@ -23,8 +29,11 @@ struct MainView: View {
 						case .finder(let mode): FinderSheet(mode: mode)
 						case .settings: SettingsSheet(session: app.current)
 						case .connections(let project): ConnectionsSheet(projectId: project)
+						case .schedule(let id): ScheduleSheet(id: id)
+						case .scheduleEditor: ScheduleEditorSheet()
 						}
 					}
+					.environment(\.dialogRoom, height - 48)
 					.padding(24)
 				}
 				.transition(.opacity)
@@ -43,9 +52,11 @@ struct Sidebar: View {
 	private var groups: [(key: String, project: Project?, rows: [SessionRow])] {
 		var order: [String] = []
 		var rows: [String: [SessionRow]] = [:]
+		// A schedule's run stays out of the list until the person writes in it, unless it is the session on show.
+		let open = app.showingSchedules ? nil : app.current.id
 		for session in app.sessions {
 			let project = app.projects.first { $0.id == session.projectId }
-			if project?.archived == true && session.id != app.current.id { continue }
+			if (project?.archived == true || session.run) && session.id != open { continue }
 			let key = project?.id ?? ""
 			if rows[key] == nil { order.append(key) }
 			rows[key, default: []].append(session)
@@ -54,6 +65,7 @@ struct Sidebar: View {
 	}
 
 	var body: some View {
+		let waiting = app.schedules.waitingCount
 		VStack(spacing: 0) {
 			// The window's buttons sit here, and Find at the other end.
 			HStack {
@@ -73,6 +85,11 @@ struct Sidebar: View {
 				SideLink(title: "projects") {
 					Icon(name: "projects", size: 18).foregroundStyle(Th.ink)
 				} action: { app.dialog = .projects }
+				// The count is of the schedules the agent proposed that wait for an answer.
+				SideLink(title: "schedules", badge: waiting > 0 ? "\(waiting)" : nil, selected: app.showingSchedules) {
+					Icon(name: "calendar", size: 18).foregroundStyle(Th.ink)
+				} action: { app.showSchedules() }
+				.help(waiting == 0 ? "schedules" : waiting == 1 ? "1 proposed schedule waits for you" : "\(waiting) proposed schedules wait for you")
 			}
 			.padding(.horizontal, 10).padding(.bottom, 10)
 
@@ -115,6 +132,10 @@ private struct SideLink<Mark: View>: View {
 	let title: String
 	var hint: String?
 	var trailing: String?
+	// A count that asks for attention, on black.
+	var badge: String?
+	// The place the window shows now.
+	var selected = false
 	@ViewBuilder let mark: () -> Mark
 	let action: () -> Void
 	@State private var hover = false
@@ -126,9 +147,14 @@ private struct SideLink<Mark: View>: View {
 				Text(title).font(.jost(15, 550))
 				Spacer(minLength: 0)
 				if let trailing { Text(trailing).font(.jost(12.5, 500)).foregroundStyle(Th.ink3) }
+				if let badge {
+					Text(badge).font(.jost(11.5, 600)).foregroundStyle(Th.bg)
+						.padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20).background(Th.ink)
+				}
 			}
 			.padding(.horizontal, 8).frame(height: 38)
-			.background(hover ? Th.fill : .clear)
+			.background(hover || selected ? Th.fill : .clear)
+			.overlay(alignment: .leading) { if selected { Th.ink.frame(width: 3) } }
 			.contentShape(Rectangle())
 		}
 		.buttonStyle(.plain)
@@ -184,7 +210,7 @@ private struct SessionRowView: View {
 	}
 
 	private var label: some View {
-		let selected = app.current.id == row.id
+		let selected = app.current.id == row.id && !app.showingSchedules
 		return HStack(spacing: 10) {
 			if app.renaming == row.id {
 				TextField("New session", text: $name)

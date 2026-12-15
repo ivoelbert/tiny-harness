@@ -21,6 +21,10 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 	var running: Bool
 	var model: String?
 	var effort: String?
+	// The schedule that started the session, and whether it is still only a run of it. A run stays out of the lists of
+	// sessions until the person writes in it (SessionInfo in src/registry.ts).
+	var scheduleId: String?
+	var run: Bool
 
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -32,10 +36,65 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 		running = try c.decodeIfPresent(Bool.self, forKey: .running) ?? false
 		model = try c.decodeIfPresent(String.self, forKey: .model)
 		effort = try c.decodeIfPresent(String.self, forKey: .effort)
+		scheduleId = try c.decodeIfPresent(String.self, forKey: .scheduleId)
+		run = try c.decodeIfPresent(Bool.self, forKey: .run) ?? false
 	}
 
-	private enum CodingKeys: String, CodingKey { case id, title, createdAt, updatedAt, projectId, running, model, effort }
+	private enum CodingKeys: String, CodingKey { case id, title, createdAt, updatedAt, projectId, running, model, effort, scheduleId, run }
 }
+// A schedule's recurrence, one of three shapes (src/schedules.ts): on weekdays, every few hours, or on a day of the
+// month. `at` is a 24-hour HH:MM in the schedule's timezone.
+struct Repeat: Decodable, Equatable {
+	var days: [String]?
+	var hours: Int?
+	var monthDay: Int?
+	var at: String
+
+	var json: [String: Any] {
+		if let hours { return ["hours": hours, "at": at] }
+		if let monthDay { return ["monthDay": monthDay, "at": at] }
+		return ["days": days ?? [], "at": at]
+	}
+}
+// What a schedule holds. `when` is its recurrence in words, which the Worker writes and does not take back.
+struct ScheduleSettings: Decodable, Equatable {
+	var projectId: String?
+	var name: String
+	var prompt: String
+	var `repeat`: Repeat
+	var timezone: String
+	var on: Bool
+	var model: String
+	var effort: String
+	var when: String
+
+	var json: [String: Any] {
+		["projectId": projectId.map { $0 as Any } ?? NSNull(), "name": name, "prompt": prompt, "repeat": `repeat`.json, "timezone": timezone, "on": on, "model": model, "effort": effort]
+	}
+}
+// A schedule as GET /api/schedules lists it (ScheduleInfo in src/registry.ts). One the agent proposed has no settings
+// until the person starts it, and a change the agent proposed waits in `proposal` beside the settings it would replace.
+struct Schedule: Decodable, Identifiable, Equatable {
+	struct Proposal: Decodable, Equatable { let id: String; let settings: ScheduleSettings }
+	let id: String
+	var settings: ScheduleSettings?
+	var proposal: Proposal?
+	var next: Double?
+}
+// One run: "running", "done", "failed", "stopped", or "skipped", which is a run the harness did not start. `session`
+// is nil once the run's session is gone.
+struct Run: Decodable, Identifiable, Equatable {
+	let id: Int
+	let schedule: String
+	let at: Double
+	let state: String
+	let session: String?
+	let reason: String?
+	let startedAt: Double?
+	let endedAt: Double?
+}
+// A span of the calendar: the runs that happened in it, and the times of the runs to come, by schedule.
+struct CalendarData: Decodable, Equatable { var runs: [Run]; var planned: [String: [Double]] }
 struct Project: Decodable, Identifiable, Hashable {
 	let id: String
 	var name: String

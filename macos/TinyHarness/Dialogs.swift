@@ -16,6 +16,15 @@ enum Dialog: Equatable {
 	case settings
 	// MCP connections for the account (nil) or one project (Connections.swift).
 	case connections(String?)
+	// One schedule with its runs, and the form for a new schedule (Schedules.swift).
+	case schedule(String)
+	case scheduleEditor
+}
+
+// How tall a dialog may be in the window as it is now, so a long one scrolls inside its card instead of running off
+// the window. MainView sets it.
+extension EnvironmentValues {
+	@Entry var dialogRoom: CGFloat = 700
 }
 
 enum FinderMode: Equatable { case all, new, change, move }
@@ -181,5 +190,81 @@ struct ChoiceRow<Label: View>: View {
 				.contentShape(Rectangle())
 		}
 		.buttonStyle(.plain)
+	}
+}
+
+// The page's .segmented: a few choices side by side in one edge, the chosen one black. Every choice is as wide as the
+// widest, so choosing another moves nothing.
+struct Segmented<Value: Hashable>: View {
+	let options: [(Value, String)]
+	let selection: Value
+	let choose: (Value) -> Void
+
+	var body: some View {
+		EqualWidths {
+			ForEach(options.indices, id: \.self) { index in
+				let on = options[index].0 == selection
+				Button { choose(options[index].0) } label: {
+					Text(options[index].1).font(.jost(12.5, 500)).lineLimit(1).fixedSize()
+						.foregroundStyle(on ? Th.bg : Th.ink2)
+						.padding(.horizontal, 14).frame(maxWidth: .infinity).frame(height: 30)
+						.background(on ? Th.ink : .clear)
+						.contentShape(Rectangle())
+				}
+				.buttonStyle(.plain)
+				.accessibilityAddTraits(on ? .isSelected : [])
+			}
+		}
+		.edge()
+		.animation(Th.ease(0.15), value: selection)
+	}
+}
+
+// Lays its views side by side, each as wide as the widest of them.
+struct EqualWidths: Layout {
+	private func cell(_ subviews: Subviews) -> CGSize {
+		subviews.map { $0.sizeThatFits(.unspecified) }.reduce(.zero) { CGSize(width: max($0.width, $1.width), height: max($0.height, $1.height)) }
+	}
+
+	func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+		let size = cell(subviews)
+		return CGSize(width: size.width * CGFloat(subviews.count), height: size.height)
+	}
+
+	func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+		let size = cell(subviews)
+		for (index, subview) in subviews.enumerated() {
+			subview.place(at: CGPoint(x: bounds.minX + CGFloat(index) * size.width, y: bounds.minY), proposal: ProposedViewSize(size))
+		}
+	}
+}
+
+// The page's select: Field's look, a small black triangle, and the Mac's own menu of the choices.
+struct Select: View {
+	let options: [(String, String)]
+	let selection: String
+	let choose: (String) -> Void
+	@State private var hover = false
+
+	var body: some View {
+		Menu {
+			Picker("", selection: Binding(get: { selection }, set: choose)) {
+				ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
+			}
+			.pickerStyle(.inline).labelsHidden()
+		} label: {
+			HStack(spacing: 8) {
+				Text(options.first { $0.0 == selection }?.1 ?? "").font(.jost(15)).lineLimit(1).truncationMode(.tail)
+				Spacer(minLength: 0)
+				Triangle().fill(Th.ink).frame(width: 10, height: 5).rotationEffect(.degrees(180))
+			}
+			.foregroundStyle(Th.ink)
+			.padding(.horizontal, 12).frame(height: 40)
+			.background(hover ? Th.fill : Th.surface)
+			.edge()
+			.contentShape(Rectangle())
+		}
+		.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+		.onHover { hover = $0 }
 	}
 }

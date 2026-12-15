@@ -34,12 +34,14 @@ struct Step: Identifiable {
 }
 
 struct Item: Identifiable {
-	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped }
+	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal }
 	let id: Int
 	var kind: Kind
 	var text = ""
 	var meta = ""
 	var steps: [Step] = []
+	// The schedule the agent proposed here, which the person answers on its card (Schedules.swift).
+	var proposal: ProposalInfo?
 	// Arrived while the person watched, so it animates in. History drawn while the session loads appears whole.
 	var fresh = false
 }
@@ -218,7 +220,9 @@ final class SessionModel {
 			// The message the person just sent is already on screen.
 			if let shown = sent, shown.text == text {} else {
 				if let shown = sent { items.removeAll { $0.id == shown.id } }
-				items.append(make(.user, text: text, meta: Self.meta(event["model"] as? String, event["effort"] as? String)))
+				// The first message of a schedule's run is the person's saved words, sent by the harness.
+				let sender = event["scheduled"] as? Bool == true ? "Sent by its schedule · " : ""
+				items.append(make(.user, text: text, meta: sender + Self.meta(event["model"] as? String, event["effort"] as? String)))
 			}
 			sent = nil
 			started = true
@@ -258,6 +262,14 @@ final class SessionModel {
 			mcpCall(event)
 		case "harness.title":
 			if let id, let title = event["title"] as? String { app?.titled(id, title) }
+		case "harness.schedule":
+			guard let schedule = event["schedule"] as? String, let proposal = event["proposal"] as? String else { break }
+			var item = make(.proposal)
+			item.proposal = ProposalInfo(schedule: schedule, proposal: proposal, change: event["change"] as? Bool ?? false, name: event["name"] as? String ?? "", when: event["when"] as? String ?? "", prompt: event["prompt"] as? String ?? "")
+			items.append(item)
+			app?.schedules.proposed(proposal, live: ready)
+		case "harness.schedule_answer":
+			if let proposal = event["proposal"] as? String { app?.schedules.settle(proposal, started: event["started"] as? Bool ?? false, live: ready) }
 		case "harness.notice":
 			items.append(make(.note, text: event["message"] as? String ?? ""))
 		case "harness.turn_end":
@@ -449,7 +461,8 @@ final class SessionModel {
 				app.created(self, row)
 				follow()
 			}
-			var body: [String: Any] = ["text": text, "model": model, "effort": effort]
+			// Where the person is, for the times of a schedule the agent proposes in this session.
+			var body: [String: Any] = ["text": text, "model": model, "effort": effort, "timezone": TimeZone.current.identifier]
 			if let branch { body["branch"] = branch }
 			let answer = try await app.api.object("POST", "/sessions/\(id!)/messages", body)
 			if answer["accepted"] as? Bool != true { throw APIError(message: answer["reason"] as? String ?? "The message was not accepted.", code: answer["code"] as? String) }

@@ -37,7 +37,7 @@ struct FinderSheet: View {
 		}
 		guard mode == .all else { return (projects, []) }
 		let sessions = app.sessions.filter { row in
-			matches("\(app.projects.first { $0.id == row.projectId }?.name ?? "") \(Words.title(row.title))")
+			!row.run && matches("\(app.projects.first { $0.id == row.projectId }?.name ?? "") \(Words.title(row.title))")
 		}
 		return (projects, sessions)
 	}

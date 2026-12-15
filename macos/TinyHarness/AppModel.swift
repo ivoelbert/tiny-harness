@@ -29,6 +29,8 @@ final class AppModel {
 	var newProjectCarry = false
 	// Where the header's title is being renamed in place.
 	var renamingTitle = false
+	// The calendar of schedules takes the open session's place. The session stays as it is underneath.
+	var showingSchedules = false
 	var toastText: String?
 	var toastFailed = false
 	var renaming: String?
@@ -36,6 +38,8 @@ final class AppModel {
 	@ObservationIgnored let api: API
 	// MCP connections: the account's and each project's servers, and signing in to them (Connections.swift).
 	@ObservationIgnored var mcp: MCP!
+	// Schedules: the account's schedules, the calendar's place, and what the person answered the agent (Schedules.swift).
+	@ObservationIgnored var schedules: Schedules!
 	let updater = Updater()
 	@ObservationIgnored private var opened: [String: SessionModel] = [:]
 	@ObservationIgnored private var blanks: [String: SessionModel] = [:]
@@ -44,9 +48,15 @@ final class AppModel {
 	@ObservationIgnored private let flow = SignInFlow()
 	@ObservationIgnored private var asked = false
 	@ObservationIgnored private var saving: Task<Void, Never>?
-	// Sessions opened in this window, for Back and Forward (⌘[ and ⌘]); nil is a new session in that project.
-	private var back: [(id: String?, projectId: String?)] = []
-	private var forward: [(id: String?, projectId: String?)] = []
+	// The places this window showed, for Back and Forward (⌘[ and ⌘]): a session, a new session in a project (a nil
+	// `id`), or the calendar of schedules.
+	private typealias Place = (id: String?, projectId: String?, schedules: Bool)
+	private var back: [Place] = []
+	private var forward: [Place] = []
+	private var here: Place { (current.id, current.projectId, showingSchedules) }
+	// The list of sessions with the runs of schedules, which the Worker leaves out unless asked. The app keeps them so
+	// a run opens like any session, and leaves them out of its own lists.
+	private static let sessionsPath = "/sessions?runs=1"
 
 	var model: String {
 		get { UserDefaults.standard.string(forKey: "model").flatMap { m in MODELS.first { $0.value == m }?.value } ?? "opus" }
@@ -67,6 +77,7 @@ final class AppModel {
 		api.onSignedOut = { [weak self] in self?.signedOut() }
 		current = blank(nil)
 		mcp = MCP(app: self)
+		schedules = Schedules(app: self)
 	}
 
 	private var signInKey: String { api.base.absoluteString }
@@ -84,10 +95,13 @@ final class AppModel {
 		guard api.token != nil else { return showSignIn() }
 		do {
 			async let me = api.get("/me", as: Me.self)
-			async let sessions = api.get("/sessions", as: [SessionRow].self)
+			async let sessions = api.get(Self.sessionsPath, as: [SessionRow].self)
 			async let projects = api.get("/projects", as: [Project].self)
 			async let servers = api.get("/mcp", as: [Server].self)
+			// A harness that has no schedules yet still signs in.
+			async let schedules = try? api.get("/schedules", as: [Schedule].self)
 			(self.me, self.sessions, self.projects, self.servers) = try await (me, sessions, projects, servers)
+			self.schedules.set(await schedules ?? [])
 		} catch is SignedOut {
 			return
 		} catch {
@@ -161,6 +175,10 @@ final class AppModel {
 		usage = []
 		dialog = nil
 		mcp.reset()
+		schedules.reset()
+		showingSchedules = false
+		back = []
+		forward = []
 		current = blank(nil)
 		showSignIn()
 	}
@@ -176,10 +194,11 @@ final class AppModel {
 	// Sessions opened in this window keep their transcript, so going back to one shows it at once and reads only newer
 	// events.
 	func open(_ id: String?, projectId: String? = nil, history: Bool = true) {
-		if history, let current, current.id != id || (id == nil && current.projectId != projectId) {
-			back.append((current.id, current.projectId))
+		if history, let current, showingSchedules || current.id != id || (id == nil && current.projectId != projectId) {
+			back.append(here)
 			forward.removeAll()
 		}
+		showingSchedules = false
 		current?.unfollow()
 		renaming = nil
 		renamingTitle = false
@@ -265,14 +284,55 @@ final class AppModel {
 
 	func goBack() {
 		guard let place = back.popLast() else { return }
-		forward.append((current.id, current.projectId))
-		open(sessions.contains { $0.id == place.id } ? place.id : nil, projectId: place.projectId, history: false)
+		forward.append(here)
+		go(place)
 	}
 
 	func goForward() {
 		guard let place = forward.popLast() else { return }
-		back.append((current.id, current.projectId))
+		back.append(here)
+		go(place)
+	}
+
+	private func go(_ place: Place) {
+		if place.schedules { return showSchedules(schedules.filter, history: false) }
 		open(sessions.contains { $0.id == place.id } ? place.id : nil, projectId: place.projectId, history: false)
+	}
+
+	// ---- Schedules ----
+
+	// The calendar, for every project or one. Opening any session comes back from it.
+	func showSchedules(_ filter: Schedules.Filter = .all, history: Bool = true) {
+		if history, !showingSchedules {
+			back.append(here)
+			forward.removeAll()
+		}
+		dialog = nil
+		renaming = nil
+		renamingTitle = false
+		showingSchedules = true
+		schedules.open(filter)
+	}
+
+	// Opens the session of a run. One the calendar knows may have started after the app last listed sessions.
+	func openRun(_ id: String) async {
+		if !sessions.contains(where: { $0.id == id }) {
+			do {
+				let listed = try await api.get(Self.sessionsPath, as: [SessionRow].self)
+				sessions.append(contentsOf: listed.filter { row in !sessions.contains { $0.id == row.id } })
+				sessions.sort { $0.updatedAt > $1.updatedAt }
+			} catch is SignedOut {
+				return
+			} catch {
+				return toast(error.localizedDescription, failed: true)
+			}
+		}
+		guard sessions.contains(where: { $0.id == id }) else { return toast("That run’s session is gone.", failed: true) }
+		open(id)
+	}
+
+	func projectName(_ id: String?) -> String? {
+		id.flatMap { id in projects.first { $0.id == id }?.name }
 	}
 
 	// Another device or the page may have changed anything while the app was in the background, such as connecting
@@ -285,8 +345,10 @@ final class AppModel {
 		async let me = try? api.get("/me", as: Me.self)
 		async let projects = try? api.get("/projects", as: [Project].self)
 		async let servers = try? api.get("/mcp", as: [Server].self)
-		async let sessions = try? api.get("/sessions", as: [SessionRow].self)
-		let (newMe, newProjects, newServers, newSessions) = await (me, projects, servers, sessions)
+		async let sessions = try? api.get(Self.sessionsPath, as: [SessionRow].self)
+		// The agent may have proposed a schedule, or a run may have happened, while the app was away.
+		async let calendar: Void = showingSchedules ? schedules.refresh() : schedules.load()
+		let (newMe, newProjects, newServers, newSessions, _) = await (me, projects, servers, sessions, calendar)
 		if let newMe { self.me = newMe; restoreUsage() }
 		if let newProjects, newProjects.map(\.id) != self.projects.map(\.id) || newProjects != self.projects { self.projects = newProjects }
 		if let newServers, newServers != self.servers { self.servers = newServers }
@@ -312,6 +374,8 @@ final class AppModel {
 
 	func touched(_ id: String) {
 		guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+		// A run the person writes in becomes one of the project's sessions.
+		sessions[index].run = false
 		sessions[index].updatedAt = Date().timeIntervalSince1970 * 1000
 		sessions.sort { $0.updatedAt > $1.updatedAt }
 	}
@@ -377,7 +441,7 @@ final class AppModel {
 			while !Task.isCancelled {
 				try? await Task.sleep(for: .seconds(4))
 				guard let self, self.sessions.contains(where: { $0.running && $0.id != self.current.id }) else { continue }
-				guard let fresh = try? await self.api.get("/sessions", as: [SessionRow].self) else { continue }
+				guard let fresh = try? await self.api.get(Self.sessionsPath, as: [SessionRow].self) else { continue }
 				for item in fresh where item.id != self.current.id {
 					guard let index = self.sessions.firstIndex(where: { $0.id == item.id }) else { continue }
 					let was = self.sessions[index].running
