@@ -539,11 +539,20 @@ async function loadSetup(session) {
 	}
 }
 
-// Reads the list of sessions again: the ones that are new, such as a thread the agent just started, and the
-// names and states of the others.
+// Reads the list of sessions again: the ones that are new, such as a thread the agent just started, the names
+// and states of the others, and the threads an agent deleted. Only threads leave the list here, because a
+// session the page just made can be missing from a list the Worker read a moment earlier. A list that a later
+// request replaced is ignored, so a thread a newer list added does not leave again.
+let refreshes = 0;
 async function refreshSessions() {
+	const asked = ++refreshes;
+	const fresh = await api("GET", SESSIONS);
+	if (asked !== refreshes) return;
+	const ids = new Set(fresh.map((item) => item.id));
+	const gone = new Set(state.sessions.filter((session) => session.parentId && !ids.has(session.id)).map((session) => session.id));
+	if (gone.size) forget(gone);
 	let changed = false;
-	for (const item of await api("GET", SESSIONS)) {
+	for (const item of fresh) {
 		const row = listed(item.id);
 		if (!row) {
 			state.sessions.push(item);
@@ -688,14 +697,18 @@ async function deleteSession(id) {
 	} catch (error) {
 		return toast(error.message, "alert");
 	}
-	const { projectId, parentId } = listed(id);
-	const gone = new Set([id, ...under.map((session) => session.id)]);
+	forget(new Set([id, ...under.map((session) => session.id)]));
+	toast(thread ? "Thread deleted" : "Session deleted");
+}
+
+// Takes deleted sessions out of the list. When the open one is among them, an open thread goes back to its
+// session, and anything else to a new session in the same project.
+function forget(gone) {
+	const shown = listed(state.current.id);
 	state.sessions = state.sessions.filter((session) => !gone.has(session.id));
 	for (const each of gone) opened.delete(each);
-	// Deleting the open thread goes back to its session.
-	if (gone.has(state.current.id)) openSession(thread && listed(parentId) ? parentId : null, { projectId });
+	if (gone.has(state.current.id)) openSession(listed(shown?.parentId) ? shown.parentId : null, { projectId: shown?.projectId });
 	else renderSessions();
-	toast(thread ? "Thread deleted" : "Session deleted");
 }
 
 // Turns a session's name into a text field where the menu was opened: its entry in the list, or the header.

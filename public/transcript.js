@@ -327,8 +327,8 @@ function showMcpCall(event) {
 }
 
 // A picture a command returned to the agent. Only the formats Claude Code produces are drawn, as data in the page.
-// Threads the agent started or wrote to again. A run of them shares one row of the steps card, which names them
-// and opens to list each one, where a click opens the thread.
+// Threads the agent started, wrote to again, or deleted. A run of them shares one row of the steps card, which
+// names them and opens to list each one, where a click opens a thread that is still there.
 function showThread(event) {
 	const card = stepsCard();
 	let group = card.lastElementChild;
@@ -340,14 +340,17 @@ function showThread(event) {
 	}
 	group.threads.push(event);
 	const again = group.threads.filter((thread) => thread.again).length;
-	const started = group.threads.length - again;
+	const deleted = group.threads.filter((thread) => thread.deleted).length;
+	const started = group.threads.length - again - deleted;
 	group.querySelector(".tool-cmd").textContent = [...new Set(group.threads.map((thread) => thread.name))].join(", ");
-	group.querySelector(".tool-meta").textContent = [started ? `${started} started` : "", again ? `${again} written to` : ""].filter(Boolean).join(" · ");
-	const row = el("button", "call thread-link");
-	row.type = "button";
+	group.querySelector(".tool-meta").textContent = [started ? `${started} started` : "", again ? `${again} written to` : "", deleted ? `${deleted} deleted` : ""].filter(Boolean).join(" · ");
+	const row = el(event.deleted ? "div" : "button", event.deleted ? "call thread-link deleted" : "call thread-link");
 	row.title = event.name;
-	row.append(icon("chevron-right", "call-status"), el("span", "thread-name", event.name), el("span", "call-ms", event.again ? "Written to again" : "Started"));
-	row.addEventListener("click", () => hooks.openThread(event.thread));
+	row.append(icon(event.deleted ? "trash" : "chevron-right", "call-status"), el("span", "thread-name", event.name), el("span", "call-ms", event.deleted ? "Deleted" : event.again ? "Written to again" : "Started"));
+	if (!event.deleted) {
+		row.type = "button";
+		row.addEventListener("click", () => hooks.openThread(event.thread));
+	}
 	group.querySelector(".calls").append(row);
 	// The list of sessions on the left learns of the thread from here.
 	hooks.threads();

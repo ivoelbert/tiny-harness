@@ -352,6 +352,16 @@ export class Registry extends DurableObject<Env> {
 		return { sent: true, failed: Boolean(result.failed) };
 	}
 
+	// The agent of `parent` deletes one of its threads, as the person deletes a session. A running thread is
+	// kept, so a turn the person started in it is not lost.
+	async threadDelete(parent: string, id: string): Promise<{ deleted: true } | { error: string }> {
+		if (this.sessionRow(id)?.parent_id !== parent) return { error: "No such thread." };
+		const { state } = await this.env.SESSION.getByName(id).reply();
+		if (state === "running") return { error: "This thread is running. Wait for its turn to end, then delete it." };
+		await this.erase(id);
+		return { deleted: true };
+	}
+
 	// Why a session cannot set a thread to work now, if it cannot. A session starts as many threads as its agent
 	// asks for: the person's plan is the only limit on how many run at once.
 	private threadBlocked(): string | undefined {

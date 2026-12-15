@@ -455,7 +455,8 @@ input:read-only { color: var(--ink-2); }
 .call-ms { color: var(--ink-3); }
 .call-error { grid-column: 2 / -1; font-size: 12.5px; color: var(--danger); overflow-wrap: anywhere; }
 .thread-link { width: 100%; grid-template-columns: 14px minmax(0, 1fr) auto; text-align: left; transition: background-color 0.12s; }
-.thread-link:hover { background: var(--fill); }
+button.thread-link:hover { background: var(--fill); }
+.thread-link.deleted .thread-name { color: var(--ink-2); }
 .thread-link:focus-visible { outline-offset: -2px; }
 .thread-link .call-status { color: var(--ink-3); }
 .thread-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 500 12.5px var(--text); }

@@ -371,27 +371,33 @@ private struct OutputText: View {
 	}
 }
 
-// One thread of a run the agent started. A click opens it.
+// One thread of a run the agent started. A click opens it, unless the agent deleted it.
 private struct ThreadRow: View {
 	@Environment(AppModel.self) private var app
 	let link: ThreadLink
 	@State private var hover = false
 
 	var body: some View {
-		Button { Task { await app.openThread(link.thread) } } label: {
-			HStack(spacing: 10) {
-				Icon(name: "chevron-right", size: 12, weight: 2.4).foregroundStyle(Th.ink3)
-				Text(link.name).font(.geist(12.5, 500)).lineLimit(1)
-				Spacer(minLength: 0)
-				Text(link.again ? "Written to again" : "Started").font(.jost(12.5)).foregroundStyle(Th.ink3).fixedSize()
+		if link.deleted {
+			row.help(link.name)
+		} else {
+			Button { Task { await app.openThread(link.thread) } } label: {
+				row.background(hover ? Th.fill : .clear).contentShape(Rectangle())
 			}
-			.padding(.vertical, 7).padding(.horizontal, 12)
-			.background(hover ? Th.fill : .clear)
-			.contentShape(Rectangle())
+			.buttonStyle(.plain)
+			.onHover { hover = $0 }
+			.help(link.name)
 		}
-		.buttonStyle(.plain)
-		.onHover { hover = $0 }
-		.help(link.name)
+	}
+
+	private var row: some View {
+		HStack(spacing: 10) {
+			Icon(name: link.deleted ? "trash" : "chevron-right", size: 12, weight: 2.4).foregroundStyle(Th.ink3)
+			Text(link.name).font(.geist(12.5, 500)).foregroundStyle(link.deleted ? Th.ink2 : Th.ink).lineLimit(1)
+			Spacer(minLength: 0)
+			Text(link.deleted ? "Deleted" : link.again ? "Written to again" : "Started").font(.jost(12.5)).foregroundStyle(Th.ink3).fixedSize()
+		}
+		.padding(.vertical, 7).padding(.horizontal, 12)
 	}
 }
 

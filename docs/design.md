@@ -72,7 +72,7 @@ A session's agent can start threads: sessions of their own that work at the same
 
 - **A thread sits under its session in the list**, set in from a hairline, in the order the agent started them, so a row keeps its place while others work. Threads go one level deep.
 - **The button at the end of the session's row counts its threads and folds them away.** The open thread always shows. A session wears the running shape while any thread of it runs, so a folded session still says it is at work.
-- **In the conversation, threads the agent started in a row fold into one row of the steps card**, like calls to one MCP server. It opens to list each thread, and a thread opens from there.
+- **In the conversation, threads the agent started in a row fold into one row of the steps card**, like calls to one MCP server. It opens to list each thread, and a thread opens from there. A thread the agent deleted keeps its row, marked with the trash can and set in `--ink-2`, and opens nothing; the list of sessions lets it go.
 - **What an agent wrote to its thread is not blue.** Blue is the person, so that message is a square block of `--fill`, and the line under it says who sent it. When the person writes in a thread, their message is blue as anywhere.
 - **In a thread, the header reads its session, then its name**, and the session's name goes back to it.
 - **The Mac app files threads the same way** (`Family` in `macos/TinyHarness/MainView.swift`), and remembers what is folded on that Mac. It does not notify when a thread finishes, only when its session does.

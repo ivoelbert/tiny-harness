@@ -20,6 +20,7 @@ struct ThreadLink: Identifiable {
 	var thread: String
 	var name: String
 	var again: Bool
+	var deleted: Bool
 }
 
 // One row of a steps card: a command the agent ran, a run of calls to one MCP server, or a run of threads it started.
@@ -432,8 +433,8 @@ final class SessionModel {
 		items[card].steps[index] = group
 	}
 
-	// Threads the agent started or wrote to again. A run of them shares one row of the steps card, which names them
-	// and opens to list each one, where a click opens the thread.
+	// Threads the agent started, wrote to again, or deleted. A run of them shares one row of the steps card, which
+	// names them and opens to list each one, where a click opens a thread that is still there.
 	private func threadEvent(_ event: [String: Any]) {
 		guard let thread = event["thread"] as? String else { return }
 		let card = stepsCard()
@@ -444,13 +445,14 @@ final class SessionModel {
 		}
 		let index = items[card].steps.count - 1
 		var group = items[card].steps[index]
-		group.threads.append(ThreadLink(id: newID(), thread: thread, name: event["name"] as? String ?? "", again: event["again"] as? Bool ?? false))
+		group.threads.append(ThreadLink(id: newID(), thread: thread, name: event["name"] as? String ?? "", again: event["again"] as? Bool ?? false, deleted: event["deleted"] as? Bool ?? false))
 		var names: [String] = []
 		for link in group.threads where !names.contains(link.name) { names.append(link.name) }
 		group.detail = names.joined(separator: ", ")
 		let again = group.threads.filter(\.again).count
-		let started = group.threads.count - again
-		group.meta = [started > 0 ? "\(started) started" : "", again > 0 ? "\(again) written to" : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+		let deleted = group.threads.filter(\.deleted).count
+		let started = group.threads.count - again - deleted
+		group.meta = [started > 0 ? "\(started) started" : "", again > 0 ? "\(again) written to" : "", deleted > 0 ? "\(deleted) deleted" : ""].filter { !$0.isEmpty }.joined(separator: " · ")
 		items[card].steps[index] = group
 		// The list of sessions learns of the thread from here.
 		app?.threadsChanged(thread, live: ready)

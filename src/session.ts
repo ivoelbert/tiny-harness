@@ -271,9 +271,9 @@ export class Session extends DurableObject<Env> {
 		if (this.owner()) this.append({ type: "harness.schedule_answer", proposal, started });
 	}
 
-	// Called by the threads gateway when the agent starts a thread or writes to one again, so the conversation
-	// shows it and the page learns that the list of sessions changed.
-	async recordThread(thread: { thread: string; name: string; again: boolean }): Promise<void> {
+	// Called by the threads gateway when the agent starts a thread, writes to one again, or deletes one, so the
+	// conversation shows it and the page learns that the list of sessions changed.
+	async recordThread(thread: { thread: string; name: string; again: boolean; deleted?: true }): Promise<void> {
 		this.append({ type: "harness.thread", ...thread });
 	}
 

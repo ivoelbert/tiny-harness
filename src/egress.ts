@@ -336,7 +336,8 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 		if (!sessionId || !user) return reply(503, { error: "The threads gateway lost track of this session. It works again after the container restarts." });
 		const [id, extra] = url.pathname.split("/").filter(Boolean);
 		const method = request.method;
-		if (url.hostname !== THREADS_HOST || extra || (method !== "GET" && method !== "POST")) return reply(404, { error: `No such address. GET ${THREADS}/ explains what exists.` });
+		const allowed = method === "GET" || method === "POST" || (method === "DELETE" && id);
+		if (url.hostname !== THREADS_HOST || extra || !allowed) return reply(404, { error: `No such address. GET ${THREADS}/ explains what exists.` });
 
 		const session = this.env.SESSION.get(this.env.SESSION.idFromString(sessionId));
 		const registry = this.env.REGISTRY.getByName(user);
@@ -379,9 +380,19 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 					`POST ${THREADS}/<id> writes to a thread again once its turn has ended, with {"prompt": "..."}. It keeps its files and its conversation.`,
 					`Optional when starting or writing: "model" (opus, fable, or sonnet) and "effort" (low, medium, high, xhigh, or max). Without them a thread uses this session's.`,
 					"There is no limit on how many threads run at once: start one for each independent part, however many that is. A thread cannot start threads.",
-					"The user sees each thread under this session, can open it, and can write in it. Only the user can stop or delete one.",
+					`DELETE ${THREADS}/<id> deletes a thread whose turn has ended: its machine, its files, and its conversation. Delete threads when the user asks you to, such as "delete the threads once they are done". Otherwise leave them, because the user may want to read them.`,
+					"The user sees each thread under this session, can open it, and can write in it. Only the user can stop one.",
 				],
 			});
+		}
+
+		if (method === "DELETE") {
+			const thread = (await registry.threads(parent)).find((other) => other.id === id);
+			if (!thread) return reply(404, { error: `This session has no thread ${JSON.stringify(id)}. GET ${THREADS}/ lists its threads.` });
+			const deleted = await registry.threadDelete(parent, id);
+			if ("error" in deleted) return reply(409, deleted);
+			await session.recordThread({ thread: id, name: thread.title, again: false, deleted: true });
+			return reply(200, { id, name: thread.title, state: "deleted" });
 		}
 
 		const text = await request.text();

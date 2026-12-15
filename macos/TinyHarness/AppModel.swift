@@ -86,8 +86,8 @@ final class AppModel {
 		return sessions.first { $0.id == parent }
 	}
 
-	// The agent started a thread or wrote to one. Several in a row are read with one request. History names
-	// threads the list already holds, which need no request.
+	// The agent started a thread, wrote to one, or deleted one. Several in a row are read with one request.
+	// History names threads the list already holds, which need no request.
 	func threadsChanged(_ thread: String, live: Bool) {
 		#if DEBUG
 		if Fixture.active { return }
@@ -96,7 +96,11 @@ final class AppModel {
 		threadsTask?.cancel()
 		threadsTask = Task {
 			try? await Task.sleep(for: .milliseconds(300))
-			guard !Task.isCancelled, let listed = try? await api.get(Self.sessionsPath, as: [SessionRow].self) else { return }
+			guard !Task.isCancelled, let listed = try? await api.get(Self.sessionsPath, as: [SessionRow].self), !Task.isCancelled else { return }
+			// Only threads leave the list here, because a session made a moment ago can be missing from it.
+			let ids = Set(listed.map(\.id))
+			let gone = Set(sessions.filter { $0.parentId != nil && !ids.contains($0.id) }.map(\.id))
+			if !gone.isEmpty { forget(gone) }
 			var changed = false
 			for item in listed {
 				if let index = sessions.firstIndex(where: { $0.id == item.id }) {
@@ -474,17 +478,21 @@ final class AppModel {
 		alert.addButton(withTitle: "Cancel")
 		guard alert.runModal() == .alertFirstButtonReturn else { return }
 		do { try await api.call("DELETE", "/sessions/\(id)") } catch { return toast(error.localizedDescription, failed: true) }
-		let gone = Set([id] + under.map(\.id))
+		forget(Set([id] + under.map(\.id)))
+		toast(thread ? "Thread deleted" : "Session deleted")
+	}
+
+	// Takes deleted sessions out of the list. When the open one is among them, an open thread goes back to its
+	// session, and anything else to a new session in the same project.
+	private func forget(_ gone: Set<String>) {
+		let shown = sessions.first { $0.id == current.id }
 		sessions.removeAll { gone.contains($0.id) }
 		for each in gone {
 			opened[each]?.unfollow()
 			opened[each] = nil
 		}
-		// Deleting the open thread goes back to its session.
-		if let shown = current.id, gone.contains(shown) {
-			if thread, let parent = row?.parentId, sessions.contains(where: { $0.id == parent }) { open(parent) } else { open(nil, projectId: row?.projectId) }
-		}
-		toast(thread ? "Thread deleted" : "Session deleted")
+		guard let id = current.id, gone.contains(id) else { return }
+		if let parent = shown?.parentId, sessions.contains(where: { $0.id == parent }) { open(parent) } else { open(nil, projectId: shown?.projectId) }
 	}
 
 	// Only the open session has a live stream. The list refreshes while another session is working.
