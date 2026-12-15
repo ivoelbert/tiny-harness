@@ -30,7 +30,7 @@ These are the places where the system shows its character. Keep them, and keep t
 - **One button sends and stops.** The blue circle with an arrow becomes a red square while a turn runs, so the control never moves (`.act`).
 - **A running turn is one shape changing.** It goes from triangle to square to circle and back, next to what the agent is doing and a timer. The marks by the title, in the list, and beside the timer share one clock (`.morph`). The polygons are generated with matching points so they melt into each other; regenerate them rather than editing them by hand.
 - **Effort is a stair of five steps**, lit up to the one chosen, with the chosen step in red.
-- **The welcome is a small poster** of the three shapes on a black bar. It composes itself once when it appears, and hovering an idea moves that idea's shape.
+- **The welcome is a small poster** of the three shapes on a black bar. It composes itself once when it appears.
 - **Sign-in is half poster**: the shapes at large scale, cut by the edge of the page.
 - **Menus are cut paper**: a black edge and a hard black block behind them, with no blur. **Dialogs** have a heavy red bar across the top.
 
@@ -38,7 +38,7 @@ These are the places where the system shows its character. Keep them, and keep t
 
 - **Two faces, two voices.** Jost, a geometric sans after Futura, is the harness's own voice: the brand, headings, session titles, buttons, menus, and meta such as times and step counts. Its small x-height and even, round letters look best in short lines. **What people and the agent wrote is set in Geist** (`--text`), a grotesk with a taller x-height that stays easy to read line after line: messages, replies, thinking, step descriptions, and the composer. Geist Mono sets commands, code, and addresses, and matches Geist.
 - **Prose stops at about 80 characters** (`--measure`, 640px). Steps, tables, and code still use the whole column.
-- **Headings the harness writes itself are lowercase**, as Herbert Bayer set them: "what should the agent work on?", "connections", "today". Names and everything people or the agent wrote keep their case: session titles, messages, button labels, and replies.
+- **Headings the harness writes itself are lowercase**, as Herbert Bayer set them: "what should we work on?", "connections", "today". Names and everything people or the agent wrote keep their case: session titles, messages, button labels, and replies.
 - Hierarchy comes from weight and size, and large headings are tight (letter-spacing about −0.035em). Numbers that matter, such as usage percentages, are set large and bold.
 
 ## Geometry

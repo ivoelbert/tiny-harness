@@ -11,13 +11,6 @@ import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeade
 import { scheduleHooks, setSchedules, openCalendar, calendarPath, timezone } from "./schedules.js";
 import { hooks, blankSession, show, mount, readingPosition, loader, showUserMessage, setRunning, paintRunning, setLive, showUsage, usageKey, setStatus, updateAct, stopTimer } from "./transcript.js";
 
-// Three ideas for a first message, each set on one of the three shapes.
-const IDEAS = [
-	{ shape: "circle", text: "Build a tiny web page and show me a screenshot" },
-	{ shape: "square", text: "Clone a GitHub repo and run its tests" },
-	{ shape: "triangle", text: "Write a Python script that charts some data" },
-];
-
 state.current = blankSession(null);
 // Sessions opened in this tab, most recent last, so going back to one shows it at once and reads only newer events.
 const opened = new Map();
@@ -197,7 +190,6 @@ function renderAccount() {
 	$("menu-claude").textContent = connected ? "Connected" : ended ? "Reconnect" : "Connect";
 	$("menu-claude").classList.toggle("on", connected);
 	$("connect-claude").hidden = connected;
-	$("ideas").hidden = !connected;
 	$("connect-claude-title").textContent = ended ? "Reconnect Claude" : "Connect your Claude plan";
 	$("connect-claude-text").textContent = ended ? "Your Claude connection ended. Sign in again to keep working." : "Sessions run on your Pro or Max plan. It takes a minute, once.";
 	$("connect-claude-button").textContent = ended ? "Reconnect" : "Connect";
@@ -702,21 +694,6 @@ input.addEventListener("keydown", (event) => {
 		$("composer").requestSubmit();
 	}
 });
-
-$("ideas").replaceChildren(
-	...IDEAS.map(({ shape, text }) => {
-		const button = el("button", "idea");
-		button.type = "button";
-		button.dataset.shape = shape;
-		button.append(el("span", "glyph"), el("span", "", text));
-		button.addEventListener("click", () => {
-			input.value = text;
-			input.dispatchEvent(new Event("input"));
-			input.focus();
-		});
-		return button;
-	}),
-);
 
 // The model and effort menu. Effort is a stair of five steps, lit up to the one chosen.
 function choose(model, effort) {

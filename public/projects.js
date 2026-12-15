@@ -13,7 +13,7 @@ export function renderProjectHeader() {
 	$("parent").textContent = project?.name ?? "";
 	$("choose-project").hidden = !!current.id || current.sending;
 	$("choose-project").replaceChildren(icon("folder"), project ? "Change project" : "Choose project", icon("chevron-down", "icon-sm"));
-	$("poster").textContent = project?.name ?? "what should the agent work on?";
+	$("poster").textContent = project?.name ?? "what should we work on?";
 	$("welcome").classList.toggle("in-project", !!project);
 	const start = $("starting-point");
 	const { repo, branch } = current.setup ?? {};
