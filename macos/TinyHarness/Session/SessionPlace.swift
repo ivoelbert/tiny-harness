@@ -14,6 +14,7 @@ struct SessionPlace: View {
 		VStack(spacing: 0) {
 			TranscriptView(session: session)
 			if let error = session.checkoutError { CheckoutError(session: session, text: error) }
+			if session.ready && !session.queueRows.isEmpty { QueuedMessages(session: session) }
 			// An archived project takes no new sessions until it is restored.
 			if !(session.id == nil && project?.archived == true) { Composer(session: session) }
 		}

@@ -19,8 +19,19 @@ struct Repo: Decodable {
 }
 
 extension Project {
+	static let defaultMachine = "standard-1"
+	static let machines: [(value: String, label: String)] = [
+		(defaultMachine, "½ vCPU · 4 GiB (Default)"),
+		("standard-2", "1 vCPU · 6 GiB"),
+		("standard-3", "2 vCPU · 8 GiB"),
+		("standard-4", "4 vCPU · 12 GiB"),
+	]
+	static let setupLimit = 8000
+
 	// The project as PUT /api/projects/:id takes it back whole, for archiving and restoring.
-	var fields: [String: Any] { ["name": name, "repo": repo, "branch": branch, "archived": archived, "accountCheckout": accountCheckout] }
+	var fields: [String: Any] {
+		["name": name, "repo": repo, "branch": branch, "archived": archived, "accountCheckout": accountCheckout, "machine": machine, "setup": setup]
+	}
 }
 
 extension AppModel {

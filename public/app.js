@@ -9,7 +9,7 @@ import { openClaude, claudeHooks } from "./claude.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, showSetup, find } from "./projects.js";
 import { scheduleHooks, setSchedules, openCalendar, calendarPath, timezone } from "./schedules.js";
-import { hooks, blankSession, show, mount, readingPosition, loader, showUserMessage, setRunning, paintRunning, setLive, showUsage, usageKey, setStatus, updateAct, stopTimer } from "./transcript.js";
+import { hooks, blankSession, show, mount, readingPosition, loader, showUserMessage, showQueued, unqueue, setRunning, paintRunning, setLive, showUsage, usageKey, setStatus, updateAct, stopTimer } from "./transcript.js";
 
 state.current = blankSession(null);
 // Sessions opened in this tab, most recent last, so going back to one shows it at once and reads only newer events.
@@ -860,7 +860,8 @@ $("composer").addEventListener("submit", async (event) => {
 	event.preventDefault();
 	const text = input.value;
 	const { current } = state;
-	if (!text.trim() || !current.ready || current.running || current.sending) return;
+	if (!text.trim() || !current.ready || current.stopping || current.sending) return;
+	const queue = current.running;
 	const { projectId, model, effort, connections } = current;
 	const branch = !current.started && current.setup?.repo ? current.setup.branch : undefined;
 	current.sending = true;
@@ -868,11 +869,18 @@ $("composer").addEventListener("submit", async (event) => {
 	renderProjectHeader();
 	renderSessionMcp();
 	renderModelMenu();
-	setRunning(true, branch ? `Checking out ${branch}` : "Starting");
-	// The message moves from the composer to the conversation at once, and comes back if it could not be sent.
+	if (!queue) setRunning(true, branch ? `Checking out ${branch}` : "Starting");
+	// A follow-up leaves the running turn, its status and its clock alone, even if the request fails.
 	input.value = "";
 	input.dispatchEvent(new Event("input"));
-	const sent = (current.sent = { text, node: showUserMessage(text, model, effort) });
+	const sent = { text, model, effort };
+	if (queue) {
+		showQueued(sent);
+		input.focus({ preventScroll: true });
+	} else {
+		sent.node = showUserMessage(sent);
+		current.sent = sent;
+	}
 	try {
 		if (current.saving && !(await current.saving)) {
 			current.saving = null;
@@ -899,7 +907,7 @@ $("composer").addEventListener("submit", async (event) => {
 			}
 			renderSessions();
 		}
-		const answer = await api("POST", `/sessions/${current.id}/messages`, { text, model, effort, branch, timezone });
+		const answer = await api("POST", `/sessions/${current.id}/messages`, { text, model, effort, branch, timezone, queue: queue || undefined });
 		if (!answer.accepted) throw Object.assign(new Error(answer.reason), { code: answer.code });
 		current.started = true;
 		const session = listed(current.id);
@@ -909,19 +917,21 @@ $("composer").addEventListener("submit", async (event) => {
 		renderSessions();
 	} catch (error) {
 		if (!state.me) return;
-		if (state.current === current) setRunning(false);
-		else {
-			current.running = false;
-			current.startedAt = 0;
-			const row = listed(current.id);
-			if (row) row.running = false;
-		}
+		// The stream may already have confirmed this message even if its HTTP response was lost.
+		if (queue ? !unqueue(current, sent) : sent.confirmed) return;
 		if (current.sent === sent) {
 			sent.node.remove();
 			current.sent = null;
-			current.draft.text = current.draft.text ? `${text}\n${current.draft.text}` : text;
-			current.draft.start = current.draft.end = text.length;
+			if (state.current === current) setRunning(false);
+			else {
+				current.running = false;
+				current.startedAt = 0;
+				const row = listed(current.id);
+				if (row) row.running = false;
+			}
 		}
+		current.draft.text = current.draft.text ? `${text}\n${current.draft.text}` : text;
+		current.draft.start = current.draft.end = text.length;
 		if (error.code === "checkout") current.checkoutError = error.message;
 		if (state.current === current) {
 			input.value = current.draft.text;
@@ -941,17 +951,39 @@ $("composer").addEventListener("submit", async (event) => {
 		current.sending = false;
 		if (state.current === current) {
 			renderWorkspace();
-			paintRunning();
+			if (queue) updateAct();
+			else paintRunning();
 		}
+	}
+});
+
+// Removal and delivery can race. Only the stream takes a message out of the queue.
+$("queue").addEventListener("click", async (event) => {
+	const button = event.target.closest("button");
+	if (!button) return;
+	button.disabled = true;
+	try {
+		await api("DELETE", `/sessions/${state.current.id}/queue/${encodeURIComponent(button.dataset.id)}`);
+	} catch (error) {
+		button.disabled = false;
+		toast(error.message, "alert");
 	}
 });
 
 // The one button sends, or while a turn runs, stops it.
 $("act").addEventListener("click", async () => {
-	if (!state.current.running) return $("composer").requestSubmit();
-	$("act").disabled = true;
+	const { current } = state;
+	if (!current.running) return $("composer").requestSubmit();
+	current.stopping = true;
+	updateAct();
 	setStatus("Stopping");
-	await api("POST", `/sessions/${state.current.id}/stop`).catch(() => {});
+	try {
+		if ((await api("POST", `/sessions/${current.id}/stop`)).stopping) return;
+	} catch (error) {
+		toast(error.message, "alert");
+	}
+	current.stopping = false;
+	if (state.current === current) paintRunning();
 });
 
 void start();

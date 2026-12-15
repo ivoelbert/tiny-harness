@@ -123,6 +123,129 @@ final class AppTests: XCTestCase {
 		XCTAssertTrue(reported.isEmpty)
 	}
 
+	func testFollowUpsWaitForExitThenRunInOrderWithTheirOwnSettings() async {
+		let app = await TestApp.make()
+		let session = await opened("s-hello", in: app)
+		let before = session.items.count
+		session.draft = "Finish background work"
+		await session.send()
+		await TestApp.wait("the background work") { session.status == "Finishing background work" }
+		let start = session.startedAt
+		XCTAssertTrue(session.showStatus)
+		XCTAssertNotNil(start)
+		app.choose(model: "sonnet", effort: "medium")
+		session.draft = "Count them"
+		await session.send()
+		app.choose(model: "opus", effort: "max")
+		session.draft = "Now explain"
+		await session.send()
+		await TestApp.wait("both queued messages") { session.queued.count == 2 }
+		XCTAssertEqual(session.queueRows.map(\.text), ["Count them", "Now explain"])
+		XCTAssertEqual(session.items.last?.kind, .reply)
+		XCTAssertEqual(session.startedAt, start)
+		XCTAssertEqual(session.status, "Finishing background work")
+		XCTAssertEqual(session.draft, "")
+		await TestApp.wait("all three turns", seconds: 8) { !session.running && session.queueRows.isEmpty }
+		let added = session.items.dropFirst(before)
+		let messages = added.filter { $0.kind == .user }
+		XCTAssertEqual(messages.map(\.text), ["Finish background work", "Count them", "Now explain"])
+		XCTAssertEqual(messages.map(\.meta), ["Opus · Low effort", "Sonnet · Medium effort", "Opus · Max effort"])
+		// Two results before the first exit still give just one end, with the last result's duration.
+		XCTAssertEqual(added.filter { $0.kind == .end }.map(\.text), ["4s · 3 steps", "1s · 2 steps", "1s · 2 steps"])
+		XCTAssertTrue(reported.isEmpty)
+	}
+
+	func testFollowUpStartsDirectlyWhenTheWorkerIsAlreadyIdle() async {
+		let app = await TestApp.make()
+		let session = await opened("s-hello", in: app)
+		// The Mac still thinks a turn is running, but the Worker no longer has one.
+		session.setRunning(true)
+		session.draft = "List the files"
+		await session.send()
+		await TestApp.wait("the direct turn") { !session.running }
+		XCTAssertTrue(session.queueRows.isEmpty)
+		XCTAssertEqual(session.items.filter { $0.kind == .user }.map(\.text), ["Hello!", "List the files"])
+	}
+
+	func testThreadQueueReplaysAndCancelsByIDNotText() async throws {
+		let app = await TestApp.make()
+		let thread = await opened("t-docs", in: app)
+		for _ in 0 ..< 2 {
+			thread.draft = "Check the examples"
+			await thread.send()
+		}
+		await TestApp.wait("both copies") { thread.queued.count == 2 }
+		let first = try XCTUnwrap(thread.queued.first?.id)
+		let second = try XCTUnwrap(thread.queued.last?.id)
+		XCTAssertNotEqual(first, second)
+		await thread.cancelQueued(first)
+		await TestApp.wait("the first cancellation") { thread.queued.map(\.id) == [second] }
+		XCTAssertTrue(thread.running)
+		XCTAssertTrue(thread.items.last?.steps.last?.running == true)
+		// A fresh reader has only the stored log, not the first reader's POST or DELETE answers.
+		thread.unfollow()
+		let replay = SessionModel(id: thread.id, projectId: thread.projectId, model: thread.model, effort: thread.effort, app: app)
+		replay.follow()
+		defer { replay.unfollow() }
+		await TestApp.wait("the replay") { replay.ready }
+		XCTAssertEqual(replay.queued.map(\.id), [second])
+		XCTAssertFalse(replay.items.contains { $0.text == "Check the examples" })
+		await replay.stop()
+		await TestApp.wait("stop to clear the queue") { !replay.running && replay.queued.isEmpty }
+		XCTAssertEqual(replay.items.last?.kind, .stopped)
+	}
+
+	func testWaitingForThreadsKeepsTheTimerQueueAndStop() async throws {
+		let app = await TestApp.make()
+		let session = await opened("s-flaky", in: app)
+		session.draft = "Please wait for threads"
+		await session.send()
+		await TestApp.wait("the parent to wait") { session.status == "Waiting for threads" }
+		// The result's delayed status must not replace the more specific one.
+		try await Task.sleep(for: .milliseconds(1200))
+		XCTAssertTrue(session.showStatus)
+		XCTAssertEqual(session.status, "Waiting for threads")
+		session.draft = "Still wait for threads"
+		await session.send()
+		await TestApp.wait("the follow-up to wake the parent and wait again") {
+			session.items.last { $0.kind == .user }?.text == "Still wait for threads" && session.status == "Waiting for threads"
+		}
+		XCTAssertTrue(session.queued.isEmpty)
+		await session.stop()
+		await TestApp.wait("the waiting turn to stop") { !session.running && session.queued.isEmpty }
+		XCTAssertEqual(session.items.last?.kind, .stopped)
+	}
+
+	func testContinuingStaysBusyAndTheResumingThreadIsNotThePerson() async {
+		let app = await TestApp.make()
+		let session = await opened("s-hello", in: app)
+		session.apply(["type": "harness.user", "text": "Ask a thread"])
+		session.apply(["type": "harness.queued", "id": "a", "text": "Done", "agent": true])
+		XCTAssertEqual(session.queued.first?.fromAgent, true)
+		session.apply(["type": "harness.turn_end", "exitCode": 0, "continuing": true])
+		XCTAssertTrue(session.showStatus)
+		XCTAssertEqual(app.sessions.first { $0.id == session.id }?.running, true)
+		session.apply(["type": "harness.user", "queuedId": "a", "text": "Done", "agent": true, "fromThread": "Check docs"])
+		XCTAssertTrue(session.queued.isEmpty)
+		XCTAssertEqual(session.items.last?.fromAgent, true)
+		XCTAssertEqual(session.items.last?.meta, "From thread “Check docs”")
+		session.apply(["type": "harness.turn_end", "exitCode": 0])
+		XCTAssertFalse(session.showStatus)
+	}
+
+	func testARefusedFollowUpRestoresTheDraftWithoutEndingTheTurn() async {
+		let app = await TestApp.make(["no-claude"])
+		let session = await opened("t-docs", in: app)
+		let status = session.status
+		session.draft = "Add an example"
+		await session.send()
+		XCTAssertEqual(session.draft, "Add an example")
+		XCTAssertTrue(session.queueRows.isEmpty)
+		XCTAssertTrue(session.running)
+		XCTAssertEqual(session.status, status)
+		XCTAssertEqual(app.sheet, .claude)
+	}
+
 	func testStoppingEndsTheTurnAsStoppedAndSettlesItsCommand() async {
 		let app = await TestApp.make()
 		let session = await opened("s-hello", in: app)
@@ -229,6 +352,21 @@ final class AppTests: XCTestCase {
 		let app = await TestApp.make()
 		await app.move("s-flaky", to: "p-site")
 		XCTAssertEqual(app.sessions.filter { $0.projectId == "p-site" }.map(\.id).sorted(), ["s-copy", "s-flaky", "s-pricing", "t-audit", "t-docs"])
+	}
+
+	func testProjectMachineAndSetupDefaultAndSurviveArchiveAndRestore() async throws {
+		let app = await TestApp.make()
+		let old = try XCTUnwrap(app.projects.first { $0.id == "p-harness" })
+		XCTAssertEqual(old.machine, "standard-1")
+		XCTAssertEqual(old.setup, "")
+		let script = "set -eu\nnpm ci --ignore-scripts\n"
+		let edited = try await app.saveProject(old, old.fields.merging(["machine": "standard-3", "setup": script]) { $1 })
+		let archived = try await app.saveProject(edited, edited.fields.merging(["archived": true]) { $1 })
+		XCTAssertTrue(archived.archived)
+		let restored = try await app.saveProject(archived, archived.fields.merging(["archived": false]) { $1 })
+		XCTAssertEqual(restored.machine, "standard-3")
+		XCTAssertEqual(restored.setup, script)
+		XCTAssertEqual(restored, edited)
 	}
 
 	// ---- Signing in ----

@@ -32,6 +32,7 @@ export function renderProjectHeader() {
 	}
 	$("checkout-error").hidden = !current.checkoutError;
 	$("checkout-error").firstElementChild.textContent = current.checkoutError ?? "";
+	$("change-branch").hidden = !repo;
 }
 
 function row(label, detail, action, mark) {
@@ -106,18 +107,23 @@ $("project-schedules").onclick = () => {
 };
 $("edit-project").onclick = () => edit(browsing);
 
-// ---- Project name and repository ----
+// ---- Project name, repository and machine ----
 
 const form = $("project-form");
 const fields = form.elements;
+const machineSettings = () => ({ machine: fields.machine.value, setup: fields.setup.value });
 let editing, repository;
-function edit(project, name = project?.name ?? "") {
+function edit(project, name = project?.name ?? "", settings = project) {
 	editing = project;
 	$("project-heading").textContent = project ? "Project settings" : "New project";
 	$("project-submit").textContent = project ? "Save changes" : "Create project";
 	$("project-error").textContent = "";
 	$("archive").hidden = !project;
 	fields.name.value = name;
+	$("project-machine").open = false;
+	fields.machine.value = settings?.machine ?? "standard-1";
+	fields.setup.value = settings?.setup ?? "";
+	fields.setup.scrollTop = 0;
 	selectRepo(project ?? {});
 	form.scrollTop = 0;
 	$("project-editor").showModal();
@@ -129,13 +135,13 @@ function selectRepo({ repo = "", branch = "main", accountCheckout = false }) {
 	$("remove-repo").hidden = !repo;
 	fields.branch.parentElement.hidden = fields.branch.disabled = !repo || !editing;
 	fields.branch.value = branch;
-	$("repo-help").hidden = !repo;
-	$("repo-help").textContent = editing ? "Changes apply to new sessions only." : `New sessions start on ${branch}${accountCheckout ? " using your GitHub account" : ""}.`;
+	$("repo-help").hidden = !repo && !editing;
+	$("repo-help").textContent = editing ? "Changes apply only to new sessions and their threads." : `New sessions start on ${branch}${accountCheckout ? " using your GitHub account" : ""}.`;
 }
 $("remove-repo").onclick = () => selectRepo({});
 form.onsubmit = (event) => {
 	event.preventDefault();
-	void saveProject(editing, { name: fields.name.value, ...repository, branch: fields.branch.value.trim() });
+	void saveProject(editing, { name: fields.name.value, ...repository, branch: fields.branch.value.trim(), ...machineSettings() });
 };
 $("archive").onclick = () => saveProject(editing, { ...editing, archived: true });
 
@@ -144,7 +150,7 @@ async function saveProject(project, data) {
 	$("project-submit").disabled = $("archive").disabled = $("project-start").disabled = true;
 	try {
 		const saved = await api(project ? "PUT" : "POST", project ? `/projects/${project.id}` : "/projects", data);
-		if (project) Object.assign(project, saved);
+		if (project) Object.assign(project, { machine: undefined, setup: undefined }, saved);
 		else state.projects.push(saved);
 		projectHooks.updated(project ?? saved);
 		if (dialog.open && editing === project) {
@@ -166,10 +172,10 @@ export function resumePicker() {
 	const saved = sessionStorage.getItem("repoReturn");
 	if (!saved) return false;
 	sessionStorage.removeItem("repoReturn");
-	const { id, name, directory } = JSON.parse(saved);
+	const { id, name, directory, settings } = JSON.parse(saved);
 	const project = projectOf(id);
 	if (directory) showProjects(project);
-	edit(project, name);
+	edit(project, name, settings);
 	pickRepo();
 	return true;
 }
@@ -201,7 +207,7 @@ function pickRepo() {
 			if (github.builtin.ready) repos.append(row("Connect GitHub", "", async ({ currentTarget: button }) => {
 				button.disabled = true;
 				try {
-					await startOAuth(button, "github", null, null, { id: editing?.id, name: fields.name.value, directory: library.open });
+					await startOAuth(button, "github", null, null, { id: editing?.id, name: fields.name.value, directory: library.open, settings: machineSettings() });
 				} catch (error) {
 					button.disabled = false;
 					repos.replaceChildren(el("p", "field-error", error.message), button);

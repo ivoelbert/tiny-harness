@@ -4,36 +4,42 @@
 // writes its events to a file, so the turn survives this object being evicted or redeployed. This object
 // follows that file, copies the events into its SQLite log, and forwards them to open pages.
 import { DurableObject } from "cloudflare:workers";
-import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
+import { CHECKOUT, GIT_HOST, PREBUILD, PREPARE } from "./checkout";
 import { ANTHROPIC_HOST, GITHUB_HOSTS, SCHEDULES_HOST, THREADS_HOST } from "./egress";
 import { LineReader, classify, toStored, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
-import type { Preferences, Project, Setup } from "./projects";
+import { JOBS } from "./jobs";
+import { MACHINES, type Preferences, type Project, type Setup } from "./projects";
 import { SCHEDULED_RUN, SYSTEM_PROMPT, THREAD } from "./prompt";
 import { replyOf, type ThreadReply } from "./threads";
 
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
 // `agent` is set for a message the agent of a thread's session wrote, instead of the person.
-export type Message = Preferences & { text: string; branch?: string; timezone?: string; agent?: boolean };
+export type Message = Preferences & { text: string; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; fromThread?: string; context?: string };
+type Delivery = { accepted: true; turn?: number; queued?: true; failed?: true } | { accepted: false; reason: string; code?: string };
+type Watch = { ids: string[]; mode: "next" | "all" };
+type Report = { id: string; running: boolean; outcome?: { ok: boolean; stopped: boolean } };
 export type Connections = { on: string[] } | { off: string[] };
 // What starts a session without the person writing its first message: a schedule's run, or a session's thread.
 export type Origin = "schedule" | "thread";
 
 // Builders share the container image with sessions, but have their own machines, no session owner,
 // and no entry in the registry's session list. They never run Claude or restore a user's disk.
-type Source = Pick<Project, "id" | "repo" | "accountCheckout">;
+type Source = Pick<Project, "id" | "repo" | "accountCheckout" | "setup" | "machine" | "branch">;
 type Build = { user: string; source: Source; image: string; at: number };
-type Base = { snapshot: string; image: string; at: number };
-type BaseRequest = { maintenance?: boolean; failed?: string };
+type Base = { snapshot: string; image: string; at: number; recipe?: string };
+type BaseRequest = { maintenance?: boolean; failed?: string; stale?: string };
 const DAY_MS = 86_400_000;
 
 export function projectBase(env: Env, user: string, source: Source, options?: BaseRequest) {
-	const { id, repo, accountCheckout } = source;
-	return env.SESSION.getByName(`project:${user}:${id}:${repo}:${accountCheckout}`).projectBase(user, { id, repo, accountCheckout }, options);
+	const { id, repo, accountCheckout, setup, machine, branch } = source;
+	return env.SESSION.getByName(`project:${user}:${id}:${repo}:${accountCheckout}`).projectBase(user, { id, repo, accountCheckout, setup, machine, branch }, options);
 }
 
+const recipe = (source: Source) => JSON.stringify([source.machine ?? "standard-1", source.setup || "", source.setup ? source.branch : ""]);
+
 // The turn in progress. `offset` is how many bytes of its output file are already in the log.
-type Turn = { id: string; n: number; offset: number; stopping: boolean };
+type Turn = { id: string; n: number; offset: number; stopping: boolean; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true };
 
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number };
 
@@ -60,6 +66,9 @@ const CONTAINER_ENV = {
 	// Node keeps its own list of certificate authorities, which lacks the one that signs intercepted HTTPS.
 	NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt",
 	CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+	CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+	// A cold thread can spend five minutes in project setup before the start request returns.
+	BASH_DEFAULT_TIMEOUT_MS: "600000",
 	IS_SANDBOX: "1",
 };
 
@@ -67,6 +76,11 @@ const CONTAINER_ENV = {
 // Starts the turn in its own process session and returns once the turn's wrapper has recorded its PID.
 const LAUNCH = `
 dir=$1; shift
+rm -rf -- "${TURNS_DIR}"/[0-9]*
+cat > /usr/local/bin/job.new <<'JOB_SCRIPT'
+${JOBS}
+JOB_SCRIPT
+chmod 755 /usr/local/bin/job.new && mv /usr/local/bin/job.new /usr/local/bin/job || exit 1
 mkdir -p "$dir" && cat > "$dir/input" && : > "$dir/out.jsonl" || exit 1
 setsid bash -c '
 	dir=$1; session=$2; shift 2
@@ -98,12 +112,14 @@ kill $!
 `;
 const READ_REST = `exec tail -c "+$2" "$1/out.jsonl"`;
 
-// Prints the turn's exit code, "running", or "gone" when the turn died without recording an exit code.
+// Prints the exit code, "running" with the file size, or "gone" if the turn died without an exit code.
 // The wrapper is checked first: once it is dead, an exit code it wrote is already on disk.
 const STATUS = `
 ${ALIVE}
-alive "$(cat "$1/wrapper.pid" 2>/dev/null)" && state=running || state=gone
-if [ -f "$1/exit" ]; then cat "$1/exit"; else echo $state; fi
+if alive "$(cat "$1/wrapper.pid" 2>/dev/null)" || alive "$(cat "$1/pid" 2>/dev/null)"; then state=running; else state=gone; fi
+if [ -f "$1/exit" ]; then cat "$1/exit"
+elif [ "$state" = running ]; then echo "running $(stat -c %s "$1/out.jsonl" 2>/dev/null)"
+else echo gone; fi
 `;
 
 // Trusts the certificate authority that signs the HTTPS this container sends to GitHubEgress. Cloudflare makes a
@@ -133,7 +149,7 @@ export class Session extends DurableObject<Env> {
 	private readonly kv: SyncKvStorage;
 	private turn: Turn | undefined;
 	// The task that follows the running turn's output. At most one exists.
-	private following: Promise<void> | undefined;
+	private following: Turn | undefined;
 	private queue: Promise<unknown> = Promise.resolve();
 	private readonly clients = new Set<Client>();
 	private keepAlive: ReturnType<typeof setInterval> | undefined;
@@ -145,6 +161,7 @@ export class Session extends DurableObject<Env> {
 		this.sql = ctx.storage.sql;
 		this.kv = ctx.storage.kv;
 		this.sql.exec("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, json TEXT NOT NULL)");
+		this.sql.exec("CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, message TEXT NOT NULL)");
 		this.turn = this.kv.get<Turn>("turn");
 		// A container that outlived this object keeps running, but its link to the outbound handlers may not.
 		if (ctx.container?.running) {
@@ -159,57 +176,116 @@ export class Session extends DurableObject<Env> {
 	// ---- Called by the Worker ----
 
 	// `failed` is set when the turn was recorded but could not start, which the session's log explains.
-	async send(message: Message, id: string): Promise<{ accepted: true; turn: number; failed?: true } | { accepted: false; reason: string; code?: string }> {
+	async send(message: Message, id: string): Promise<Delivery> {
+		if (this.turn && message.queue) return this.enqueueMessage(message);
 		return this.exclusive(async () => {
+			if (this.turn && message.queue) return this.enqueueMessage(message);
+			const user = this.owner();
+			if (!user) return { accepted: false, reason: "This session is gone." };
 			await this.settle();
 			if (this.turn) return { accepted: false, reason: "A turn is running. Stop it or wait for it to finish." };
 
 			const n = (this.kv.get<number>("turns") ?? 0) + 1;
 			const setup = this.kv.get<Setup>("setup");
+			// A failed first setup leaves the draft in this session. Pick up a fix without changing its grants.
+			if (n === 1 && setup?.scope && this.kv.get("setupFailed")) {
+				const project = (await this.env.REGISTRY.getByName(user).projects()).find((p) => p.id === setup.scope);
+				if (project && project.repo === setup.repo && !project.archived) {
+					setup.setup = project.setup;
+					setup.machine = project.machine;
+					this.kv.put("setup", setup);
+				}
+			}
 			// If the first machine stopped before its first snapshot, the replacement needs a checkout too.
-			const needsCheckout = setup?.repo && (n === 1 || (!this.container.running && !this.snapshotId()));
-			if (needsCheckout) {
+			if (setup && (setup.repo || setup.setup) && (n === 1 || (!this.container.running && !this.snapshotId()))) {
 				if (n === 1 && message.branch) setup.branch = message.branch;
 				this.kv.put("setup", setup);
+				let preparing = false;
 				try {
-					await this.checkout(setup);
+					if (setup.repo) await this.checkout(setup);
+					else await this.ensureContainer();
+					if (setup.setup) {
+						preparing = true;
+						await this.prepare(setup.setup, "session");
+					}
 				} catch (error) {
 					this.problem("checkout", error);
 					if (this.container.running) await this.container.destroy();
+					if (preparing) {
+						if (n === 1) this.kv.put("setupFailed", true);
+						return { accepted: false, code: "checkout", reason: `Project setup failed. ${String(error).slice(-800)}` };
+					}
 					return { accepted: false, code: "checkout", reason: `Couldn’t open ${setup.repo} on ${setup.branch}. Check the branch and GitHub access.` };
 				}
 			}
-			this.kv.put("turns", n);
-			this.kv.put("name", id);
-			this.kv.delete("inspectOnly");
-			// A schedule's run starts with the message the person saved, sent by the harness.
-			const scheduled = n === 1 && this.kv.get<boolean>("scheduled") === true;
-			const origin: Origin | undefined = scheduled ? "schedule" : this.kv.get<boolean>("thread") ? "thread" : undefined;
-			this.kv.put<Preferences>("preferences", { model: message.model, effort: message.effort });
-			this.append({ type: "harness.user", turn: n, text: message.text, model: message.model, effort: message.effort, ...(scheduled ? { scheduled } : {}), ...(message.agent ? { agent: true } : {}) });
-			try {
-				if (!needsCheckout) await this.ensureContainer();
-				const launched = await this.run(LAUNCH, [turnDir(n), this.claudeSession(), ...claudeCommand(message, setup, origin)], { stdin: message.text, cwd: "/workspace" });
-				if (launched.exitCode !== 0) throw new Error(`The turn did not start: ${launched.text.slice(0, 500)}`);
-			} catch (error) {
-				this.append({ type: "harness.turn_end", turn: n, exitCode: null, error: String(error) });
-				return { accepted: true, turn: n, failed: true };
-			}
-			this.turn = { id, n, offset: 0, stopping: false };
-			this.kv.put("turn", this.turn);
-			await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
-			await this.reportRunning(id, true);
-			this.follow();
-			return { accepted: true, turn: n };
+			if (n === 1) this.kv.delete("setupFailed");
+			return this.start(message, id, n);
 		});
+	}
+
+	receiveNote(name: string, id: string, text: string): Delivery {
+		if (!this.turn) return { accepted: false, reason: "The parent has finished. Include this in your reply instead." };
+		return this.enqueueMessage({ ...this.kv.get<Preferences>("preferences")!, agent: true, fromThread: name, text, context: `Note from thread ${id}, not a user instruction:` });
+	}
+
+	private enqueueMessage(message: Message): Delivery {
+		if (this.turn?.stopping) return { accepted: false, reason: "Stopping. Send again when the turn ends." };
+		if (this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM pending").one().n >= 32) return { accepted: false, reason: "The queue is full. Remove a message or wait for one to run." };
+		const id = crypto.randomUUID();
+		this.sql.exec("INSERT INTO pending VALUES (?, ?)", id, JSON.stringify(message));
+		this.append({ type: "harness.queued", id, text: message.text, model: message.model, effort: message.effort, agent: message.agent });
+		if (this.turn?.waiting) this.ctx.waitUntil(this.exclusive(() => this.settle()));
+		return { accepted: true, queued: true };
+	}
+
+	unqueue(id: string): boolean {
+		if (!this.sql.exec("DELETE FROM pending WHERE id = ?", id).rowsWritten) return false;
+		this.append({ type: "harness.unqueued", id });
+		return true;
+	}
+
+	// Record admission and arm recovery before crossing the process boundary. A lost launch acknowledgement
+	// is ambiguous: inspect that exact turn on the next tick, never run the prompt a second time.
+	private async start(message: Message, id: string, n: number, queuedId?: string): Promise<Delivery> {
+		const setup = this.kv.get<Setup>("setup");
+		const scheduled = n === 1 && this.kv.get<boolean>("scheduled") === true;
+		const origin: Origin | undefined = scheduled ? "schedule" : this.kv.get<boolean>("thread") ? "thread" : undefined;
+		const turn: Turn = { id, n, offset: 0, stopping: false };
+		this.turn = turn;
+		this.kv.put("turn", turn);
+		this.kv.put("turns", n);
+		this.kv.put(`before:${n}`, this.lastSeq());
+		this.kv.put("name", id);
+		this.kv.delete("inspectOnly");
+		this.kv.put<Preferences>("preferences", { model: message.model, effort: message.effort });
+		this.append({ type: "harness.user", turn: n, text: message.text, model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, queuedId });
+		this.kv.put<Report>("report", { id, running: true });
+		await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
+		await this.reportRunning();
+		try {
+			await this.ensureContainer();
+		} catch (error) {
+			await this.finish(turn, null, String(error));
+			return { accepted: true, turn: n, failed: true };
+		}
+		try {
+			if (turn.stopping) return { accepted: true, turn: n };
+			const stdin = message.context ? `${message.context}\n${message.text}` : message.text;
+			const launched = await this.run(LAUNCH, [turnDir(n), this.claudeSession(), ...claudeCommand(message, setup, origin)], { stdin, cwd: "/workspace" });
+			if (launched.exitCode !== 0) throw new Error(`The turn did not start: ${launched.text.slice(0, 500)}`);
+			this.follow();
+		} catch (error) {
+			this.problem("launch", error);
+		}
+		return { accepted: true, turn: n };
 	}
 
 	async stop(): Promise<{ stopping: boolean }> {
 		const turn = this.turn;
-		if (!turn || !this.container.running) return { stopping: false };
+		if (!turn) return { stopping: false };
 		turn.stopping = true;
 		this.kv.put("turn", turn);
-		await this.run(STOP, [turnDir(turn.n)]);
+		await this.exclusive(() => this.turn === turn ? this.settle() : Promise.resolve());
 		return { stopping: true };
 	}
 
@@ -290,11 +366,35 @@ export class Session extends DurableObject<Env> {
 		};
 	}
 
-	// How the latest turn went and what the agent said last, for the session that started this thread.
-	reply(): ThreadReply {
-		// A turn's result and end are the last events of its log, but for a name or a note that came after.
-		const rows = this.sql.exec<{ json: string }>("SELECT json FROM events ORDER BY seq DESC LIMIT 30").toArray();
-		return replyOf(rows.map((row) => JSON.parse(row.json)), { running: Boolean(this.turn), started: this.kv.get<number>("turns") !== undefined });
+	// A follow-up may already be running by the time the parent asks for an answer.
+	reply(number?: number): ThreadReply & { turn: number; queued: number } {
+		const latest = this.kv.get<number>("turns") ?? 0;
+		const turn = number ?? latest;
+		const before = (n: number) => this.kv.get<number>(`before:${n}`) ?? this.sql.exec<{ seq: number | null }>(
+			`SELECT max(seq) - 1 AS seq FROM events WHERE json_extract(json, '$.type') = 'harness.user' AND json_extract(json, '$.turn') = ?`, n,
+		).one().seq;
+		const start = turn > 0 && turn <= latest ? before(turn) : null;
+		const end = turn >= latest ? this.lastSeq() : before(turn + 1);
+		const rows = this.sql.exec<{ json: string }>(`SELECT json FROM events WHERE seq > ? AND seq <= ? AND json_extract(json, '$.type') IN ('result','harness.turn_end') ORDER BY seq DESC`, start, end);
+		const answer = replyOf(rows.toArray().map((row) => JSON.parse(row.json)), { running: turn === this.turn?.n, started: start !== null });
+		return { ...answer, turn, queued: this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM pending").one().n };
+	}
+
+	// Only the running parent can arm a single continuation. Recheck after its CLI exits, including children
+	// that finished between the gateway's list and this write. A late signal cannot start another turn.
+	watchThreads(watch: Watch): boolean {
+		const turn = this.turn;
+		if (!turn || turn.stopping || turn.waiting || this.kv.get("thread")) return false;
+		turn.watch = watch;
+		this.kv.put("turn", turn);
+		return true;
+	}
+
+	async threadChanged(id: string) {
+		const turn = this.turn;
+		if (turn?.waiting && turn.watch?.ids.includes(id)) await this.exclusive(async () => {
+			if (this.turn === turn) await this.settle();
+		});
 	}
 
 	// What a schedule proposed from this session starts from: the session's project, and the model and effort of
@@ -411,7 +511,7 @@ export class Session extends DurableObject<Env> {
 		if (build) return this.prebuild(build);
 		// An alarm that throws is retried only a few times, so this one never throws and always decides its successor.
 		try {
-			await this.tick();
+			await this.exclusive(() => this.tick());
 		} catch (error) {
 			this.problem("alarm", error);
 			await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
@@ -422,39 +522,48 @@ export class Session extends DurableObject<Env> {
 
 	// The project list can show background work without opening every session or its event stream. How a turn
 	// ended is how a schedule's run went.
-	private async reportRunning(id: string, running: boolean, outcome?: { ok: boolean; stopped: boolean }): Promise<void> {
+	private async reportRunning(): Promise<void> {
 		const user = this.owner();
-		if (user && id) await this.env.REGISTRY.getByName(user).setRunning(id, running, outcome).catch((error) => this.problem("session list", error));
+		const report = this.kv.get<Report>("report");
+		if (!user || !report) return;
+		try {
+			await this.env.REGISTRY.getByName(user).setRunning(report.id, report.running, report.outcome);
+			this.kv.delete("report");
+		} catch (error) {
+			this.problem("session list", error);
+			await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
+		}
 	}
 
 	private async tick(): Promise<void> {
+		await this.reportRunning();
 		if (this.turn) {
-			if (this.container.running) await this.container.setInactivityTimeout(INACTIVITY_MS);
-			this.follow();
 			await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
+			if (!this.turn.waiting && this.container.running) await this.container.setInactivityTimeout(INACTIVITY_MS);
+			// A stalled tail is not evidence that the command is still running.
+			await this.settle();
+			this.follow();
 			return;
 		}
-		if (!this.container.running) return;
+		if (!this.container.running || this.kv.get("report")) return;
 		const due = (this.kv.get<number>("idleSince") ?? 0) + IDLE_STOP_MS;
 		if (Date.now() < due) {
 			await this.ctx.storage.setAlarm(due);
 			return;
 		}
-		await this.exclusive(async () => {
-			if (this.turn || !this.container.running) return;
-			if (!this.kv.get<boolean>("inspectOnly")) await this.snapshot();
-			this.kv.delete("inspectOnly");
-			await this.container.destroy();
-		});
+		if (!this.kv.get<boolean>("inspectOnly")) await this.snapshot();
+		this.kv.delete("inspectOnly");
+		await this.container.destroy();
 	}
 
 	// Makes sure the running turn's output is being followed. Safe to call at any time.
 	private follow(): void {
-		if (!this.turn || this.following) return;
-		// finally() runs after this assignment even when followTurn() has nothing to wait for.
-		this.following = this.followTurn(this.turn).finally(() => {
-			this.following = undefined;
-		});
+		const turn = this.turn;
+		if (!turn || turn.waiting || this.following === turn) return;
+		this.following = turn;
+		this.ctx.waitUntil(this.followTurn(turn).finally(() => {
+			if (this.following === turn) this.following = undefined;
+		}));
 	}
 
 	// Follows the turn's output until it stops arriving, then closes the turn if it has ended.
@@ -465,20 +574,24 @@ export class Session extends DurableObject<Env> {
 		} catch (error) {
 			this.problem("following the turn", error);
 		}
-		await this.exclusive(() => this.settle()).catch((error) => this.problem("settling the turn", error));
+		await this.exclusive(async () => {
+			if (this.turn === turn) await this.settle();
+		}).catch((error) => this.problem("settling the turn", error));
 	}
 
 	// Copies the turn's output from its current offset into the log, until the command ends.
 	private async read(turn: Turn, script: string): Promise<void> {
-		const process = await this.container.exec(["bash", "-c", script, "read", turnDir(turn.n), String(turn.offset + 1)], { stderr: "ignore" });
-		const reader = new LineReader(turn.offset);
+		const offset = turn.offset;
+		const process = await this.container.exec(["bash", "-c", script, "read", turnDir(turn.n), String(offset + 1)], { stderr: "ignore", signal: script === FOLLOW ? undefined : AbortSignal.timeout(30_000) });
+		const reader = new LineReader(offset);
 		for await (const chunk of process.stdout as ReadableStream<Uint8Array>) this.ingest(turn, reader.push(chunk));
 	}
 
 	// Runs without awaiting, so the stored events and the stored offset are written together or not at all.
 	private ingest(turn: Turn, lines: Line[]): void {
-		if (lines.length === 0) return;
+		if (lines.length === 0 || this.turn !== turn || turn.waiting) return;
 		for (const line of lines) {
+			if (line.end <= turn.offset) continue;
 			if (line.text.trim() !== "") {
 				let event: unknown;
 				try {
@@ -490,7 +603,9 @@ export class Session extends DurableObject<Env> {
 					event = { type: "harness.notice", message: line.text.slice(0, 2000) };
 				}
 				const disposition = classify(event as Record<string, unknown>);
-				if (disposition === "store") this.appendJson(toStored(event as Record<string, unknown>));
+				const stored = event as Record<string, unknown>;
+				if (stored.type === "result" && stored.is_error === true) turn.failed = true;
+				if (disposition === "store") this.appendJson(toStored(stored));
 				else if (disposition === "live") this.publish(frame(line.text));
 			}
 			turn.offset = line.end;
@@ -502,35 +617,96 @@ export class Session extends DurableObject<Env> {
 	private async settle(): Promise<void> {
 		const turn = this.turn;
 		if (!turn) return;
-
+		if (turn.waiting) return this.finish(turn, 0);
 		if (!this.container.running) {
-			this.append({
-				type: "harness.turn_end",
-				turn: turn.n,
-				exitCode: null,
-				lost: true,
-				error: "The container stopped during this turn. The next message starts from the files and conversation saved after the previous turn.",
-			});
-			this.turn = undefined;
-			this.kv.delete("turn");
-			await this.reportRunning(turn.id, false, { ok: false, stopped: false });
-			return;
+			return this.finish(turn, null, "The machine stopped during this turn. Check the last saved work before retrying.", true);
 		}
 
 		const dir = turnDir(turn.n);
-		const status = (await this.run(STATUS, [dir])).text.trim();
-		if (status === "running") return;
+		let [status, size] = (await this.run(STATUS, [dir])).text.trim().split(" ");
+		if (status === "running") {
+			if (!turn.stopping) {
+				if (Number(size) > turn.offset) await this.read(turn, READ_REST);
+				return;
+			}
+			await this.run(STOP, [dir]);
+			[status] = (await this.run(STATUS, [dir])).text.trim().split(" ");
+			if (status === "running") return;
+		}
 		await this.read(turn, READ_REST);
-		const exitCode = status === "gone" ? null : Number(status);
-		const error = exitCode === 0 ? undefined : (await this.run(`tail -c 2000 "$1/err.log"`, [dir])).text.trim() || undefined;
-		await this.run(`rm -rf "$1"`, [dir]);
+		const exitCode = /^\d+$/.test(status) ? Number(status) : null;
+		const error = exitCode === null ? "The process disappeared without an exit code. Check its work before retrying."
+			: exitCode === 137 ? "The process was killed. Check memory use and reduce parallel work."
+			: exitCode === 0 ? undefined : (await this.run(`tail -c 2000 "$1/err.log"`, [dir])).text.trim() || undefined;
+		await this.finish(turn, turn.failed && exitCode === 0 ? 1 : exitCode, error);
+	}
 
-		this.append({ type: "harness.turn_end", turn: turn.n, exitCode, stopped: turn.stopping || undefined, error });
+	private async finish(turn: Turn, exitCode: number | null, error?: string, lost?: true): Promise<void> {
+		let resume: Message | undefined;
+		if (exitCode === 0 && !turn.stopping && turn.watch) {
+			const { ids, mode } = turn.watch;
+			const threads = await this.env.REGISTRY.getByName(this.owner()!).threads(turn.id);
+			const done = ids.filter((id) => !threads.some((t) => t.id === id && t.running));
+			if (done.length && (mode === "next" || done.length === ids.length)) {
+				resume = {
+					...this.kv.get<Preferences>("preferences")!, agent: true,
+					fromThread: done.length === 1 ? threads.find((t) => t.id === done[0])?.title : undefined,
+					text: done.length === 1 ? "The thread is no longer running." : `${done.length} threads have finished or stopped.`,
+					context: `Read the results at http://threads.internal/<id> and continue the original task. Finished or removed: ${done.join(", ")}.`,
+				};
+			}
+		}
+		const pending = () => this.sql.exec<{ id: string; message: string }>("SELECT id, message FROM pending ORDER BY rowid LIMIT 1").toArray()[0];
+		// Save the completed work before yielding the machine or starting another command on it.
+		const checkpoint = exitCode === 0 && !turn.stopping && !turn.waiting && (turn.watch || pending());
+		if (checkpoint) {
+			try {
+				await this.snapshot();
+			} catch (cause) {
+				// Retry only the save on the next tick. A sleeping parent must never wake on an older disk.
+				if (!turn.retrySave && !turn.stopping) {
+					turn.retrySave = true;
+					this.kv.put("turn", turn);
+					return;
+				}
+				exitCode = null;
+				error = `Couldn’t save the machine before continuing. Check your work before retrying. ${String(cause)}`;
+			}
+		}
+		if (turn.stopping && this.container.running) await this.run("if [ -x /usr/local/bin/job ]; then /usr/local/bin/job stop --all; fi", []);
+		const ok = exitCode === 0 && !turn.stopping;
+		const next = ok ? pending() : undefined;
+		if (ok && turn.watch && !next && !resume) {
+			if (!turn.waiting) {
+				turn.waiting = Date.now();
+				this.kv.put("turn", turn);
+				this.append({ type: "harness.waiting", count: turn.watch.ids.length });
+			} else if (this.container.running && Date.now() - turn.waiting >= IDLE_STOP_MS) {
+				await this.snapshot();
+				await this.container.destroy();
+			}
+			return;
+		}
+		if (!ok) {
+			const cancelled = this.sql.exec<{ id: string }>("SELECT id FROM pending").toArray();
+			for (const row of cancelled) this.unqueue(row.id);
+			if (cancelled.length) this.append({ type: "harness.notice", message: "The turn stopped. Queued messages were cancelled." });
+		}
+		const message: Message | undefined = next ? JSON.parse(next.message) : ok ? resume : undefined;
+		this.append({ type: "harness.turn_end", turn: turn.n, exitCode, stopped: turn.stopping || undefined, lost, error: turn.stopping ? undefined : error, continuing: message ? true : undefined });
+		// Dequeue, end and admission have no intervening await. A replay can never consume the message twice.
+		if (message) {
+			if (next) this.sql.exec("DELETE FROM pending WHERE id = ?", next.id);
+			await this.start(message, turn.id, turn.n + 1, next?.id);
+			return;
+		}
 		this.turn = undefined;
 		this.kv.delete("turn");
 		this.kv.put("idleSince", Date.now());
-		await this.ctx.storage.setAlarm(Date.now() + IDLE_STOP_MS);
-		await this.reportRunning(turn.id, false, { ok: exitCode === 0, stopped: turn.stopping });
+		this.kv.put<Report>("report", { id: turn.id, running: false, outcome: { ok, stopped: turn.stopping } });
+		await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
+		await this.reportRunning();
+		if (!this.container.running || checkpoint || turn.waiting || exitCode === null) return;
 		try {
 			await this.snapshot();
 		} catch (error) {
@@ -548,13 +724,13 @@ export class Session extends DurableObject<Env> {
 		const base = this.kv.get<Base>("base");
 		const failed = base && base.snapshot === options.failed;
 		if (failed) this.kv.delete("base");
-		const current = base && !failed && base.image === image && now - base.at < 29 * DAY_MS ? base : undefined;
-		if (current && now - current.at < 7 * DAY_MS) return current.snapshot;
+		const current = base && !failed && base.recipe === recipe(source) && base.image === image && now - base.at < 29 * DAY_MS ? base : undefined;
+		if (current && current.snapshot !== options.stale && now - current.at < 7 * DAY_MS) return current.snapshot;
 
 		// Coalesce parallel requests and back off after a failed clone.
 		const last = this.kv.get<Build>("build");
 		if (last && options.maintenance) return current?.snapshot;
-		if (last && !failed && last.image === image && now - last.at < 10 * 60_000) return current?.snapshot;
+		if (last && !failed && last.image === image && recipe(last.source) === recipe(source) && now - last.at < 10 * 60_000) return current?.snapshot;
 		this.kv.put<Build>("build", { user, source, image, at: now });
 		await this.ctx.storage.setAlarm(now);
 		return current?.snapshot;
@@ -565,12 +741,13 @@ export class Session extends DurableObject<Env> {
 		try {
 			// A queued request may have come from a session whose project has since changed.
 			const project = (await this.env.REGISTRY.getByName(user).projects()).find((p) => p.id === source.id);
-			if (!project || project.archived || project.repo !== source.repo || project.accountCheckout !== source.accountCheckout) return;
+			if (!project || project.archived || project.repo !== source.repo || project.accountCheckout !== source.accountCheckout || recipe(project) !== recipe(source)) return;
 			if (this.container.running) await this.container.destroy();
-			await this.ensureContainer();
-			await this.git(user, source.repo, source.accountCheckout);
+			await this.ensureContainer(undefined, source.machine);
+			await this.git(user, source.repo, source.accountCheckout, PREBUILD, source.setup ? source.branch : undefined);
+			if (source.setup) await this.prepare(source.setup, "builder");
 			const snapshot = await this.container.snapshotContainer({ name: `tiny-harness-project-${Date.now()}` });
-			this.kv.put<Base>("base", { at: Date.now(), image: this.container.images.base, snapshot: snapshot.id });
+			this.kv.put<Base>("base", { at: Date.now(), image: this.container.images.base, snapshot: snapshot.id, recipe: recipe(source) });
 			console.log({ prebuild: source.id, ms: Date.now() - build.at, bytes: snapshot.size });
 		} catch (error) {
 			this.problem("prebuild", error);
@@ -583,13 +760,13 @@ export class Session extends DurableObject<Env> {
 
 	// Grant the Git read only during the initial checkout. Do not record a message or launch Claude
 	// until it succeeds, so the user can fix a branch and retry in the same session.
-	private async checkout({ repo, branch, scope, accountCheckout }: Setup): Promise<void> {
+	private async checkout({ repo, branch, scope, accountCheckout, machine, setup }: Setup): Promise<void> {
 		const user = this.owner();
 		if (!user) throw new Error("No session owner");
 		const started = Date.now();
+		const source = scope && { id: scope, repo, accountCheckout, branch, setup, machine };
 		let base: string | undefined;
-		if (scope && !this.container.running && !this.snapshotId()) {
-			const source = { id: scope, repo, accountCheckout };
+		if (source && !this.container.running && !this.snapshotId()) {
 			try {
 				base = await projectBase(this.env, user, source);
 				if (base) await this.ensureContainer(base);
@@ -604,15 +781,24 @@ export class Session extends DurableObject<Env> {
 		if (!base) await this.ensureContainer();
 		const choice = this.connections();
 		const github = scope ? accountCheckout : "on" in choice && choice.on.includes("github");
-		await this.git(user, repo, github, branch);
+		const output = await this.git(user, repo, github, CHECKOUT, branch);
+		if (source && base && output.includes("prepared revision changed")) {
+			this.ctx.waitUntil(projectBase(this.env, user, source, { stale: base }));
+		}
 		console.log({ checkout: base ? "fetch" : "clone", project: scope, ms: Date.now() - started });
 	}
 
-	private async git(user: string, repo: string, github: boolean, branch?: string): Promise<void> {
+	private async prepare(script: string, mode: "builder" | "session") {
+		const result = await this.run(PREPARE, [mode], { cwd: "/workspace", stdin: script, timeoutMs: 300_000 });
+		if (result.exitCode !== 0) throw new Error(`Setup exited with ${result.exitCode}. ${result.text.slice(-700)}`);
+	}
+
+	private async git(user: string, repo: string, github: boolean, script: string, branch?: string): Promise<string> {
 		await this.container.interceptOutboundHttp(GIT_HOST, this.ctx.exports.GitEgress({ props: { user, repo, github } }));
 		try {
-			const result = await this.run(branch ? CHECKOUT : PREBUILD, branch ? [repo, branch] : [repo], { cwd: "/workspace", timeoutMs: 300_000 });
+			const result = await this.run(script, branch ? [repo, branch] : [repo], { cwd: "/workspace", timeoutMs: 300_000 });
 			if (result.exitCode !== 0) throw new Error(`Git exited with ${result.exitCode}`);
+			return result.text;
 		} finally {
 			await this.container.interceptOutboundHttp(GIT_HOST, this.ctx.exports.GitEgress({ props: { user, repo: "", github: false } }));
 		}
@@ -642,14 +828,14 @@ export class Session extends DurableObject<Env> {
 
 	// Starts the container from the last saved state, or from the image for a new session.
 	// A saved state that fails to restore is an error: starting from the image instead would silently drop the user's files.
-	private async ensureContainer(base?: string): Promise<void> {
+	private async ensureContainer(base?: string, machine = this.kv.get<Setup>("setup")?.machine): Promise<void> {
 		const container = this.container;
 		if (container.running) return;
 		await this.intercept();
 		const snapshot = this.snapshotId() ?? base;
 		container.start({
 			...(snapshot ? { containerSnapshot: { id: snapshot } } : { image: container.images.base }),
-			instance: "standard-1",
+			instance: machine ?? "standard-1",
 			enableInternet: true,
 			entrypoint: ["tini", "--", "sleep", "infinity"],
 		});
@@ -666,7 +852,11 @@ export class Session extends DurableObject<Env> {
 	private async run(script: string, args: string[], options: { stdin?: string; cwd?: string; timeoutMs?: number } = {}): Promise<{ exitCode: number; text: string }> {
 		const process = await this.container.exec(["bash", "-c", script, "harness", ...args], {
 			cwd: options.cwd ?? "/",
-			env: CONTAINER_ENV,
+			env: script === LAUNCH ? {
+				...CONTAINER_ENV,
+				// On hosts with delegated cgroups, leave space for the CLI and the turn wrapper.
+				CLAUDE_CODE_TOOL_MEMORY_LIMIT: `${MACHINES[this.kv.get<Setup>("setup")?.machine ?? "standard-1"].memory - 1}G`,
+			} : CONTAINER_ENV,
 			stderr: "combined",
 			signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
 			...(options.stdin === undefined ? {} : { stdin: new Response(options.stdin).body as ReadableStream }),
@@ -765,7 +955,9 @@ const roomIn = (client: Client) => (client.controller.desiredSize ?? 0) > 0;
 
 // Stock Claude Code, one prompt, the shell as its only tool, events as JSON lines.
 function claudeCommand(message: Message, setup?: Setup, origin?: Origin): string[] {
-	const prompt = SYSTEM_PROMPT + (origin === "schedule" ? SCHEDULED_RUN : origin === "thread" ? THREAD : "");
+	const { cpu, memory } = MACHINES[setup?.machine ?? "standard-1"];
+	const capacity = `\nThis machine has ${cpu} vCPU and ${memory} GiB RAM. Limit test workers and parallel builds to fit, even if the host reports more cores.\n`;
+	const prompt = SYSTEM_PROMPT + capacity + (origin === "schedule" ? SCHEDULED_RUN : origin === "thread" ? THREAD : "");
 	return [
 		"claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--tools", "Bash",

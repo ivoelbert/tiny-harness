@@ -10,7 +10,7 @@ import { connectionRegistry } from "./projects";
 import { checkModelRequest } from "./policy";
 import type { ScheduleInfo } from "./registry";
 import { HOUR_STEPS, MAX_PROMPT_CHARS, WEEKDAYS, localLabel, nextAfter, parseSchedule } from "./schedules";
-import { MAX_THREAD_PROMPT_CHARS, MAX_WAIT_SECONDS, parseThread, parseThreadMessage, waitSeconds } from "./threads";
+import { MAX_THREAD_PROMPT_CHARS, MAX_WAIT_SECONDS, parseThread, parseThreadMessage, waitSeconds, type NewThread } from "./threads";
 
 export const ANTHROPIC_HOST = "anthropic.internal";
 
@@ -334,23 +334,40 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 		const url = new URL(request.url);
 		const { session: sessionId, user } = this.ctx.props ?? {};
 		if (!sessionId || !user) return reply(503, { error: "The threads gateway lost track of this session. It works again after the container restarts." });
-		const [id, extra] = url.pathname.split("/").filter(Boolean);
+		const [id, extra, tail] = url.pathname.split("/").filter(Boolean);
 		const method = request.method;
-		const allowed = method === "GET" || method === "POST" || (method === "DELETE" && id);
-		if (url.hostname !== THREADS_HOST || extra || !allowed) return reply(404, { error: `No such address. GET ${THREADS}/ explains what exists.` });
+		const allowed = extra ? extra === "file" && (method === "GET" || method === "PUT") : method === "GET" || method === "POST" || (method === "DELETE" && id);
+		if (url.hostname !== THREADS_HOST || tail || !allowed) return reply(404, { error: `No such address. GET ${THREADS}/ explains what exists.` });
 
 		const session = this.env.SESSION.get(this.env.SESSION.idFromString(sessionId));
 		const registry = this.env.REGISTRY.getByName(user);
 		const base = await session.threadBase();
-		if (base.thread) return reply(403, { error: "This session is a thread, and a thread cannot start threads. Do the work here." });
 		const parent = base.id;
 		if (!parent) return reply(503, { error: "The threads gateway does not know this session yet. It works from the session's next message." });
+		if (extra === "file") {
+			if (method === "PUT") {
+				const length = Number(request.headers.get("content-length") ?? -1);
+				if (!(length >= 0 && length <= 1_048_576)) return reply(413, { error: "Upload a file up to 1 MiB with curl -T filename." });
+				const bytes = await request.arrayBuffer();
+				if (await registry.threadFile(parent, id, bytes)) return reply(200, { bytes: bytes.byteLength });
+			} else {
+				const data = await registry.threadFile(parent, id);
+				if (data instanceof ArrayBuffer) return new Response(data, { headers: { "content-type": "application/octet-stream", "cache-control": "no-store" } });
+			}
+			return reply(404, { error: "No such thread or file." });
+		}
+		if (base.thread) {
+			if (method === "GET" && !id) return reply(200, { usage: [
+				`POST ${THREADS}/parent with plain text to flag a blocker to your active parent. This queues a new turn. Your normal final reply needs no extra message.`,
+				`curl -fsS -T changes.patch ${THREADS}/parent/file sends one file, up to 1 MiB, replacing your previous upload. GET that URL downloads the parent's upload.`,
+			] });
+			if (method !== "POST" || id !== "parent") return reply(403, { error: "A thread can contact only its parent." });
+			const note = (await request.text()).trim();
+			if (!note || note.length > 4000) return reply(400, { error: "Send a note of 1 to 4,000 characters." });
+			const result = await registry.tellParent(parent, note);
+			return reply("error" in result ? 409 : 202, result);
+		}
 
-		// One thread as the agent reads it, with what its agent said last.
-		const read = async (thread: { id: string; title: string }) => {
-			const { state, reply: text, error } = await this.env.SESSION.getByName(thread.id).reply();
-			return { id: thread.id, name: thread.title, state, ...(text === null ? {} : { reply: text }), ...(error === null ? {} : { error }) };
-		};
 		// Waits until none of `ids` runs, and returns this session's threads as they are then.
 		const settled = async (ids: (id: string) => boolean) => {
 			const until = Date.now() + waitSeconds(url.searchParams.get("wait")) * 1000;
@@ -362,9 +379,11 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 		};
 
 		if (method === "GET" && id) {
-			const thread = (await settled((other) => other === id)).find((other) => other.id === id);
+			const turn = url.searchParams.has("turn") ? Number(url.searchParams.get("turn")) : undefined;
+			if (turn !== undefined && (!Number.isSafeInteger(turn) || turn < 1)) return reply(400, { error: "Turn numbers start at 1." });
+			const thread = (await settled((other) => other === id && !turn)).find((other) => other.id === id);
 			if (!thread) return reply(404, { error: `This session has no thread ${JSON.stringify(id)}. GET ${THREADS}/ lists its threads.` });
-			return reply(200, await read(thread));
+			return reply(200, { id, name: thread.title, ...await this.env.SESSION.getByName(id).reply(turn) });
 		}
 		if (method === "GET") {
 			const threads = await settled(() => true);
@@ -374,12 +393,11 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 					"A thread is another session like this one: its own agent, on its own machine, working at the same time as you. Start one for each independent part of a task, then wait for them and read what they replied.",
 					`POST ${THREADS}/ starts a thread. The body is one JSON object, for example: curl -s ${THREADS}/ -d '{"name": "Fix the flaky login test", "prompt": "In owner/repo, test/login.test.ts fails about one run in five. Find why, fix it, and push the fix to the branch fix-login-test. Reply with the cause and the commit."}'. It answers with the thread's "id".`,
 					`"name" is what the user sees in their list of sessions. "prompt" is the thread's whole first message. Write it for an agent that has not seen this conversation: the goal, what you already know, what not to touch, and what to reply with.`,
-					"A thread has this session's project and connections, and a fresh checkout of the same repository and branch. It shares no files with you or with other threads: it does not see what you have not pushed, and you see its work only as what it pushed or wrote in its reply. Give threads that push separate branches.",
-					`GET ${THREADS}/<id> reads one thread: its "state" (running, done, failed, or stopped) and, once its turn has ended, its "reply".`,
-					`Add ?wait=<seconds>, up to ${MAX_WAIT_SECONDS}, to wait for a thread before it is read: curl -s '${THREADS}/<id>?wait=${MAX_WAIT_SECONDS}'. GET ${THREADS}/?wait=${MAX_WAIT_SECONDS} waits for all of them. A wait that runs out answers with the thread still "running": ask again.`,
-					`POST ${THREADS}/<id> writes to a thread again once its turn has ended, with {"prompt": "..."}. It keeps its files and its conversation.`,
-					`Optional when starting or writing: "model" (opus, fable, or sonnet) and "effort" (low, medium, high, xhigh, or max). Without them a thread uses this session's.`,
-					"There is no limit on how many threads run at once: start one for each independent part, however many that is. A thread cannot start threads.",
+					`POST ${THREADS}/batch starts up to six in parallel. Send an array of the same objects. Check each result before retrying.`,
+					`Each starts with this project's setup, connections and a fresh checkout. Exchange unpushed work with curl -fsS -T changes.patch ${THREADS}/<id>/file or GET that URL for its upload. One file up to 1 MiB per direction, overwritten on upload.`,
+					`GET ${THREADS}/<id> reads state, turn, queued count and all replies so far, even while running. Add ?turn=1 for an earlier turn or ?wait=${MAX_WAIT_SECONDS} for a short wait.`,
+					`When only threads remain, curl -s ${THREADS}/wake -d '{"mode":"all"}' and give a short progress update. After your turn ends the harness resumes you once when all currently running threads finish. Use "next" for the first completion. No polling. A queued message takes precedence and replaces the wait.`,
+					`POST ${THREADS}/<id> with {"prompt":"..."} continues a thread or queues the message if busy. On start or follow-up, optional model and effort default to the receiving session's settings.`,
 					`DELETE ${THREADS}/<id> deletes a thread whose turn has ended: its machine, its files, and its conversation. Delete threads when the user asks you to, such as "delete the threads once they are done". Otherwise leave them, because the user may want to read them.`,
 					"The user sees each thread under this session, can open it, and can write in it. Only the user can stop one.",
 				],
@@ -403,6 +421,32 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 		} catch {
 			body = undefined;
 		}
+		if (id === "wake") {
+			const mode = (body as { mode?: unknown } | null)?.mode;
+			if (mode !== "all" && mode !== "next") return reply(400, { error: "Choose mode all or next." });
+			const ids = (await registry.threads(parent)).filter((t) => t.running).map((t) => t.id);
+			if (!ids.length) return reply(200, { waiting: false, note: "No threads still running. Read their replies now." });
+			if (!await session.watchThreads({ ids, mode })) return reply(409, { error: "Only an active parent turn can wait." });
+			return reply(200, { waiting: true, mode, ids, note: "The harness resumes this session once after your progress update." });
+		}
+		const start = async (thread: NewThread) => {
+			const started = await registry.threadStart(user, parent, thread, base.setup, base.connections);
+			if ("error" in started) return started;
+			const id = started.thread.id;
+			await session.recordThread({ thread: id, name: thread.name, again: false });
+			return { id, name: thread.name, state: started.failed ? "failed" : "running", read: `curl -s ${THREADS}/${id}` };
+		};
+		if (id === "batch") {
+			if (!Array.isArray(body) || body.length < 1 || body.length > 6) return reply(400, { error: "Send an array of 1 to 6 threads." });
+			const threads: NewThread[] = [];
+			for (const item of body) {
+				const thread = parseThread(item, base.preferences);
+				if ("error" in thread) return reply(400, { error: `Thread ${threads.length + 1}: ${thread.error} Nothing started.` });
+				threads.push(thread);
+			}
+			const results = await Promise.allSettled(threads.map(start));
+			return reply(200, { threads: results.map((r) => r.status === "fulfilled" ? r.value : { error: "Launch uncertain. List threads before retrying." }) });
+		}
 		if (id) {
 			const thread = (await registry.threads(parent)).find((other) => other.id === id);
 			if (!thread) return reply(404, { error: `This session has no thread ${JSON.stringify(id)}. GET ${THREADS}/ lists its threads.` });
@@ -411,20 +455,12 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 			const sent = await registry.threadSend(parent, id, message);
 			if ("error" in sent) return reply(409, sent);
 			await session.recordThread({ thread: id, name: thread.title, again: true });
-			return reply(200, { id, name: thread.title, state: sent.failed ? "failed" : "running", read: `curl -s '${THREADS}/${id}?wait=${MAX_WAIT_SECONDS}'` });
+			return reply(200, { id, name: thread.title, state: sent.failed ? "failed" : "running", queued: sent.queued, read: `curl -s ${THREADS}/${id}` });
 		}
 		const thread = parseThread(body, base.preferences);
 		if ("error" in thread) return reply(400, thread);
-		const started = await registry.threadStart(user, parent, thread, base.setup, base.connections);
-		if ("error" in started) return reply(409, started);
-		await session.recordThread({ thread: started.thread.id, name: thread.name, again: false });
-		return reply(201, {
-			id: started.thread.id,
-			name: thread.name,
-			state: started.failed ? "failed" : "running",
-			read: `curl -s '${THREADS}/${started.thread.id}?wait=${MAX_WAIT_SECONDS}'`,
-			note: started.failed ? "The thread's turn did not start. Read it to see why." : "The thread is working. Start the others, then wait for them and read their replies.",
-		});
+		const result = await start(thread);
+		return reply("error" in result ? 409 : 201, result);
 	}
 }
 

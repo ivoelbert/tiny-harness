@@ -19,7 +19,7 @@ export function blankSession(id) {
 	const log = el("div", "transcript");
 	// A finished entrance animation is removed, so it does not play again when the transcript is shown again.
 	log.addEventListener("animationend", (event) => event.target.classList.remove("enter", "reveal"));
-	return { id, lastSeq: 0, stream: null, running: false, connections: { off: [] }, loadingSetup: !!id, log, pending: new Map(), startedAt: 0, ready: !id, usage: null, sent: null };
+	return { id, lastSeq: 0, stream: null, running: false, connections: { off: [] }, loadingSetup: !!id, log, pending: new Map(), queued: new Map(), startedAt: 0, ready: !id, usage: null, sent: null };
 }
 
 const MODEL_NAMES = Object.fromEntries(MODELS.map((option) => [option.value, option.label]));
@@ -29,16 +29,22 @@ let timer;
 // ---- Running, and the button that sends or stops ----
 
 export function setStatus(text) {
-	$("status-text").textContent = text;
+	const { stopping, waiting } = state.current;
+	const label = stopping ? "Stopping" : waiting ? "Waiting for threads" : text;
+	if ($("status-text").textContent !== label) $("status-text").textContent = label;
 }
 
-// Send while the composer holds a message, Stop while a turn runs. One button, so it never moves.
+// Stop stays where Send was. A follow-up gets its own button beside it.
 export function updateAct() {
+	const { current } = state;
 	const act = $("act");
-	const running = state.current.running && state.current.ready;
+	const running = current.running && current.ready;
+	const empty = !$("input").value.trim();
 	act.classList.toggle("running", running);
 	act.setAttribute("aria-label", running ? "Stop" : "Send");
-	if (!running) act.disabled = !state.current.ready || !$("input").value.trim();
+	act.disabled = running ? !current.id || (current.sending && !current.started) || current.stopping : !current.ready || current.sending || empty;
+	$("enqueue").hidden = !running || empty;
+	$("enqueue").disabled = current.sending || current.stopping;
 }
 
 export function setRunning(running, label = "Working") {
@@ -56,7 +62,6 @@ export function setRunning(running, label = "Working") {
 export function paintRunning(label = "Working") {
 	const { current } = state;
 	const running = current.running && current.ready;
-	if (running) $("act").disabled = !current.id || (current.sending && !current.started);
 	updateAct();
 	$("status").hidden = !running;
 	$("live-mark").hidden = !running;
@@ -65,6 +70,7 @@ export function paintRunning(label = "Working") {
 	if (!running) return;
 	// -1 means a replayed turn whose first timestamped event has not arrived yet.
 	const tick = () => {
+		if (current.resultAt && Date.now() - current.resultAt >= 1000) setStatus("Finishing background work");
 		$("status-time").textContent = current.startedAt > 0 ? duration(Date.now() - current.startedAt) : "";
 	};
 	tick();
@@ -110,10 +116,12 @@ scroller.addEventListener(
 	},
 	{ passive: true },
 );
-new ResizeObserver(() => {
+const keepPosition = new ResizeObserver(() => {
 	if (following) toBottom();
 	updateScrollUi();
-}).observe($("column"));
+});
+keepPosition.observe($("column"));
+keepPosition.observe(scroller);
 $("to-bottom").addEventListener("click", () => scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" }));
 
 // Shown in place of a transcript while its history loads. It fades in only when loading takes long enough to notice.
@@ -124,6 +132,7 @@ loader.append(el("div", "bone user-bone"), el("div", "bone"), el("div", "bone"),
 // Remember the reader's place, or keep following if they were at the end.
 export const readingPosition = () => nearBottom() ? undefined : scroller.scrollTop;
 export function mount(node) {
+	$("queue").replaceChildren(...(state.current.ready ? state.current.queued.values() : []));
 	const shown = $("column").querySelector(":scope > .transcript");
 	if (shown !== node) shown.replaceWith(node);
 	// An entrance cut short when the transcript was last taken off the page would otherwise play again.
@@ -214,17 +223,61 @@ function stepsCard() {
 	return steps;
 }
 
-// `scheduled` is set for the first message of a schedule's run: the person's saved words, sent by the harness.
-// `agent` is set for a message to a thread from the agent of its session. Those are not the person's words, so
-// they are not set in the person's blue.
-export function showUserMessage(text, modelName, effortName, scheduled, agent) {
+// A follow-up waits by the composer, not in the conversation. Until the stream gives it an ID, only the
+// local submission identifies its row. The Worker may have started it straight away instead.
+export function showQueued(message) {
+	const { current } = state;
+	const { id, text, agent } = message;
+	if (id && current.queued.has(id)) return;
+	const row = el("li");
+	const preview = el("span", "cut grow", text);
+	preview.title = text;
+	row.append(el("span", "", agent ? "Agent queued" : "Queued"), preview);
+	if (id) {
+		const cancel = el("button", "icon-btn");
+		cancel.type = "button";
+		cancel.dataset.id = id;
+		cancel.title = "Remove from queue";
+		cancel.setAttribute("aria-label", `Remove from queue: ${text}`);
+		cancel.append(icon("x"));
+		row.append(cancel);
+	}
+	current.queued.set(id ?? message, row);
+	if (current.ready) {
+		$("queue").append(row);
+		if (!id) $("queue").scrollTop = $("queue").scrollHeight;
+	}
+}
+
+export function unqueue(session, key) {
+	session.queued.get(key)?.remove();
+	return session.queued.delete(key);
+}
+
+// Only a direct send or a new queue entry can confirm a local submission, never delivery of an older one.
+function confirmQueued(event) {
+	if (event.agent || event.scheduled) return;
+	const { current } = state;
+	for (const key of current.queued.keys()) {
+		if (key.text === event.text && key.model === event.model && key.effort === event.effort) return unqueue(current, key);
+	}
+}
+
+// A schedule sends the person's saved words. Messages between agents aren't the person's, in either direction.
+export function showUserMessage({ text, model, effort, scheduled, agent, fromThread, queuedId }) {
 	$("welcome").hidden = true;
 	const turn = el("div", "turn-start");
 	turn.append(el("div", agent ? "user from-agent" : "user", text));
-	const sender = scheduled ? "Sent by its schedule · " : agent ? "Sent by its session’s agent · " : "";
-	if (modelName) turn.append(el("div", "turn-meta", `${sender}${MODEL_NAMES[modelName] ?? modelName} · ${EFFORT_NAMES[effortName] ?? effortName} effort`));
+	let sender = scheduled ? "Sent by its schedule" : "";
+	if (fromThread) sender = `From thread “${fromThread}”`;
+	else if (agent) {
+		const thread = state.sessions.find((session) => session.id === state.current.id)?.parentId;
+		sender = thread ? "Sent by its session’s agent" : "Resumed after waiting for threads";
+	}
+	const choice = model ? `${MODEL_NAMES[model] ?? model} · ${EFFORT_NAMES[effort] ?? effort} effort` : "";
+	if (sender || choice) turn.append(el("div", "turn-meta", [sender, choice].filter(Boolean).join(" · ")));
 	append(state.current.log, turn);
-	if (state.current.ready) toBottom();
+	if (state.current.ready && !agent && !queuedId) toBottom();
 	return turn;
 }
 
@@ -453,18 +506,31 @@ export function show(event) {
 	const at = timeOf(event);
 	// The first timestamped event of a turn sets when it started, so a reloaded page shows the right time.
 	if (current.running && Number.isFinite(at) && current.startedAt === -1) current.startedAt = at;
+	if (current.resultAt && ["stream_event", "assistant", "user"].includes(event.type)) {
+		current.resultAt = undefined;
+		setStatus("Working");
+	}
 	switch (event.type) {
+		case "harness.queued":
+			confirmQueued(event);
+			showQueued(event);
+			break;
+		case "harness.unqueued":
+			unqueue(current, event.id);
+			break;
 		case "harness.user": {
+			if (event.queuedId) unqueue(current, event.queuedId);
+			else confirmQueued(event);
 			// The message the person just sent is already on the page.
 			const shown = current.sent;
 			current.sent = null;
-			if (shown?.text !== event.text) {
+			if (shown?.text !== event.text || event.agent || event.queuedId) {
 				shown?.node.remove();
-				showUserMessage(event.text, event.model, event.effort, event.scheduled, event.agent);
-			}
+				showUserMessage(event);
+			} else shown.confirmed = true;
 			// A turn runs from the user's message to its turn_end event.
 			current.started = true;
-			current.startedAt = current.sending ? Date.now() : -1;
+			current.startedAt = current.ready ? Date.now() : -1;
 			setRunning(true);
 			break;
 		}
@@ -493,14 +559,16 @@ export function show(event) {
 			else if (event.subtype === "status" && event.status === "compacting" && current.running) setStatus("Summarizing the conversation so far");
 			break;
 		case "result":
-			// The turn's result takes the status line's place in the same frame. The turn itself ends a moment later.
-			if (current.ready) $("status").hidden = true;
+			// Claude Code can keep working and report another result. Only its exit ends the turn.
+			current.resultAt ??= Date.now();
+			current.result = event;
+			if (current.startedAt === -1 && typeof event.duration_ms === "number") current.startedAt = Date.now() - event.duration_ms;
 			if (event.is_error && event.result) problem(String(event.result));
-			else if (typeof event.duration_ms === "number") {
-				const end = el("p", "turn-end");
-				end.append(el("span", "", [duration(event.duration_ms), event.num_turns > 1 ? plural(event.num_turns, "step") : ""].filter(Boolean).join(" · ")));
-				append(current.log, end);
-			}
+			break;
+		case "harness.waiting":
+			current.resultAt = undefined;
+			current.waiting = true;
+			setRunning(true);
 			break;
 		case "harness.mcp":
 			showMcpCall(event);
@@ -520,21 +588,30 @@ export function show(event) {
 		case "harness.notice":
 			note(event.message, "info");
 			break;
-		case "harness.turn_end":
+		case "harness.turn_end": {
 			setLive("", "");
 			settlePending();
-			setRunning(false);
+			const { result } = current;
+			current.result = current.resultAt = undefined;
+			current.waiting = current.stopping = false;
+			setRunning(!!event.continuing);
 			if (event.stopped) {
 				const end = el("p", "turn-end stopped");
 				end.append(el("span", "", "Stopped"));
 				append(current.log, end);
 			} else if (event.error) problem(event.error);
 			else if (event.exitCode !== 0) problem(`The turn ended with exit code ${event.exitCode}.`);
+			else if (!result?.is_error && typeof result?.duration_ms === "number") {
+				const end = el("p", "turn-end");
+				end.append(el("span", "", [duration(result.duration_ms), result.num_turns > 1 ? plural(result.num_turns, "step") : ""].filter(Boolean).join(" · ")));
+				append(current.log, end);
+			}
 			// A turn can fail because Anthropic stopped accepting the plan. The account menu then says so.
 			if (event.error || event.exitCode !== 0) hooks.turnFailed();
 			break;
+		}
 		case "harness.caught_up":
-			if (!current.sending) setRunning(event.running);
+			if (!current.sent) setRunning(event.running);
 			if (!event.running) settlePending();
 			if (!current.ready) void reveal(current);
 			break;

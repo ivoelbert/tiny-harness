@@ -64,11 +64,11 @@ const sameOrigin = (request: Request, url: URL) => {
 
 function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | undefined {
 	if (typeof body !== "object" || body === null) return undefined;
-	const { text, model = defaults.model ?? "opus", effort = defaults.effort ?? "high", branch, timezone } = body as Record<string, unknown>;
+	const { text, model = defaults.model ?? "opus", effort = defaults.effort ?? "high", branch, timezone, queue } = body as Record<string, unknown>;
 	if (typeof text !== "string" || text.trim() === "" || text.length > MAX_MESSAGE_CHARS) return undefined;
 	if (branch !== undefined && !validBranch(branch)) return undefined;
 	const choice = { model, effort };
-	return preferences(choice) ? { text, ...choice, branch, timezone: validTimezone(timezone) ? timezone : undefined } : undefined;
+	return preferences(choice) ? { text, ...choice, branch, timezone: validTimezone(timezone) ? timezone : undefined, queue: queue === true } : undefined;
 }
 
 function prepareProjects(env: Env, user: string, projects: Project[], maintenance = false) {
@@ -374,7 +374,7 @@ export default {
 			}
 			return json({ error: "Not found" }, 404);
 		}
-		if (collection !== "sessions" || extra) return json({ error: "Not found" }, 404);
+		if (collection !== "sessions" || (extra && action !== "queue")) return json({ error: "Not found" }, 404);
 		if (!id) {
 			// A schedule's runs are filed with their schedule, so the list leaves them and their threads out unless asked.
 			if (method === "GET") {
@@ -406,6 +406,7 @@ export default {
 		if (!defaults) return json({ error: "No such session" }, 404);
 		const session = env.SESSION.getByName(id);
 
+		if (action === "queue" && extra && method === "DELETE") return json({ removed: await session.unqueue(extra) });
 		if (!action && method === "GET") return json(await session.view());
 		if (!action && method === "PATCH") {
 			const data = (await request.json().catch(() => null)) ?? {};

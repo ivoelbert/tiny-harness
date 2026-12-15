@@ -105,6 +105,8 @@ struct Project: Decodable, Identifiable, Hashable {
 	var archived: Bool
 	var repo: String
 	var branch: String
+	var machine: String
+	var setup: String
 	// New sessions clone the repository with the person's own GitHub sign-in (src/projects.ts). Archiving or restoring
 	// sends the whole project back, so it must keep this as it was. A fixture written before it existed has none.
 	var accountCheckout = false
@@ -116,10 +118,12 @@ struct Project: Decodable, Identifiable, Hashable {
 		archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
 		repo = try c.decodeIfPresent(String.self, forKey: .repo) ?? ""
 		branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? "main"
+		machine = try c.decodeIfPresent(String.self, forKey: .machine) ?? Self.defaultMachine
+		setup = try c.decodeIfPresent(String.self, forKey: .setup) ?? ""
 		accountCheckout = try c.decodeIfPresent(Bool.self, forKey: .accountCheckout) ?? false
 	}
 
-	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, accountCheckout }
+	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, machine, setup, accountCheckout }
 }
 struct ProviderInfo: Decodable, Identifiable { let id: String; let title: String }
 // An MCP server as GET /api/mcp lists it (McpServerInfo in src/mcp.ts). `name` is the key the agent calls it by.
@@ -210,6 +214,10 @@ final class API {
 	func request(_ method: String, _ path: String, _ body: Any? = nil) -> URLRequest {
 		var request = URLRequest(url: URL(string: path, relativeTo: base)!)
 		request.httpMethod = method
+		// The first message can spend five minutes each on checkout and project setup before admission.
+		if method == "POST", path.hasSuffix("/messages"), (body as? [String: Any])?["queue"] as? Bool != true {
+			request.timeoutInterval = 13 * 60
+		}
 		if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
 		if let body {
 			request.setValue("application/json", forHTTPHeaderField: "content-type")

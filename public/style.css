@@ -365,9 +365,9 @@ input:read-only { color: var(--ink-2); }
 	font: 450 15px/1.45 var(--text); letter-spacing: -0.006em; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .user::selection { background: var(--yellow); color: var(--black); }
-/* A message an agent wrote to its thread is not the person's: no blue, and no half circle. */
+/* A message between agents is not the person's: no blue, and no half circle. */
 .user.from-agent { padding-left: 14px; border-radius: 0; background: var(--fill); color: var(--ink); }
-.turn-meta { font-size: 12px; color: var(--ink-3); }
+.turn-meta { font-size: 12px; color: var(--ink-3); text-align: right; overflow-wrap: anywhere; }
 
 .assistant { margin: 0 0 16px; font: 400 15px/1.6 var(--text); letter-spacing: -0.006em; overflow-wrap: anywhere; text-wrap: pretty; }
 .assistant > :first-child { margin-top: 0; }
@@ -493,6 +493,15 @@ button.thread-link:hover { background: var(--fill); }
 #dock { position: relative; flex: none; padding: 0 28px 20px; }
 #dock::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 24px; background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
 #to-bottom { position: absolute; left: 50%; bottom: calc(100% + 10px); translate: -50% 0; z-index: 2; animation: rise 0.25s var(--ease-out); }
+#queue { max-width: var(--column); max-height: min(25dvh, 144px); margin: 0 auto; padding: 0; overflow-y: auto; background: var(--side); }
+#queue li { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px 0 16px; color: var(--ink-2); font-size: 13px; font-weight: 500; }
+#queue li + li { border-top: var(--hair); }
+#queue .cut { font: 400 13px var(--text); color: var(--ink); }
+#queue button { width: 34px; height: 34px; }
+#queue button:focus-visible { outline-offset: -2px; }
+#queue button:hover { color: var(--danger); background: var(--danger-soft); }
+#queue button:disabled { opacity: 0.5; }
+#enqueue { padding-inline: 10px; margin-right: 4px; }
 #composer {
 	max-width: var(--column); margin: 0 auto; padding: 12px 12px 10px 16px; background: var(--surface);
 	box-shadow: inset 0 0 0 2px var(--ink); transition: box-shadow 0.2s var(--ease);
@@ -641,8 +650,14 @@ dialog:not([open])::backdrop { opacity: 0; }
 #library-list :is(:hover, :focus-visible) small, .choices :is(:hover, :focus-visible) small { color: inherit; }
 #project-editor { width: min(428px, calc(100vw - 24px)); }
 #project-editor h2 { margin-bottom: 0; }
-#project-form { display: grid; gap: 16px; padding-bottom: 22px; }
-#project-form .field { min-width: 0; }
+#project-form { display: grid; gap: 10px; padding-bottom: 16px; }
+#project-form .field { min-width: 0; gap: 4px; }
+#project-machine { min-width: 0; }
+#project-machine summary { min-height: 30px; font-weight: 500; }
+#project-machine summary:hover { color: var(--ink); }
+#project-machine .field { margin-top: 8px; }
+#project-machine .field-help { margin: 6px 0 0; color: var(--ink-2); }
+#project-machine textarea { height: 78px; padding: 8px 12px; resize: vertical; font: 13px/1.5 var(--mono); }
 #repo-help { overflow-wrap: anywhere; }
 #choose-repo { flex: 1; min-width: 0; height: 38px; padding: 0 12px; background: var(--surface); border: var(--rule); font-size: 14.5px; }
 #choose-repo:hover { background: var(--fill); }
@@ -883,7 +898,7 @@ select {
 	#bar .icon-btn { width: 40px; height: 40px; justify-content: center; }
 	.side-actions .side-link, .session, .choices .menu-item { min-height: 42px; }
 	.composer-row .chip { padding: 0 4px; gap: 4px; font-size: 13px; }
-	#project-form input, #query, #repo-query, #branch { font-size: 16px; }
+	#project-form :is(input, select, textarea), #query, #repo-query, #branch { font-size: 16px; }
 	:is(#library, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
 	#library.directory #library-list { margin-inline: 14px; }
 	#library.directory #library-title { font-size: 26px; line-height: 34px; }

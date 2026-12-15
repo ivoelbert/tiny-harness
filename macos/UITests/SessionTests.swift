@@ -52,6 +52,34 @@ final class SessionTests: AppTestCase {
 		appears(transcript("You wrote: first line"), "The reply", timeout: 10)
 	}
 
+	func testQueueAndReturnLeaveStopInPlaceAndCommandPeriodClearsTheQueue() {
+		launch(open: "t-docs", size: "760x620")
+		appears(app.buttons["Stop"], "The running thread's Stop button")
+		let queue = app.buttons["Queue"]
+		XCTAssertFalse(queue.exists)
+		composer.click()
+		app.typeText("Check the examples")
+		appears(queue, "Queue next to Stop")
+		XCTAssertEqual(act.label, "Stop")
+		app.typeKey(.return, modifierFlags: [])
+		let first = app.buttons["Remove from queue: Check the examples"]
+		appears(first, "The first follow-up")
+		XCTAssertEqual(composer.value as? String, "")
+		XCTAssertFalse(queue.exists)
+		app.typeText("Review the docs")
+		queue.click()
+		let second = app.buttons["Remove from queue: Review the docs"]
+		appears(second, "The second follow-up")
+		first.click()
+		goes(first, "The cancelled message")
+		XCTAssertTrue(second.exists)
+		XCTAssertEqual(act.label, "Stop")
+		app.typeKey(".", modifierFlags: .command)
+		appears(app.descendants(matching: .any)["turn-stopped"], "The stopped thread")
+		goes(second, "The remaining follow-up")
+		XCTAssertEqual(act.label, "Send")
+	}
+
 	func testCommandNStartsANewSessionReadyToWriteIn() {
 		launch(open: "s-hello")
 		titled("Say hello")
@@ -123,7 +151,7 @@ final class SessionTests: AppTestCase {
 	func testRenamingInTheListSavesOnReturnAndKeepsTheNameOnEscape() {
 		launch()
 		sidebar("Say hello").rightClick()
-		app.menuItems["Rename"].click()
+		app.outlines.menuItems["Rename"].click()
 		let field = app.textFields["rename"]
 		appears(field, "The name's field")
 		app.typeKey("a", modifierFlags: .command)
@@ -131,7 +159,7 @@ final class SessionTests: AppTestCase {
 		appears(sidebar("Greetings"), "The new name")
 
 		sidebar("Greetings").rightClick()
-		app.menuItems["Rename"].click()
+		app.outlines.menuItems["Rename"].click()
 		appears(field, "The name's field")
 		app.typeKey("a", modifierFlags: .command)
 		app.typeText("Thrown away")
@@ -143,14 +171,14 @@ final class SessionTests: AppTestCase {
 	func testDeletingAsksFirst() {
 		launch()
 		sidebar("Say hello").rightClick()
-		app.menuItems["Delete Session…"].click()
+		app.outlines.menuItems["Delete Session…"].click()
 		let cancel = app.sheets.buttons["Cancel"]
 		appears(cancel, "The question")
 		cancel.click()
 		XCTAssertTrue(sidebar("Say hello").exists)
 
 		sidebar("Say hello").rightClick()
-		app.menuItems["Delete Session…"].click()
+		app.outlines.menuItems["Delete Session…"].click()
 		let delete = app.sheets.buttons["Delete Session"]
 		appears(delete, "The question")
 		delete.click()

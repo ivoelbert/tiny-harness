@@ -1,0 +1,314 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+
+// Run the actual gateway, registry and session against SQLite. Only the Worker runtime and machine are
+// stand-ins. The machine can hold a follower open indefinitely and deliver late bytes after an alarm.
+const hooks = registerHooks({
+	resolve(name, context, next) {
+		if (name === "cloudflare:workers") return { shortCircuit: true, url: "data:text/javascript,export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env } } export class DurableObject extends WorkerEntrypoint {}" };
+		if (context.parentURL?.endsWith(".ts") && /^\.\/\w+$/.test(name)) name += ".ts";
+		return next(name, context);
+	},
+});
+const { Session } = await import("../src/session.ts");
+const { Registry } = await import("../src/registry.ts");
+const { ThreadsEgress } = await import("../src/egress.ts");
+hooks.deregister();
+
+const message = (text: string) => ({ text, model: "opus", effort: "high", queue: true } as const);
+const result = (text: string) => JSON.stringify({ type: "result", result: text }) + "\n";
+
+function storage() {
+	const db = new DatabaseSync(":memory:");
+	const records = new Map();
+	return {
+		kv: {
+			put: (key, value) => records.set(key, structuredClone(value)),
+			get: (key) => structuredClone(records.get(key)),
+			delete: (key) => records.delete(key),
+		},
+		sql: { exec(query, ...values) {
+			const args = values.map((v) => v instanceof ArrayBuffer ? new Uint8Array(v) : v);
+			const stmt = db.prepare(query);
+			const rows = stmt.all(...args).map((row) => Object.fromEntries(Object.entries(row).map(([k,v]) => [k, v instanceof Uint8Array ? v.buffer : v])));
+			return { one: () => rows[0], toArray: () => rows, rowsWritten: db.prepare("SELECT changes() AS n").get().n };
+		} },
+		setAlarm(at) { this.alarm = at; },
+	};
+}
+
+class Machine {
+	running = false;
+	images = { base: "image" };
+	launches: string[] = [];
+	followers: ReadableStreamDefaultController[] = [];
+	status = "running";
+	log = "";
+	loseReceipt = false;
+	start(options) { this.running = true; this.options = options; }
+	destroy() { this.running = false; }
+	setInactivityTimeout() {}
+	interceptOutboundHttp() {}
+	interceptOutboundHttps() {}
+	monitor() { return new Promise(() => {}); }
+	snapshotContainer() { return { id: "disk" }; }
+	async exec([,, script, op, , from], options) {
+		if (op === "read") {
+			if (script.includes("-f -s")) return { stdout: new ReadableStream({ start: (controller) => { this.followers.push(controller); } }) };
+			return { stdout: new Response(Buffer.from(this.log).subarray(Number(from) - 1)).body };
+		}
+		let text = "";
+		if (script.includes("--session-id")) {
+			assert.equal(options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1");
+			this.launches.push(await new Response(options.stdin).text());
+			this.status = "running";
+			this.log = "";
+			if (this.loseReceipt) throw new Error("launch reply lost");
+		} else if (script.includes("Last setup lines")) {
+			this.prepared = await new Response(options.stdin).text();
+			if (this.setupFailure) return { output: () => ({ exitCode: 1, stdout: Buffer.from("Last setup lines: 2.") }) };
+		} else if (script.includes("state=gone")) text = this.status;
+		else if (script.includes("kill -TERM")) this.status = "143";
+		else if (script.includes("job stop --all")) this.stoppedJobs = true;
+		return { output: () => ({ exitCode: 0, stdout: Buffer.from(text) }) };
+	}
+}
+
+function family() {
+	const contexts = new Map(), sessions = new Map();
+	const ctx = { storage: storage(), waitUntil: (p) => { void p; } };
+	ctx.storage.kv.put("claude", { expiresAt: Date.now() + 60000 });
+	function get(id) {
+		if (!contexts.has(id)) contexts.set(id, { ...ctx, id, storage: storage(), container: new Machine(), exports: new Proxy({}, { get: () => () => ({}) }), blockConcurrencyWhile: (f) => f() });
+		if (!sessions.has(id)) sessions.set(id, new Session(contexts.get(id), env));
+		return sessions.get(id);
+	}
+	const env = { REGISTRY: { getByName: () => registry }, SESSION: { get, getByName: get, idFromString: String } };
+	const registry = new Registry(ctx, env);
+	const root = registry.create({ projectId: null }).session.id;
+	get(root).setOwner("owner");
+	const machine = (id = root): Machine => contexts.get(id).container;
+	const events = (id = root) => get(id).events(0, 1000).map((row) => row.event);
+	const finish = async (id = root, log = "", status = "0") => {
+		Object.assign(machine(id), { log, status });
+		await get(id).alarm();
+	};
+	const api = (id, path, data?, method = data === undefined ? "GET" : "POST") => {
+		const gateway = new ThreadsEgress({ props: { user: "owner", session: id } }, env);
+		const body = method === "PUT" || typeof data === "string" ? data : JSON.stringify(data);
+		return gateway.fetch(new Request(`http://threads.internal/${path}`, { method, body, headers: method === "PUT" ? { "content-length": String(body.length) } : {} }));
+	};
+	return { get, root, machine, events, registry, finish, api, restart(id = root) { sessions.delete(id); return get(id); } };
+}
+
+test("a stalled follower and late bytes cannot lose a result, duplicate it, or revive an old turn", async () => {
+	const { get, root, machine, finish, events } = family();
+	const session = get(root);
+	await session.send(message("first"), root);
+	const first = result("full answer 🐝");
+	const tail = machine().followers[0];
+	tail.enqueue(Buffer.from(first).subarray(0, -4));
+	await finish(root, first, `running ${Buffer.byteLength(first)}`);
+	assert.equal(session.reply().state, "running");
+	assert.equal(session.reply().reply, "full answer 🐝");
+	tail.enqueue(Buffer.from(first).subarray(-4));
+	await new Promise(setImmediate);
+	assert.equal(session.reply().reply, "full answer 🐝");
+	for (let i = 0; i < 45; i++) session.announceTitle(`title ${i}`);
+	await session.send(message("second"), root);
+	await finish(root, first + result("postscript"));
+	assert.equal(session.reply(1).reply, "full answer 🐝\n\npostscript");
+	assert.equal(session.reply().reply, null);
+	tail.enqueue(Buffer.from(result("postscript")));
+	tail.close();
+	await finish(root, result("another answer"));
+	assert.equal(session.reply().reply, "another answer");
+	assert.deepEqual(events().filter(e => e.type === "result").map(e => e.result), ["full answer 🐝", "postscript", "another answer"]);
+});
+
+test("FIFO queue survives object replacement, cancels by ID, and never notifies idle between turns", async () => {
+	const { get, root, restart, events, registry, finish, machine } = family();
+	const session = get(root);
+	await session.send(message("start"), root);
+	assert.equal((await session.send({ ...message("old client"), queue: false }, root)).accepted, false);
+	for (const text of ["A", "B", "A"]) assert.equal((await session.send(message(text), root)).queued, true);
+	const ids = events().filter(e => e.type === "harness.queued").map(e => e.id);
+	const fresh = restart();
+	assert.equal(fresh.unqueue(ids[0]), true);
+	await finish();
+	assert.equal(fresh.unqueue(ids[1]), false);
+	assert.equal(registry.list()[0].running, true);
+	await finish();
+	await finish();
+	assert.deepEqual(machine().launches, ["start", "B", "A"]);
+	assert.deepEqual(events().filter(e => e.type === "harness.user").map(e => e.queuedId), [undefined, ids[1], ids[2]]);
+	assert.deepEqual(events().filter(e => e.type === "harness.turn_end").map(e => e.continuing), [true, true, undefined]);
+	assert.equal(registry.list()[0].running, false);
+});
+
+test("Stop, process loss and machine loss cancel pending work without retrying side effects", async () => {
+	for (const cause of ["stop", "gone", "lost", "137"]) {
+		const { get, root, machine, finish } = family();
+		const session = get(root);
+		await session.send(message("only once"), root);
+		await session.send(message("depends on success"), root);
+		if (cause === "lost") machine().running = false;
+		if (cause === "stop") {
+			await session.stop();
+			assert.equal(machine().stoppedJobs, true);
+		} else await finish(root, "", cause);
+		assert.equal(session.reply().state, cause === "stop" ? "stopped" : "failed");
+		assert.equal(session.reply().queued, 0);
+		assert.deepEqual(machine().launches, ["only once"]);
+	}
+});
+
+test("a lost acknowledgement does not launch twice, a failed idle report is retried", async (t) => {
+	const { get, root, machine, restart, finish, registry } = family();
+	t.mock.method(console, "error", () => {});
+	machine().loseReceipt = true;
+	await get(root).send(message("one"), root);
+	await restart().alarm();
+	assert.equal(get(root).reply().state, "running");
+	const report = t.mock.method(registry, "setRunning", () => { throw new Error("offline"); });
+	await finish(root, result("done"));
+	assert.equal(registry.list()[0].running, true);
+	report.mock.restore();
+	await restart().alarm();
+	assert.equal(registry.list()[0].running, false);
+	assert.deepEqual(machine().launches, ["one"]);
+});
+
+const batch = ["one", "two"].map(name => ({ name, prompt: `test ${name}` }));
+
+test("a refused first message picks up a setup fix, then threads inherit that recipe even after another edit", async (t) => {
+	t.mock.method(console, "error", () => {});
+	const { get, registry, machine, api } = family();
+	const settings = { name: "Test", repo: "", branch: "main", accountCheckout: false, archived: false };
+	const project = registry.saveProject(null, { ...settings, setup: "broken" });
+	const { session, setup } = registry.create({ projectId: project.id });
+	get(session.id).setOwner("owner", setup);
+	machine(session.id).setupFailure = true;
+	const refused = await get(session.id).send(message("start"), session.id);
+	assert.equal(refused.accepted, false);
+	assert.match(refused.reason, /Last setup lines: 2/);
+	assert.equal(machine(session.id).running, false);
+	assert.deepEqual(machine(session.id).launches, []);
+	machine(session.id).setupFailure = false;
+	registry.saveProject(project.id, { ...settings, machine: "standard-3", setup: "install-tools" });
+	await get(session.id).send(message("start"), session.id);
+	registry.saveProject(project.id, { ...settings, machine: "standard-2", setup: "" });
+	const { id } = await (await api(session.id, "", batch[0])).json();
+	for (const owner of [session.id, id]) {
+		assert.equal(machine(owner).options.instance, "standard-3");
+		assert.equal(machine(owner).prepared, "install-tools");
+	}
+});
+
+test("a failed save retries the checkpoint, never the work or a continuation on stale disk", async (t) => {
+	for (const persistent of [false, true]) {
+		const { root, get, api, finish, machine, restart } = family();
+		await get(root).send(message("coordinate"), root);
+		const { id } = await (await api(root, "", batch[0])).json();
+		await api(root, "wake", { mode: "all" });
+		const save = t.mock.method(machine(), "snapshotContainer", () => { throw new Error("save failed"); });
+		await finish();
+		assert.equal(get(root).diagnosis().turn.waiting, undefined);
+		if (!persistent) save.mock.restore();
+		await restart().alarm();
+		machine().running = false;
+		await finish(id);
+		await get(root).alarm();
+		assert.equal(machine().launches.length, persistent ? 1 : 2);
+		assert.equal(get(root).reply().state, persistent ? "failed" : "running");
+	}
+});
+
+test("twenty concurrent threads wake a sleeping parent once, including failures, stops and a queued follow-up", async () => {
+	const { get, root, api, machine, finish, restart } = family();
+	await get(root).send(message("coordinate"), root);
+	const ids = [];
+	for (let i = 0; i < 4; i++) {
+		const group = Array.from({ length: 5 }, (_, j) => ({ name: `${i}/${j}`, prompt: "work" }));
+		const { threads } = await (await api(root, "batch", group)).json();
+		ids.push(...threads.map(t => t.id));
+	}
+	assert.equal(new Set(ids).size, 20);
+	await api(root, ids[0], { prompt: "follow-up" });
+	await api(root, "wake", { mode: "all" });
+	await finish();
+	machine().running = false;
+	const parent = restart();
+	await Promise.all(ids.map((id, i) => i === 1 ? get(id).stop() : finish(id, result(id), i === 2 ? "137" : "0")));
+	await parent.alarm();
+	assert.equal(machine().launches.length, 1);
+	await finish(ids[0]);
+	await parent.alarm();
+	assert.equal(machine().launches.length, 2);
+	assert.equal(machine().options.containerSnapshot.id, "disk");
+	for (const id of ids) assert.ok(machine().launches[1].includes(id));
+});
+
+test("batch validates before launch, a parent waits through eviction and resumes only once", async () => {
+	for (const mode of ["all", "next"]) {
+		const { get, root, api, registry, machine, finish, restart, events } = family();
+		await get(root).send(message("coordinate"), root);
+		assert.equal((await api(root, "batch", [batch[0], {}])).status, 400);
+		assert.equal(registry.threads(root).length, 0);
+		const { threads: [a,b] } = await (await api(root, "batch", batch)).json();
+		assert.equal((await api(a.id, "batch", batch)).status, 403);
+		assert.equal((await (await api(root, "wake", { mode })).json()).waiting, true);
+		await finish(root, result("waiting"));
+		assert.equal(events().at(-1).type, "harness.waiting");
+		const fresh = restart();
+		await finish(a.id, result("answer"));
+		await fresh.threadChanged(a.id);
+		assert.equal(machine().launches.length, mode === "all" ? 1 : 2);
+		await finish(b.id);
+		await Promise.all([fresh.threadChanged(b.id), fresh.alarm(), fresh.threadChanged(a.id)]);
+		assert.equal(machine().launches.length, 2);
+		assert.ok(machine().launches[1].includes(a.id));
+		assert.equal(machine().launches[1].includes(b.id), mode === "all");
+		await finish();
+		assert.equal(fresh.reply().state, "done");
+	}
+});
+
+test("a note interrupts a wait, Stop disarms it, and late messages cannot wake an idle session", async () => {
+	const { root, get, api, finish, machine, events } = family();
+	await get(root).send(message("coordinate"), root);
+	const { id } = await (await api(root, "", batch[0])).json();
+	await api(root, "wake", { mode: "next" });
+	await finish();
+	assert.equal((await api(id, "parent", "need input")).status, 202);
+	await get(root).alarm();
+	assert.equal(events().at(-1).fromThread, "one");
+	await api(root, "wake", { mode: "all" });
+	await finish();
+	await get(root).stop();
+	assert.equal((await api(id, "parent", "late")).status, 409);
+	await finish(id);
+	await get(root).alarm();
+	assert.equal(machine().launches.length, 2);
+	assert.equal(get(root).reply().state, "stopped");
+});
+
+test("thread follow-ups queue; patches travel only between the linked pair, in separate directions", async () => {
+	const { root, get, api, finish } = family();
+	await get(root).send(message("coordinate"), root);
+	const { threads: [a,b] } = await (await api(root, "batch", batch)).json();
+	assert.equal((await (await api(root, a.id, { prompt: "more" })).json()).queued, true);
+	await finish(a.id, result("first"));
+	assert.equal((await (await api(root, a.id + "?turn=1")).json()).reply, "first");
+	assert.equal((await (await api(root, a.id)).json()).state, "running");
+	const path = a.id + "/file";
+	assert.equal((await api(root, path, "patch", "PUT")).status, 200);
+	assert.equal((await api(a.id, "parent/file", "output", "PUT")).status, 200);
+	assert.equal(await (await api(root, path)).text(), "output");
+	assert.equal(await (await api(a.id, "parent/file")).text(), "patch");
+	assert.equal((await api(b.id, path)).status, 404);
+	assert.equal((await api(b.id, "parent/file")).status, 404);
+	assert.equal((await api(root, path, "x".repeat(1048577), "PUT")).status, 413);
+});

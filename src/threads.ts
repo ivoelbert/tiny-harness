@@ -16,7 +16,7 @@ export type ThreadMessage = Preferences & { prompt: string };
 
 // How a thread's latest turn went. "idle" is a thread no message has reached yet.
 export type ThreadState = "running" | "done" | "failed" | "stopped" | "idle";
-// What a thread's session says about its latest turn. `reply` is the agent's last words in it.
+// A reply can be available while the CLI is still finishing background work.
 export type ThreadReply = { state: ThreadState; reply: string | null; error: string | null };
 
 const PROMPT_HELP = `"prompt" is the thread's first message, up to ${MAX_THREAD_PROMPT_CHARS} characters. Write it for an agent that has not seen this conversation.`;
@@ -62,18 +62,18 @@ export function waitSeconds(value: string | null): number {
 
 type Stored = { type?: unknown; result?: unknown; is_error?: unknown; exitCode?: unknown; stopped?: unknown; error?: unknown };
 
-// Reads how a session's latest turn went from the end of its log. `events` are its last stored events, the
-// newest first. A turn starts at a harness.user event, ends at harness.turn_end, and Claude Code's "result" event
-// just before the end holds the agent's last words. `started` is false for a session no message has reached.
+// Newest first. A single CLI invocation can emit several results, including a short postscript about a
+// background command. The parent needs the original answer as well as any later corrections.
 export function replyOf(events: Iterable<Stored>, { running, started }: { running: boolean; started: boolean }): ThreadReply {
-	let reply: string | null = null;
+	const answers: string[] = [];
 	let end: Stored | undefined;
 	for (const event of events) {
 		if (event.type === "harness.user") break;
 		if (event.type === "harness.turn_end") end ??= event;
-		else if (event.type === "result" && reply === null && typeof event.result === "string") reply = event.result;
+		else if (event.type === "result" && typeof event.result === "string" && event.result.trim()) answers.push(event.result);
 	}
-	if (running) return { state: "running", reply: null, error: null };
+	const reply = answers.reverse().join("\n\n") || null;
+	if (running) return { state: "running", reply, error: null };
 	if (!started) return { state: "idle", reply: null, error: null };
 	if (end?.stopped) return { state: "stopped", reply, error: null };
 	if (end?.exitCode === 0) return { state: "done", reply, error: null };

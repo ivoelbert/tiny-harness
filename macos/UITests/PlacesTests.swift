@@ -86,6 +86,36 @@ final class PlacesTests: AppTestCase {
 		XCTAssertTrue(start.label.contains("acme/billing"), start.label)
 	}
 
+	func testAProjectsMachineAndLiteralBashScriptAreSavedBehindTheDisclosure() {
+		launch()
+		sidebar("Projects").click()
+		app.buttons["project-p-site"].click()
+		titled("Website")
+		let sheet = app.sheets.firstMatch
+		let disclosure = sheet.disclosureTriangles.firstMatch
+		// Only the leading chevron toggles a native macOS disclosure, not the label beside it.
+		let chevron = CGVector(dx: 0.18, dy: 0.5)
+		let machine = sheet.popUpButtons["project-machine"]
+		let setup = sheet.textViews["project-setup"]
+		app.buttons["Settings"].click()
+		appears(disclosure, "Machine and Setup")
+		XCTAssertFalse(setup.exists)
+		disclosure.coordinate(withNormalizedOffset: chevron).click()
+		appears(machine, "The machine sizes")
+		machine.click()
+		app.menuItems["2 vCPU · 8 GiB"].click()
+		setup.click()
+		app.typeText("echo \"hello\"\rnode --version")
+		sheet.buttons["Save"].click()
+		goes(sheet, "The project settings")
+		app.buttons["Settings"].click()
+		appears(disclosure, "Machine and Setup")
+		disclosure.coordinate(withNormalizedOffset: chevron).click()
+		appears(setup, "The saved script")
+		XCTAssertEqual(machine.value as? String, "2 vCPU · 8 GiB")
+		XCTAssertEqual(setup.value as? String, "echo \"hello\"\nnode --version")
+	}
+
 	func testAProjectsPageOpensItsSessionsAndStartsOneThere() {
 		launch()
 		sidebar("Projects").click()

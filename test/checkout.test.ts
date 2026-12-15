@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -17,7 +17,7 @@ const hooks = registerHooks({
 		return { shortCircuit: true, url: "data:text/javascript,export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env } }" };
 	},
 });
-const { CHECKOUT, PREBUILD, GitEgress, GIT_HOST, repositories } = await import("../src/checkout.ts");
+const { CHECKOUT, PREBUILD, PREPARE, GitEgress, GIT_HOST, repositories } = await import("../src/checkout.ts");
 hooks.deregister();
 
 const repo = "owner/example";
@@ -141,6 +141,9 @@ test("real Git clones the requested branch through the gateway, atomically and o
 	const run = (cwd: string, script: string, ...args: string[]) => promisify(execFile)("bash", ["-c", script, "harness", ...args], {
 		cwd, env: { ...env, http_proxy: `http://127.0.0.1:${proxy.address().port}` }, timeout: 10000,
 	});
+	const prepare = (cwd: string, mode: "session" | "builder", input: string) => execFileSync("bash", ["-c", PREPARE, "harness", mode], {
+		cwd, env, input, encoding: "utf8", stdio: "pipe", timeout: 10000,
+	});
 	const checkout = (branch: string) => run(workspace, CHECKOUT, repo, branch);
 	for (const branch of ["missing", "release"]) {
 		await assert.rejects(checkout(branch));
@@ -163,6 +166,84 @@ test("real Git clones the requested branch through the gateway, atomically and o
 	await assert.rejects(checkout("main"));
 	assert.equal(upstream.mock.callCount(), requests);
 	assert.equal(readFileSync(join(workspace, ".example"), "utf8"), "edited");
+
+	await t.test("setup runs in the workspace after a cold checkout or without a repository", () => {
+		prepare(workspace, "session", "git branch --show-current > branch");
+		assert.equal(readFileSync(join(workspace, "branch"), "utf8"), "topic/work\n");
+		const empty = join(root, "empty", "workspace");
+		mkdirSync(empty, { recursive: true });
+		prepare(empty, "session", "pwd > path");
+		assert.equal(readFileSync(join(empty, "path"), "utf8"), empty + "\n");
+		assert.throws(() => prepare(empty, "session", "false | true\ntouch after"), { status: 1 });
+		assert.ok(!existsSync(join(empty, "after")));
+	});
+
+	await t.test("a prepared branch is reused only at its exact revision, after a fresh fetch", async () => {
+		const branch = "setup/topic";
+		git(source, "checkout", "-qb", branch);
+		writeFileSync(join(source, ".gitignore"), "deps/\n");
+		git(source, "add", ".gitignore");
+		git(source, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "topic");
+		const revision = git(source, "rev-parse", "HEAD");
+		git(source, "checkout", "-q", "main");
+		const builder = join(root, "prepared");
+		const cwd = join(builder, "workspace");
+		mkdirSync(cwd, { recursive: true });
+		await run(cwd, PREBUILD, repo, branch);
+		const setup = `test ! -e deps
+mkdir deps
+pwd > deps/path
+git rev-parse HEAD > deps/revision
+git branch --show-current > deps/branch
+printf '#!/bin/sh\\nexit 9\\n' > .git/hooks/post-checkout
+chmod +x .git/hooks/post-checkout
+touch generated`;
+		prepare(cwd, "builder", setup);
+		assert.deepEqual(readdirSync(cwd), []);
+		assert.equal(readFileSync(join(builder, ".prepared"), "utf8"), revision + "\n");
+		const restore = async (name: string, target: string) => {
+			cpSync(builder, join(root, name), { recursive: true });
+			const session = join(root, name, "workspace");
+			const before = upstream.mock.callCount();
+			const { stdout } = await run(session, CHECKOUT, repo, target);
+			assert.equal(stdout.includes("prepared revision changed"), revision !== git(source, "rev-parse", target));
+			assert.ok(upstream.mock.callCount() > before);
+			prepare(session, "session", setup);
+			assert.ok(!existsSync(join(root, name, ".prepared")));
+			assert.equal(git(session, "branch", "--show-current"), target);
+			assert.equal(readFileSync(join(session, "deps/revision"), "utf8"), git(source, "rev-parse", target) + "\n");
+			return session;
+		};
+		const same = await restore("same", branch);
+		assert.equal(readFileSync(join(same, "deps/path"), "utf8"), cwd + "\n");
+		assert.equal(readFileSync(join(same, "deps/branch"), "utf8"), "");
+		const other = await restore("other", "main");
+		assert.equal(readFileSync(join(other, "deps/path"), "utf8"), other + "\n");
+
+		git(source, "checkout", "-q", branch);
+		writeFileSync(join(source, "generated"), "now tracked");
+		git(source, "add", "generated");
+		git(source, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "update topic");
+		git(source, "checkout", "-q", "main");
+		const changed = await restore("changed", branch);
+		assert.equal(readFileSync(join(changed, "generated"), "utf8"), "now tracked");
+		assert.equal(readFileSync(join(changed, "deps/branch"), "utf8"), branch + "\n");
+	});
+
+	await t.test("failed or dirty setup cannot publish a snapshot or leak script output", async () => {
+		const cwd = join(root, "failed", "workspace");
+		mkdirSync(cwd, { recursive: true });
+		await run(cwd, PREBUILD, repo, "main");
+		const noisy = "echo private >&2\n".repeat(20) + "echo sensitive\nexit 37";
+		assert.throws(() => prepare(cwd, "builder", noisy), {
+			status: 37, stdout: "", stderr: "Last setup lines: 18,19,20,21,22.\n",
+		});
+		assert.deepEqual(readdirSync(cwd), []);
+		assert.ok(!existsSync(join(cwd, "../.prepared")));
+		assert.throws(() => prepare(cwd, "builder", "echo edited > .example\ngit add .example"), { status: 1, stderr: /tracked files/ });
+		assert.deepEqual(readdirSync(cwd), []);
+		assert.ok(!existsSync(join(cwd, "../.prepared")));
+	});
 
 	await t.test("a clean project snapshot serves independent sessions, fetching only changes with current access", async () => {
 		const builder = join(root, "builder");

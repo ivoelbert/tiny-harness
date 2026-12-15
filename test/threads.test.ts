@@ -42,3 +42,11 @@ test("a thread's reply is the last turn's result, and its state how that turn en
 	assert.deepEqual(replyOf(log(user, { type: "harness.turn_end", exitCode: null, error: "The turn did not start." }), state(false)), { state: "failed", reply: null, error: "The turn did not start." });
 	assert.equal(replyOf(log(user, { type: "harness.turn_end", exitCode: 2 }), state(false)).error, "The turn ended with exit code 2.");
 });
+
+test("a background notification cannot hide or replace the answer", () => {
+	const first = { type: "result", result: "The report is in findings.md." };
+	const noise = Array(60).fill({ type: "tool_progress" });
+	assert.deepEqual(replyOf(log(user, first, ...noise), state(true)), { state: "running", reply: first.result, error: null });
+	const events = log(user, first, ...noise, { type: "result", result: "The wait timed out." }, { type: "harness.turn_end", exitCode: 0 });
+	assert.deepEqual(replyOf(events, state(false)), { state: "done", reply: `${first.result}\n\nThe wait timed out.`, error: null });
+});

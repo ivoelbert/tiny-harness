@@ -11,6 +11,20 @@ test("a project needs only a name and grants no connections by default", () => {
 	}
 });
 
+test("projects accept only known machines and bounded Bash setup", () => {
+	for (const machine of [null, 1, "standard-5", "constructor", "__proto__"]) {
+		assert.ok("error" in parseProject({ name: "tools", machine }));
+	}
+	for (const setup of [null, {}, "echo\0", "x".repeat(8001)]) {
+		assert.ok("error" in parseProject({ name: "tools", setup }));
+	}
+	const settings = { name: "tools", machine: "standard-3", setup: "#".repeat(8000) };
+	const data = parseProject(settings);
+	assert.ok(!("error" in data));
+	assert.equal(data.setup, settings.setup);
+	assert.equal(data.machine, settings.machine);
+});
+
 test("only GitHub owner/repo names and branch refs are starting points", () => {
 	for (const repo of ["https://example.org/team/project", "owner/..", "team/repo/subdir", "owner/repo?query", "team/repo#ref"]) {
 		assert.ok("error" in parseProject({ name: "project", repo }));

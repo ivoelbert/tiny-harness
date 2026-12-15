@@ -21,6 +21,8 @@ actor Demo: Transport {
 	private var logs: [String: [(seq: Int, event: [String: Any])]] = [:]
 	private var listeners: [String: [UUID: AsyncThrowingStream<String, Error>.Continuation]] = [:]
 	private var turns: [String: Task<Void, Never>] = [:]
+	private var queues: [String: [[String: Any]]] = [:]
+	private var waiting: Set<String> = []
 	private var choices: [String: [String: Any]] = [:]
 	private var counter = 0
 
@@ -119,14 +121,27 @@ actor Demo: Transport {
 			_ = try session(at(1)!)
 			sessions.removeAll { gone.contains($0["id"] as? String ?? "") }
 			for id in gone {
+				queues[id] = nil
+				waiting.remove(id)
 				turns[id]?.cancel()
 				for listener in (listeners[id] ?? [:]).values { listener.finish(throwing: Refusal(message: "No such session", code: "404", status: 404)) }
 				listeners[id] = nil
 			}
 			return [:] as [String: Any]
 		case ("POST", "sessions", 3) where at(2) == "messages": return try message(at(1)!, body)
+		case ("DELETE", "sessions", 4) where at(2) == "queue":
+			let id = at(1)!, queued = at(3)!
+			guard let index = queues[id]?.firstIndex(where: { $0["id"] as? String == queued }) else { return ["removed": false] }
+			queues[id]?.remove(at: index)
+			emit(id, ["type": "harness.unqueued", "id": queued])
+			return ["removed": true]
 		case ("POST", "sessions", 3) where at(2) == "stop":
-			turns[at(1)!]?.cancel()
+			let id = at(1)!
+			if let task = turns[id] { task.cancel() }
+			else if sessions[try session(id)]["running"] as? Bool == true {
+				// A parent waiting on threads or a running turn in a fixture has no task behind it.
+				finish(id, stopped: true)
+			}
 			return [:] as [String: Any]
 		case ("PUT", "sessions", 3) where at(2) == "mcp":
 			choices[at(1)!] = body
@@ -271,9 +286,9 @@ actor Demo: Transport {
 	}
 
 	// A message gets a short scripted turn: one command, then a reply written a word at a time. A message that says
-	// "slow" keeps its command running until it is stopped, one that says "fail" ends in an error, one that says
-	// "no branch" is refused the way a missing branch is, and one that says "delete thread" has the agent delete the
-	// session's threads whose turns have ended.
+	// "slow" runs until stopped, "wait for threads" waits for a follow-up or Stop,
+	// "background work" gives two results with a pause, "fail" ends in an error,
+	// "no branch" is refused like a missing branch, and "delete thread" deletes the session's finished threads.
 	private func message(_ id: String, _ body: [String: Any]) throws -> [String: Any] {
 		let index = try session(id)
 		let text = body["text"] as? String ?? ""
@@ -281,13 +296,32 @@ actor Demo: Transport {
 			return ["accepted": false, "reason": "Connect your Claude plan to send messages.", "code": "claude-missing"]
 		}
 		if text.contains("no branch") { return ["accepted": false, "reason": "The branch “\(body["branch"] as? String ?? "main")” does not exist in this repository.", "code": "checkout"] }
-		let first = log(id).isEmpty
+		let busy = sessions[index]["running"] as? Bool == true
+		if busy, body["queue"] as? Bool != true { return ["accepted": false, "reason": "A turn is already running."] }
 		sessions[index]["updatedAt"] = now()
 		sessions[index]["run"] = false
-		running(id, true)
-		emit(id, ["type": "harness.user", "text": text, "model": body["model"] ?? "opus", "effort": body["effort"] ?? "high"])
-		turns[id] = Task { await self.turn(id, text, first: first) }
+		var message: [String: Any] = ["text": text, "model": body["model"] ?? "opus", "effort": body["effort"] ?? "high"]
+		if busy {
+			message["type"] = "harness.queued"
+			message["id"] = self.id("queued")
+			queues[id, default: []].append(message)
+			emit(id, message)
+			if waiting.contains(id) { finish(id) }
+			return ["accepted": true, "queued": true]
+		}
+		begin(id, message)
 		return ["accepted": true]
+	}
+
+	private func begin(_ id: String, _ message: [String: Any]) {
+		let first = log(id).isEmpty
+		var event = message
+		event["type"] = "harness.user"
+		event["queuedId"] = event.removeValue(forKey: "id")
+		let text = event["text"] as? String ?? ""
+		running(id, true)
+		emit(id, event)
+		turns[id] = Task { await self.turn(id, text, first: first) }
 	}
 
 	private func stamp() -> String { ISO8601DateFormatter().string(from: Date()) }
@@ -324,13 +358,37 @@ actor Demo: Transport {
 			if !stopped {
 				emit(id, ["type": "assistant", "timestamp": stamp(), "message": ["content": [["type": "text", "text": reply]]]])
 				if !text.contains("fail") { emit(id, ["type": "result", "duration_ms": 1400.0, "num_turns": 2]) }
+				if text.contains("background work") {
+					stopped = !(await pause(3000))
+					if !stopped { emit(id, ["type": "result", "duration_ms": 4400.0, "num_turns": 3]) }
+				} else if text.contains("wait for threads"), queues[id]?.isEmpty != false {
+					emit(id, ["type": "harness.waiting", "count": 1])
+					waiting.insert(id)
+					turns[id] = nil
+					return
+				}
 			}
 		}
-		running(id, false)
+		finish(id, stopped: stopped, failed: text.contains("fail"))
+	}
+
+	private func finish(_ id: String, stopped: Bool = false, failed: Bool = false) {
+		waiting.remove(id)
+		if stopped || failed {
+			for row in queues.removeValue(forKey: id) ?? [] { emit(id, ["type": "harness.unqueued", "id": row["id"]!]) }
+		}
 		var end: [String: Any] = ["type": "harness.turn_end", "exitCode": 0]
-		if stopped { end["stopped"] = true } else if text.contains("fail") { end["error"] = "The demo turn failed, as the message asked." }
+		if stopped { end["stopped"] = true } else if failed { end["error"] = "The demo turn failed, as the message asked." }
+		let next = queues[id]?.first
+		if next != nil { end["continuing"] = true }
 		emit(id, end)
-		turns[id] = nil
+		if let next {
+			queues[id]?.removeFirst()
+			begin(id, next)
+		} else {
+			running(id, false)
+			turns[id] = nil
+		}
 	}
 
 	// A session's stream: its stored events, then what a turn adds while the stream stays open.
@@ -365,7 +423,11 @@ actor Demo: Transport {
 		if name.isEmpty { throw Refusal(message: "Give the project a name.") }
 		let branch = (body["branch"] as? String ?? "").isEmpty ? "main" : body["branch"] as? String ?? "main"
 		if branch.contains(" ") { throw Refusal(message: "Enter a valid branch name.") }
-		let saved: [String: Any] = ["id": id ?? self.id("project"), "name": name, "repo": body["repo"] ?? "", "branch": branch, "archived": body["archived"] ?? false, "accountCheckout": body["accountCheckout"] ?? false]
+		let machine = body["machine"] as? String ?? Project.defaultMachine
+		let setup = body["setup"] as? String ?? ""
+		guard Project.machines.contains(where: { $0.value == machine }) else { throw Refusal(message: "Choose a machine size.") }
+		guard setup.utf16.count <= Project.setupLimit else { throw Refusal(message: "Keep the setup script to 8,000 characters or fewer.") }
+		let saved: [String: Any] = ["id": id ?? self.id("project"), "name": name, "repo": body["repo"] ?? "", "branch": branch, "archived": body["archived"] ?? false, "accountCheckout": body["accountCheckout"] ?? false, "machine": machine, "setup": setup]
 		if let index = projects.firstIndex(where: { $0["id"] as? String == id }) { projects[index] = saved } else { projects.append(saved) }
 		return saved
 	}

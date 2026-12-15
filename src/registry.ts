@@ -90,6 +90,9 @@ export class Registry extends DurableObject<Env> {
 		if (!columns.includes("schedule_id")) this.sql.exec("ALTER TABLE sessions ADD COLUMN schedule_id TEXT");
 		if (!columns.includes("run")) this.sql.exec("ALTER TABLE sessions ADD COLUMN run INTEGER NOT NULL DEFAULT 0");
 		if (!columns.includes("parent_id")) this.sql.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS handoffs (
+			thread TEXT REFERENCES sessions(id) ON DELETE CASCADE, to_parent INTEGER, data BLOB NOT NULL, PRIMARY KEY(thread, to_parent)
+		)`);
 		// `settings` and `proposal` are ScheduleSettings as JSON. `next` is the next run the alarm starts.
 		this.sql.exec("CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, settings TEXT, proposal TEXT, next INTEGER, created_at INTEGER NOT NULL)");
 		// What happened at each run. `at` is when it was due, and `session_id` the session it ran in.
@@ -199,8 +202,8 @@ export class Registry extends DurableObject<Env> {
 	projects(): Project[] {
 		return this.sql.exec<{ settings: string }>("SELECT settings FROM projects ORDER BY rowid").toArray().map((row) => {
 			// Only projects that already opted into GitHub keep authenticated checkout on upgrade.
-			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false } = JSON.parse(row.settings);
-			return { id, name, repo, branch, archived, accountCheckout };
+			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, machine, setup } = JSON.parse(row.settings);
+			return { id, name, repo, branch, archived, accountCheckout, machine, setup };
 		});
 	}
 
@@ -209,7 +212,9 @@ export class Registry extends DurableObject<Env> {
 		if (id && !projects.some((project) => project.id === id)) return { error: "No such project." };
 		const others = projects.filter((project) => project.id !== id);
 		if (others.some((project) => project.name.toLowerCase() === settings.name.toLowerCase())) return { error: "You already have a project with that name." };
-		const project = { ...settings, id: id ?? crypto.randomUUID() };
+		// Older clients omit machine settings even when changing only a project's name.
+		const previous = projects.find((p) => p.id === id);
+		const project = { machine: previous?.machine, setup: previous?.repo === settings.repo ? previous.setup : undefined, ...settings, id: id ?? crypto.randomUUID() };
 		this.sql.exec("INSERT INTO projects VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings", project.id, JSON.stringify(project));
 		return project;
 	}
@@ -260,8 +265,9 @@ export class Registry extends DurableObject<Env> {
 
 	// A session says when a turn starts and ends. The end of a run's first turn is how the run went.
 	setRunning(id: string, running: boolean, outcome?: { ok: boolean; stopped: boolean }): void {
-		this.sql.exec("UPDATE sessions SET running = ? WHERE id = ?", Number(running), id);
+		const [row] = this.sql.exec<{ parent_id: string | null }>("UPDATE sessions SET running = ? WHERE id = ? RETURNING parent_id", Number(running), id).toArray();
 		if (running) return;
+		if (row?.parent_id) this.ctx.waitUntil(this.env.SESSION.getByName(row.parent_id).threadChanged(id));
 		const state: RunState = outcome?.stopped ? "stopped" : outcome?.ok ? "done" : "failed";
 		this.sql.exec("UPDATE runs SET state = ?, ended_at = ? WHERE session_id = ? AND state = 'running'", state, Date.now(), id);
 	}
@@ -313,6 +319,27 @@ export class Registry extends DurableObject<Env> {
 		return this.sql.exec<Row>("SELECT * FROM sessions WHERE parent_id = ? ORDER BY created_at, rowid", parent).toArray().map(info);
 	}
 
+	// One explicit upload in each direction. Neither side can read paths on the other's machine.
+	threadFile(sender: string, peer: string, data?: ArrayBuffer): ArrayBuffer | boolean | null {
+		const child = peer === "parent";
+		const id = child ? sender : peer;
+		const parent = this.sessionRow(id)?.parent_id;
+		if (!parent || (!child && parent !== sender)) return null;
+		if (data) {
+			this.sql.exec("INSERT OR REPLACE INTO handoffs VALUES (?, ?, ?)", id, Number(child), data);
+			return true;
+		}
+		return this.sql.exec<{ data: ArrayBuffer }>("SELECT data FROM handoffs WHERE thread = ? AND to_parent = ?", id, Number(!child)).toArray()[0]?.data ?? null;
+	}
+
+	async tellParent(id: string, text: string) {
+		const row = this.sessionRow(id);
+		if (!row?.parent_id || !row.running) return { error: "Only an active thread can contact its parent." };
+		const parent = this.env.SESSION.getByName(row.parent_id);
+		const result = await parent.receiveNote(row.title, id, text);
+		return result.accepted ? { queued: true } : { error: result.reason };
+	}
+
 	// Starts a thread of `parent` as the page starts a session, with what the parent's session has: its project,
 	// its repository and branch in `setup`, and its `connections`. Then sends the agent's prompt as the first message.
 	async threadStart(user: string, parent: string, thread: NewThread, setup: Setup | undefined, connections: Connections): Promise<{ thread: SessionInfo; failed: boolean } | { error: string }> {
@@ -323,10 +350,12 @@ export class Registry extends DurableObject<Env> {
 		if (blocked) return { error: blocked };
 		const { name, prompt, model, effort } = thread;
 		const created = this.insert({ title: name, projectId: row.project_id, scheduleId: null, run: false, parentId: parent, model, effort });
+		let sending = false;
 		try {
 			const session = this.env.SESSION.getByName(created.id);
 			await session.setOwner(user, setup, undefined, "thread");
 			await session.setConnections(connections);
+			sending = true;
 			const result = await session.send({ text: prompt, model, effort, agent: true }, created.id);
 			if (!result.accepted) {
 				// Nothing was written to the thread, as when the repository could not be checked out.
@@ -336,20 +365,21 @@ export class Registry extends DurableObject<Env> {
 			return { thread: { ...created, running: !result.failed }, failed: Boolean(result.failed) };
 		} catch (error) {
 			console.error(JSON.stringify({ threads: "thread did not start", parent, error: String(error) }));
+			if (sending) return { error: `Could not confirm the launch. Read thread ${created.id} before retrying.` };
 			await this.erase(created.id).catch(() => undefined);
 			return { error: "The thread could not start." };
 		}
 	}
 
 	// The agent of `parent` writes to one of its threads again.
-	async threadSend(parent: string, id: string, { prompt, model, effort }: ThreadMessage): Promise<{ sent: true; failed: boolean } | { error: string }> {
+	async threadSend(parent: string, id: string, { prompt, model, effort }: ThreadMessage): Promise<{ sent: true; failed: boolean; queued: boolean } | { error: string }> {
 		if (this.sessionRow(id)?.parent_id !== parent) return { error: "No such thread." };
 		const blocked = this.threadBlocked();
 		if (blocked) return { error: blocked };
-		const result = await this.env.SESSION.getByName(id).send({ text: prompt, model, effort, agent: true }, id);
+		const result = await this.env.SESSION.getByName(id).send({ text: prompt, model, effort, agent: true, queue: true }, id);
 		if (!result.accepted) return { error: result.reason };
 		this.sql.exec("UPDATE sessions SET updated_at = ?, preferences = ? WHERE id = ?", Date.now(), JSON.stringify({ model, effort }), id);
-		return { sent: true, failed: Boolean(result.failed) };
+		return { sent: true, failed: Boolean(result.failed), queued: Boolean(result.queued) };
 	}
 
 	// The agent of `parent` deletes one of its threads, as the person deletes a session. A running thread is

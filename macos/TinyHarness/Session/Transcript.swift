@@ -66,6 +66,7 @@ struct TranscriptView: View {
 			far = new.below > 240
 		}
 		.onChange(of: growth) { if following { position.scrollTo(edge: .bottom) } }
+		.onChange(of: session.queueRows.count) { if following { position.scrollTo(edge: .bottom) } }
 		.defaultScrollAnchor(.bottom, for: .initialOffset)
 		.onChange(of: session.ready) { toBottom() }
 		.onAppear {
@@ -106,7 +107,7 @@ private struct ItemView: View {
 		switch item.kind {
 		case .user:
 			VStack(alignment: .trailing, spacing: 6) {
-				// What an agent wrote to its thread is a plain square block: the blue and its half circle are the person's.
+				// Messages between agents are plain square blocks: the blue and its half circle are the person's.
 				ProseText(text: Prose.plain(item.text, font: Fonts.nsFont("Geist", 15, 450), color: item.fromAgent ? Th.NS.ink : Th.NS.white, height: 23), maxWidth: 526, hugs: true)
 					.padding(.vertical, 8).padding(.leading, item.fromAgent ? 14 : 20).padding(.trailing, 14)
 					.background(UnevenRoundedRectangle(topLeadingRadius: item.fromAgent ? 0 : 20, bottomLeadingRadius: item.fromAgent ? 0 : 20).fill(item.fromAgent ? Th.fill : Th.blue))

@@ -60,10 +60,19 @@ struct Item: Identifiable {
 	var steps: [Step] = []
 	// The schedule the agent proposed here, which the person answers on its card (Schedules.swift).
 	var proposal: ProposalInfo?
-	// A message to a thread from the agent of its session. It is not the person's, so it is not set in their blue.
+	// Messages between a session and a thread are not the person's, so they are not set in their blue.
 	var fromAgent = false
 	// Arrived while the person watched, so it animates in. History drawn while the session loads appears whole.
 	var fresh = false
+}
+
+struct QueuedMessage: Identifiable {
+	let id: String
+	let text: String
+	let meta: String
+	let fromAgent: Bool
+	var submitting = false
+	var cancelling = false
 }
 
 let MODELS: [(value: String, label: String, hint: String)] = [
@@ -84,12 +93,14 @@ final class SessionModel {
 	var id: String?
 	var projectId: String?
 	var items: [Item] = []
+	private(set) var queued: [QueuedMessage] = []
+	// Show a follow-up immediately, but only a row confirmed by the stream has an id we can cancel.
+	private var submissions: [QueuedMessage] = []
+	var queueRows: [QueuedMessage] { queued + submissions }
 	var live = ""
 	var running = false
 	var startedAt: Date?
 	var status = "Working"
-	// The turn's result takes the status line's place. The turn itself ends a moment later.
-	var resultShown = false
 	// A session is ready once its history is drawn: until then the transcript waits off screen, so it appears whole.
 	var ready: Bool
 	var sending = false
@@ -115,9 +126,11 @@ final class SessionModel {
 	@ObservationIgnored private var task: Task<Void, Never>?
 	@ObservationIgnored private var heard = Date()
 	@ObservationIgnored private var sent: (id: Int, text: String)?
-	@ObservationIgnored var lastDurationMs: Double?
+	@ObservationIgnored private var summary: String?
+	@ObservationIgnored private var finishing: Task<Void, Never>?
 
-	var showStatus: Bool { running && ready && !resultShown }
+	var showStatus: Bool { running && ready }
+	var hasText: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
 	init(id: String?, projectId: String?, model: String, effort: String, app: AppModel) {
 		self.id = id
@@ -221,25 +234,45 @@ final class SessionModel {
 
 	func apply(_ event: [String: Any], at stored: Double? = nil) {
 		let at = Self.time(event) ?? stored
+		if ["stream_event", "assistant", "user"].contains(event["type"] as? String ?? "") {
+			finishing?.cancel()
+			finishing = nil
+			if status == "Finishing background work" { status = "Working" }
+		}
 		// The first timestamped event of a turn sets when it started, so a reopened session shows the right time.
 		if running, startedAt == nil, let at { startedAt = Date(timeIntervalSince1970: at / 1000) }
 		switch event["type"] as? String ?? "" {
+		case "harness.queued":
+			guard let id = event["id"] as? String, let text = event["text"] as? String, !queued.contains(where: { $0.id == id }) else { break }
+			if event["agent"] as? Bool != true { confirmSubmission(text) }
+			let meta = Self.meta(event["model"] as? String, event["effort"] as? String)
+			queued.append(QueuedMessage(id: id, text: text, meta: meta, fromAgent: event["agent"] as? Bool == true))
+		case "harness.unqueued":
+			if let id = event["id"] as? String { queued.removeAll { $0.id == id } }
 		case "harness.user":
 			let text = event["text"] as? String ?? ""
+			let agent = event["agent"] as? Bool == true
+			if let id = event["queuedId"] as? String { queued.removeAll { $0.id == id } }
+			else if !agent, event["scheduled"] as? Bool != true { confirmSubmission(text) }
 			// The message the person just sent is already on screen.
-			if let shown = sent, shown.text == text {} else {
+			if sent?.text != text || agent || event["queuedId"] != nil {
 				if let shown = sent { items.removeAll { $0.id == shown.id } }
-				// The first message of a schedule's run is the person's saved words, sent by the harness.
-				let agent = event["agent"] as? Bool == true
-				let sender = event["scheduled"] as? Bool == true ? "Sent by its schedule · " : agent ? "Sent by its session’s agent · " : ""
-				var item = make(.user, text: text, meta: sender + Self.meta(event["model"] as? String, event["effort"] as? String))
+				var sender = ""
+				if let title = event["fromThread"] as? String { sender = "From thread “\(title)”" }
+				else if agent {
+					let thread = app?.sessions.first { $0.id == self.id }?.parentId != nil
+					sender = thread ? "Sent by its session’s agent" : "Resumed after waiting for threads"
+				}
+				else if event["scheduled"] as? Bool == true { sender = "Sent by its schedule" }
+				let meta = Self.meta(event["model"] as? String, event["effort"] as? String)
+				var item = make(.user, text: text, meta: [sender, meta].filter { !$0.isEmpty }.joined(separator: " · "))
 				item.fromAgent = agent
 				items.append(item)
+				status = "Starting"
 			}
 			sent = nil
 			started = true
-			resultShown = false
-			startedAt = sending ? Date() : stored.map { Date(timeIntervalSince1970: $0 / 1000) }
+			startedAt = at.map { Date(timeIntervalSince1970: $0 / 1000) } ?? (ready ? Date() : nil)
 			setRunning(true)
 		case "assistant":
 			// A reply that streamed in is already on screen, so its final copy replaces it without an entrance.
@@ -263,13 +296,29 @@ final class SessionModel {
 			if event["subtype"] as? String == "compact_boundary" { items.append(make(.divider, text: "Earlier conversation summarized to save room")) }
 			else if event["subtype"] as? String == "status", event["status"] as? String == "compacting", running { status = "Summarizing the conversation so far" }
 		case "result":
-			resultShown = true
-			if event["is_error"] as? Bool == true, let result = event["result"] { items.append(make(.problem, text: "\(result)")) }
-			else if let ms = event["duration_ms"] as? Double {
-				lastDurationMs = ms
-				let turns = event["num_turns"] as? Int ?? 0
-				items.append(make(.end, text: [Words.duration(ms), turns > 1 ? Words.plural(turns, "step") : ""].filter { !$0.isEmpty }.joined(separator: " · ")))
+			// The CLI can report several results while background work drains. Only its exit ends the turn.
+			// Keep the timer in place, and use the last result for a single summary at the end.
+			if running, finishing == nil {
+				finishing = Task { [weak self] in
+					try? await Task.sleep(for: .seconds(1))
+					guard !Task.isCancelled, let self else { return }
+					self.finishing = nil
+					if self.running && !self.stopping { self.status = "Finishing background work" }
+				}
 			}
+			if event["is_error"] as? Bool == true, let result = event["result"] {
+				summary = nil
+				items.append(make(.problem, text: "\(result)"))
+			} else if let ms = event["duration_ms"] as? Double {
+				if startedAt == nil { startedAt = Date().addingTimeInterval(-ms / 1000) }
+				let turns = event["num_turns"] as? Int ?? 0
+				summary = [Words.duration(ms), turns > 1 ? Words.plural(turns, "step") : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+			}
+		case "harness.waiting":
+			// The CLI exited, but its session stays busy until the threads finish.
+			settlePending()
+			setRunning(true)
+			if !stopping { status = "Waiting for threads" }
 		case "harness.mcp":
 			mcpCall(event)
 		case "harness.thread":
@@ -288,22 +337,27 @@ final class SessionModel {
 			items.append(make(.note, text: event["message"] as? String ?? ""))
 		case "harness.turn_end":
 			live = ""
-			settlePending()
 			let watched = ready && running
-			setRunning(false)
+			let continuing = event["continuing"] as? Bool == true
 			let stopped = event["stopped"] as? Bool == true
 			let error = event["error"] as? String
 			let code = event["exitCode"] as? Int
 			let failed = !stopped && (error != nil || code != 0)
+			settlePending()
+			setRunning(continuing)
+			if continuing { status = "Starting" }
 			if stopped { items.append(make(.stopped, text: "Stopped")) }
 			else if let error { items.append(make(.problem, text: error)) }
 			else if code != 0 { items.append(make(.problem, text: "The turn ended with exit code \(code.map(String.init) ?? "null").")) }
+			else if let summary { items.append(make(.end, text: summary)) }
+			summary = nil
 			// A turn can fail because Anthropic stopped accepting the plan. The account then says so.
 			if failed { app?.refreshMe() }
-			if watched, let id { app?.turnEnded(id, stopped: stopped, failed: failed) }
+			if watched, !continuing, let id { app?.turnEnded(id, stopped: stopped, failed: failed) }
 		case "harness.caught_up":
-			if !sending { setRunning(event["running"] as? Bool ?? false) }
-			if !running { settlePending() }
+			if sent == nil { setRunning(event["running"] as? Bool ?? false) }
+			if !running { settlePending(); summary = nil }
+			else if startedAt == nil { startedAt = Date() }
 			ready = true
 		default:
 			break
@@ -464,8 +518,10 @@ final class SessionModel {
 		app?.threadsChanged(thread, live: ready)
 	}
 
-	// A command that never got a result, because the turn ended first.
+	// The CLI exited. A command still waiting for its result will never get one.
 	private func settlePending() {
+		finishing?.cancel()
+		finishing = nil
 		for (item, index) in pending.values where item < items.count && index < items[item].steps.count {
 			items[item].steps[index].running = false
 			items[item].steps[index].meta = "No result"
@@ -475,23 +531,35 @@ final class SessionModel {
 
 	// ---- Writing to the agent ----
 
-	// The message moves from the composer to the conversation at once, and comes back if it could not be sent.
+	// Before a queue id arrives, two identical submissions are distinguished by their order.
+	private func confirmSubmission(_ text: String) {
+		if let index = submissions.firstIndex(where: { $0.text == text }) { submissions.remove(at: index) }
+	}
+
+	// An idle session shows the message at once. While busy only the stream knows whether the new message
+	// queued or started a turn straight away, and we must not disturb the turn already on screen.
 	func send() async {
-		guard let app else { return }
+		guard let app, hasText, ready, !sending, !stopping else { return }
+		let queue = running
 		let text = draft
-		guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, ready, !running, !sending else { return }
+		let model = self.model, effort = self.effort
+		let submission = UUID().uuidString
 		let branch = !started ? setup.flatMap { $0.branch.isEmpty ? nil : $0.branch } : nil
 		sending = true
+		defer { sending = false }
 		error = nil
 		checkoutError = nil
-		status = branch.map { "Checking out \($0)" } ?? "Starting"
-		resultShown = false
-		startedAt = Date()
-		setRunning(true)
 		draft = ""
-		let shown = make(.user, text: text, meta: Self.meta(model, effort))
-		items.append(shown)
-		sent = (shown.id, text)
+		if queue {
+			submissions.append(QueuedMessage(id: submission, text: text, meta: Self.meta(model, effort), fromAgent: false, submitting: true))
+		} else {
+			status = branch.map { "Checking out \($0)" } ?? "Starting"
+			startedAt = Date()
+			setRunning(true)
+			let shown = make(.user, text: text, meta: Self.meta(model, effort))
+			items.append(shown)
+			sent = (shown.id, text)
+		}
 		app.askToNotify()
 		do {
 			// A switch flipped a moment ago must reach the Worker before the turn can use it.
@@ -512,28 +580,59 @@ final class SessionModel {
 			// Where the person is, for the times of a schedule the agent proposes in this session.
 			var body: [String: Any] = ["text": text, "model": model, "effort": effort, "timezone": TimeZone.current.identifier]
 			if let branch { body["branch"] = branch }
+			if queue { body["queue"] = true }
 			let answer = try await app.api.object("POST", "/sessions/\(id!)/messages", body)
 			if answer["accepted"] as? Bool != true { throw APIError(message: answer["reason"] as? String ?? "The message was not accepted.", code: answer["code"] as? String) }
 			started = true
 			app.touched(id!)
 		} catch is SignedOut {
 		} catch {
-			setRunning(false)
-			if let shown = sent { items.removeAll { $0.id == shown.id } }
-			sent = nil
+			// A lost HTTP reply must not restore a draft the stream already confirmed.
+			if queue {
+				guard let index = submissions.firstIndex(where: { $0.id == submission }) else { return }
+				submissions.remove(at: index)
+			} else {
+				guard let shown = sent else { return }
+				setRunning(false)
+				items.removeAll { $0.id == shown.id }
+				sent = nil
+			}
 			draft = draft.isEmpty ? text : text + "\n" + draft
 			let code = (error as? APIError)?.code
 			if code == "checkout" { checkoutError = error.localizedDescription }
 			if code == "claude-missing" { app.claudeEnded() }
 			else if code != "checkout" || app.current !== self { app.report(error) }
 		}
-		sending = false
+	}
+
+	func cancelQueued(_ message: String) async {
+		guard let id, let index = queued.firstIndex(where: { $0.id == message }), !queued[index].cancelling else { return }
+		queued[index].cancelling = true
+		// Whether removed or already delivered, the stream will retire this row by id.
+		do { try await app?.api.call("DELETE", "/sessions/\(id)/queue/\(message)") }
+		catch {
+			guard let index = queued.firstIndex(where: { $0.id == message }) else { return }
+			queued[index].cancelling = false
+			app?.report(error)
+		}
 	}
 
 	func stop() async {
-		guard let id, running else { return }
+		guard let id, running, !stopping else { return }
+		let previous = status
 		stopping = true
 		status = "Stopping"
-		_ = try? await app?.api.call("POST", "/sessions/\(id)/stop")
+		do {
+			let reply = try await app?.api.object("POST", "/sessions/\(id)/stop")
+			if stopping, reply?["stopping"] as? Bool == false {
+				stopping = false
+				status = previous
+			}
+		} catch {
+			guard stopping else { return }
+			stopping = false
+			status = previous
+			app?.report(error)
+		}
 	}
 }

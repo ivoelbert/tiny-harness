@@ -1,5 +1,5 @@
-// Writing to the agent: the composer, its two menus (model and effort, and the session's connections), and the one
-// button that sends and stops. The composer is paper with the black edge. Its text is the Mac's own text view.
+// Writing to the agent: the composer, its menus, and messages waiting for a turn. The composer is paper with the
+// black edge. Its text is the Mac's own text view.
 import AppKit
 import SwiftUI
 
@@ -14,7 +14,8 @@ struct Composer: View {
 		VStack(alignment: .leading, spacing: 8) {
 			ZStack(alignment: .topLeading) {
 				if session.draft.isEmpty {
-					Text("Ask the agent to build, fix, or explore something").font(.geist(15)).foregroundStyle(Th.ink3).padding(.top, 2)
+					Text(session.running && session.ready ? "Queue a follow-up" : "Ask the agent to build, fix, or explore something")
+						.font(.geist(15)).foregroundStyle(Th.ink3).padding(.top, 2)
 						.allowsHitTesting(false).accessibilityHidden(true)
 				}
 				ComposerText(text: $session.draft, focused: $focused, height: $height, writing: shell.writing) { Task { await session.send() } }
@@ -25,6 +26,14 @@ struct Composer: View {
 				// It gives way first when the composer is narrow.
 				ConnectionsChip(session: session)
 				Spacer(minLength: 0)
+				if session.ready && session.running && session.hasText {
+					Button("Queue") { Task { await session.send() } }
+						.buttonStyle(.paper(.plain))
+						.fixedSize()
+						.disabled(session.sending || session.stopping)
+						.help("Queue after the current turn (Return)")
+						.padding(.trailing, 4)
+				}
 				ActButton(session: session)
 			}
 			.padding(.leading, -6)
@@ -43,7 +52,44 @@ struct Composer: View {
 	}
 }
 
-// The composer's text. Return sends and Shift-Return starts a new line. It grows with its text up to a limit, then
+// Queued messages are not part of the conversation until the agent receives them. Keep the composer in reach
+// even with a long queue, and leave room around each cancel button for the keyboard's focus ring.
+struct QueuedMessages: View {
+	let session: SessionModel
+
+	var body: some View {
+		ScrollView {
+			VStack(spacing: 0) {
+				ForEach(session.queueRows) { message in
+					HStack(spacing: 10) {
+						Text(message.fromAgent ? "Queued by agent" : "Queued")
+							.font(.jost(12.5, 600)).foregroundStyle(Th.ink2).fixedSize()
+						Text(message.text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+							.font(.geist(13.5)).lineLimit(1).truncationMode(.tail)
+							.frame(maxWidth: .infinity, alignment: .leading)
+							.help("\(message.text)\n\(message.meta)")
+						Button { Task { await session.cancelQueued(message.id) } } label: { Icon(name: "x") }
+							.buttonStyle(.mark(size: 26))
+							.disabled(message.submitting || message.cancelling || session.stopping)
+							.opacity(message.submitting ? 0 : 1)
+							.help("Remove from queue")
+							.accessibilityLabel("Remove from queue: \(message.text)")
+							.accessibilityIdentifier("cancel-queued-\(message.id)")
+					}
+					.frame(height: 34).padding(.horizontal, 16)
+				}
+			}
+		}
+		.scrollBounceBehavior(.basedOnSize)
+		.defaultScrollAnchor(.bottom)
+		.frame(height: 34 * CGFloat(min(session.queueRows.count, 3)))
+		.background(Th.fill)
+		.frame(maxWidth: Th.column)
+		.padding(.horizontal, 28)
+	}
+}
+
+// The composer's text. Return sends or queues and Shift-Return starts a new line. It grows up to a limit, then
 // scrolls.
 struct ComposerText: NSViewRepresentable {
 	@Binding var text: String
@@ -396,7 +442,7 @@ private struct ActButton: View {
 		let running = session.running && session.ready
 		let disabled = running
 			? session.id == nil || (session.sending && !session.started) || session.stopping
-			: !session.ready || session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+			: !session.ready || session.sending || !session.hasText
 		Button {
 			Task { if running { await session.stop() } else { await session.send() } }
 		} label: {
@@ -410,7 +456,7 @@ private struct ActButton: View {
 		.buttonStyle(ActStyle(running: running))
 		.disabled(disabled)
 		.animation(Th.spring(0.35), value: running)
-		.help(running ? "Stop (⌘.)" : "Send (Return)")
+		.help(!running ? "Send (Return)" : session.queueRows.isEmpty ? "Stop (⌘.)" : "Stop and clear the queue (⌘.)")
 		.accessibilityLabel(running ? "Stop" : "Send")
 		.accessibilityIdentifier("act")
 	}
