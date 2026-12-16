@@ -210,6 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
 	func applicationDidBecomeActive(_ notification: Notification) {
 		Task { @MainActor in await Self.model?.refresh() }
+		Task { @MainActor in await Self.shell?.updater.check() }
 	}
 
 	func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

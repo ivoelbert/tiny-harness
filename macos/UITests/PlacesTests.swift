@@ -13,6 +13,20 @@ final class PlacesTests: AppTestCase {
 		appears(app.buttons["Continue with GitHub"], "Signing in again")
 	}
 
+	func testUpdatingShowsDownloadProgressThenInstallation() throws {
+		launch(size: "760x620", more: ["TH_DEMO_UPDATE": "1"])
+		let update = app.buttons["Update tiny-harness"]
+		appears(update, "The available update")
+		update.click()
+		let download = app.progressIndicators["Downloading"]
+		appears(download, "Download progress")
+		let start = try XCTUnwrap(download.value as? Double)
+		XCTAssertFalse(update.exists)
+		let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value > %f", start), object: download)
+		XCTAssertEqual(XCTWaiter().wait(for: [advanced], timeout: 3), .completed, "The download did not advance.")
+		appears(words("Installing…"), "Installation")
+	}
+
 	func testEverySheetClosesOnEscape() {
 		launch()
 		for item in ["Claude Plan…", "Connections…"] {

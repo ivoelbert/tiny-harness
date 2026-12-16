@@ -280,21 +280,34 @@ private struct SidebarFoot: View {
 	@Environment(AppModel.self) private var app
 	@Environment(Shell.self) private var shell
 
+	@ViewBuilder private var update: some View {
+		let button = Button {
+			Task { if await !shell.updater.install() { app.report("The update could not be installed here, so it is downloading in your browser instead.") } }
+		} label: {
+			Label("Update tiny-harness", systemImage: "arrow.down.circle").frame(maxWidth: .infinity)
+		}
+		.controlSize(.large)
+		switch shell.updater.state {
+		case .current: EmptyView()
+		case .available: button
+		case .downloading(let progress):
+			button.hidden().overlay { DownloadProgress(progress: progress) }
+		case .installing:
+			button.hidden().overlay {
+				HStack {
+					ProgressView().controlSize(.small)
+					Text("Installing…")
+				}
+			}
+		}
+	}
+
 	var body: some View {
 		@Bindable var shell = shell
 		let profile = app.me?.profile
 		let state = app.claudeState
 		VStack(spacing: 8) {
-			if shell.updater.state != .current {
-				let installing = shell.updater.state == .installing
-				Button {
-					Task { if await !shell.updater.install() { app.report("The update could not be installed here, so it is downloading in your browser instead.") } }
-				} label: {
-					Label(installing ? "Updating…" : "Update tiny-harness", systemImage: "arrow.down.circle").frame(maxWidth: .infinity)
-				}
-				.controlSize(.large)
-				.disabled(installing)
-			}
+			update
 			Menu {
 				Section("\(profile?.name ?? "") · \(profile?.email ?? "")") {
 					Button(state == "connected" ? "Claude Plan…" : state == "ended" ? "Reconnect Claude…" : "Connect Claude…") { app.sheet = .claude }
@@ -330,5 +343,23 @@ private struct SidebarFoot: View {
 			.accessibilityIdentifier("account")
 		}
 		.padding(10)
+	}
+}
+
+private struct DownloadProgress: View {
+	let progress: Progress
+	@State private var fraction = 0.0
+
+	var body: some View {
+		ProgressView(value: fraction) {
+			HStack {
+				Text("Downloading…")
+				Spacer()
+				Text(fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+			}
+		}
+		.controlSize(.small)
+		.accessibilityLabel("Downloading")
+		.onReceive(progress.publisher(for: \.fractionCompleted).receive(on: RunLoop.main)) { fraction = $0 }
 	}
 }
