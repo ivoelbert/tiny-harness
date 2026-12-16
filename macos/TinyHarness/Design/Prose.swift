@@ -21,9 +21,27 @@ struct ProseText: NSViewRepresentable {
 		return view
 	}
 
+	// Only what differs from the text on show is replaced, from the first difference to the end. A reply being written
+	// grows at its end many times a second, and setting the whole of it again each time lays the whole of it out again.
 	func updateNSView(_ view: ProseTextView, context: Context) {
-		guard view.textStorage?.isEqual(to: text) != true else { return }
-		view.textStorage?.setAttributedString(text)
+		guard let storage = view.textStorage else { return }
+		let same = Self.shared(storage, text)
+		guard same < storage.length || same < text.length else { return }
+		storage.replaceCharacters(in: NSRange(location: same, length: storage.length - same), with: text.attributedSubstring(from: NSRange(location: same, length: text.length - same)))
+	}
+
+	// How far two texts are the same from their start, in letters and in how the letters are set.
+	static func shared(_ a: NSAttributedString, _ b: NSAttributedString) -> Int {
+		let letters = ((a.string as NSString).commonPrefix(with: b.string, options: .literal) as NSString).length
+		var at = 0
+		while at < letters {
+			var inA = NSRange(), inB = NSRange()
+			guard (a.attributes(at: at, effectiveRange: &inA) as NSDictionary).isEqual(to: b.attributes(at: at, effectiveRange: &inB)) else { break }
+			at = min(NSMaxRange(inA), NSMaxRange(inB))
+		}
+		at = min(at, letters)
+		// A letter made of several parts, such as an emoji, is replaced whole.
+		return at < a.length ? (a.string as NSString).rangeOfComposedCharacterSequence(at: at).location : at
 	}
 
 	func sizeThatFits(_ proposal: ProposedViewSize, nsView: ProseTextView, context: Context) -> CGSize? {
@@ -223,9 +241,11 @@ enum Prose {
 
 struct MarkdownView: View {
 	let text: String
+	// A reply still being written changes with every word, so its settings are not kept.
+	var kept = true
 
 	var body: some View {
-		PartsView(parts: Prose.parts(of: text)).frame(maxWidth: .infinity, alignment: .leading)
+		PartsView(parts: kept ? Prose.parts(of: text) : Prose.parts(Markdown.parse(text))).frame(maxWidth: .infinity, alignment: .leading)
 	}
 }
 

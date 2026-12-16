@@ -10,24 +10,64 @@ struct TranscriptView: View {
 	@Environment(AppModel.self) private var app
 	let session: SessionModel
 	@State private var position = ScrollPosition(edge: .bottom)
-	// Whether the view follows the newest output. Only scrolling up stops following.
-	@State private var following = true
+	// Where the person is reading. It is a reference and not state, because scrolling writes it on every frame and
+	// nothing drawn depends on it: as state, each frame of a scroll would draw the whole transcript again.
+	@State private var reading = Reading()
 	@State private var far = false
-	@State private var top: CGFloat = 0
+	// False for the moment it takes to put a session back where the person was reading it, so it appears in place.
+	@State private var placed: Bool
 	// The picture on show in Quick Look.
 	@State private var preview: URL?
 
-	private struct Reading: Equatable { var top: CGFloat; var below: CGFloat }
+	private final class Reading {
+		var top: CGFloat = 0
+		// Whether the view follows the newest output. Only scrolling up stops following.
+		var following = true
+		// Where the top edge of each drawn row stands in the scroll view, by item.
+		var rows: [Int: CGFloat] = [:]
+		// The row across the top of the view, or the first one under it. It is noted while the person scrolls and
+		// not read off the rows as the view goes away, because by then the rows are going away too.
+		var place: (item: Int, top: CGFloat)?
 
-	// Changes whenever something is added at the end of the transcript.
-	private var growth: String {
-		let last = session.items.last
-		return "\(session.items.count) \(last?.steps.count ?? 0) \(last?.steps.last?.output != nil) \(last?.steps.last?.calls.count ?? 0) \(last?.steps.last?.threads.count ?? 0) \(session.live.count) \(session.showStatus)"
+		func note() {
+			let above = rows.filter { $0.value <= 0 }.max { $0.value < $1.value }
+			if let row = above ?? rows.min(by: { $0.value < $1.value }) { place = (item: row.key, top: row.value) }
+		}
+
+		// A view inside the scroll view, through which the Mac's own scroll view is reached.
+		weak var inside: NSView?
+
+		// Moves what is on show up by a distance, exactly. `ScrollPosition.scrollTo(y:)` cannot: it counts from under
+		// the toolbar the first time and from somewhere else when the transcript is next drawn.
+		func scroll(by distance: CGFloat) {
+			guard let scroll = inside?.enclosingScrollView else { return }
+			let clip = scroll.contentView
+			let down: CGFloat = scroll.documentView?.isFlipped == false ? -1 : 1
+			clip.scroll(to: CGPoint(x: clip.bounds.origin.x, y: clip.bounds.origin.y + down * distance))
+			scroll.reflectScrolledClipView(clip)
+		}
+	}
+
+	private struct Inside: NSViewRepresentable {
+		let reading: Reading
+		func makeNSView(context: Context) -> NSView {
+			let view = NSView()
+			reading.inside = view
+			return view
+		}
+		func updateNSView(_ view: NSView, context: Context) {}
+	}
+
+	private struct Offsets: Equatable { var top: CGFloat; var below: CGFloat }
+
+	init(session: SessionModel) {
+		self.session = session
+		_placed = State(initialValue: !session.ready || session.readingAt == nil)
 	}
 
 	// History lays out over a few passes, so the jump to the end repeats once the layout has settled.
 	private func toBottom() {
-		following = true
+		reading.following = true
 		position.scrollTo(edge: .bottom)
 		Task {
 			try? await Task.sleep(for: .milliseconds(50))
@@ -35,20 +75,51 @@ struct TranscriptView: View {
 		}
 	}
 
+	// Brings the item the person was reading into view, then moves it to where its top edge stood. Rows are drawn a
+	// moment after they are asked for, so each step waits for the one before.
+	private func restore(_ left: (item: Int, top: CGFloat), in proxy: ScrollViewProxy) {
+		reading.following = false
+		Task {
+			for _ in 0 ..< 6 {
+				if let now = reading.rows[left.item] {
+					if abs(now - left.top) <= 0.5 { break }
+					reading.scroll(by: now - left.top)
+				} else {
+					proxy.scrollTo(left.item, anchor: .top)
+				}
+				try? await Task.sleep(for: .milliseconds(40))
+			}
+			placed = true
+		}
+	}
+
 	var body: some View {
+		ScrollViewReader { proxy in scroll(proxy) }
+	}
+
+	private func scroll(_ proxy: ScrollViewProxy) -> some View {
 		ScrollView {
-			VStack(alignment: .leading, spacing: 0) {
+			// Lazy: only the rows near the screen exist. With every row alive, each frame of a scroll cost time in
+			// proportion to the whole transcript, and a long session stuttered (docs/mac-app.md, "Performance").
+			LazyVStack(alignment: .leading, spacing: 0) {
 				if session.ready {
 					if session.items.isEmpty && !session.sending && !session.started { WelcomeView(session: session) }
-					ForEach(Array(session.items.enumerated()), id: \.element.id) { index, item in
-						ItemView(item: item, first: index == 0, session: session) { preview = Pictures.file($0) }
+					ForEach(session.items) { item in
+						ItemView(item: item, first: item.id == session.items.first?.id, session: session) { preview = Pictures.file($0) }
+							.equatable()
+							.onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView(axis: .vertical)).minY } action: {
+								reading.rows[item.id] = $0
+								reading.note()
+							}
+							.onDisappear { reading.rows[item.id] = nil }
 					}
-					if !session.live.isEmpty { MarkdownView(text: session.live).padding(.bottom, 16) }
-					if session.showStatus { StatusLine(session: session) }
+					LiveReply(session: session)
+					StatusLine(session: session)
 				} else {
 					Loader()
 				}
 			}
+			.background { Inside(reading: reading) }
 			.frame(maxWidth: Th.column, alignment: .leading)
 			.padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 24)
 			.frame(maxWidth: .infinity)
@@ -57,51 +128,82 @@ struct TranscriptView: View {
 		// read as a mistake on paper.
 		.scrollEdgeEffectStyle(.hard, for: .top)
 		.scrollPosition($position)
-		.onScrollGeometryChange(for: Reading.self) { g in
-			Reading(top: g.contentOffset.y, below: g.contentSize.height - g.visibleRect.maxY)
+		.onScrollGeometryChange(for: Offsets.self) { g in
+			Offsets(top: g.contentOffset.y, below: g.contentSize.height - g.visibleRect.maxY)
 		} action: { old, new in
-			top = new.top
-			if new.below < 80 { following = true }
-			else if new.top < old.top - 2 { following = false }
-			far = new.below > 240
+			reading.top = new.top
+			reading.note()
+			if new.below < 80 { reading.following = true }
+			else if new.top < old.top - 2 { reading.following = false }
+			// Offered only to a reader who has left the end, so it does not show for a moment while a session loads.
+			let away = new.below > 240 && !reading.following
+			if far != away { far = away }
 		}
-		.onChange(of: growth) { if following { position.scrollTo(edge: .bottom) } }
-		.onChange(of: session.queueRows.count) { if following { position.scrollTo(edge: .bottom) } }
+		.background { Growth(session: session) { if reading.following { position.scrollTo(edge: .bottom) } } }
 		.defaultScrollAnchor(.bottom, for: .initialOffset)
 		.onChange(of: session.ready) { toBottom() }
 		.onAppear {
-			guard let y = session.readingAt, session.ready else { return toBottom() }
-			following = false
-			position.scrollTo(y: y)
-			Task {
-				try? await Task.sleep(for: .milliseconds(50))
-				position.scrollTo(y: y)
-			}
+			if let left = session.readingAt, session.ready { restore(left, in: proxy) } else { toBottom() }
 		}
-		.onDisappear { session.readingAt = following ? nil : top }
+		.onDisappear { session.readingAt = reading.following ? nil : reading.place }
+		.opacity(placed ? 1 : 0)
 		.overlay(alignment: .bottom) {
-			if far && session.ready {
-				Button { withAnimation(Th.ease(0.35)) { position.scrollTo(edge: .bottom) } } label: { Icon(name: "arrow-down") }
-					.buttonStyle(.floating)
-					.help("Scroll to the newest")
-					.accessibilityLabel("Scroll to the newest")
-					.padding(.bottom, 10)
-					.transition(.opacity.combined(with: .offset(y: 6)))
+			// The animation belongs to this button alone. Set on the scroll view, it also animated the rows a lazy
+			// stack places as they come near, and a session that loaded far from its end never came to rest.
+			ZStack {
+				if far && session.ready && placed {
+					Button { withAnimation(Th.ease(0.35)) { position.scrollTo(edge: .bottom) } } label: { Icon(name: "arrow-down") }
+						.buttonStyle(.floating)
+						.help("Scroll to the newest")
+						.accessibilityLabel("Scroll to the newest")
+						.padding(.bottom, 10)
+						.transition(.opacity.combined(with: .offset(y: 6)))
+				}
 			}
+			.animation(Th.easeOut(0.25), value: far)
 		}
-		.animation(Th.easeOut(0.25), value: far)
 		.quickLookPreview($preview)
 		.accessibilityIdentifier("transcript")
 	}
 }
 
+// Tells the transcript when something was added at its end, or when the queue under it took room from it. It is a
+// view of its own so that a reply streaming in, which changes with every word, draws this and the reply again and not
+// the transcript.
+private struct Growth: View {
+	let session: SessionModel
+	let grew: () -> Void
+
+	private var mark: String {
+		let last = session.items.last
+		return "\(session.items.count) \(last?.steps.count ?? 0) \(last?.steps.last?.output != nil) \(last?.steps.last?.calls.count ?? 0) \(last?.steps.last?.threads.count ?? 0) \(session.live.count) \(session.showStatus) \(session.queueRows.count)"
+	}
+
+	var body: some View {
+		Color.clear.onChange(of: mark) { grew() }
+	}
+}
+
+// The reply being written, word by word. Its text changes too often to be worth keeping once set.
+private struct LiveReply: View {
+	let session: SessionModel
+
+	var body: some View {
+		if !session.live.isEmpty { MarkdownView(text: session.live, kept: false).padding(.bottom, 16) }
+	}
+}
+
 // ---- One item ----
 
-private struct ItemView: View {
+// A row draws again only when its item changed. The transcript draws again whenever any item does, and without this
+// every row on screen would set its text again each time.
+private struct ItemView: View, Equatable {
 	let item: Item
 	let first: Bool
 	let session: SessionModel
 	let show: (Picture) -> Void
+
+	nonisolated static func == (a: ItemView, b: ItemView) -> Bool { a.item == b.item && a.first == b.first }
 
 	var body: some View {
 		switch item.kind {
@@ -119,9 +221,9 @@ private struct ItemView: View {
 		case .reply:
 			MarkdownView(text: item.text).padding(.bottom, 16).enter(item, session)
 		case .thought:
-			ThoughtView(text: item.text).padding(.bottom, 12).enter(item, session)
+			ThoughtView(id: item.id, text: item.text, session: session).padding(.bottom, 12).enter(item, session)
 		case .steps:
-			StepsCard(steps: item.steps, show: show).padding(.bottom, 16).enter(item, session)
+			StepsCard(steps: item.steps, session: session, show: show).padding(.bottom, 16).enter(item, session)
 		case .note:
 			HStack(alignment: .top, spacing: 8) {
 				Icon(name: "info").padding(.top, 2)
@@ -201,12 +303,14 @@ private struct FoldStyle: ButtonStyle {
 // ---- What the agent thought, folded to one line ----
 
 private struct ThoughtView: View {
+	let id: Int
 	let text: String
-	@State private var open = false
+	let session: SessionModel
 
 	var body: some View {
+		let open = session.unfolded.contains(id)
 		VStack(alignment: .leading, spacing: 0) {
-			Button { withAnimation(Th.ease(0.2)) { open.toggle() } } label: {
+			Button { withAnimation(Th.ease(0.2)) { session.fold(id) } } label: {
 				HStack(spacing: 8) {
 					Triangle().fill(Th.yellow).frame(width: 10, height: 9)
 					Text("Thought").font(.jost(13.5))
@@ -231,13 +335,14 @@ private struct ThoughtView: View {
 
 private struct StepsCard: View {
 	let steps: [Step]
+	let session: SessionModel
 	let show: (Picture) -> Void
 
 	var body: some View {
 		VStack(spacing: 0) {
 			ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
 				if index > 0 { Rectangle().fill(Th.line).frame(height: 1) }
-				StepRowView(step: step, show: show)
+				StepRowView(step: step, session: session, show: show)
 			}
 		}
 		.background(Th.surface)
@@ -248,12 +353,13 @@ private struct StepsCard: View {
 // A row's square is yellow while the agent runs it, plain once it is done, and red when it failed.
 private struct StepRowView: View {
 	let step: Step
+	let session: SessionModel
 	let show: (Picture) -> Void
-	@State private var open = false
+	private var open: Bool { session.unfolded.contains(step.id) }
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 0) {
-			Button { withAnimation(Th.ease(0.25)) { open.toggle() } } label: {
+			Button { withAnimation(Th.ease(0.25)) { session.fold(step.id) } } label: {
 				HStack(spacing: 10) {
 					mark
 					HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -480,6 +586,10 @@ private struct StatusLine: View {
 	let session: SessionModel
 
 	var body: some View {
+		if session.showStatus { line }
+	}
+
+	private var line: some View {
 		HStack(spacing: 10) {
 			Morph(size: 14)
 			Text(session.status).font(.jost(14)).foregroundStyle(Th.ink2).lineLimit(1)

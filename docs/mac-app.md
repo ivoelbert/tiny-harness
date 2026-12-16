@@ -58,6 +58,18 @@ Opening a session never takes the keyboard from where the person is working: the
 
 The window is designed at 1180 points wide and must hold together down to 760, with the sidebar open. The conversation's column is at most 760 points and prose stops at 640. Below 644 points of column, the calendar is the list, because a month cannot hold names there. Long names truncate at their end with the whole name in a tooltip.
 
+## Performance
+
+A session stays open for hours while others work beside it. The app must cost nothing while nothing on screen changes, and must not miss frames while the person scrolls or a reply is written. The first build of this app did neither, and nobody had measured it. Three decisions fixed it. Each number below is from a session of 150 events with 45 commands, and from the same session four times over, on a 60 Hz Mac.
+
+- **Nothing redraws on a clock while a session works.** The working shape is a Core Animation layer whose animation is handed to the system once (`MorphView` in `Design/Marks.swift`). As a SwiftUI `TimelineView(.animation)`, every mark was drawn again on the main thread at each screen refresh for as long as any session ran: three marks took 6 to 7% of a core with the app idle, and macOS listed the app as using significant energy. They now take nothing that `top` can measure.
+- **The transcript draws only the rows near the screen** (a `LazyVStack` in `Session/Transcript.swift`). Nothing animates the list itself: an animation set on the scroll view animates rows as the stack places them, and the layout then never comes to rest. With every row alive, a frame of scrolling cost time in proportion to the whole session: 33% of a core for the session and 64% for the long one, which missed one frame in twenty. Both now take about 26% and miss one or two frames in a hundred. Two things follow. What a row remembers, such as a step the person opened, lives in the session's model, because a row far off screen is discarded and comes back new. And the place a reader left is an item and where its top edge stood, not a distance, because the heights of rows that are not drawn are estimates.
+- **A reply being written costs what its new words cost.** The model shows the transcript new words 30 times a second however fast they arrive, the text view replaces only the end of its text, and the Markdown reader takes time in proportion to the reply's length. Before, each word set the whole reply again: a 600-word reply took a whole core while it streamed and missed 37% of frames, or 80% in the long session. It now takes 14% and misses about 5%, in either session.
+
+To measure, run a debug build with `TH_DEMO_FRAMES=1`. `TinyHarness/FrameProbe.swift` then prints, once a second, the frames shown, the frames missed, the longest gap between two frames, and the longest the main thread worked without rest. `macos/AGENTS.md` has the commands. Measure before and after any change to the transcript, the text views, or anything that animates. A screenshot cannot show a missed frame.
+
+One stall is known and open: about a second into a streamed reply, the main thread waits 60 to 100 ms for the GPU to take a layer's contents. It was measured on a virtual Mac, whose GPU is slow, and has not been measured on a real one.
+
 ## The iPhone
 
 The iPhone app will draw the line in the same place: iOS draws navigation, lists, sheets, and menus, and we draw the conversation, the composer, and the calendar on paper. Everything that is not a view already lives in `macos/Core`, which builds for the iPhone today. The control styles and the tokens in `Design/` use AppKit only for the text views and will move with small changes.

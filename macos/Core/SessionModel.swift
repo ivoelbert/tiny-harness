@@ -7,13 +7,16 @@ import ImageIO
 import Observation
 
 // A picture a command returned to the agent, as the bytes it arrived in and its size in pixels.
-struct Picture: Identifiable {
+struct Picture: Identifiable, Equatable {
 	let id = UUID()
 	let data: Data
 	let size: CGSize
+
+	// A picture never changes, so two with one id are the same without comparing their bytes.
+	static func == (a: Picture, b: Picture) -> Bool { a.id == b.id }
 }
 
-struct Call: Identifiable {
+struct Call: Identifiable, Equatable {
 	let id: Int
 	var tool: String
 	var arguments: String
@@ -23,7 +26,7 @@ struct Call: Identifiable {
 }
 
 // A thread the agent started, wrote to again, or deleted, as its row of the steps card names it.
-struct ThreadLink: Identifiable {
+struct ThreadLink: Identifiable, Equatable {
 	let id: Int
 	var thread: String
 	var name: String
@@ -32,7 +35,7 @@ struct ThreadLink: Identifiable {
 }
 
 // One row of a steps card: a command the agent ran, a run of calls to one MCP server, or a run of threads it started.
-struct Step: Identifiable {
+struct Step: Identifiable, Equatable {
 	enum Kind { case command, mcp, threads }
 	let id: Int
 	var kind: Kind
@@ -51,7 +54,8 @@ struct Step: Identifiable {
 	var threads: [ThreadLink] = []
 }
 
-struct Item: Identifiable {
+// Items and what they hold are Equatable so the transcript can tell which rows changed and draw only those.
+struct Item: Identifiable, Equatable {
 	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal }
 	let id: Int
 	var kind: Kind
@@ -97,7 +101,12 @@ final class SessionModel {
 	// Show a follow-up immediately, but only a row confirmed by the stream has an id we can cancel.
 	private var submissions: [QueuedMessage] = []
 	var queueRows: [QueuedMessage] { queued + submissions }
+	// The reply being written, as the transcript shows it. Words arrive faster than the screen draws, and each change
+	// here lays the reply out again, so `written` takes every word and `live` follows it about 30 times a second.
 	var live = ""
+	@ObservationIgnored private var written = ""
+	@ObservationIgnored private var liveAt = Date.distantPast
+	@ObservationIgnored private var liveTask: Task<Void, Never>?
 	var running = false
 	var startedAt: Date?
 	var status = "Working"
@@ -115,8 +124,13 @@ final class SessionModel {
 	var instructions: String?
 	// The branch could not be checked out; the dock says why and offers to change it or retry.
 	var checkoutError: String?
-	// Where the reader left the transcript, when not at the newest output, so coming back shows the same place.
-	@ObservationIgnored var readingAt: CGFloat?
+	// Where the reader left the transcript, when not at the newest output, so coming back shows the same place: an
+	// item, and where its top edge stood in the view. An item and not a distance, because a transcript draws only
+	// the rows near the screen and can only estimate how tall the rest are.
+	@ObservationIgnored var readingAt: (item: Int, top: CGFloat)?
+	// The thoughts and steps the reader opened, by id. Kept here and not in their rows, because a row that scrolls
+	// far off screen is discarded and would come back closed.
+	var unfolded: Set<Int> = []
 	var error: String?
 
 	@ObservationIgnored weak var app: AppModel?
@@ -153,6 +167,37 @@ final class SessionModel {
 
 	func settled(_ itemID: Int) {
 		if let index = items.firstIndex(where: { $0.id == itemID }), items[index].fresh { items[index].fresh = false }
+	}
+
+	// Adds words to the reply being written, or with nil clears it. The transcript is shown them at once when it has
+	// not changed for a moment, and otherwise with the words that follow.
+	private func write(_ words: String?) {
+		guard let words else {
+			liveTask?.cancel()
+			liveTask = nil
+			written = ""
+			if !live.isEmpty { live = "" }
+			return
+		}
+		written += words
+		let wait = 1.0 / 30 - Date().timeIntervalSince(liveAt)
+		if wait <= 0 {
+			live = written
+			liveAt = Date()
+		} else if liveTask == nil {
+			liveTask = Task { [weak self] in
+				try? await Task.sleep(for: .seconds(wait))
+				guard let self, !Task.isCancelled else { return }
+				self.liveTask = nil
+				self.live = self.written
+				self.liveAt = Date()
+			}
+		}
+	}
+
+	// Opens a thought or a step, or closes it again.
+	func fold(_ id: Int) {
+		if unfolded.remove(id) == nil { unfolded.insert(id) }
 	}
 
 	// ---- The event stream ----
@@ -276,19 +321,19 @@ final class SessionModel {
 			setRunning(true)
 		case "assistant":
 			// A reply that streamed in is already on screen, so its final copy replaces it without an entrance.
-			let streamed = !live.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-			live = ""
+			let streamed = !written.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+			write(nil)
 			for block in (event["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? [] { assistant(block, at: at, streamed: streamed) }
 		case "user":
 			for block in (event["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? [] where block["type"] as? String == "tool_result" { toolResult(block, at: at) }
 		case "stream_event":
 			let inner = event["event"] as? [String: Any] ?? [:]
 			if inner["type"] as? String == "content_block_start" {
-				live = ""
+				write(nil)
 				let kind = (inner["content_block"] as? [String: Any])?["type"] as? String ?? ""
 				if running { status = ["text": "Writing", "thinking": "Thinking", "tool_use": "Writing a command"][kind] ?? "Working" }
 			} else if inner["type"] as? String == "content_block_delta", let delta = inner["delta"] as? [String: Any], delta["type"] as? String == "text_delta" {
-				live += delta["text"] as? String ?? ""
+				write(delta["text"] as? String ?? "")
 			}
 		case "rate_limit_event":
 			app?.showUsage(event["rate_limit_info"] as? [String: Any])
@@ -336,7 +381,7 @@ final class SessionModel {
 		case "harness.notice":
 			items.append(make(.note, text: event["message"] as? String ?? ""))
 		case "harness.turn_end":
-			live = ""
+			write(nil)
 			let watched = ready && running
 			let continuing = event["continuing"] as? Bool == true
 			let stopped = event["stopped"] as? Bool == true

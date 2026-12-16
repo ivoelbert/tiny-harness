@@ -88,8 +88,13 @@ struct Icon: View {
 }
 
 // A running turn is one shape changing: a yellow triangle, a red square, a blue circle, and back. Each outline has the
-// same 24 points, cast from the middle at the same angles, so one melts into the next. Every mark reads one clock, so
-// the marks by the title, in the list, and beside the timer move together.
+// same 24 points, cast from the middle at the same angles, so one melts into the next. Every mark starts from the same
+// moment, so the marks by the title, in the list, and beside the timer move together.
+//
+// Core Animation runs it, not SwiftUI. A mark shows for as long as a session works, which can be hours, and a
+// TimelineView drew every mark again on the main thread at each screen refresh: three marks cost 7% of a core while
+// the app did nothing, and macOS reported the app for its battery use. A layer's animation is handed to the system
+// once and costs the app nothing after that (docs/mac-app.md, "Performance").
 struct Morph: View {
 	var size: CGFloat = 14
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -100,39 +105,94 @@ struct Morph: View {
 	static let square = points([50, 0, 63.4, 0, 78.9, 0, 100, 0, 100, 21.1, 100, 36.6, 100, 50, 100, 63.4, 100, 78.9, 100, 100, 78.9, 100, 63.4, 100, 50, 100, 36.6, 100, 21.1, 100, 0, 100, 0, 78.9, 0, 63.4, 0, 50, 0, 36.6, 0, 21.1, 0, 0, 21.1, 0, 36.6, 0])
 	static let circle = points([50, 0, 62.9, 1.7, 75, 6.7, 85.4, 14.6, 93.3, 25, 98.3, 37.1, 100, 50, 98.3, 62.9, 93.3, 75, 85.4, 85.4, 75, 93.3, 62.9, 98.3, 50, 100, 37.1, 98.3, 25, 93.3, 14.6, 85.4, 6.7, 75, 1.7, 62.9, 0, 50, 1.7, 37.1, 6.7, 25, 14.6, 14.6, 25, 6.7, 37.1, 1.7])
 
-	// The keyframes of the CSS animation: 0–22% triangle, 33–55% square, 66–88% circle.
-	private static let frames: [(at: Double, shape: Int)] = [(0, 0), (0.22, 0), (0.33, 1), (0.55, 1), (0.66, 2), (0.88, 2), (1, 0)]
-
 	var body: some View {
-		TimelineView(.animation(paused: reduceMotion)) { context in
-			// The shape is its color and nothing else: no edge, in the list or anywhere.
-			let (outline, color) = reduceMotion ? (Self.triangle, Th.yellow) : Self.frame(at: context.date)
-			MorphShape(points: outline).fill(color).frame(width: size, height: size)
-		}
-		.frame(width: size, height: size)
-		.accessibilityHidden(true)
-	}
-
-	static func frame(at date: Date) -> ([CGPoint], Color) {
-		let t = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
-		let shapes = [triangle, square, circle]
-		let colors = [Th.yellow, Th.red, Th.blueMark]
-		let index = frames.lastIndex { $0.at <= t } ?? 0
-		let a = frames[index], b = frames[min(index + 1, frames.count - 1)]
-		let f = b.at > a.at ? Bezier.ease.y(at: (t - a.at) / (b.at - a.at)) : 0
-		let from = shapes[a.shape], to = shapes[b.shape]
-		let outline = zip(from, to).map { CGPoint(x: $0.x + ($1.x - $0.x) * f, y: $0.y + ($1.y - $0.y) * f) }
-		return (outline, colors[a.shape].mix(with: colors[b.shape], by: f))
+		// The layer is laid over a blank square, so the mark has no text baseline of its own: a row lines its
+		// disclosure arrow up with the first baseline in it, and an AppKit view would offer its top edge as one.
+		Color.clear.frame(width: size, height: size)
+			.overlay { MorphMark(still: reduceMotion) }
+			.accessibilityHidden(true)
 	}
 }
 
-struct MorphShape: Shape {
-	let points: [CGPoint]
-	func path(in rect: CGRect) -> Path {
-		Path { p in
-			p.addLines(points.map { CGPoint(x: rect.minX + $0.x * rect.width, y: rect.minY + $0.y * rect.height) })
-			p.closeSubpath()
+private struct MorphMark: NSViewRepresentable {
+	let still: Bool
+	func makeNSView(context: Context) -> MorphView { MorphView() }
+	func updateNSView(_ view: MorphView, context: Context) { view.still = still }
+}
+
+final class MorphView: NSView {
+	// With motion reduced the mark is the yellow triangle and does not change.
+	var still = false { didSet { if still != oldValue { run() } } }
+	private let shape = CAShapeLayer()
+
+	override init(frame: NSRect) {
+		super.init(frame: frame)
+		wantsLayer = true
+		layer?.addSublayer(shape)
+	}
+
+	required init?(coder: NSCoder) { fatalError("MorphView is made in code") }
+
+	// A click on a row passes through its mark.
+	override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+	override func layout() {
+		super.layout()
+		run()
+	}
+
+	// A layer forgets its animations when its view leaves the window, and its colors are set for one appearance.
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		run()
+	}
+
+	override func viewDidChangeEffectiveAppearance() {
+		super.viewDidChangeEffectiveAppearance()
+		run()
+	}
+
+	// The view's y axis points up and the outlines are written with y pointing down.
+	private func path(_ points: [CGPoint]) -> CGPath {
+		let path = CGMutablePath()
+		path.addLines(between: points.map { CGPoint(x: $0.x * bounds.width, y: (1 - $0.y) * bounds.height) })
+		path.closeSubpath()
+		return path
+	}
+
+	private func run() {
+		guard window != nil, bounds.width > 0 else { return }
+		let paths = [Morph.triangle, Morph.square, Morph.circle].map(path)
+		var colors: [CGColor] = []
+		effectiveAppearance.performAsCurrentDrawingAppearance { colors = [Th.NS.yellow, Th.NS.red, Th.NS.blueMark].map(\.cgColor) }
+		// The shape is its color and nothing else: no edge, in the list or anywhere.
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		shape.frame = bounds
+		shape.path = paths[0]
+		shape.fillColor = colors[0]
+		CATransaction.commit()
+		shape.removeAllAnimations()
+		guard !still else { return }
+
+		// The keyframes of the page's CSS animation: 0–22% triangle, 33–55% square, 66–88% circle, then back.
+		let order = [0, 0, 1, 1, 2, 2, 0]
+		func keyframes(_ key: String, _ values: [Any]) -> CAKeyframeAnimation {
+			let animation = CAKeyframeAnimation(keyPath: key)
+			animation.values = order.map { values[$0] }
+			animation.keyTimes = [0, 0.22, 0.33, 0.55, 0.66, 0.88, 1]
+			animation.timingFunctions = Array(repeating: CAMediaTimingFunction(controlPoints: 0.2, 0, 0, 1), count: order.count - 1)
+			return animation
 		}
+		let morph = CAAnimationGroup()
+		morph.animations = [keyframes("path", paths), keyframes("fillColor", colors)]
+		morph.duration = Morph.period
+		morph.repeatCount = .infinity
+		morph.isRemovedOnCompletion = false
+		// Each mark begins at the last whole period of one clock, so all of them are at the same point of the change.
+		let now = shape.convertTime(CACurrentMediaTime(), from: nil)
+		morph.beginTime = now - now.truncatingRemainder(dividingBy: Morph.period)
+		shape.add(morph, forKey: "morph")
 	}
 }
 

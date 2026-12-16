@@ -38,6 +38,11 @@ class AppTestCase: XCTestCase {
 		app.textViews.matching(NSPredicate(format: "value CONTAINS %@", text)).firstMatch
 	}
 
+	// Turns the wheel over the transcript. A distance above zero shows what is further up.
+	func scrollTranscript(by distance: CGFloat) {
+		window.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.45)).scroll(byDeltaX: 0, deltaY: distance)
+	}
+
 	var composer: XCUIElement { app.textViews["composer"] }
 	var find: XCUIElement { app.searchFields["find"] }
 	// The toolbar draws each of its buttons as a button inside a button, so the first is the one to click.

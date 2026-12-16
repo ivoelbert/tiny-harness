@@ -80,6 +80,59 @@ final class SessionTests: AppTestCase {
 		XCTAssertEqual(act.label, "Send")
 	}
 
+	// ---- A long transcript, which draws only the rows near the screen ----
+
+	// The first text of the transcript whose top edge is on show, and where that edge is on the screen.
+	private func reading() -> (text: String, top: CGFloat)? {
+		let area = window.frame
+		for view in app.textViews.allElementsBoundByIndex where view.identifier != "composer" {
+			let top = view.frame.minY
+			if let text = view.value as? String, !text.isEmpty, top > area.minY + 80, top < area.maxY - 220 { return (text, top) }
+		}
+		return nil
+	}
+
+	func testComingBackToASessionShowsWhereItWasBeingRead() {
+		launch(open: "s-long")
+		titled("Find what makes each request slow")
+		let newest = transcript("make the change for part 12.")
+		appears(newest, "The end of the session")
+		scrollTranscript(by: 2600)
+		XCTAssertFalse(newest.exists && newest.isHittable, "The transcript did not scroll.")
+		guard let left = reading() else { return XCTFail("No text is on show.") }
+
+		sidebar("Say hello").click()
+		titled("Say hello")
+		sidebar("Find what makes each request slow").click()
+		titled("Find what makes each request slow")
+		let again = app.textViews.matching(NSPredicate(format: "value == %@", left.text)).firstMatch
+		appears(again, "The text that was being read")
+		let inPlace = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in abs(again.frame.minY - left.top) <= 2 }, object: nil)
+		XCTAssertEqual(XCTWaiter().wait(for: [inPlace], timeout: 5), .completed, "The text left at \(left.top) came back at \(again.frame.minY).")
+	}
+
+	func testAStepThatWasOpenedIsStillOpenAfterScrollingFarAway() {
+		launch(open: "s-long")
+		titled("Find what makes each request slow")
+		appears(transcript("make the change for part 12."), "The end of the session")
+		scrollTranscript(by: 500)
+		// Each part of the session checks the history once. The last of those rows is in the last part.
+		let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Check the history"))
+		appears(rows.firstMatch, "A step")
+		rows.allElementsBoundByIndex.last!.click()
+		let command = transcript("git log --oneline -8 -- src/health.ts")
+		appears(command, "The step's command")
+
+		// To the start of the session, which is far enough that the row is no longer drawn.
+		let start = transcript("Part 1: find out why the router is slow")
+		for _ in 0 ..< 12 where !start.exists { scrollTranscript(by: 9000) }
+		appears(start, "The start of the session")
+		app.buttons["Scroll to the newest"].click()
+		appears(transcript("make the change for part 12."), "The end of the session")
+		scrollTranscript(by: 500)
+		appears(command, "The command of the step that was opened")
+	}
+
 	func testCommandNStartsANewSessionReadyToWriteIn() {
 		launch(open: "s-hello")
 		titled("Say hello")

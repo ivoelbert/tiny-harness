@@ -29,6 +29,14 @@ final class MarkdownTests: XCTestCase {
 		guard nodes.count == 3, case .text("set my_var_name and ") = nodes[0], case .em = nodes[1] else { return XCTFail("\(nodes)") }
 	}
 
+	// An h and a ! are settled without trying the patterns unless a URL or an image could start there.
+	func testAnHStartsOnlyAURLAndAnExclamationMarkOnlyAnImage() {
+		let nodes = Markdown.parseInline("oh hello! which https://example.com/a has ![a chart](https://example.com/c.png)")
+		XCTAssertEqual(plain(nodes), "oh hello! which https://example.com/a has a chart")
+		guard nodes.count == 4, case .text("oh hello! which ") = nodes[0], case .link(_, "https://example.com/a") = nodes[1],
+		      case .text(" has ") = nodes[2], case .link(_, "https://example.com/c.png") = nodes[3] else { return XCTFail("\(nodes)") }
+	}
+
 	func testNothingInsideBackticksIsFormatting() {
 		let nodes = Markdown.parseInline("run `a **b** c` now")
 		guard nodes.count == 3, case .code("a **b** c") = nodes[1] else { return XCTFail("\(nodes)") }

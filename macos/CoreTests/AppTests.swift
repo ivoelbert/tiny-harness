@@ -246,6 +246,24 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(app.sheet, .claude)
 	}
 
+	func testAReplyBeingWrittenShowsEveryWordAndGivesWayToItsFinalCopy() async {
+		let app = await TestApp.make()
+		let session = await opened("s-hello", in: app)
+		let words = { (text: String) -> [String: Any] in ["type": "stream_event", "event": ["type": "content_block_delta", "delta": ["type": "text_delta", "text": text]]] }
+		session.apply(["type": "stream_event", "event": ["type": "content_block_start", "content_block": ["type": "text"]]])
+		// Words arrive faster than the transcript is shown them, and none is lost.
+		for word in ["One ", "two ", "three"] { session.apply(words(word)) }
+		await TestApp.wait("the words") { session.live == "One two three" }
+		// Of two that arrive together the second waits its turn, and the final copy arrives before it is shown.
+		session.apply(words(" four"))
+		session.apply(words(" five"))
+		session.apply(["type": "assistant", "message": ["content": [["type": "text", "text": "One two three four five"]]]])
+		XCTAssertEqual(session.live, "")
+		XCTAssertEqual(session.items.last?.text, "One two three four five")
+		try? await Task.sleep(for: .milliseconds(150))
+		XCTAssertEqual(session.live, "", "Words that were waiting to be shown came back after the reply's final copy.")
+	}
+
 	func testStoppingEndsTheTurnAsStoppedAndSettlesItsCommand() async {
 		let app = await TestApp.make()
 		let session = await opened("s-hello", in: app)

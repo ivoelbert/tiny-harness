@@ -130,6 +130,19 @@
 		"parentId": null
 	},
 	{
+		"id": "s-long",
+		"title": "Find what makes each request slow",
+		"createdAt": 1796472000000,
+		"updatedAt": 1796558400000,
+		"projectId": null,
+		"running": false,
+		"model": "opus",
+		"effort": "high",
+		"scheduleId": null,
+		"run": false,
+		"parentId": null
+	},
+	{
 		"id": "r-nightly",
 		"title": "Check dependencies for updates",
 		"createdAt": 1797333600000,

@@ -144,6 +144,11 @@ enum Markdown {
 			}
 			// Every inline form starts with one of these, so other characters are plain text at once.
 			guard "`[!h*_~".contains(chars[i]) else { plain.append(chars[i]); i += 1; continue }
+			// An h starts nothing but a bare URL, and a ! nothing but an image. Any other is a letter or a mark, and is
+			// settled here: copying the rest of the text to try the patterns on it, for every h in a reply, made
+			// reading a reply take time in proportion to the square of its length.
+			if chars[i] == "h", !chars[i...].starts(with: ["h", "t", "t", "p"]) { plain.append(chars[i]); i += 1; continue }
+			if chars[i] == "!", !(i + 1 < chars.count && chars[i + 1] == "[") { plain.append(chars[i]); i += 1; continue }
 			let rest = String(chars[i...])
 			// An underscore or a bare URL inside a word is plain text, as in snake_case names.
 			let insideWord = i > 0 && (chars[i - 1].isLetter || chars[i - 1].isNumber || chars[i - 1] == "_")
