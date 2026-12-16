@@ -210,7 +210,7 @@ private struct ItemView: View, Equatable {
 		case .user:
 			VStack(alignment: .trailing, spacing: 6) {
 				// Messages between agents are plain square blocks: the blue and its half circle are the person's.
-				ProseText(text: Prose.plain(item.text, font: Fonts.nsFont("Geist", 15, 450), color: item.fromAgent ? Th.NS.ink : Th.NS.white, height: 23), maxWidth: 526, hugs: true)
+				ProseText(text: Prose.plain(item.text, font: Fonts.nsFont("Geist", Th.text, 450), color: item.fromAgent ? Th.NS.ink : Th.NS.white, height: Th.messageLine), maxWidth: 460, hugs: true)
 					.padding(.vertical, 8).padding(.leading, item.fromAgent ? 14 : 20).padding(.trailing, 14)
 					.background(UnevenRoundedRectangle(topLeadingRadius: item.fromAgent ? 0 : 20, bottomLeadingRadius: item.fromAgent ? 0 : 20).fill(item.fromAgent ? Th.fill : Th.blue))
 					.enter(item, session, from: CGSize(width: 32, height: 0), duration: 0.45)
@@ -321,7 +321,7 @@ private struct ThoughtView: View {
 			.buttonStyle(FoldStyle())
 			.accessibilityValue(open ? "Expanded" : "Collapsed")
 			if open {
-				ProseText(text: Prose.plain(text, font: Fonts.nsFont("Geist", 14, 400), color: Th.NS.ink2, height: 22.5), maxWidth: Th.measure)
+				ProseText(text: Prose.plain(text, font: Fonts.nsFont("Geist", Th.text, 400), color: Th.NS.ink2, height: Th.textLine), maxWidth: Th.measure)
 					.padding(.leading, 16).padding(.vertical, 2)
 					.overlay(alignment: .leading) { Rectangle().fill(Th.yellow).frame(width: 2) }
 					.padding(.leading, 4).padding(.top, 4).padding(.bottom, 8)
@@ -364,7 +364,7 @@ private struct StepRowView: View {
 					mark
 					HStack(alignment: .firstTextBaseline, spacing: 10) {
 						Text(step.title)
-							.font(step.mono ? .mono(12) : .geist(13, 500))
+							.font(step.mono ? .mono(12) : .geist(Th.text, 500))
 							.foregroundStyle(step.running ? Th.ink : Th.ink2)
 							.lineLimit(1).layoutPriority(1)
 						if let detail = step.detail, !detail.isEmpty {

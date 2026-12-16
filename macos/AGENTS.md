@@ -18,7 +18,7 @@ Every view is one of two kinds, and the kinds do not mix.
 
 When paper needs a control the styles do not cover, add a style to `Design/Controls.swift`, built on `ControlStyle` so it has all three states. Do not write `.buttonStyle(.plain)` with hover drawn by hand, and do not make something that acts out of `onTapGesture`: both lose the press state, the focus ring, and VoiceOver, which is how the app this one replaced came to feel like a port.
 
-Colors, sizes, and fonts come from `Design/Theme.swift` (`Th`, `Fonts`). Failures are an alert (`app.report`) or a `SheetError` in the open sheet, and a success shows in the interface itself. There are no toasts.
+Colors, sizes, and fonts come from `Design/Theme.swift` (`Th`, `Fonts`). What people and the agent wrote is set at `Th.text` with the line heights beside it, never at a size written in a view; `docs/mac-app.md`, "Text", says why it is the system's 13 points and not the page's 15. Failures are an alert (`app.report`) or a `SheetError` in the open sheet, and a success shows in the interface itself. There are no toasts.
 
 ## What SwiftUI gets wrong on macOS 26
 

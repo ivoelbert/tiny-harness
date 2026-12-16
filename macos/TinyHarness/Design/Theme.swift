@@ -59,9 +59,16 @@ enum Th {
 	static func easeOut(_ duration: Double) -> Animation { .timingCurve(0.16, 1, 0.3, 1, duration: duration) }
 	static func spring(_ duration: Double) -> Animation { .timingCurve(0.34, 1.4, 0.64, 1, duration: duration) }
 
-	// The widths of the page: the conversation's column, and the measure prose stops at.
+	// The widths of the page: the conversation's column, and the measure prose stops at, which is about 80 letters.
 	static let column: CGFloat = 760
-	static let measure: CGFloat = 640
+	static let measure: CGFloat = 560
+
+	// The size of what people and the agent wrote: replies, messages, thoughts, a step's name, and the composer. It is
+	// the Mac's own body size, the sidebar's, so the window reads as one text (docs/mac-app.md, "Text"). A reply runs
+	// long and takes the looser line. A message and the composer take the tighter one.
+	static let text: CGFloat = 13
+	static let textLine: CGFloat = 21
+	static let messageLine: CGFloat = 20
 }
 
 // Jost is the harness's own voice. Geist sets what people and the agent wrote, and Geist Mono sets commands and code.

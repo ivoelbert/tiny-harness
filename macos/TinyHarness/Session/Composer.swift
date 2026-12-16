@@ -15,7 +15,7 @@ struct Composer: View {
 			ZStack(alignment: .topLeading) {
 				if session.draft.isEmpty {
 					Text(session.running && session.ready ? "Queue a follow-up" : "Ask the agent to build, fix, or explore something")
-						.font(.geist(15)).foregroundStyle(Th.ink3).padding(.top, 2)
+						.font(.geist(Th.text)).foregroundStyle(Th.ink3).frame(height: Th.messageLine).padding(.top, 2)
 						.allowsHitTesting(false).accessibilityHidden(true)
 				}
 				ComposerText(text: $session.draft, focused: $focused, height: $height, writing: shell.writing) { Task { await session.send() } }
@@ -65,7 +65,7 @@ struct QueuedMessages: View {
 						Text(message.fromAgent ? "Queued by agent" : "Queued")
 							.font(.jost(12.5, 600)).foregroundStyle(Th.ink2).fixedSize()
 						Text(message.text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
-							.font(.geist(13.5)).lineLimit(1).truncationMode(.tail)
+							.font(.geist(Th.text)).lineLimit(1).truncationMode(.tail)
 							.frame(maxWidth: .infinity, alignment: .leading)
 							.help("\(message.text)\n\(message.meta)")
 						Button { Task { await session.cancelQueued(message.id) } } label: { Icon(name: "x") }
@@ -143,12 +143,13 @@ struct ComposerText: NSViewRepresentable {
 		field.isVerticallyResizable = true
 		field.autoresizingMask = [.width]
 		let style = NSMutableParagraphStyle()
-		style.minimumLineHeight = 22.5
-		style.maximumLineHeight = 22.5
-		let font = Fonts.nsFont("Geist", 15, 400)
+		style.minimumLineHeight = Th.messageLine
+		style.maximumLineHeight = Th.messageLine
+		let font = Fonts.nsFont("Geist", Th.text, 400)
 		field.font = font
 		field.defaultParagraphStyle = style
-		field.typingAttributes = [.font: font, .paragraphStyle: style, .foregroundColor: Th.NS.ink, .baselineOffset: 2.5]
+		// The letters stand in the middle of their line, as the placeholder's do.
+		field.typingAttributes = [.font: font, .paragraphStyle: style, .foregroundColor: Th.NS.ink, .baselineOffset: (Th.messageLine - (font.ascender - font.descender + font.leading)) / 2]
 		field.textColor = Th.NS.ink
 		field.insertionPointColor = Th.NS.ink
 		field.selectedTextAttributes = [.backgroundColor: Th.NS.yellow, .foregroundColor: Th.NS.black]

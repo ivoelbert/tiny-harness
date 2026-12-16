@@ -130,7 +130,7 @@ enum Prose {
 
 	struct Tone {
 		var ink = Th.NS.ink
-		var size: CGFloat = 15
+		var size = Th.text
 		static let reply = Tone()
 		static let quoted = Tone(ink: Th.NS.ink2)
 	}
@@ -165,7 +165,8 @@ enum Prose {
 				if struck { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
 				out.append(NSAttributedString(string: text, attributes: attributes))
 			case .code(let text):
-				out.append(NSAttributedString(string: text, attributes: [.font: Fonts.nsFont("Geist Mono", size * 0.88, 400), .foregroundColor: color, .backgroundColor: Th.NS.fill]))
+				// Code in a line is a point smaller than the words around it, as a step's command is beside its name.
+				out.append(NSAttributedString(string: text, attributes: [.font: Fonts.nsFont("Geist Mono", size - 1, 400), .foregroundColor: color, .backgroundColor: Th.NS.fill]))
 			case .strong(let children): inline(children, size: size, weight: 650, color: color, slanted: slanted, struck: struck, into: out)
 			case .em(let children): inline(children, size: size, weight: weight, color: color, slanted: true, struck: struck, into: out)
 			case .strike(let children): inline(children, size: size, weight: weight, color: color, slanted: slanted, struck: true, into: out)
@@ -204,17 +205,17 @@ enum Prose {
 		for block in blocks {
 			switch block {
 			case .paragraph(let nodes):
-				paragraph(nodes, size: size, tone: tone, height: size * 1.6, gap: 11, into: running)
+				paragraph(nodes, size: size, tone: tone, height: Th.textLine, gap: 10, into: running)
 			case .heading(let level, let nodes):
-				let big: CGFloat = level == 1 ? 21 : level == 2 ? 17.5 : size
-				paragraph(nodes, size: big, weight: 650, tone: tone, height: (big * 1.3).rounded(), gap: 22, into: running)
+				let big: CGFloat = level == 1 ? 18 : level == 2 ? 15 : size
+				paragraph(nodes, size: big, weight: 650, tone: tone, height: (big * 1.3).rounded(), gap: 20, into: running)
 			case .list(let ordered, let items):
 				var counts: [Int: Int] = [:]
 				for (index, item) in items.enumerated() {
 					counts[item.depth, default: 0] += 1
 					for deeper in counts.keys where deeper > item.depth { counts[deeper] = 0 }
 					let marker = ordered ? "\(counts[item.depth]!)." : "▪"
-					paragraph(item.inline, size: size, tone: tone, height: size * 1.6, gap: index == 0 ? 11 : 4, indent: 4 + CGFloat(item.depth) * 20, marker: marker, into: running)
+					paragraph(item.inline, size: size, tone: tone, height: Th.textLine, gap: index == 0 ? 10 : 4, indent: 4 + CGFloat(item.depth) * 20, marker: marker, into: running)
 				}
 			case .code(let lang, let text): flush(); parts.append(.code(lang: lang, text: text))
 			case .table(let head, let rows): flush(); parts.append(.table(head: head, rows: rows))
@@ -284,7 +285,7 @@ private struct CodeBlock: View {
 			}
 			.padding(.leading, 14).padding(.trailing, 4).frame(height: 32)
 			ScrollView(.horizontal) {
-				ProseText(text: Prose.plain(text, font: Fonts.nsFont("Geist Mono", 12.75, 400), color: Th.NS.ink, height: 20))
+				ProseText(text: Prose.plain(text, font: Fonts.nsFont("Geist Mono", 12, 400), color: Th.NS.ink, height: 19))
 					.padding(.horizontal, 14).padding(.top, 2).padding(.bottom, 12)
 			}
 		}
@@ -313,8 +314,8 @@ private struct TableBlock: View {
 	// A cell wraps past 320 points, so one long cell does not stretch its column across the whole table.
 	private func cell(_ nodes: [Inline], weight: CGFloat) -> some View {
 		let text = NSMutableAttributedString()
-		Prose.inline(nodes, size: 13.5, weight: weight, color: Th.NS.ink, into: text)
-		text.addAttributes(Prose.style(Fonts.nsFont("Geist", 13.5, weight), height: 20), range: NSRange(location: 0, length: text.length))
+		Prose.inline(nodes, size: Th.text, weight: weight, color: Th.NS.ink, into: text)
+		text.addAttributes(Prose.style(Fonts.nsFont("Geist", Th.text, weight), height: Th.messageLine), range: NSRange(location: 0, length: text.length))
 		return ProseText(text: text, maxWidth: 320, hugs: true).padding(.vertical, 6)
 	}
 }

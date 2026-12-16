@@ -42,6 +42,17 @@ These are decisions, not gaps. Do not "fix" them toward the page.
 - **Moving a session and choosing a project are menus**, as are a session's other actions, offered in the toolbar, on a right click, and in the Session menu.
 - **The calendar's view, its project filter, and New Schedule are in the toolbar**, as in Calendar. The month's name and its arrows stay on the paper.
 - **Text passing under the toolbar is cut at a hard edge**, not faded, so half-faded words never sit behind the session's name.
+- **What people read is 13 points, not the page's 15.** "Text" below has the measurements.
+
+## Text
+
+What people and the agent wrote is set in Geist at 13 points, the Mac's own body size: replies, messages, thoughts, a step's name, table cells, and the composer. The size and its line heights are `Th.text`, `Th.textLine`, and `Th.messageLine` in `Design/Theme.swift`, and no view writes a size of its own for this text. Code is 12 points, in a block, in a line, and in a step's command.
+
+The page sets this text at 15 pixels beside a sidebar of 14. The Mac's sidebar is the system's, at 13, and beside it a reply at 15 read as a larger and heavier text than the window around it: the same sentence put down 28% more ink at Geist 15 than in the system font at 13. At Geist 13 the two are within 4%. Prose stops at 560 points, which keeps the page's 80 letters to a line at the smaller size.
+
+Font smoothing is not the difference, and turning it off is not a fix. The text view (`ProseText`) and SwiftUI's `Text` draw the same font at the same size to identical pixels, both with the system's smoothing. The page turns smoothing off for everything it draws. Turned off for the transcript alone, the transcript would be thinner than the chrome around it, and turned off for the app, the chrome would be thinner than every other window on the screen.
+
+The composer's placeholder stands on the line the typed text takes: both center their letters in a line of `Th.messageLine`, so the first letter typed does not move the line.
 
 ## The keyboard
 
@@ -56,7 +67,7 @@ Opening a session never takes the keyboard from where the person is working: the
 
 ## Widths
 
-The window is designed at 1180 points wide and must hold together down to 760, with the sidebar open. The conversation's column is at most 760 points and prose stops at 640. Below 644 points of column, the calendar is the list, because a month cannot hold names there. Long names truncate at their end with the whole name in a tooltip.
+The window is designed at 1180 points wide and must hold together down to 760, with the sidebar open. The conversation's column is at most 760 points and prose stops at 560. Below 644 points of column, the calendar is the list, because a month cannot hold names there. Long names truncate at their end with the whole name in a tooltip.
 
 ## Performance
 

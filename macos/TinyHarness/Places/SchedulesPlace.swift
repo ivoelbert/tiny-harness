@@ -382,14 +382,14 @@ struct ProposalCard: View {
 	@ViewBuilder private var prompt: some View {
 		if place == .conversation {
 			ScrollView {
-				ProseText(text: Prose.plain(info.prompt, font: Fonts.nsFont("Geist", 14, 400), color: Th.NS.ink2, height: 21))
+				ProseText(text: Prose.plain(info.prompt, font: Fonts.nsFont("Geist", Th.text, 400), color: Th.NS.ink2, height: Th.messageLine))
 					.frame(maxWidth: .infinity, alignment: .leading)
 			}
 			.frame(maxHeight: 172)
 			.fixedSize(horizontal: false, vertical: true)
 		} else {
 			VStack(alignment: .leading, spacing: 4) {
-				Text(info.prompt).font(.geist(14)).lineSpacing(5).foregroundStyle(Th.ink2)
+				Text(info.prompt).font(.geist(Th.text)).lineSpacing(4).foregroundStyle(Th.ink2)
 					.lineLimit(whole ? nil : 2).fixedSize(horizontal: false, vertical: true)
 					.frame(maxWidth: .infinity, alignment: .leading)
 				if !whole && info.prompt.count > 140 {
