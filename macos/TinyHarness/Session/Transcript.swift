@@ -109,8 +109,9 @@ struct TranscriptView: View {
 		// read as a mistake on paper.
 		.scrollEdgeEffectStyle(.hard, for: .top)
 		.scrollPosition($position)
+		// Only the iPhone watches the height, for its keyboard. The Mac is not told of a change it has no use for.
 		.onScrollGeometryChange(for: Offsets.self) { g in
-			Offsets(top: g.contentOffset.y, below: g.contentSize.height - g.visibleRect.maxY, height: g.visibleRect.height)
+			Offsets(top: g.contentOffset.y, below: g.contentSize.height - g.visibleRect.maxY, height: Th.phone ? g.visibleRect.height : 0)
 		} action: { old, new in
 			reading.top = new.top
 			reading.note()

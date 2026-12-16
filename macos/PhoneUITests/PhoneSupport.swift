@@ -12,12 +12,12 @@ class PhoneTestCase: XCTestCase {
 	}
 
 	// Starts the app. `state` is what TH_DEMO_STATE takes, such as "signed-out" or "no-claude". A simulator's app
-	// reads the Mac's files, so the demo's answers stay where they are.
+	// reads the Mac's files, so the demo's answers stay where they are. `more` is any other variable of the demo.
 	@discardableResult
-	func launch(state: String = "", open: String? = nil) -> XCUIApplication {
+	func launch(state: String = "", open: String? = nil, more: [String: String] = [:]) -> XCUIApplication {
 		let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Fixtures")
 		app = XCUIApplication()
-		app.launchEnvironment = ["TH_DEMO": fixtures.path, "TH_DEMO_STATE": state]
+		app.launchEnvironment = ["TH_DEMO": fixtures.path, "TH_DEMO_STATE": state].merging(more) { $1 }
 		if let open { app.launchEnvironment["TH_DEMO_OPEN"] = open }
 		app.launch()
 		if !state.contains("signed-out") && open == nil { appears(bar("Sessions"), "The list of sessions") }

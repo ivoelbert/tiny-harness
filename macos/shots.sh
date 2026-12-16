@@ -1,0 +1,65 @@
+#!/bin/zsh
+# Takes pictures of either app on the demo, in light and dark, so a change people can see is looked at in every state
+# it touches. `macos/shots.sh phone` builds the iPhone app, starts it in the booted simulator in each state below, and
+# saves /tmp/th-shots/phone-<state>-<light or dark>.png. `macos/shots.sh mac` does the same with the Mac app's window,
+# 1180x720 unless WINDOW is set, such as WINDOW=760x620. States named after `phone` or `mac` are the only ones taken.
+# A state is a name and the demo's variables that show it; add one to the list when the demo learns a new one. A
+# state that needs a tap, such as an open menu, is not here: reach it from a temporary UI test (macos/AGENTS.md).
+# A fresh cloud Mac needs macos/setup.sh first.
+set -e
+cd "${0:A:h}"
+typeset -A states=(
+	signin "TH_DEMO_STATE=signed-out"
+	claude "TH_DEMO_STATE=no-claude"
+	empty "TH_DEMO_STATE=empty"
+	home ""
+	session "TH_DEMO_OPEN=s-flaky"
+	long "TH_DEMO_OPEN=s-long"
+	schedules "TH_DEMO_PLACE=schedules"
+	projects "TH_DEMO_PLACE=projects"
+	project "TH_DEMO_PLACE=project"
+	connections "TH_DEMO_SHEET=connections"
+	settings "TH_DEMO_OPEN=s-flaky TH_DEMO_SHEET=settings"
+	newschedule "TH_DEMO_SHEET=new-schedule"
+	newproject "TH_DEMO_SHEET=new-project"
+)
+order=(signin claude empty home session long schedules projects project connections settings newschedule newproject)
+app=$1
+[[ $app == phone || $app == mac ]] || { echo "usage: macos/shots.sh phone|mac [state ...], where a state is one of: $order"; exit 1; }
+shift
+wanted=(${@:-$order})
+for state in $wanted; do (( ${+states[$state]} )) || { echo "No state is named $state. The states are: $order"; exit 1; }; done
+mkdir -p /tmp/th-shots
+
+if [[ $app == phone ]]; then
+	xcodebuild build -project TinyHarness.xcodeproj -scheme Phone -destination 'generic/platform=iOS Simulator' -derivedDataPath ${TH_PHONE_BUILD:-/tmp/th-phone} \
+		CODE_SIGNING_ALLOWED=NO > /tmp/th-shots/build.log 2>&1 || { grep "error:" /tmp/th-shots/build.log | sort -u; exit 1; }
+	xcrun simctl install booted ${TH_PHONE_BUILD:-/tmp/th-phone}/Build/Products/Debug-iphonesimulator/tiny-harness.app
+	for look in light dark; do
+		xcrun simctl ui booted appearance $look
+		for state in $wanted; do
+			xcrun simctl terminate booted dev.tinyharness.ios > /dev/null 2>&1 || true
+			env SIMCTL_CHILD_TH_DEMO="$PWD/Fixtures" ${${=states[$state]}/#/SIMCTL_CHILD_} xcrun simctl launch booted dev.tinyharness.ios > /dev/null
+			sleep ${WAIT:-4}
+			xcrun simctl io booted screenshot /tmp/th-shots/phone-$state-$look.png > /dev/null 2>&1
+			echo /tmp/th-shots/phone-$state-$look.png
+		done
+	done
+	xcrun simctl ui booted appearance light
+else
+	xcodebuild build -project TinyHarness.xcodeproj -scheme TinyHarness -derivedDataPath ${TH_BUILD:-/tmp/th-build} \
+		CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= > /tmp/th-shots/build.log 2>&1 || { grep "error:" /tmp/th-shots/build.log | sort -u; exit 1; }
+	for look in light dark; do
+		for state in $wanted; do
+			pkill -x tiny-harness 2> /dev/null && sleep 1
+			shows=(); for variable in ${=states[$state]}; do shows+=(--env $variable); done
+			open -n ${TH_BUILD:-/tmp/th-build}/Build/Products/Debug/tiny-harness.app --env TH_DEMO="$PWD/Fixtures" --env TH_DEMO_APPEARANCE=$look \
+				--env TH_DEMO_WINDOW=${WINDOW:-1180x720} $shows
+			sleep ${WAIT:-5}
+			screencapture -x -C /tmp/th-shots/mac-$state-$look.png
+			sips -Z 1600 /tmp/th-shots/mac-$state-$look.png > /dev/null
+			echo /tmp/th-shots/mac-$state-$look.png
+		done
+	done
+	pkill -x tiny-harness 2> /dev/null || true
+fi

@@ -11,12 +11,13 @@ class AppTestCase: XCTestCase {
 		continueAfterFailure = false
 	}
 
-	// Starts the app. `state` is what TH_DEMO_STATE takes, such as "signed-out" or "no-claude".
+	// Starts the app. `state` is what TH_DEMO_STATE takes, such as "signed-out" or "no-claude", and `more` is any
+	// other variable of the demo.
 	@discardableResult
-	func launch(state: String = "", open: String? = nil, size: String = "1180x720") -> XCUIApplication {
+	func launch(state: String = "", open: String? = nil, size: String = "1180x720", more: [String: String] = [:]) -> XCUIApplication {
 		let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Fixtures")
 		app = XCUIApplication()
-		app.launchEnvironment = ["TH_DEMO": fixtures.path, "TH_DEMO_STATE": state, "TH_DEMO_WINDOW": size]
+		app.launchEnvironment = ["TH_DEMO": fixtures.path, "TH_DEMO_STATE": state, "TH_DEMO_WINDOW": size].merging(more) { $1 }
 		if let open { app.launchEnvironment["TH_DEMO_OPEN"] = open }
 		app.launch()
 		if !state.contains("signed-out") { XCTAssertTrue(sidebar("Projects").waitForExistence(timeout: 10), "The window did not open.") }

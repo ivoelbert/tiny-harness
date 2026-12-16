@@ -44,7 +44,8 @@ When SwiftUI cannot do what the Mac does, wrap the AppKit control (`NSSearchFiel
 - To move the transcript by an exact distance, use `Reading.scroll(by:)` in `Session/Transcript.swift`, which reaches the system's own scroll view through `ScrollReach` (`Design/Controls.swift`). `ScrollPosition.scrollTo(y:)` is off by the toolbar's height and moves again at the next layout.
 - Run all of `UITests/SessionTests` after a change to the transcript, not only the test for what you changed. The hang above showed only when one test followed another.
 - Text that changes many times a second changes `SessionModel` at most 30 times a second, as `write(_:)` does for `live`. `ProseText` replaces only the end of its text, so appending to a text is cheap and replacing its start is not.
-- After a change to `Session/Transcript.swift`, `Design/Prose.swift`, `Design/Marks.swift`, or the parts of `SessionModel` they read, measure scrolling and a streamed reply in `s-long` before and after, and report both numbers. The commands are under "Run it and look at it".
+- After a change to how `Session/Transcript.swift`, `Design/Prose.swift`, `Design/Marks.swift`, or the parts of `SessionModel` they read lay out, draw, or update, run `macos/check.sh perf` once and report the four lines it prints. It fails when either app misses more than a quarter of its frames while a reply is written or `s-long` scrolls, which is what a real mistake costs: the transcript missed 37 to 80% before it was lazy. A change that moves code or ports it to the other platform needs no measurement.
+- Do not compare two builds' frames by hand on a cloud Mac. The same build missed 8% in one run and 14% in the next, and 27 runs could not tell a build from `main`. When `check.sh perf` passes, a smaller difference is not measurable there; say so and go on.
 
 ## One set of views, two platforms
 
@@ -91,9 +92,9 @@ These environment variables put the demo in any state without clicking to it:
 - `TH_DEMO_SHEET`: `claude`, `settings`, `connections`, `project-connections`, `project`, `new-project`, `schedule`, or `new-schedule`.
 - `TH_DEMO_APPEARANCE`: `light` or `dark`. On the Mac, `TH_DEMO_WINDOW` is a size such as `760x620`, and `TH_DEMO_UPDATE=1` offers an update. On the iPhone, `TH_DEMO_NEW` starts in a new session, in the project whose id it holds; started this way with the simulator set to dark, the bar over it stays light, which a new session reached by a tap does not do.
 - `TH_DEMO_FRAMES=1` prints a line a second to stderr such as `frames 1797425000 shown 58 missed 2 worst 34ms busiest 21ms`: the frames shown and missed, the longest gap between two frames, and the longest the main thread worked without rest. A path, such as `TH_DEMO_FRAMES=/tmp/frames.log`, writes the lines to that file, which is how to read them from the iPhone app in a simulator.
-- A message that contains "slow" runs until stopped, "fail" ends in an error, and "no branch" is refused like a missing branch, and "delete thread" has the agent delete the session's finished threads. The Claude code "wrong" is refused.
+- A message that contains "slow" runs until stopped, "fail" ends in an error, and "no branch" is refused like a missing branch, and "delete thread" has the agent delete the session's finished threads. "long reply" is answered with about 450 words, which take six seconds to write. The Claude code "wrong" is refused.
 
-To measure, build with the optimizer on, because a plain debug build is several times slower than what people run and the demo exists only in debug builds. Scroll the transcript or send a long message (the demo writes it back word by word, about 80 words a second), then add up the `frames` lines. Compare CPU with `top -pid`. When frames are missed, `sample <pid> 5` shows where the main thread spent its time.
+`macos/check.sh perf` measures both apps: it builds them with the optimizer on, has `UITests/PerfTests` and `PhoneUITests/PhonePerfTests` send "long reply" and scroll `s-long`, and adds up the `frames` lines between the marks they print. When it fails, look by hand: build with the optimizer on as below, because a plain debug build is several times slower than what people run and the demo exists only in debug builds, then `sample <pid> 5` shows where the main thread spent its time and `top -pid` what the app costs.
 
 ```sh
 xcodebuild -project TinyHarness.xcodeproj -scheme TinyHarness -derivedDataPath /tmp/th-opt \
@@ -103,7 +104,7 @@ open -n /tmp/th-opt/Build/Products/Debug/tiny-harness.app --stderr /tmp/app.log 
   --env TH_DEMO="$PWD/Fixtures" --env TH_DEMO_OPEN=s-long --env TH_DEMO_FRAMES=1
 ```
 
-After a change people can see, take screenshots (`screencapture -x -C`) and look at them in light and dark, at 1180 and 760 points wide, and in the empty and failed states. In an Amp orb, start a Mac satellite with the image `macos-26` and `sync_paths: ["macos"]`. A fresh satellite cannot take screenshots or run UI tests until the agent's process is allowed to: insert `kTCCServiceScreenCapture`, `kTCCServiceAccessibility`, and `kTCCServicePostEvent` for `/opt/namespace/vmguest` into `/Library/Application Support/com.apple.TCC/TCC.db` with `sudo sqlite3`, then `sudo killall tccd`.
+After a change people can see, take pictures and look at them in light and dark, at 1180 and 760 points wide, and in the empty and failed states. `macos/shots.sh mac session connections` saves the Mac's window in those states of the demo, in light and dark, to `/tmp/th-shots`; `WINDOW=760x620` narrows the window, and no names means every state it knows. `macos/shots.sh phone` does the same in the simulator. In an Amp orb, start a Mac satellite with the image `macos-26` and `sync_paths: ["macos"]`, then run `macos/setup.sh` once: a fresh satellite cannot take pictures or run UI tests until that allows the agent's process to, and it starts the simulator.
 
 The iPhone app runs on the same demo in a simulator, which reads the Mac's files. `simctl` hands a variable to the app when its name starts with `SIMCTL_CHILD_`:
 
@@ -124,6 +125,8 @@ After a change to a shared view, look at it on both: the Mac's window and the iP
 - `macos/check.sh` builds the iPhone app and runs `CoreTests`. It takes a few minutes. Run it after any change to Core.
 - `macos/check.sh ui` also runs `UITests`, which click and type in the real Mac app on the demo. It takes about five minutes and needs a Mac whose screen can be driven. Run it before you push anything under `macos/`.
 - `macos/check.sh phone` runs `PhoneUITests`, which tap and type in the iPhone app in a simulator. It takes about four minutes. Run it before you push a change to `Phone/` or to any view both apps build.
+- `macos/check.sh perf` counts the frames both apps miss, in about four minutes. "Keeping it fast" says when to run it.
+- Run these one after another. The Mac's tests need the keyboard, and a simulator running beside them takes it: side by side, a Mac test that typed a name failed.
 
 A rule or a state change belongs in `CoreTests`, tested through `AppModel` on the demo (`TestApp.make()`). What only a window has belongs in `UITests`: a click, a key, where the keyboard goes, a sheet opening and closing.
 
@@ -133,6 +136,6 @@ In UI tests, use the helpers in `UITests/Support.swift`: `titled()` because the 
 
 ## Shipping
 
-A push to `main` that touches `macos/` publishes a release, and every installed app updates itself to it within four hours. Ship only finished work that passed `macos/check.sh ui`, following the root AGENTS.md's Shipping section. `.github/workflows/mac.yml` runs `macos/check.sh` before it packages, so a failing unit test or an iPhone app that does not build stops the release; it does not run either app's UI tests.
+A push to `main` that touches `macos/` publishes a release, and every installed app updates itself to it within four hours. Markdown files, `shots.sh`, and `setup.sh` are not the app: a push that changes only those publishes nothing and needs no UI tests. Ship only finished work that passed `macos/check.sh ui`, following the root AGENTS.md's Shipping section. `.github/workflows/mac.yml` runs `macos/check.sh` before it packages, so a failing unit test or an iPhone app that does not build stops the release; it does not run either app's UI tests.
 
 The iPhone app reaches people through TestFlight, and nothing in CI uploads it. Its bundle ID is `dev.tinyharness.ios`. A build is an archive of the `Phone` scheme, uploaded to App Store Connect with a build number larger than the last one's. Archive it with `CODE_SIGNING_ALLOWED=NO` and let `xcodebuild -exportArchive` sign it: a signed archive wants a development profile, which Apple refuses while the team has no registered device. Upload only when the user asks for a build.

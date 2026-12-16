@@ -306,9 +306,12 @@ actor Demo: Transport {
 		if let index = sessions.firstIndex(where: { $0["id"] as? String == id }) { sessions[index]["running"] = value }
 	}
 
+	// What "long reply" is answered with: eight paragraphs, about 450 words, which take about six seconds to write.
+	private static let long = (1 ... 8).map { "Paragraph \($0). " + Array(repeating: "The quick brown fox jumps over the lazy dog.", count: 6).joined(separator: " ") }.joined(separator: "\n\n")
+
 	// A message gets a short scripted turn: one command, then a reply written a word at a time. A message that says
 	// "slow" runs until stopped, "wait for threads" waits for a follow-up or Stop,
-	// "background work" gives two results with a pause, "fail" ends in an error,
+	// "background work" gives two results with a pause, "fail" ends in an error, "long reply" gets a long one,
 	// "no branch" is refused like a missing branch, and "delete thread" deletes the session's finished threads.
 	private func message(_ id: String, _ body: [String: Any]) throws -> [String: Any] {
 		let index = try session(id)
@@ -370,7 +373,7 @@ actor Demo: Transport {
 					emit(id, ["type": "harness.thread", "thread": gone, "name": thread["title"] as? String ?? "", "deleted": true])
 				}
 			}
-			let reply = "This is the demo, so nothing ran. You wrote: \(text)"
+			let reply = text.contains("long reply") ? Self.long : "This is the demo, so nothing ran. You wrote: \(text)"
 			emit(id, ["type": "stream_event", "event": ["type": "content_block_start", "content_block": ["type": "text"]]])
 			for word in reply.split(separator: " ", omittingEmptySubsequences: false) {
 				if !(await pause(12)) { stopped = true; break }
