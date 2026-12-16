@@ -1,5 +1,5 @@
 # The session image: a plain Linux machine with the stock Claude Code CLI. No harness code runs in it.
-FROM node:24-trixie-slim
+FROM mirror.gcr.io/library/node:24-trixie-slim
 
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends \

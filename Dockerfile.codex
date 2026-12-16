@@ -1,5 +1,5 @@
 # Offline Codex checks use a separate image. Claude sessions never install Codex or the fixture.
-FROM node:24-trixie-slim
+FROM mirror.gcr.io/library/node:24-trixie-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends git tini procps bubblewrap \
 	&& rm -rf /var/lib/apt/lists/* \
