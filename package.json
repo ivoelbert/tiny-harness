@@ -6,6 +6,7 @@
 		"types": "wrangler types",
 		"check": "wrangler types && tsc --noEmit",
 		"test": "node --test test/",
+		"test:codex": "npm exec --yes --package=@openai/codex@0.178.0 -- node --test scripts/check-codex.mjs",
 		"oauth-app": "node scripts/oauth-app.mjs",
 		"sign-in": "node scripts/sign-in.mjs",
 		"billing": "node scripts/billing.mjs",

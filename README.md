@@ -253,4 +253,7 @@ It is not on TestFlight or the App Store yet. To run it, build the `Phone` schem
 ```sh
 npm run check   # types
 npm test        # unit tests: request policy, event reader, MCP validation and sealing, the built-in servers, OAuth state and addresses, Markdown, snapshot cleanup, schedule times
+npm run test:codex  # optional: run stock Codex against a local Responses fixture
 ```
+
+The Codex runner is a development preview, separate from live sessions. The check downloads a pinned Codex CLI, gives it an empty home and a temporary workspace, and serves scripted model responses on loopback. It checks a real shell edit, streaming, transcript replay, resuming in a new process, and a rejected request. It doesn't need a ChatGPT login or API key. The deployed harness still runs Claude Code only.

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { CodexTranscript } from "../src/codex.ts";
 
 // Run the actual gateway, registry and session against SQLite. Only the Worker runtime and machine are
 // stand-ins. The machine can hold a follower open indefinitely and deliver late bytes after an alarm.
@@ -149,6 +150,37 @@ test("a stalled follower and late bytes cannot lose a result, duplicate it, or r
 	await finish(root, result("another answer"));
 	assert.equal(session.reply().reply, "another answer");
 	assert.deepEqual(events().filter(e => e.type === "result").map(e => e.result), ["full answer 🐝", "postscript", "another answer"]);
+});
+
+test("Codex transcript lines replay once after a restart and only the final answer reaches the parent", async () => {
+	const { get, root, finish, events, restart } = family();
+	await get(root).send(message("check the build"), root);
+	const transcript = new CodexTranscript();
+	const line = (notification) => {
+		const event = transcript.accept(notification);
+		return event ? JSON.stringify(event) + "\n" : "";
+	};
+	const completed = (item) => line({ method: "item/completed", params: { item } });
+	const command = { type: "commandExecution", id: "call_1", command: "npm test" };
+	const prefix = completed({ type: "agentMessage", phase: "commentary", text: "Checking" })
+		+ completed({ type: "reasoning", content: ["private"] })
+		+ line({ method: "item/started", params: { item: command } });
+	await finish(root, prefix, `running ${Buffer.byteLength(prefix)}`);
+	const session = restart();
+	const log = prefix + completed({ ...command, status: "failed", exitCode: 1, aggregatedOutput: "missing dependency" })
+		+ completed({ type: "contextCompaction" })
+		+ line({ method: "item/agentMessage/delta", params: { delta: "Install" } })
+		+ completed({ type: "agentMessage", phase: "final_answer", text: "Install dependencies first." })
+		+ line({ method: "turn/completed", params: { turn: { status: "completed", durationMs: 481 } } });
+	await finish(root, log);
+	const replay = events().filter((event) => !event.type.startsWith("harness."));
+	assert.deepEqual(replay.map((event) => event.type), ["assistant", "assistant", "user", "system", "assistant", "result"]);
+	assert.equal(replay[0].message.content[0].text, "Checking");
+	assert.equal(replay[2].message.content[0].tool_use_id, replay[1].message.content[0].id);
+	assert.equal(replay[2].message.content[0].is_error, true);
+	assert.equal(replay[3].subtype, "compact_boundary");
+	assert.equal(session.reply().state, "done");
+	assert.equal(session.reply().reply, "Install dependencies first.");
 });
 
 test("FIFO queue survives object replacement, cancels by ID, and never notifies idle between turns", async () => {
