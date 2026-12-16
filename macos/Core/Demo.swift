@@ -129,6 +129,7 @@ actor Demo: Transport {
 			}
 			return [:] as [String: Any]
 		case ("POST", "sessions", 3) where at(2) == "messages": return try message(at(1)!, body)
+		case ("POST", "sessions", 3) where at(2) == "fork": return try fork(at(1)!, turn: body["turn"] as? Int)
 		case ("DELETE", "sessions", 4) where at(2) == "queue":
 			let id = at(1)!, queued = at(3)!
 			guard let index = queues[id]?.firstIndex(where: { $0["id"] as? String == queued }) else { return ["removed": false] }
@@ -234,9 +235,29 @@ actor Demo: Transport {
 		for line in text.split(separator: "\n") {
 			guard let event = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
 			log.append((log.count + 1, event))
+			if event["type"] as? String == "harness.turn_end", event["exitCode"] as? Int == 0, event["stopped"] as? Bool != true, let turn = event["turn"] as? Int {
+				log.append((log.count + 1, saved(turn)))
+			}
 		}
 		logs[id] = log
 		return log
+	}
+
+	private func saved(_ turn: Int) -> [String: Any] {
+		["type": "harness.saved", "turn": turn, "until": now() + 30 * 86_400_000]
+	}
+
+	private func fork(_ source: String, turn: Int?) throws -> [String: Any] {
+		let row = sessions[try session(source)]
+		let history = log(source)
+		guard let turn, let end = history.firstIndex(where: { $0.event["type"] as? String == "harness.saved" && $0.event["turn"] as? Int == turn }) else {
+			throw Refusal(message: "The saved workspace for this reply is no longer available.", status: 409)
+		}
+		let id = create(row)["id"] as! String
+		sessions[0]["title"] = "Fork of \(row["title"] as? String ?? "Untitled session")"
+		choices[id] = choices[source]
+		logs[id] = history[...end].filter { !["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer"].contains($0.event["type"] as? String ?? "") }
+		return sessions[0]
 	}
 
 	private func setup(_ row: [String: Any]) -> [String: Any] {
@@ -377,11 +398,13 @@ actor Demo: Transport {
 		if stopped || failed {
 			for row in queues.removeValue(forKey: id) ?? [] { emit(id, ["type": "harness.unqueued", "id": row["id"]!]) }
 		}
-		var end: [String: Any] = ["type": "harness.turn_end", "exitCode": 0]
+		let turn = log(id).count { $0.event["type"] as? String == "harness.user" }
+		var end: [String: Any] = ["type": "harness.turn_end", "turn": turn, "exitCode": 0]
 		if stopped { end["stopped"] = true } else if failed { end["error"] = "The demo turn failed, as the message asked." }
 		let next = queues[id]?.first
 		if next != nil { end["continuing"] = true }
 		emit(id, end)
+		if !stopped && !failed { emit(id, saved(turn)) }
 		if let next {
 			queues[id]?.removeFirst()
 			begin(id, next)

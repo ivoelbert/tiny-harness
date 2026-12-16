@@ -580,6 +580,16 @@ hooks.threads = () => {
 	clearTimeout(threadsTimer);
 	threadsTimer = setTimeout(() => void refreshSessions().catch(() => {}), 300);
 };
+hooks.fork = async (source, turn) => {
+	try {
+		const fork = await api("POST", `/sessions/${source.id}/fork`, { turn });
+		if (!listed(fork.id)) state.sessions.unshift(fork);
+		if (state.current === source && state.view === "session") openSession(fork.id, { history: "push" });
+		else renderWorkspace();
+	} catch (error) {
+		toast(error.message, "alert");
+	}
+};
 hooks.openThread = async (id) => {
 	try {
 		if (!listed(id)) await refreshSessions();

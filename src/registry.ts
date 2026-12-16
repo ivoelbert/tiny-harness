@@ -10,6 +10,7 @@ import { describe, nextAfter, occurrences, validTimezone, type RunInfo, type Run
 import type { Connections } from "./session";
 import { SESSION_MS, mayJoin, randomToken, sha256, type Identity } from "./signin";
 import type { NewThread, ThreadMessage } from "./threads";
+import { TITLE_LENGTH } from "./title";
 import { seal, unseal } from "./vault";
 
 // `scheduleId` names the schedule that started a session. `run` is true until the person writes in it: until then
@@ -246,8 +247,26 @@ export class Registry extends DurableObject<Env> {
 		return { session, setup: project && startingPoint(project, options) };
 	}
 
-	private insert(given: Pick<SessionInfo, "title" | "projectId" | "scheduleId" | "run" | "parentId" | "model" | "effort">): SessionInfo {
-		const session: SessionInfo = { id: crypto.randomUUID(), createdAt: Date.now(), updatedAt: Date.now(), running: false, ...given };
+	async fork(user: string, source: string, turn: number) {
+		const id = crypto.randomUUID();
+		// Publish the row only once its entire history and disk are ready to open.
+		try {
+			if (!await this.env.SESSION.getByName(source).copyFork(user, turn, id)) return;
+			const row = this.sessionRow(source);
+			if (row) {
+				const { projectId, title, model, effort } = info(row);
+				const name = `Fork of ${title || "Untitled session"}`.slice(0, TITLE_LENGTH);
+				return this.insert({ title: name, projectId, model, effort, scheduleId: null, run: false, parentId: null }, id);
+			}
+		} catch (error) {
+			await this.env.SESSION.getByName(id).erase();
+			throw error;
+		}
+		await this.env.SESSION.getByName(id).erase();
+	}
+
+	private insert(given: Pick<SessionInfo, "title" | "projectId" | "scheduleId" | "run" | "parentId" | "model" | "effort">, id = crypto.randomUUID()): SessionInfo {
+		const session: SessionInfo = { id, createdAt: Date.now(), updatedAt: Date.now(), running: false, ...given };
 		this.sql.exec(
 			"INSERT INTO sessions (id, title, created_at, updated_at, project_id, preferences, schedule_id, run, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			session.id, session.title, session.createdAt, session.updatedAt, session.projectId, JSON.stringify({ model: session.model, effort: session.effort }), session.scheduleId, Number(session.run), session.parentId,

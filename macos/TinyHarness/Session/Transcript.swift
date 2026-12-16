@@ -231,10 +231,26 @@ private struct ItemView: View, Equatable {
 			HStack(spacing: 8) {
 				Rectangle().fill(item.kind == .stopped ? Th.red : Th.ink).frame(width: 7, height: 7)
 				Text(item.text).font(.jost(12.5)).foregroundStyle(Th.ink3)
+					.accessibilityIdentifier(item.kind == .stopped ? "turn-stopped" : "turn-end")
+				if let turn = item.forkTurn {
+					Button {
+						Task { await session.fork(turn) }
+					} label: {
+						HStack(spacing: 6) {
+							Icon(name: "branch", size: 14)
+							Text("Fork").fixedSize()
+						}
+					}
+					.buttonStyle(.chip(tone: Th.ink2))
+					.disabled(session.forking != nil)
+					.help("Fork this session from this reply")
+					if session.forking == turn {
+						Spinner().transition(.opacity.animation(Th.ease(0.15).delay(0.3)))
+					}
+				}
 			}
+			.frame(minHeight: Th.chip)
 			.padding(.bottom, 8).enter(item, session)
-			.accessibilityElement(children: .combine)
-			.accessibilityIdentifier(item.kind == .stopped ? "turn-stopped" : "turn-end")
 		}
 	}
 }

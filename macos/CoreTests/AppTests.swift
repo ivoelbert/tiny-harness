@@ -101,6 +101,41 @@ final class AppTests: XCTestCase {
 		return session
 	}
 
+	func testForkKeepsOnlyTheChosenHistoryAndOpensAnIdleSessionInTheSameProject() async {
+		let app = await TestApp.make()
+		let original = await opened("s-changelog", in: app)
+		XCTAssertEqual(original.items.compactMap(\.forkTurn), [1, 2])
+		await original.fork(1)
+		let fork = app.current!
+		XCTAssertNotEqual(fork.id, original.id)
+		XCTAssertEqual(fork.projectId, "p-harness")
+		XCTAssertEqual(fork.model, original.model)
+		await TestApp.wait("the fork’s history") { fork.ready }
+		XCTAssertEqual(app.sessions.first { $0.id == fork.id }?.title, "Fork of Summarize the changelog since 2.0")
+		XCTAssertEqual(fork.items.compactMap(\.forkTurn), [1])
+		XCTAssertEqual(fork.items.filter { $0.kind == .reply }.map(\.text), original.items.filter { $0.kind == .reply }.dropLast().map(\.text))
+		XCTAssertFalse(fork.running)
+		fork.draft = "Investigate the other bug"
+		await fork.send()
+		await TestApp.wait("the fork’s next save") { fork.items.last?.forkTurn == 2 }
+		app.goBack()
+		XCTAssertTrue(app.current === original)
+		XCTAssertFalse(original.items.contains { $0.text.contains("Investigate the other bug") })
+	}
+
+	func testForkRequiresAMatchingUnexpiredSaveAndRecoversFromARefusal() async {
+		let app = await TestApp.make()
+		let session = await opened("s-hello", in: app)
+		session.apply(["type": "harness.turn_end", "turn": 2, "exitCode": 0])
+		XCTAssertNil(session.items.last?.forkTurn)
+		session.apply(["type": "harness.saved", "turn": 2, "until": 1.0])
+		XCTAssertNil(session.items.last?.forkTurn)
+		await session.fork(2)
+		XCTAssertTrue(app.current === session)
+		XCTAssertNil(session.forking)
+		XCTAssertEqual(reported, ["The saved workspace for this reply is no longer available."])
+	}
+
 	func testAMessageRunsATurnWhichLeavesItsStepsReplyAndEnd() async {
 		let app = await TestApp.make()
 		let session = await opened("s-hello", in: app)

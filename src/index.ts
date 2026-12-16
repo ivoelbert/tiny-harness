@@ -87,8 +87,8 @@ async function cleanUpSnapshots(env: Env): Promise<CleanupReport | undefined> {
 			const registry = env.REGISTRY.getByName(user);
 			const [sessions, projects] = await Promise.all([registry.list(), registry.projects()]);
 			// A session that cannot answer stops the cleanup: deleting without knowing its snapshot could delete its disk.
-			const current = await Promise.all(sessions.map((session) => env.SESSION.getByName(session.id).snapshotId()));
-			return current.concat(await prepareProjects(env, user, projects, true));
+			const current = await Promise.all(sessions.map((session) => env.SESSION.getByName(session.id).savedDisks()));
+			return [...current.flat(), ...await prepareProjects(env, user, projects, true)];
 		}));
 		return lists.flat().filter((id) => id !== undefined);
 	});
@@ -406,6 +406,12 @@ export default {
 		if (!defaults) return json({ error: "No such session" }, 404);
 		const session = env.SESSION.getByName(id);
 
+		if (action === "fork" && method === "POST") {
+			const { turn } = (await request.json().catch(() => null) ?? {}) as { turn?: number };
+			if (!turn || !Number.isSafeInteger(turn) || turn < 1) return json({ error: "Choose a completed reply." }, 400);
+			const fork = await registry.fork(user, id, turn);
+			return fork ? json(fork, 201) : json({ error: "The saved workspace for this reply is no longer available." }, 409);
+		}
 		if (action === "queue" && extra && method === "DELETE") return json({ removed: await session.unqueue(extra) });
 		if (!action && method === "GET") return json(await session.view());
 		if (!action && method === "PATCH") {

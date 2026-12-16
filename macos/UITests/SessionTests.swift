@@ -2,6 +2,21 @@
 import XCTest
 
 final class SessionTests: AppTestCase {
+	func testForkOpensTheReplyInANewSessionAndBackKeepsTheDraft() {
+		launch(open: "s-hello", size: "760x620")
+		composer.click()
+		app.typeText("Work on the PR")
+		let fork = app.buttons["Fork"]
+		appears(fork, "Fork beside the reply")
+		fork.click()
+		titled("Fork of Say hello")
+		appears(transcript("Hello! What should we work on?"), "The inherited reply")
+		XCTAssertEqual(composer.value as? String, "")
+		app.typeKey("[", modifierFlags: .command)
+		titled("Say hello")
+		XCTAssertEqual(composer.value as? String, "Work on the PR")
+	}
+
 	func testAClickOpensASessionAndTheArrowKeysWalkTheList() {
 		launch()
 		sidebar("Say hello").click()

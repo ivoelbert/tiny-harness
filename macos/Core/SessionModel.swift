@@ -62,6 +62,10 @@ struct Item: Identifiable, Equatable {
 	var text = ""
 	var meta = ""
 	var steps: [Step] = []
+	// A successful turn ends before its disk necessarily finishes saving.
+	var turn: Int?
+	var savedUntil: Date?
+	var forkTurn: Int? { if let savedUntil, savedUntil > Date() { turn } else { nil } }
 	// The schedule the agent proposed here, which the person answers on its card (Schedules.swift).
 	var proposal: ProposalInfo?
 	// Messages between a session and a thread are not the person's, so they are not set in their blue.
@@ -114,6 +118,7 @@ final class SessionModel {
 	var ready: Bool
 	var sending = false
 	var stopping = false
+	private(set) var forking: Int?
 	var started = false
 	var draft = ""
 	var model: String
@@ -394,11 +399,19 @@ final class SessionModel {
 			if stopped { items.append(make(.stopped, text: "Stopped")) }
 			else if let error { items.append(make(.problem, text: error)) }
 			else if code != 0 { items.append(make(.problem, text: "The turn ended with exit code \(code.map(String.init) ?? "null").")) }
-			else if let summary { items.append(make(.end, text: summary)) }
+			else {
+				var end = make(.end, text: summary ?? "")
+				end.turn = event["turn"] as? Int
+				items.append(end)
+			}
 			summary = nil
 			// A turn can fail because Anthropic stopped accepting the plan. The account then says so.
 			if failed { app?.refreshMe() }
 			if watched, !continuing, let id { app?.turnEnded(id, stopped: stopped, failed: failed) }
+		case "harness.saved":
+			guard let turn = event["turn"] as? Int, let until = event["until"] as? Double,
+				let index = items.lastIndex(where: { $0.turn == turn }) else { break }
+			items[index].savedUntil = Date(timeIntervalSince1970: until / 1000)
 		case "harness.caught_up":
 			if sent == nil { setRunning(event["running"] as? Bool ?? false) }
 			if !running { settlePending(); summary = nil }
@@ -572,6 +585,19 @@ final class SessionModel {
 			items[item].steps[index].meta = "No result"
 		}
 		pending.removeAll()
+	}
+
+	func fork(_ turn: Int) async {
+		guard let app, let id, forking == nil else { return }
+		forking = turn
+		defer { forking = nil }
+		do {
+			let data = try await app.api.call("POST", "/sessions/\(id)/fork", ["turn": turn])
+			let row = try JSONDecoder().decode(SessionRow.self, from: data)
+			guard app.sessions.contains(where: { $0.id == id }) else { return }
+			if !app.sessions.contains(where: { $0.id == row.id }) { app.sessions.insert(row, at: 0) }
+			if app.shown == id { app.open(row.id) }
+		} catch { app.report(error) }
 	}
 
 	// ---- Writing to the agent ----

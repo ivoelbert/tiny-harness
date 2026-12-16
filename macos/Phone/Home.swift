@@ -15,6 +15,7 @@ struct Home: View {
 		}
 		.searchable(text: $query, prompt: "Find")
 		.navigationTitle("Sessions")
+		.navigationBarTitleDisplayMode(.inline)
 		.toolbar {
 			ToolbarItem(placement: .topBarLeading) { AccountMenu(app: app, shell: shell) }
 			ToolbarItem(placement: .primaryAction) {

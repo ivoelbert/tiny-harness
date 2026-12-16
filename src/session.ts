@@ -30,6 +30,8 @@ type Build = { user: string; source: Source; image: string; at: number };
 type Base = { snapshot: string; image: string; at: number; recipe?: string };
 type BaseRequest = { maintenance?: boolean; failed?: string; stale?: string };
 const DAY_MS = 86_400_000;
+type ForkPoint = { turn: number; seq: number; disk: string; until: number };
+type HistoryRow = { seq: number; at: number; json: string };
 
 export function projectBase(env: Env, user: string, source: Source, options?: BaseRequest) {
 	const { id, repo, accountCheckout, setup, machine, branch } = source;
@@ -163,6 +165,7 @@ export class Session extends DurableObject<Env> {
 		this.kv = ctx.storage.kv;
 		this.sql.exec("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, json TEXT NOT NULL)");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, message TEXT NOT NULL)");
+		this.sql.exec("CREATE TABLE IF NOT EXISTS forks (turn INTEGER PRIMARY KEY, seq INTEGER NOT NULL, disk TEXT NOT NULL, until INTEGER NOT NULL)");
 		this.turn = this.kv.get<Turn>("turn");
 		// A container that outlived this object keeps running, but its link to the outbound handlers may not.
 		if (ctx.container?.running) {
@@ -308,6 +311,59 @@ export class Session extends DurableObject<Env> {
 	// The saved disk the next start restores, if there is one. Snapshot cleanup must never delete it.
 	snapshotId(): string | undefined {
 		return this.kv.get<ContainerSnapshot>("snapshot")?.id;
+	}
+
+	savedDisks() {
+		const disks = this.sql.exec<{ disk: string }>("SELECT disk FROM forks WHERE until > ?", Date.now()).toArray().map(row => row.disk);
+		const current = this.snapshotId();
+		if (current) disks.push(current);
+		return disks;
+	}
+
+	// The CLI transcript lives on the saved disk. Resume its local ID in a separate machine.
+	async copyFork(user: string, turn: number, destination: string) {
+		return this.exclusive(async () => {
+			const points = this.sql.exec<ForkPoint>("SELECT * FROM forks WHERE turn <= ? AND until > ? ORDER BY turn", turn, Date.now()).toArray();
+			const point = points.at(-1);
+			if (this.owner() !== user || point?.turn !== turn) return false;
+			const target = this.env.SESSION.getByName(destination);
+			let after = 0;
+			while (after < point.seq) {
+				// Bound each RPC even when an event contains a large tool result.
+				const rows: HistoryRow[] = [];
+				let size = 0;
+				for (const row of this.sql.exec<HistoryRow>("SELECT * FROM events WHERE seq > ? AND seq <= ? ORDER BY seq LIMIT ?", after, point.seq, REPLAY_BATCH)) {
+					rows.push(row);
+					size += row.json.length;
+					if (size >= STREAM_BUFFER_BYTES) break;
+				}
+				await target.importHistory(rows);
+				after = rows.at(-1)!.seq;
+			}
+			await target.restoreFork(user, this.kv.get<Setup>("setup"), this.connections(), this.machine(), this.claudeSession(), points);
+			return true;
+		});
+	}
+
+	importHistory(rows: HistoryRow[]) {
+		for (const { seq, at, json } of rows) {
+			const event = JSON.parse(json);
+			// A fork owns neither the original queue nor its name or actionable schedule proposals.
+			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer"].includes(event.type)) continue;
+			if (event.type === "harness.turn_end") delete event.continuing;
+			this.sql.exec("INSERT INTO events VALUES (?, ?, ?)", seq, at, JSON.stringify(event));
+		}
+	}
+
+	restoreFork(user: string, setup: Setup | undefined, connections: Connections, machine: keyof typeof MACHINES, conversation: string, points: ForkPoint[]) {
+		const point = points.at(-1)!;
+		this.setOwner(user, setup);
+		this.setConnections(connections);
+		this.kv.put("defaultMachine", machine);
+		this.kv.put("claudeSession", conversation);
+		this.kv.put("turns", point.turn);
+		this.kv.put("snapshot", { id: point.disk });
+		for (const p of points) this.sql.exec("INSERT INTO forks VALUES (?, ?, ?, ?)", p.turn, p.seq, p.disk, p.until);
 	}
 
 	mcpAccess() {
@@ -697,6 +753,7 @@ export class Session extends DurableObject<Env> {
 		}
 		const message: Message | undefined = next ? JSON.parse(next.message) : ok ? resume : undefined;
 		this.append({ type: "harness.turn_end", turn: turn.n, exitCode, stopped: turn.stopping || undefined, lost, error: turn.stopping ? undefined : error, continuing: message ? true : undefined });
+		if (ok && (checkpoint || turn.waiting)) this.recordFork(turn.n);
 		// Dequeue, end and admission have no intervening await. A replay can never consume the message twice.
 		if (message) {
 			if (next) this.sql.exec("DELETE FROM pending WHERE id = ?", next.id);
@@ -712,6 +769,7 @@ export class Session extends DurableObject<Env> {
 		if (!this.container.running || checkpoint || turn.waiting || exitCode === null) return;
 		try {
 			await this.snapshot();
+			if (ok) this.recordFork(turn.n);
 		} catch (error) {
 			this.append({ type: "harness.notice", message: `Saving the container after turn ${turn.n} failed: ${String(error)}` });
 		}
@@ -853,8 +911,19 @@ export class Session extends DurableObject<Env> {
 		await this.trustCa();
 	}
 
+	private recordFork(turn: number) {
+		const disk = this.snapshotId();
+		const saved = this.kv.get<number>("savedAt");
+		if (!disk || !saved) return;
+		const until = saved + 30 * DAY_MS;
+		this.append({ type: "harness.saved", turn, until });
+		this.sql.exec("INSERT INTO forks VALUES (?, ?, ?, ?)", turn, this.lastSeq(), disk, until);
+	}
+
 	private async snapshot(): Promise<void> {
+		const started = Date.now();
 		this.kv.put("snapshot", await this.container.snapshotContainer({ name: `tiny-harness-${Date.now()}` }));
+		this.kv.put("savedAt", started);
 	}
 
 	private async run(script: string, args: string[], options: { stdin?: string; cwd?: string; timeoutMs?: number } = {}): Promise<{ exitCode: number; text: string }> {

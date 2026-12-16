@@ -7,7 +7,7 @@ import { sessionServers, titleOf, MARKS } from "./connections.js";
 import { showProposal, settleProposal } from "./schedules.js";
 
 // What the rest of the page does when the transcript learns something; app.js sets them.
-export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {}, threads: () => {}, openThread: () => {} };
+export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {}, threads: () => {}, openThread: () => {}, fork: () => {} };
 
 // A session as the page shows it: its ID, the last stored event shown, the request that carries its event stream,
 // and its transcript element. `connections` is the choice of servers, which a new session keeps until it is
@@ -601,13 +601,35 @@ export function show(event) {
 				append(current.log, end);
 			} else if (event.error) problem(event.error);
 			else if (event.exitCode !== 0) problem(`The turn ended with exit code ${event.exitCode}.`);
-			else if (!result?.is_error && typeof result?.duration_ms === "number") {
+			else if (!result?.is_error) {
 				const end = el("p", "turn-end");
-				end.append(el("span", "", [duration(result.duration_ms), result.num_turns > 1 ? plural(result.num_turns, "step") : ""].filter(Boolean).join(" · ")));
+				end.dataset.turn = event.turn;
+				if (typeof result?.duration_ms === "number") end.append(el("span", "", [duration(result.duration_ms), result.num_turns > 1 ? plural(result.num_turns, "step") : ""].filter(Boolean).join(" · ")));
 				append(current.log, end);
+				current.footer = end;
 			}
 			// A turn can fail because Anthropic stopped accepting the plan. The account menu then says so.
 			if (event.error || event.exitCode !== 0) hooks.turnFailed();
+			break;
+		}
+		case "harness.saved": {
+			if (event.until <= Date.now() || current.footer?.dataset.turn !== String(event.turn)) break;
+			const fork = el("button", "fork");
+			fork.title = "Fork this session from this reply";
+			const label = el("span", "", "Fork");
+			fork.append(icon("branch"), label);
+			fork.addEventListener("click", async () => {
+				fork.disabled = true;
+				const timer = setTimeout(() => label.textContent = "Forking…", 300);
+				try {
+					await hooks.fork(current, event.turn);
+				} finally {
+					clearTimeout(timer);
+					label.textContent = "Fork";
+					fork.disabled = false;
+				}
+			});
+			current.footer.append(fork);
 			break;
 		}
 		case "harness.caught_up":

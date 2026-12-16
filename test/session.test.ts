@@ -33,7 +33,7 @@ function storage() {
 			const args = values.map((v) => v instanceof ArrayBuffer ? new Uint8Array(v) : v);
 			const stmt = db.prepare(query);
 			const rows = stmt.all(...args).map((row) => Object.fromEntries(Object.entries(row).map(([k,v]) => [k, v instanceof Uint8Array ? v.buffer : v])));
-			return { one: () => rows[0], toArray: () => rows, rowsWritten: db.prepare("SELECT changes() AS n").get().n };
+			return { [Symbol.iterator]: () => rows.values(), one: () => rows[0], toArray: () => rows, rowsWritten: db.prepare("SELECT changes() AS n").get().n };
 		} },
 		setAlarm(at) { this.alarm = at; },
 	};
@@ -150,9 +150,67 @@ test("FIFO queue survives object replacement, cancels by ID, and never notifies 
 	assert.equal(registry.list()[0].running, false);
 });
 
+test("an earlier fork resumes that reply's disk and conversation without following the source queue", async () => {
+	const { get, root, machine, finish, events, registry, restart } = family();
+	let disk = 0;
+	machine().snapshotContainer = () => ({ id: `disk-${++disk}` });
+	const source = get(root);
+	registry.rename(root, "Checkout");
+	await source.announceTitle("Checkout");
+	source.setConnections({ off: ["calendar"] });
+	await source.send(message("fix it"), root);
+	await source.send(message("PR"), root);
+	await finish(root, result("two bugs"));
+	await finish(root, result("PR ready"));
+	assert.ok(source.savedDisks().includes("disk-1"));
+	assert.equal(await registry.fork("other", root, 1), undefined);
+	assert.equal(await registry.fork("owner", root, 3), undefined);
+	assert.equal(registry.list().length, 1);
+	const fork = await registry.fork("owner", root, 1);
+	assert.equal(fork.title, "Fork of Checkout");
+	const child = restart(fork.id);
+	assert.deepEqual(events(fork.id).map(e => e.type), ["harness.user", "result", "harness.turn_end", "harness.saved"]);
+	assert.equal(events(fork.id)[2].continuing, undefined);
+	assert.equal(child.reply().reply, "two bugs");
+	assert.deepEqual(child.connections(), { off: ["calendar"] });
+	assert.equal(child.diagnosis().claudeSession, source.diagnosis().claudeSession);
+	assert.equal(machine(fork.id).running, false);
+	await Promise.all([child.send(message("investigate"), fork.id), source.send(message("review"), root)]);
+	assert.equal(machine(fork.id).options.containerSnapshot.id, "disk-1");
+	assert.equal(child.diagnosis().turn.n, 2);
+	assert.deepEqual(machine(fork.id).launches, ["investigate"]);
+	assert.deepEqual(machine().launches, ["fix it", "PR", "review"]);
+	const nested = await registry.fork("owner", fork.id, 1);
+	assert.equal(get(nested.id).snapshotId(), "disk-1");
+});
+
+test("forking a long reply keeps its steps in order without duplicating a schedule proposal", async () => {
+	const { get, root, finish, registry, events } = family();
+	const source = get(root);
+	await source.send(message("review the logs"), root);
+	await source.recordSchedule({ schedule: "s", proposal: "p", change: false, name: "Review", when: "Daily", prompt: "Review logs" });
+	const steps = Array.from({ length: 120 }, (_, i) => ({ type: "assistant", message: { content: [{ type: "text", text: `Step ${i}` }] } }));
+	await finish(root, steps.map(step => JSON.stringify(step) + "\n").join("") + result("reviewed"));
+	const fork = await registry.fork("owner", root, 1);
+	assert.deepEqual(events(fork.id), events().filter(e => e.type !== "harness.schedule"));
+});
+
+test("an expired or failed save cannot fork from a different disk", async (t) => {
+	const { get, root, machine, finish, registry, events } = family();
+	await get(root).send(message("first"), root);
+	await finish(root, result("first"));
+	const until = events().at(-1).until;
+	machine().snapshotContainer = () => { throw new Error("no space"); };
+	await get(root).send(message("second"), root);
+	await finish(root, result("second"));
+	assert.equal(await registry.fork("owner", root, 2), undefined);
+	t.mock.method(Date, "now", () => until);
+	assert.equal(await registry.fork("owner", root, 1), undefined);
+});
+
 test("Stop, process loss and machine loss cancel pending work without retrying side effects", async () => {
 	for (const cause of ["stop", "gone", "lost", "137"]) {
-		const { get, root, machine, finish } = family();
+		const { get, root, machine, finish, registry } = family();
 		const session = get(root);
 		await session.send(message("only once"), root);
 		await session.send(message("depends on success"), root);
@@ -163,6 +221,7 @@ test("Stop, process loss and machine loss cancel pending work without retrying s
 		} else await finish(root, "", cause);
 		assert.equal(session.reply().state, cause === "stop" ? "stopped" : "failed");
 		assert.equal(session.reply().queued, 0);
+		assert.equal(await registry.fork("owner", root, 1), undefined);
 		assert.deepEqual(machine().launches, ["only once"]);
 	}
 });

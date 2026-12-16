@@ -3,6 +3,20 @@
 import XCTest
 
 final class PhoneTests: PhoneTestCase {
+	func testForkOpensTheReplyAndBackReturnsToTheOriginal() {
+		launch(open: "s-hello")
+		let fork = button("Fork")
+		appears(fork, "Fork beside the reply")
+		fork.tap()
+		appears(bar("Fork of Say hello"), "The fork")
+		appears(transcript("Hello! What should we work on?"), "The inherited reply")
+		back()
+		appears(bar("Say hello"), "The original session")
+		back()
+		appears(bar("Sessions"), "The list")
+		appears(button("Fork of Say hello"), "The fork’s row")
+	}
+
 	func testATapOpensASessionAndBackReturnsToTheList() {
 		launch()
 		session("s-changelog").tap()
