@@ -712,6 +712,17 @@ dialog:not([open])::backdrop { opacity: 0; }
 .meter.warn .meter-fill, .meter.full .meter-fill { background: var(--red); }
 .meter.full .meter-value { color: var(--danger); }
 
+/* Cloudflare charges. Reserve the four product rows while the reading arrives. */
+#debug-title { text-transform: none; margin: 0; }
+#debug { height: 372px; }
+#billing { flex: 1; }
+#billing:has(.loading, .problem) { align-content: center; }
+#billing .loading { text-align: center; }
+.bill-total { font: 700 44px/1.1 var(--sans); letter-spacing: -0.035em; overflow-wrap: anywhere; }
+.bill-items { display: grid; grid-template-columns: 1fr auto; margin: 18px 0 14px; }
+.bill-items dt, .bill-items dd { margin: 0; padding: 6px 0; border-top: var(--hair); }
+.bill-items dd { font-weight: 600; text-align: right; }
+
 /* Connections. */
 .banner { display: flex; gap: 10px; margin: 0 0 14px; padding: 10px 12px; font-size: 13.5px; }
 .banner:empty { display: none; }

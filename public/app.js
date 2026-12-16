@@ -173,6 +173,7 @@ function renderAccount() {
 	$("menu-name").textContent = profile.name;
 	$("menu-email").textContent = profile.email;
 	$("menu-email").hidden = !profile.email;
+	$("menu-debug").hidden = !me.billing;
 	$("avatar-letter").textContent = profile.name.slice(0, 1).toUpperCase();
 	const img = $("avatar-img");
 	if (profile.avatar && !img.dataset.loaded) {
@@ -247,8 +248,35 @@ $("account-menu").addEventListener("click", (event) => {
 	$("app").classList.remove("menu-open");
 	if (item.dataset.action === "claude") openClaude();
 	else if (item.dataset.action === "connections") openConnections();
+	else if (item.dataset.action === "debug") void openDebug();
 	else if (item.dataset.action === "signout") void signOut();
 });
+
+async function openDebug() {
+	const dialog = $("debug");
+	const body = $("billing");
+	const loading = el("p", "sheet-lede loading", "Loading Cloudflare charges…");
+	body.replaceChildren(loading);
+	if (!dialog.open) dialog.showModal();
+	try {
+		const bill = await api("GET", "/billing");
+		if (!dialog.open || !loading.isConnected) return;
+		const money = new Intl.NumberFormat("en-US", { style: "currency", currency: bill.currency });
+		const date = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+		const cycle = date.formatRange(new Date(bill.start), new Date(bill.end));
+		const total = el("div", "bill-total", bill.total === null ? "Pending" : money.format(bill.total));
+		const rows = el("dl", "bill-items");
+		for (const item of bill.items) rows.append(el("dt", "", item.name), el("dd", "", money.format(item.cost)));
+		const asOf = bill.latest ? `Account-wide usage through ${date.format(new Date(bill.latest))}.` : "Cloudflare hasn’t reported usage for this cycle yet.";
+		body.replaceChildren(total, el("p", "sheet-lede", cycle), rows, el("p", "sheet-lede", asOf));
+	} catch (error) {
+		if (!dialog.open || !loading.isConnected) return;
+		const retry = el("button", "btn btn-secondary", "Try again");
+		retry.addEventListener("click", openDebug);
+		body.replaceChildren(el("p", "problem", error.message), retry);
+	}
+}
+
 // The Mac app downloads from the newest release, offered only on a Mac. An iPad says it is a Mac too, but has touch.
 const onMac = /Mac/.test(navigator.userAgentData?.platform ?? navigator.platform) && navigator.maxTouchPoints < 2;
 for (const link of document.querySelectorAll("[data-mac]")) link.hidden = !onMac;

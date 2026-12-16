@@ -1,5 +1,6 @@
 // The Worker: signs people in with Google or GitHub, and routes API requests to the account's registry and its
 // session Durable Objects. Files in public/ are served before this code runs, and they hold no secrets.
+import { billingFor, readBilling } from "./billing";
 import { appsOf } from "./catalog";
 import { repositories } from "./checkout";
 import { claudeFor, looksLikeCode } from "./claude";
@@ -250,7 +251,17 @@ export default {
 			const [profile, info] = await Promise.all([registry.profile(), registry.claudeInfo()]);
 			const ended = info && (info.endedAt !== undefined || info.expiresAt <= Date.now());
 			const claude = info ? { state: ended ? "ended" : "connected", connectedAt: info.connectedAt, expiresAt: info.expiresAt } : null;
-			return json({ profile: profile ?? null, claude });
+			return json({ profile: profile ?? null, claude, billing: !!billingFor(env, user) });
+		}
+
+		if (collection === "billing" && !id && method === "GET") {
+			const billing = billingFor(env, user);
+			if (!billing) return json({ error: "Not found" }, 404);
+			try {
+				return json(await readBilling(billing));
+			} catch {
+				return json({ error: "Couldn’t load Cloudflare charges. Check the billing token or try again later." }, 502);
+			}
 		}
 
 		// Connecting the account's Claude plan through Claude Code's own sign-in (src/login.ts). POST starts it and

@@ -178,6 +178,16 @@ The cleanup then runs every 30 minutes. `npm run snapshot-cleanup remove` delete
 
 `wrangler dev` needs a kernel with TPROXY for the container's outbound handlers, so test on Cloudflare if your machine lacks it.
 
+### Cloudflare spend, optional
+
+The web account menu offers **Debug** to one tiny-harness account. Opening it reads the current Workers Paid subscription and [daily billable usage](https://developers.cloudflare.com/billing/manage/billable-usage/) from Cloudflare. The total includes the fixed Workers plan and reported Workers, Containers and Durable Objects charges **across the Cloudflare account**. It cannot separate applications sharing those products. It excludes other products, taxes and credits. A cycle with no reported usage shows “Pending” until Cloudflare posts a reading.
+
+1. Find your tiny-harness `account.id` on one of your sessions in `GET /ops/sessions` (operator access required). This is a stable ID, not an email address or session ID.
+2. Create a [custom Cloudflare token](https://dash.cloudflare.com/profile/api-tokens) with only **Account → Billing → Read**, limited to the deployment account.
+3. Run `npm run billing`. Enter the Cloudflare account ID (unless `CLOUDFLARE_ACCOUNT_ID` is set), the tiny-harness account ID and the token. The command checks both billing APIs before storing `BILLING_ACCOUNT_ID`, `BILLING_USER_ID` and `BILLING_API_TOKEN` as Worker secrets. The browser never receives the token.
+
+Run `npm run billing remove` to remove the secrets and hide Debug.
+
 ## API
 
 Every `/api` route needs the sign-in cookie, and requests that change something need the page's own `Origin`.
@@ -187,6 +197,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | Route | What it does |
 |---|---|
 | `GET /api/me` | Who is signed in, and their Claude connection (never the key) |
+| `GET /api/billing` | Current Cloudflare cycle, charges and latest usage day. Only the configured account can read it. |
 | `POST /api/claude` | Start connecting the account's Claude plan. Answers `{"step": "open", "url"}`, the claude.ai address to open |
 | `POST /api/claude/code` | Hand over the code claude.ai showed (`{"code"}`). Answers `{"step": "connected"}`, or `{"step": "refused", "reason", "again"}` with a fresh address |
 | `DELETE /api/claude` | Disconnect the plan |

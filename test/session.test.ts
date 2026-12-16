@@ -15,6 +15,7 @@ const hooks = registerHooks({
 const { Session } = await import("../src/session.ts");
 const { Registry } = await import("../src/registry.ts");
 const { ThreadsEgress } = await import("../src/egress.ts");
+const { default: worker } = await import("../src/index.ts");
 hooks.deregister();
 
 const message = (text: string) => ({ text, model: "opus", effort: "high", queue: true } as const);
@@ -38,6 +39,26 @@ function storage() {
 		setAlarm(at) { this.alarm = at; },
 	};
 }
+
+test("only the configured account can see Debug or ask Cloudflare for charges", async (t) => {
+	const owner = crypto.randomUUID(), other = crypto.randomUUID();
+	const registries = new Map();
+	const env = { REGISTRY: { getByName: (user) => registries.get(user) }, BILLING_USER_ID: owner, BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "private" };
+	const calls = t.mock.method(globalThis, "fetch", async () => new Response("private", { status: 403 }));
+	for (const user of [other, owner]) {
+		const registry = new Registry({ storage: storage() }, env);
+		registries.set(user, registry);
+		const secret = await registry.signedIn({ name: "Someone", email: "person@example.org", provider: "github" });
+		const get = (path) => worker.fetch(new Request(`https://h.example/api/${path}`, { headers: { cookie: `__Host-th-session=${user}.${secret}` } }), env, {});
+		assert.equal((await (await get("me")).json()).billing, user === owner);
+		assert.equal(calls.mock.callCount(), 0);
+		const response = await get("billing");
+		assert.equal(response.status, user === owner ? 502 : 404);
+		assert.equal(response.headers.get("cache-control"), "no-store");
+		assert.doesNotMatch(await response.text(), /private/);
+		assert.equal(calls.mock.callCount(), user === owner ? 2 : 0);
+	}
+});
 
 class Machine {
 	running = false;
