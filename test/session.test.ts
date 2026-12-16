@@ -38,6 +38,8 @@ function storage() {
 			return { [Symbol.iterator]: () => rows.values(), one: () => rows[0], toArray: () => rows, rowsWritten: db.prepare("SELECT changes() AS n").get().n };
 		} },
 		setAlarm(at) { this.alarm = at; },
+		deleteAlarm() { delete this.alarm; },
+		deleteAll() { records.clear(); db.close(); },
 	};
 }
 
@@ -99,6 +101,39 @@ class Machine {
 		return { output: () => ({ exitCode: 0, stdout: Buffer.from(text) }) };
 	}
 }
+
+test("only an operator can run the offline Codex check, and a failed resume discards the machine", async () => {
+	const container = new Machine();
+	container.images.codex = "offline";
+	const store = storage();
+	const session = new Session({ storage: store, container }, {});
+	const key = crypto.randomUUID();
+	const env = { OPERATOR_KEY: key, SESSION: { newUniqueId: () => "fresh", get(id) { assert.equal(id, "fresh"); return session; } } };
+	const check = (method, token) => worker.fetch(new Request("https://h.example/ops/codex", { method, headers: { authorization: `Bearer ${token}` } }), env, {});
+	assert.equal((await check("POST", "other")).status, 404);
+	assert.equal((await check("GET", key)).status, 404);
+	assert.equal(container.options, undefined);
+	const exec = container.exec.bind(container);
+	container.exec = async (args, options) => {
+		if (args[3] === "read") return { stdout: new Response(Buffer.from(container.log).subarray(Number(args[5]) - 1)).body };
+		const process = await exec(args, options);
+		if (args.includes("fixture")) {
+			const resume = container.launches.length === 2;
+			assert.equal(args.at(-1), resume ? "thread-1" : "high");
+			container.status = "0";
+			container.log = JSON.stringify({ type: "system", subtype: "init", session_id: resume ? "thread-2" : "thread-1" }) + "\n" + result("reply");
+		}
+		return process;
+	};
+	const response = await check("POST", key);
+	assert.equal(response.status, 502);
+	assert.match((await response.json()).error, /resume the same thread/);
+	assert.equal(container.options.image, "offline");
+	assert.equal(container.options.enableInternet, false);
+	assert.deepEqual(container.launches, ["First question", "Follow-up"]);
+	assert.equal(container.running, false);
+	assert.equal(store.kv.get("turns"), undefined);
+});
 
 function family() {
 	const contexts = new Map(), sessions = new Map();

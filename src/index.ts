@@ -157,6 +157,13 @@ async function handleOps(request: Request, env: Env, url: URL, collection?: stri
 	if (!key || !sameText(given, key)) return new Response("Not found\n", { status: 404 });
 	console.log(JSON.stringify({ ops: request.method, path: url.pathname }));
 	const method = request.method;
+	if (url.pathname === "/ops/codex" && method === "POST") {
+		try {
+			return json(await env.SESSION.get(env.SESSION.newUniqueId()).checkCodex());
+		} catch (error) {
+			return json({ error: error instanceof Error ? error.message : String(error) }, 502);
+		}
+	}
 	if (collection !== "sessions" || extra) return json({ error: "Not found" }, 404);
 
 	// Every account's sessions, the most recently used first.

@@ -1,0 +1,12 @@
+# Offline Codex checks use a separate image. Claude sessions never install Codex or the fixture.
+FROM node:24-trixie-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends git tini procps bubblewrap \
+	&& rm -rf /var/lib/apt/lists/* \
+	&& npm install -g @openai/codex@0.178.0 && codex --version && rm -rf /root/.npm
+
+COPY scripts/codex-turn.mjs scripts/codex-fixture.mjs /opt/scripts/
+COPY src/codex.ts /opt/src/
+WORKDIR /workspace
+ENTRYPOINT ["tini", "--"]
+CMD ["sleep", "infinity"]

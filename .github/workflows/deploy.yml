@@ -31,15 +31,14 @@ jobs:
       - run: npm run check
       - run: npm test
       # The version's message names the commit, so `wrangler deployments list` shows what is live.
-      # Building and rolling out the two container images takes about 4 minutes; the Worker alone takes
-      # seconds. The images change only with their Dockerfiles and wrangler.jsonc, so a deploy rolls them out
-      # only when those changed since the live commit. When the live commit is unknown, it rolls them out.
+      # Building and rolling out the container images takes minutes; the Worker alone takes seconds.
+      # Rebuild only when an image input changed or the live commit is unknown.
       # Secret changes make deployments of their own and change no image, so they are skipped.
       - name: Deploy
         run: |
           live=$(npx wrangler deployments list --json | jq -r '[.[] | select(.annotations["workers/triggered_by"] != "secret")] | last | .annotations["workers/message"] // ""')
           rollout=()
-          if [[ $live =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$live^{commit}" 2>/dev/null && git diff --quiet "$live" HEAD -- Dockerfile Dockerfile.login wrangler.jsonc; then
+          if [[ $live =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$live^{commit}" 2>/dev/null && git diff --quiet "$live" HEAD -- Dockerfile Dockerfile.login Dockerfile.codex scripts/codex-turn.mjs scripts/codex-fixture.mjs src/codex.ts wrangler.jsonc; then
             echo "The container images are unchanged since $live, so only the Worker is deployed."
             rollout=(--containers-rollout none)
           else

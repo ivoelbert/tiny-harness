@@ -256,4 +256,8 @@ npm test        # unit tests: request policy, event reader, MCP validation and s
 npm run test:codex  # optional: run stock Codex against a local Responses fixture
 ```
 
-The Codex runner is a development preview, separate from live sessions. The check downloads a pinned Codex CLI, gives it an empty home and a temporary workspace, and serves scripted model responses on loopback. It checks a real shell edit, streaming, transcript replay, resuming in a new process, and a rejected request. It doesn't need a ChatGPT login or API key. The deployed harness still runs Claude Code only.
+**Codex is an operator check, not a connected plan.** `npm run test:codex` runs the pinned CLI with an empty home and scripted model responses on loopback. It checks a real shell edit, streaming, resuming in a new process, and a rejected request.
+
+To exercise the deployed runner, send `POST /ops/codex` with operator authorization and no body. A fresh Cloudflare machine runs two fixed turns through the session launcher and SQLite log. The second turn must resume the first conversation, including its earlier messages. The response reports the CLI version, file contents, replies, event count and `inference: "scripted"`. The machine has no internet access, user account or project disk. The check deletes the machine and log when it finishes.
+
+Normal sessions still use Claude Code. Neither check signs in to ChatGPT or uses an API key. OpenAI directs [remotely hosted apps](https://developers.openai.com/siwc/token-sharing-open-source) to its interest form. The [published terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) rule out persisting plan tokens on a managed server, so the Claude token storage design cannot be reused for ChatGPT.

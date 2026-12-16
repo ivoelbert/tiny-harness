@@ -17,7 +17,10 @@
 		{
 			"class_name": "Session",
 			"scheduling_policy": "durable_object",
-			"images": { "base": { "dockerfile": "./Dockerfile" } }
+			"images": {
+				"base": { "dockerfile": "./Dockerfile" },
+				"codex": { "dockerfile": "./Dockerfile.codex" }
+			}
 		},
 		// One per account, only while it connects its Claude plan. See src/login.ts.
 		{

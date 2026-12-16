@@ -2,56 +2,24 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { json } from "node:stream/consumers";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { classify, toStored } from "../src/events.ts";
+import { command, fixture } from "./codex-fixture.mjs";
 
 const runner = fileURLToPath(new URL("./codex-turn.mjs", import.meta.url));
 const model = "gpt-5.4";
-const command = "printf 'from the shell' > note.txt && cat note.txt";
 
 test("Codex edits a file, streams a reply and resumes it in a new process", { timeout: 30000 }, async (t) => {
 	const home = mkdtempSync(join(tmpdir(), "tiny-codex-"));
 	t.after(() => rmSync(home, { recursive: true, force: true }));
 	const cwd = join(home, "workspace");
 	mkdirSync(cwd);
-	const requests = [];
-	const firstDelta = Promise.withResolvers();
-	const server = createServer(async (req, res) => {
-		if (req.method !== "POST" || req.url !== "/v1/responses" || req.headers.authorization) return res.writeHead(400).end();
-		requests.push(await json(req));
-		const n = requests.length;
-		if (n > 3) return res.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({ error: { message: "Fixture rejected request" } }));
-		const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
-		res.writeHead(200, { "Content-Type": "text/event-stream" });
-		const response = { id: `resp_${n}`, model };
-		send("response.created", { response });
-		if (n === 1) {
-			const item = { type: "function_call", id: "fc_1", call_id: "call_1", name: "exec_command", arguments: JSON.stringify({ cmd: command }) };
-			send("response.output_item.done", { item, output_index: 0 });
-		} else {
-			const item = { type: "message", id: `msg_${n}`, role: "assistant", phase: "final_answer", content: [] };
-			const words = n === 2 ? ["First ", "reply 🐝"] : ["Second ", "reply"];
-			send("response.output_item.added", { item, output_index: 0 });
-			for (const delta of words) {
-				send("response.output_text.delta", { item_id: item.id, output_index: 0, content_index: 0, delta });
-				// A runner buffering until the final answer cannot pass this check.
-				if (n === 2) await firstDelta.promise;
-			}
-			item.content.push({ type: "output_text", text: words.join("") });
-			send("response.output_item.done", { item, output_index: 0 });
-		}
-		send("response.completed", { response: { ...response, status: "completed" } });
-		res.end();
-	});
-	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const { requests, firstDelta, server, port } = await fixture();
 	t.after(() => server.close());
-	const port = String(server.address().port);
 	const env = { PATH: process.env.PATH, HOME: home, CODEX_HOME: home };
 	function turn(text, ...resume) {
 		return new Promise((resolve, reject) => {

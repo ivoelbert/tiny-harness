@@ -1,6 +1,6 @@
 // One session: a Durable Object that owns one container, the session's event log, and the open page streams.
 //
-// A turn is one run of the stock Claude Code CLI inside the container. It runs detached from this object and
+// A turn is one run of the agent CLI inside the container. It runs detached from this object and
 // writes its events to a file, so the turn survives this object being evicted or redeployed. This object
 // follows that file, copies the events into its SQLite log, and forwards them to open pages.
 import { DurableObject } from "cloudflare:workers";
@@ -75,7 +75,7 @@ const CONTAINER_ENV = {
 	IS_SANDBOX: "1",
 };
 
-// $1 turn directory, $2 Claude session ID, then the claude command. Standard input is the user's message.
+// $1 turn directory, $2 Claude session ID (empty for Codex), then the command. Standard input is the message.
 // Starts the turn in its own process session and returns once the turn's wrapper has recorded its PID.
 const LAUNCH = `
 dir=$1; shift
@@ -89,8 +89,11 @@ setsid bash -c '
 	dir=$1; session=$2; shift 2
 	echo $$ > "$dir/wrapper.pid"
 	# Claude Code refuses --session-id for a conversation that exists, and --resume for one that does not.
-	if find "$HOME/.claude/projects" -name "$session.jsonl" 2>/dev/null | grep -q .; then mode=--resume; else mode=--session-id; fi
-	"$@" "$mode" "$session" < "$dir/input" > "$dir/out.jsonl" 2> "$dir/err.log" &
+	if [ -n "$session" ]; then
+		if find "$HOME/.claude/projects" -name "$session.jsonl" 2>/dev/null | grep -q .; then mode=--resume; else mode=--session-id; fi
+		set -- "$@" "$mode" "$session"
+	fi
+	"$@" < "$dir/input" > "$dir/out.jsonl" 2> "$dir/err.log" &
 	echo $! > "$dir/pid"
 	wait $!
 	echo $? > "$dir/exit.tmp"
@@ -248,12 +251,7 @@ export class Session extends DurableObject<Env> {
 		return true;
 	}
 
-	// Record admission and arm recovery before crossing the process boundary. A lost launch acknowledgement
-	// is ambiguous: inspect that exact turn on the next tick, never run the prompt a second time.
-	private async start(message: Message, id: string, n: number, queuedId?: string): Promise<Delivery> {
-		const setup = this.kv.get<Setup>("setup");
-		const scheduled = n === 1 && this.kv.get<boolean>("scheduled") === true;
-		const origin: Origin | undefined = scheduled ? "schedule" : this.kv.get<boolean>("thread") ? "thread" : undefined;
+	private begin(id: string, n: number, message: { text: string; model: string; effort: string; agent?: boolean; fromThread?: string }, scheduled?: boolean, queuedId?: string): Turn {
 		const turn: Turn = { id, n, offset: 0, stopping: false };
 		this.turn = turn;
 		this.kv.put("turn", turn);
@@ -261,8 +259,18 @@ export class Session extends DurableObject<Env> {
 		this.kv.put(`before:${n}`, this.lastSeq());
 		this.kv.put("name", id);
 		this.kv.delete("inspectOnly");
-		this.kv.put<Preferences>("preferences", { model: message.model, effort: message.effort });
 		this.append({ type: "harness.user", turn: n, text: message.text, model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, queuedId });
+		return turn;
+	}
+
+	// Record admission and arm recovery before crossing the process boundary. A lost launch acknowledgement
+	// is ambiguous: inspect that exact turn on the next tick, never run the prompt a second time.
+	private async start(message: Message, id: string, n: number, queuedId?: string): Promise<Delivery> {
+		const setup = this.kv.get<Setup>("setup");
+		const scheduled = n === 1 && this.kv.get<boolean>("scheduled") === true;
+		const origin: Origin | undefined = scheduled ? "schedule" : this.kv.get<boolean>("thread") ? "thread" : undefined;
+		const turn = this.begin(id, n, message, scheduled, queuedId);
+		this.kv.put<Preferences>("preferences", { model: message.model, effort: message.effort });
 		this.kv.put<Report>("report", { id, running: true });
 		await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
 		await this.reportRunning();
@@ -275,13 +283,17 @@ export class Session extends DurableObject<Env> {
 		try {
 			if (turn.stopping) return { accepted: true, turn: n };
 			const stdin = message.context ? `${message.context}\n${message.text}` : message.text;
-			const launched = await this.run(LAUNCH, [turnDir(n), this.claudeSession(), ...claudeCommand(message, this.machine(), setup, origin)], { stdin, cwd: "/workspace" });
-			if (launched.exitCode !== 0) throw new Error(`The turn did not start: ${launched.text.slice(0, 500)}`);
+			await this.launch(turn, stdin, [this.claudeSession(), ...claudeCommand(message, this.machine(), setup, origin)]);
 			this.follow();
 		} catch (error) {
 			this.problem("launch", error);
 		}
 		return { accepted: true, turn: n };
+	}
+
+	private async launch(turn: Turn, stdin: string, args: string[]) {
+		const launched = await this.run(LAUNCH, [turnDir(turn.n), ...args], { stdin, cwd: "/workspace" });
+		if (launched.exitCode !== 0) throw new Error(`The turn did not start: ${launched.text.slice(0, 500)}`);
 	}
 
 	async stop(): Promise<{ stopping: boolean }> {
@@ -478,6 +490,37 @@ export class Session extends DurableObject<Env> {
 	}
 
 	// ---- Called by the operator API (/ops), for whoever runs the harness to find what went wrong ----
+
+	// Two fixed turns in a fresh, unregistered object. No account, project disk, credentials or external model.
+	async checkCodex() {
+		if (this.owner() || this.container.running || this.turn || this.snapshotId()) throw new Error("Expected a fresh machine.");
+		try {
+			this.container.start({ image: this.container.images.codex, instance: "standard-1", enableInternet: false, entrypoint: ["tini", "--", "sleep", "infinity"] });
+			await this.container.setInactivityTimeout(120_000);
+			const version = await this.run("codex --version", [], { timeoutMs: 120_000 });
+			if (version.exitCode !== 0) throw new Error(version.text);
+			const replies = [];
+			let thread: string | undefined;
+			for (const [i, text] of ["First question", "Follow-up"].entries()) {
+				const message = { text, model: "gpt-5.4", effort: "high" };
+				const after = this.lastSeq();
+				const turn = this.begin("codex-check", i + 1, message);
+				await this.launch(turn, text, ["", "timeout", "45", "node", "/opt/scripts/codex-turn.mjs", "fixture", message.model, message.effort, ...(thread ? [thread] : [])]);
+				await this.followTurn(turn);
+				const answer = this.reply();
+				if (answer.state !== "done" || !answer.reply) throw new Error(answer.error ?? "Codex did not finish.");
+				const init = this.sql.exec<{ id: string }>("SELECT json_extract(json, '$.session_id') AS id FROM events WHERE seq > ? AND json_extract(json, '$.subtype') = 'init'", after).one();
+				if (!init.id || (thread && thread !== init.id)) throw new Error("Codex did not resume the same thread.");
+				thread = init.id;
+				replies.push(answer.reply);
+			}
+			const file = await this.run("cat /workspace/note.txt", []);
+			if (file.text !== "from the shell" || replies[0] !== "First reply 🐝" || replies[1] !== "Second reply") throw new Error("Unexpected Codex output.");
+			return { cli: version.text.trim(), inference: "scripted", file: file.text, replies, events: this.lastSeq() };
+		} finally {
+			await this.erase();
+		}
+	}
 
 	// Everything the session keeps about itself, besides the event log.
 	diagnosis() {
@@ -762,6 +805,7 @@ export class Session extends DurableObject<Env> {
 		}
 		this.turn = undefined;
 		this.kv.delete("turn");
+		if (!this.owner()) return; // A disposable check has no registry entry or disk to save.
 		this.kv.put("idleSince", Date.now());
 		this.kv.put<Report>("report", { id: turn.id, running: false, outcome: { ok, stopped: turn.stopping } });
 		await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);

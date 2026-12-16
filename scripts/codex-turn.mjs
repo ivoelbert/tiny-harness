@@ -5,10 +5,17 @@ import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { CodexTranscript } from "../src/codex.ts";
+import { fixture } from "./codex-fixture.mjs";
 
-const [port, model, effort, threadId] = process.argv.slice(2);
+const [endpoint, model, effort, threadId] = process.argv.slice(2);
 const text = readFileSync(0, "utf8");
-const emit = (event) => console.log(JSON.stringify(event));
+// The offline Cloudflare image has no external Responses server. Each turn starts its own fixture.
+const local = endpoint === "fixture" ? await fixture(!!threadId) : null;
+const port = local?.port ?? endpoint;
+function emit(event) {
+	console.log(JSON.stringify(event));
+	if (event.event?.delta?.text) local?.firstDelta.resolve();
+}
 
 async function run() {
 	if (!/^\d{1,5}$/.test(port) || !model || !effort || !text.trim()) throw new Error("Expected a local port, model, effort and message.");
@@ -42,7 +49,9 @@ async function run() {
 			} else if (id === 2) {
 				thread = result.thread.id;
 				emit({ type: "system", subtype: "init", session_id: thread, model: result.model });
-				send({ id: 3, method: "turn/start", params: { threadId: thread, effort, input: [{ type: "text", text }] } });
+				// The offline check runs in its own disposable VM, without internet or a nested sandbox.
+				const sandboxPolicy = local ? { type: "externalSandbox", networkAccess: "restricted" } : undefined;
+				send({ id: 3, method: "turn/start", params: { threadId: thread, effort, sandboxPolicy, input: [{ type: "text", text }] } });
 			} else if (id === 3) {
 				turn = result.turn.id;
 			} else if (turn && params?.threadId === thread && (params.turnId ?? params.turn?.id) === turn) {
@@ -63,4 +72,4 @@ async function run() {
 run().catch((error) => {
 	console.error(error.message);
 	process.exitCode = 1;
-});
+}).finally(() => local?.server.close());
