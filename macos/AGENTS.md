@@ -1,12 +1,13 @@
-# The Mac app
+# The Mac app and the iPhone app
 
-`macos/` is the native Mac client, and the iPhone app will be built on its `Core/`. It needs macOS 26 and Xcode 26. Read `docs/mac-app.md` before you change anything a person sees: it says what the Mac draws, what we draw, and why. The root AGENTS.md's Design section applies here in full.
+`macos/` holds the native Mac client and the iPhone app, which is the same places and sheets in the iPhone's own navigation. Both need Xcode 26; the Mac app runs on macOS 26 and the iPhone app on iOS 26. Read `docs/mac-app.md` before you change anything a person sees: it says what the Mac draws, what we draw, and why. The root AGENTS.md's Design section applies here in full.
 
 ## Where things live
 
-- `Core/` is everything that is not a view: the Worker's API, the models, and the rules. It imports no AppKit and no SwiftUI, because the iPhone app shares it, and `check.sh` typechecks it against the iPhone SDK. When Core needs something from the platform, such as an alert or opening a URL, add a closure to `Core/Platform.swift` and set it in `Launch.platform()`.
-- `TinyHarness/` is the Mac's views: `Design/` (tokens, control styles, shapes, prose), `Window/` (the split view, sidebar, sign-in), `Session/`, `Sheets/`, and `Places/` (projects and the calendar).
-- `Fixtures/` holds the demo's saved answers. `CoreTests/` and `UITests/` are the tests.
+- `Core/` is everything that is not a view: the Worker's API, the models, and the rules. It imports no AppKit, no UIKit, and no SwiftUI, because both apps build it. When Core needs something from the platform, such as an alert or opening a URL, add a closure to `Core/Platform.swift` and set it in each app's `Launch.platform()`.
+- `TinyHarness/` is the views: `Design/` (tokens, control styles, shapes, prose), `Window/` (the split view, sidebar, sign-in), `Session/`, `Sheets/`, and `Places/` (projects and the calendar). The iPhone app builds all of it except the Mac's frame: `TinyHarnessApp.swift`, `Updater.swift`, `Window/MainWindow.swift`, and `Window/Sidebar.swift`, which the project file lists as the `Phone` target's exceptions. So a change to any other file here is a change to both apps.
+- `Phone/` is the iPhone's frame: `PhoneApp.swift` (the stack of screens, the alerts, and what Core asks of the iPhone) and `Home.swift` (the list of sessions).
+- `Fixtures/` holds the demo's saved answers. `CoreTests/`, `UITests/` (the Mac), and `PhoneUITests/` (the iPhone) are the tests.
 - Xcode picks up new files in these folders by itself. Two files in one target cannot share a file name, even in different folders.
 
 ## Who draws what
@@ -40,10 +41,36 @@ When SwiftUI cannot do what the Mac does, wrap the AppKit control (`NSSearchFiel
 - A shape that moves for as long as a session works is a Core Animation layer with a repeating animation, as `MorphView` in `Design/Marks.swift` is. A `TimelineView(.animation)` redraws on the main thread at every screen refresh, which is fine for a spinner shown for a second and drains the battery for a mark shown for an hour.
 - The transcript is a `LazyVStack`, so a row far off screen is discarded and its `@State` with it. Anything a row must remember goes in `SessionModel`, as `unfolded` does. Keep `Item` and what it holds `Equatable`, so a row whose item did not change is not drawn again.
 - Never put `.animation(_:value:)` or `.scrollTargetLayout()` on the transcript's `ScrollView` or its stack. A lazy stack places rows as they come near, an animation there animates that placement, and the layout then never comes to rest: the app hung at 100% CPU when a session loaded. Animate the one view that changes, as the "Scroll to the newest" button does.
-- To move the transcript by an exact distance, use `Reading.scroll(by:)` in `Session/Transcript.swift`. `ScrollPosition.scrollTo(y:)` is off by the toolbar's height and moves again at the next layout.
+- To move the transcript by an exact distance, use `Reading.scroll(by:)` in `Session/Transcript.swift`, which reaches the system's own scroll view through `ScrollReach` (`Design/Controls.swift`). `ScrollPosition.scrollTo(y:)` is off by the toolbar's height and moves again at the next layout.
 - Run all of `UITests/SessionTests` after a change to the transcript, not only the test for what you changed. The hang above showed only when one test followed another.
 - Text that changes many times a second changes `SessionModel` at most 30 times a second, as `write(_:)` does for `live`. `ProseText` replaces only the end of its text, so appending to a text is cheap and replacing its start is not.
 - After a change to `Session/Transcript.swift`, `Design/Prose.swift`, `Design/Marks.swift`, or the parts of `SessionModel` they read, measure scrolling and a streamed reply in `s-long` before and after, and report both numbers. The commands are under "Run it and look at it".
+
+## One set of views, two platforms
+
+A place or a sheet is written once and must read well in a window 1180 points wide and on a phone 393 points wide. Keep `#if os(macOS)` out of places and sheets. What differs lives in a few helpers, and a view picks one:
+
+- `Th.phone` and `Th.gutter` (`Design/Theme.swift`) for the sizes the page changes on narrow screens: the paper's margin, the large headings, the welcome's poster.
+- `Th.text`, `Th.textLine`, `Th.messageLine`, `Th.code`, and `Th.codeLine` for what people read, which is 13 points on the Mac and 16 on the iPhone, and `Th.row`, `Th.listRow`, and `Th.chip` for the height of what acts, which is 44 points under a finger. A view that writes `34` for a row's height is right on one of the two.
+- `NativeColor`, `NativeFont`, `NativeImage`, `Th.Native`, `Fonts.native`, and `Clipboard` for what the text views take. `ProseText` and `ComposerText` are an `NSTextView` on the Mac and a `UITextView` on the iPhone behind one name.
+- In `Design/Controls.swift`: `.barless()`, `.paperBar()`, `.sheetLink()`, `.pointingHand()`, `.focusShape()`, `.dismissingKeyboard()`, and `ScrollReach`.
+- In `Sheets/SheetParts.swift`: `SheetStack` around every sheet, also one opened over another; `SheetField` for a text field of a form; `.typedExactly()` for a field a machine reads; and the placement `.sheetAside` for a sheet's third button.
+- `ViewThatFits` when a row of controls should stack on a phone, as a project's page does.
+
+The iPhone has no window to move around in, so its stack of screens follows the model. Anything that goes somewhere calls `app.open`, `app.show`, or `app.showSchedules`, each of which counts in `AppModel.moves`, and `Shell.pushed` in `Phone/PhoneApp.swift` puts the model's place on top. Do not push a screen any other way, and do not use `NavigationLink`.
+
+What the iPhone gets wrong, each checked on iOS 26.1:
+
+- `.popover(arrowEdge:)` names the popover's edge on the iPhone and the control's on the Mac. With the Mac's value, a menu over the composer is squeezed under its chip. Use `.chipMenu`.
+- A `Form` row with several buttons acts as one button unless they are borderless, which `SheetPage` makes them.
+- A `TextField` in a `Form` shows its name only while it is empty. `SheetField` keeps the name beside it.
+- A sheet's title between two bar buttons is cut short, so `SheetPage` sets the heading at the top of the form.
+- A `Button` in a `List` draws its words in the tint. A row that goes somewhere sets its own color (`GoRow` in `Phone/Home.swift`).
+- `UITextView` forgets its typing attributes whenever its text is set. `ComposerText` dresses the text again after each change.
+- A view that ignores the safe area reads its insets as zero. Sign-in's `GeometryReader` stays inside the safe area to learn the height of the clock, and what it holds runs out to the edges.
+- The bar is glass, and words that scroll behind it show through. A place whose words pass under the bar takes `.paperBar()`.
+- The keyboard takes room from the transcript without moving it, which leaves the end of a conversation under the composer. `TranscriptView` returns a reader who was at the end to the end when its height changes.
+- `xcodebuild test` runs `PhoneUITests` in a simulator of its own, not the one `simctl` booted, so `simctl ui booted appearance dark` does not reach it. Pass `-destination "platform=iOS Simulator,id=<the booted one's id>"` to test in that one.
 
 ## Run it and look at it
 
@@ -62,8 +89,8 @@ These environment variables put the demo in any state without clicking to it:
 - `TH_DEMO_OPEN`: a session id from `Fixtures/sessions.json`, such as `s-flaky` (every kind of item, with threads), `s-long` (349 events, for scrolling and performance), or `s-long-title`.
 - `TH_DEMO_PLACE`: `schedules`, `projects`, or `project`.
 - `TH_DEMO_SHEET`: `claude`, `settings`, `connections`, `project-connections`, `project`, `new-project`, `schedule`, or `new-schedule`.
-- `TH_DEMO_APPEARANCE`: `light` or `dark`. `TH_DEMO_WINDOW`: a size such as `760x620`. `TH_DEMO_UPDATE=1` offers an update.
-- `TH_DEMO_FRAMES=1` prints a line a second to stderr such as `frames 1797425000 shown 58 missed 2 worst 34ms busiest 21ms`: the frames shown and missed, the longest gap between two frames, and the longest the main thread worked without rest.
+- `TH_DEMO_APPEARANCE`: `light` or `dark`. On the Mac, `TH_DEMO_WINDOW` is a size such as `760x620`, and `TH_DEMO_UPDATE=1` offers an update. On the iPhone, `TH_DEMO_NEW` starts in a new session, in the project whose id it holds; started this way with the simulator set to dark, the bar over it stays light, which a new session reached by a tap does not do.
+- `TH_DEMO_FRAMES=1` prints a line a second to stderr such as `frames 1797425000 shown 58 missed 2 worst 34ms busiest 21ms`: the frames shown and missed, the longest gap between two frames, and the longest the main thread worked without rest. A path, such as `TH_DEMO_FRAMES=/tmp/frames.log`, writes the lines to that file, which is how to read them from the iPhone app in a simulator.
 - A message that contains "slow" runs until stopped, "fail" ends in an error, and "no branch" is refused like a missing branch, and "delete thread" has the agent delete the session's finished threads. The Claude code "wrong" is refused.
 
 To measure, build with the optimizer on, because a plain debug build is several times slower than what people run and the demo exists only in debug builds. Scroll the transcript or send a long message (the demo writes it back word by word, about 80 words a second), then add up the `frames` lines. Compare CPU with `top -pid`. When frames are missed, `sample <pid> 5` shows where the main thread spent its time.
@@ -78,17 +105,34 @@ open -n /tmp/th-opt/Build/Products/Debug/tiny-harness.app --stderr /tmp/app.log 
 
 After a change people can see, take screenshots (`screencapture -x -C`) and look at them in light and dark, at 1180 and 760 points wide, and in the empty and failed states. In an Amp orb, start a Mac satellite with the image `macos-26` and `sync_paths: ["macos"]`. A fresh satellite cannot take screenshots or run UI tests until the agent's process is allowed to: insert `kTCCServiceScreenCapture`, `kTCCServiceAccessibility`, and `kTCCServicePostEvent` for `/opt/namespace/vmguest` into `/Library/Application Support/com.apple.TCC/TCC.db` with `sudo sqlite3`, then `sudo killall tccd`.
 
+The iPhone app runs on the same demo in a simulator, which reads the Mac's files. `simctl` hands a variable to the app when its name starts with `SIMCTL_CHILD_`:
+
+```sh
+cd macos
+xcodebuild -project TinyHarness.xcodeproj -scheme Phone -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/th-phone \
+  CODE_SIGNING_ALLOWED=NO build
+xcrun simctl boot <an iPhone from `xcrun simctl list devices available`>
+xcrun simctl install booted /tmp/th-phone/Build/Products/Debug-iphonesimulator/tiny-harness.app
+SIMCTL_CHILD_TH_DEMO="$PWD/Fixtures" SIMCTL_CHILD_TH_DEMO_OPEN=s-flaky xcrun simctl launch booted dev.tinyharness.ios
+xcrun simctl io booted screenshot /tmp/phone.png
+```
+
+After a change to a shared view, look at it on both: the Mac's window and the iPhone's screen, in light and dark. A state that needs a tap, such as an open menu or the keyboard, is easiest to reach from a temporary UI test that saves `XCUIScreen.main.screenshot()`.
+
 ## Tests
 
-- `macos/check.sh` typechecks Core for the iPhone and runs `CoreTests`. It takes under a minute. Run it after any change to Core.
-- `macos/check.sh ui` also runs `UITests`, which click and type in the real app on the demo. It takes about five minutes and needs a Mac whose screen can be driven. Run it before you push anything under `macos/`.
+- `macos/check.sh` builds the iPhone app and runs `CoreTests`. It takes a few minutes. Run it after any change to Core.
+- `macos/check.sh ui` also runs `UITests`, which click and type in the real Mac app on the demo. It takes about five minutes and needs a Mac whose screen can be driven. Run it before you push anything under `macos/`.
+- `macos/check.sh phone` runs `PhoneUITests`, which tap and type in the iPhone app in a simulator. It takes about four minutes. Run it before you push a change to `Phone/` or to any view both apps build.
 
 A rule or a state change belongs in `CoreTests`, tested through `AppModel` on the demo (`TestApp.make()`). What only a window has belongs in `UITests`: a click, a key, where the keyboard goes, a sheet opening and closing.
 
 **A screenshot shows how a view looks. Only a click shows that it works.** The sidebar's Schedules row looked right in every screenshot and ignored every click until a UI test clicked it. So when you add or fix something a person clicks or types into, add a UI test that does the same, and watch it fail before your fix where you can.
 
-In UI tests, use the helpers in `UITests/Support.swift`: `titled()` because the window's title carries its subtitle, and `toolbar()` because the toolbar draws each button twice. The test runner is sandboxed and cannot write files; to see what the app exposes, `print(app.debugDescription)` and read the xcodebuild log.
+In UI tests, use the helpers in `UITests/Support.swift`: `titled()` because the window's title carries its subtitle, and `toolbar()` because the toolbar draws each button twice. On the iPhone (`PhoneUITests/PhoneSupport.swift`), a row's label goes on to say everything the row shows, so find it with `button()`, which matches how the label starts. The test runner is sandboxed and cannot write files; to see what the app exposes, `print(app.debugDescription)` and read the xcodebuild log.
 
 ## Shipping
 
-A push to `main` that touches `macos/` publishes a release, and every installed app updates itself to it within four hours. Ship only finished work that passed `macos/check.sh ui`, following the root AGENTS.md's Shipping section. `.github/workflows/mac.yml` runs `macos/check.sh` before it packages, so a failing unit test stops the release; it does not run the UI tests.
+A push to `main` that touches `macos/` publishes a release, and every installed app updates itself to it within four hours. Ship only finished work that passed `macos/check.sh ui`, following the root AGENTS.md's Shipping section. `.github/workflows/mac.yml` runs `macos/check.sh` before it packages, so a failing unit test or an iPhone app that does not build stops the release; it does not run either app's UI tests.
+
+The iPhone app reaches people through TestFlight, and nothing in CI uploads it. Its bundle ID is `dev.tinyharness.ios`. A build is an archive of the `Phone` scheme, uploaded to App Store Connect with a build number larger than the last one's. Archive it with `CODE_SIGNING_ALLOWED=NO` and let `xcodebuild -exportArchive` sign it: a signed archive wants a development profile, which Apple refuses while the team has no registered device. Upload only when the user asks for a build.

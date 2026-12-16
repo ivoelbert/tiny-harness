@@ -229,6 +229,12 @@ Every push to `main` that changes `macos/` publishes a release: `.github/workflo
 
 Debug builds run on a demo that stands in for the Worker, with no sign-in and no network: `TH_DEMO=<path to macos/Fixtures>`. `macos/AGENTS.md` lists what the demo can show, how to look at the app, and how its tests run (`macos/check.sh`, and `macos/check.sh ui` for the tests that click and type in the real app).
 
+## iPhone app
+
+`macos/Phone` holds the iPhone app, for iOS 26 or later. It is the Mac app's places and sheets in the iPhone's own navigation: the list of sessions is the first screen, and a session, the calendar, and the projects are screens pushed over it (`docs/mac-app.md`, "The iPhone"). It signs in the way the Mac app does and talks to the same `/api` routes. It does not notify when a turn ends, because iOS suspends it in the background and the Worker sends no push notifications.
+
+It is not on TestFlight or the App Store yet. To run it, build the `Phone` scheme of `macos/TinyHarness.xcodeproj`; `macos/AGENTS.md` shows how to start it on the demo in a simulator, and `macos/check.sh phone` runs its tests.
+
 ## Develop
 
 ```sh

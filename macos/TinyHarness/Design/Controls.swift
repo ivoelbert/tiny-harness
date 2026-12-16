@@ -1,8 +1,8 @@
 // Every control drawn on paper goes through this file, so each one answers the pointer, the press, the keyboard, and
 // being disabled the same way. A view never writes `.buttonStyle(.plain)` with its own `onHover`: it picks a style
 // here, or adds one here when none fits. Controls in the window's own chrome (toolbar, sidebar, sheets, menus) are the
-// system's and take no style at all. macos/AGENTS.md has the rules.
-import AppKit
+// system's and take no style at all. macos/AGENTS.md has the rules. On the iPhone a control has no pointer over it, so
+// the press is what it answers.
 import SwiftUI
 
 // What a control's look may depend on.
@@ -105,7 +105,7 @@ extension ButtonStyle where Self == PaperButtonStyle {
 
 // A square that lights on hover (.icon-btn). Give the button an accessibility label and `.help`.
 struct MarkButtonStyle: ButtonStyle {
-	var size: CGFloat = 30
+	var size = Th.chip
 	var active = false
 
 	func makeBody(configuration: Configuration) -> some View {
@@ -122,7 +122,7 @@ struct MarkButtonStyle: ButtonStyle {
 
 extension ButtonStyle where Self == MarkButtonStyle {
 	static var mark: MarkButtonStyle { MarkButtonStyle() }
-	static func mark(size: CGFloat = 30, active: Bool = false) -> MarkButtonStyle { MarkButtonStyle(size: size, active: active) }
+	static func mark(size: CGFloat = Th.chip, active: Bool = false) -> MarkButtonStyle { MarkButtonStyle(size: size, active: active) }
 }
 
 // ---- A chip: a mark and a word that opens a menu, as under the composer ----
@@ -138,7 +138,7 @@ struct ChipStyle: ButtonStyle {
 				.lineLimit(1)
 				.foregroundStyle(tone)
 				.padding(.horizontal, 8)
-				.frame(height: 30)
+				.frame(height: Th.chip)
 				.background(state.down ? Th.fillStrong : state.lit ? Th.fill : .clear)
 				.opacity(state.enabled ? 1 : 0.45)
 		}
@@ -189,7 +189,7 @@ struct MenuRowStyle: ButtonStyle {
 				.font(.jost(14))
 				.foregroundStyle(state.enabled ? (danger ? Th.danger : Th.ink) : Th.ink3)
 				.padding(.horizontal, 10).padding(.vertical, 6)
-				.frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+				.frame(maxWidth: .infinity, minHeight: Th.row, alignment: .leading)
 				.background(state.down ? (danger ? Th.danger.opacity(0.2) : Th.fillStrong) : state.lit ? (danger ? Th.dangerSoft : Th.fill) : .clear)
 		}
 		.makeBody(configuration: configuration)
@@ -214,8 +214,7 @@ struct LinkStyle: ButtonStyle {
 				.opacity(state.down ? 0.6 : 1)
 		}
 		.makeBody(configuration: configuration)
-		// A link is the one control the Mac gives a pointing hand.
-		.pointerStyle(.link)
+		.pointingHand()
 	}
 }
 
@@ -297,7 +296,7 @@ struct PaperSwitchStyle: ToggleStyle {
 		.buttonStyle(ControlStyle { label, state in
 			label
 				.font(.jost(row ? 14 : 13.5, 500))
-				.padding(.horizontal, row ? 10 : 8).frame(maxWidth: row ? .infinity : nil, minHeight: row ? 34 : 30)
+				.padding(.horizontal, row ? 10 : 8).frame(maxWidth: row ? .infinity : nil, minHeight: row ? Th.row : Th.chip)
 				.background(state.down ? Th.fillStrong : state.lit ? Th.fill : .clear)
 				.opacity(state.enabled ? 1 : 0.5)
 		})
@@ -344,8 +343,7 @@ struct CopyButton: View {
 
 	var body: some View {
 		Button {
-			NSPasteboard.general.clearContents()
-			NSPasteboard.general.setString(text, forType: .string)
+			Clipboard.copy(text)
 			copied = true
 			Task {
 				try? await Task.sleep(for: .seconds(1.6))
@@ -366,6 +364,56 @@ struct CopyButton: View {
 	}
 }
 
+// The system's own scroll view around a piece of SwiftUI, for the one thing SwiftUI cannot do: move what is on show by
+// an exact distance. `ScrollPosition.scrollTo(y:)` counts from under the bar the first time and from somewhere else
+// when the content is next drawn. Put `ScrollReach.Inside(reach:)` behind the scroll view's content.
+@MainActor
+final class ScrollReach {
+	nonisolated init() {}
+
+	#if os(macOS)
+	fileprivate weak var inside: NSView?
+
+	func scroll(by distance: CGFloat) {
+		guard let scroll = inside?.enclosingScrollView else { return }
+		let clip = scroll.contentView
+		let down: CGFloat = scroll.documentView?.isFlipped == false ? -1 : 1
+		clip.scroll(to: CGPoint(x: clip.bounds.origin.x, y: clip.bounds.origin.y + down * distance))
+		scroll.reflectScrolledClipView(clip)
+	}
+
+	struct Inside: NSViewRepresentable {
+		let reach: ScrollReach
+		func makeNSView(context: Context) -> NSView {
+			let view = NSView()
+			reach.inside = view
+			return view
+		}
+		func updateNSView(_ view: NSView, context: Context) {}
+	}
+	#else
+	fileprivate weak var inside: UIView?
+
+	func scroll(by distance: CGFloat) {
+		var view = inside?.superview
+		while let above = view, !(above is UIScrollView) { view = above.superview }
+		guard let scroll = view as? UIScrollView else { return }
+		scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: scroll.contentOffset.y + distance), animated: false)
+	}
+
+	struct Inside: UIViewRepresentable {
+		let reach: ScrollReach
+		func makeUIView(context: Context) -> UIView {
+			let view = UIView()
+			view.isUserInteractionEnabled = false
+			reach.inside = view
+			return view
+		}
+		func updateUIView(_ view: UIView, context: Context) {}
+	}
+	#endif
+}
+
 // A menu's label is not a button a style can draw, so the one in the sidebar's foot answers the pointer through this:
 // the system's own quiet fill, as a toolbar button has. It is for the window's chrome only. On paper, use a style.
 struct ChromeHover: ViewModifier {
@@ -382,16 +430,72 @@ struct ChromeHover: ViewModifier {
 }
 
 extension View {
+	// A link is the one control the Mac gives a pointing hand.
+	func pointingHand() -> some View {
+		#if os(macOS)
+		pointerStyle(.link)
+		#else
+		self
+		#endif
+	}
+
+	// The shape of the keyboard's focus ring around a control that is not a rectangle. Only the Mac draws one.
+	func focusShape(_ shape: some Shape) -> some View {
+		#if os(macOS)
+		contentShape(.focusEffect, shape)
+		#else
+		self
+		#endif
+	}
+
+	// Dragging the conversation puts the iPhone's keyboard away.
+	func dismissingKeyboard() -> some View {
+		#if os(macOS)
+		self
+		#else
+		scrollDismissesKeyboard(.interactively)
+		#endif
+	}
+
+	// For a place whose top stays put: the bar above it draws no band of its own, so the paper runs to the top.
+	func barless() -> some View {
+		#if os(macOS)
+		toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+		#else
+		toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+		#endif
+	}
+
+	// For a place whose words scroll under the bar. The iPhone's bar is glass, and the words behind the session's name
+	// would show through it, so there the bar is paper and the words are cut at its edge. The Mac's toolbar cuts them
+	// already (`scrollEdgeEffectStyle(.hard)`).
+	func paperBar() -> some View {
+		#if os(macOS)
+		self
+		#else
+		toolbarBackground(Th.bg, for: .navigationBar).toolbarBackgroundVisibility(.visible, for: .navigationBar)
+		#endif
+	}
+
+	// A link among a sheet's system controls. The iPhone has no link style, and its borderless button is one.
+	func sheetLink() -> some View {
+		#if os(macOS)
+		buttonStyle(.link)
+		#else
+		buttonStyle(.borderless)
+		#endif
+	}
+
 	// The paper every place in the window's detail column sits on.
 	// A place whose top is a scroll view lets its content pass under the toolbar, which the system then softens. One
-	// whose top stays put (the calendar's bar, sign-in) hides the toolbar's own band instead, with
-	// `.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)`, so the paper runs to the top of the window.
+	// whose top stays put (the calendar's bar, sign-in) hides the toolbar's own band instead, with `.barless()`.
 	func onPaper() -> some View {
 		frame(maxWidth: .infinity, maxHeight: .infinity).background(Th.bg).foregroundStyle(Th.ink)
 	}
 
-	// A paper menu inside the Mac's own popover, which places it and closes it on Esc or a click anywhere else.
+	// A paper menu inside the system's own popover, which places it and closes it on Esc or a click anywhere else. On
+	// the iPhone it stays a popover that points at its chip, and does not become a sheet.
 	func paperMenu(width: CGFloat = 288) -> some View {
-		padding(8).frame(width: width).foregroundStyle(Th.ink).presentationBackground(Th.surface)
+		padding(8).frame(width: width).foregroundStyle(Th.ink).presentationBackground(Th.surface).presentationCompactAdaptation(.popover)
 	}
 }

@@ -66,36 +66,63 @@ struct ConnectionsSheet: View {
 
 	// ---- One server ----
 
+	// On the Mac a server is one line: its mark, what it is, and what can be done with it. A phone's line is too short
+	// to hold what a server needs beside its buttons, so there it goes under them at the row's whole width.
 	private func row(_ server: Server) -> some View {
-		HStack(spacing: 12) {
-			ServerMark(name: server.name, title: server.shownTitle, size: 32)
-			VStack(alignment: .leading, spacing: 2) {
-				HStack(spacing: 8) {
-					Text(server.shownTitle).fontWeight(.medium)
-					// Blue, because connecting it is what the person did.
-					if server.oauth.signedIn { Label("Connected", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.tint).labelStyle(.titleAndIcon) }
+		VStack(alignment: .leading, spacing: 6) {
+			HStack(spacing: 12) {
+				ServerMark(name: server.name, title: server.shownTitle, size: 32)
+				VStack(alignment: .leading, spacing: 2) {
+					// Blue, because connecting it is what the person did. Beside the name where both fit, and under it on
+					// a phone, so neither is ever broken across lines.
+					let name = Text(server.shownTitle).fontWeight(.medium).lineLimit(1)
+					let connected = Label("Connected", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.tint).labelStyle(.titleAndIcon).fixedSize()
+					if server.oauth.signedIn {
+						ViewThatFits(in: .horizontal) {
+							HStack(spacing: 8) { name; connected }
+							VStack(alignment: .leading, spacing: 2) { name; connected }
+						}
+					} else {
+						name
+					}
+					if !Th.phone { details(server).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
 				}
-				details(server).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+				Spacer(minLength: 8)
+				actions(server)
 			}
-			Spacer(minLength: 8)
-			actions(server)
+			if Th.phone, !facts(server).isEmpty {
+				VStack(alignment: .leading, spacing: 2) { details(server) }
+					.font(.subheadline).foregroundStyle(.secondary)
+					.fixedSize(horizontal: false, vertical: true)
+					.padding(.leading, 44)
+			}
 		}
 		.padding(.vertical, 2)
 		.accessibilityElement(children: .contain)
 		.accessibilityIdentifier("server-\(server.name)")
 	}
 
-	@ViewBuilder private func details(_ server: Server) -> some View {
+	// What a server's row says under its name, a fact to a line.
+	private func facts(_ server: Server) -> [String] {
 		if let builtin = server.builtin {
 			// A built-in service has nothing to fill in: where it is connected, or that the deployment lacks it.
-			if server.oauth.signedIn, let region = builtin.regions?.first(where: { $0.url == server.url }) { Text(region.host) }
+			if server.oauth.signedIn, let region = builtin.regions?.first(where: { $0.url == server.url }) { return [region.host] }
 			if !server.oauth.signedIn && !builtin.ready {
-				Text("Not set up on this deployment yet. Whoever runs it sets it up once with `npm run oauth-app \(server.name)`.").textSelection(.enabled)
+				return ["Not set up on this deployment yet. Whoever runs it sets it up once with `npm run oauth-app \(server.name)`."]
 			}
-		} else {
-			// A server of the person's own: where the agent calls it and where that goes, then how it signs in.
-			Text("mcp.internal/\(server.name) · \(MCP.host(server.url))").help(server.url)
-			Text(MCP.facts(server)).help(MCP.facts(server))
+			return []
+		}
+		// A server of the person's own: where the agent calls it and where that goes, then how it signs in.
+		let place = ["mcp.internal/\(server.name)", MCP.host(server.url)]
+		let signIn = MCP.facts(server)
+		return Th.phone ? place + signIn.components(separatedBy: " · ") : [place.joined(separator: " · "), signIn]
+	}
+
+	@ViewBuilder private func details(_ server: Server) -> some View {
+		let facts = facts(server)
+		ForEach(facts.indices, id: \.self) { index in
+			if server.builtin != nil { Text(LocalizedStringKey(facts[index])).textSelection(.enabled) }
+			else { Text(facts[index]).help(index == 0 ? server.url : facts[index]) }
 		}
 	}
 
@@ -164,20 +191,20 @@ struct ConnectionsSheet: View {
 	// ---- Adding a server ----
 
 	@ViewBuilder private var fields: some View {
-		TextField("URL", text: $form.url, prompt: Text("https://example.com/mcp"))
-			.autocorrectionDisabled()
+		SheetField("URL", text: $form.url, prompt: "https://example.com/mcp")
+			.typedExactly()
 			.onSubmit(save)
 			.accessibilityIdentifier("server-url")
-		TextField("Name", text: $form.name, prompt: Text("Example"))
+		SheetField("Name", text: $form.name, prompt: "Example")
 			.onSubmit(save)
 			.accessibilityIdentifier("server-name")
 		LabeledContent("The agent reaches it at", value: form.address)
-		TextField("Allowed tools", text: $form.tools, prompt: Text("All tools, or names separated by commas"))
-			.autocorrectionDisabled()
+		SheetField("Allowed tools", text: $form.tools, prompt: Th.phone ? "All, or names with commas" : "All tools, or names separated by commas")
+			.typedExactly()
 			.onSubmit(save)
 		Toggle("Use a token in a header instead of OAuth", isOn: $form.token)
 		if form.token {
-			TextField("Header", text: $form.header).autocorrectionDisabled()
+			SheetField("Header", text: $form.header).typedExactly()
 			SecureField("Value", text: $form.value, prompt: Text("Bearer …")).onSubmit(save)
 		}
 		if incomplete && form.entry == nil { SheetError(text: "Enter the server’s URL and a name for it.") }

@@ -20,9 +20,8 @@ struct SessionSettingsSheet: View {
 			Section {
 				LabeledContent(choosing ? "Repository" : "Started from", value: repo.isEmpty ? "Empty workspace" : repo + (choosing ? "" : " · \(session.setup?.branch ?? "")"))
 				if choosing {
-					TextField("Branch", text: $branch, prompt: Text(project?.branch ?? "main"))
-						.focused($typing)
-						.autocorrectionDisabled()
+					SheetField("Branch", text: $branch, prompt: project?.branch ?? "main", focus: $typing)
+						.typedExactly()
 						.onSubmit(apply)
 						.onChange(of: branch) { error = nil }
 						.accessibilityIdentifier("branch")
@@ -45,7 +44,7 @@ struct SessionSettingsSheet: View {
 		.toolbar {
 			if choosing {
 				if let project, project.repo == session.setup?.repo, branch != project.branch {
-					ToolbarItem(placement: .destructiveAction) { Button("Use Project’s Branch") { branch = project.branch } }
+					ToolbarItem(placement: .sheetAside) { Button("Use Project’s Branch") { branch = project.branch } }
 				}
 				ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
 				ToolbarItem(placement: .confirmationAction) { Button("Apply", action: apply) }

@@ -1,7 +1,11 @@
 // The marks the content is drawn with: the page's icons, from the same 24-unit paths as the sprite in
 // public/index.html, the shape that changes while the agent works, the logo, and the small marks for a server, a
 // run, and an effort. The window's own chrome (toolbar, sidebar, menus) uses SF Symbols instead.
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import SwiftUI
 
 struct Icon: View {
@@ -114,6 +118,8 @@ struct Morph: View {
 	}
 }
 
+#if os(macOS)
+
 private struct MorphMark: NSViewRepresentable {
 	let still: Bool
 	func makeNSView(context: Context) -> MorphView { MorphView() }
@@ -123,7 +129,7 @@ private struct MorphMark: NSViewRepresentable {
 final class MorphView: NSView {
 	// With motion reduced the mark is the yellow triangle and does not change.
 	var still = false { didSet { if still != oldValue { run() } } }
-	private let shape = CAShapeLayer()
+	private let shape = MorphLayer()
 
 	override init(frame: NSRect) {
 		super.init(frame: frame)
@@ -152,27 +158,83 @@ final class MorphView: NSView {
 		run()
 	}
 
-	// The view's y axis points up and the outlines are written with y pointing down.
-	private func path(_ points: [CGPoint]) -> CGPath {
+	private func run() {
+		guard window != nil, bounds.width > 0 else { return }
+		var colors: [CGColor] = []
+		effectiveAppearance.performAsCurrentDrawingAppearance { colors = MorphLayer.colors.map(\.cgColor) }
+		// The view's y axis points up and the outlines are written with y pointing down.
+		shape.run(in: bounds, flipped: true, colors: colors, still: still)
+	}
+}
+
+#else
+
+private struct MorphMark: UIViewRepresentable {
+	let still: Bool
+	func makeUIView(context: Context) -> MorphView { MorphView() }
+	func updateUIView(_ view: MorphView, context: Context) { view.still = still }
+}
+
+final class MorphView: UIView {
+	// With motion reduced the mark is the yellow triangle and does not change.
+	var still = false { didSet { if still != oldValue { run() } } }
+	private let shape = MorphLayer()
+
+	override init(frame: CGRect) {
+		super.init(frame: frame)
+		// A tap on a row passes through its mark.
+		isUserInteractionEnabled = false
+		backgroundColor = .clear
+		layer.addSublayer(shape)
+		registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: MorphView, _) in view.run() }
+		// The iPhone takes every layer's animations away when the app leaves the screen.
+		NotificationCenter.default.addObserver(self, selector: #selector(returned), name: UIApplication.willEnterForegroundNotification, object: nil)
+	}
+
+	required init?(coder: NSCoder) { fatalError("MorphView is made in code") }
+
+	override func layoutSubviews() {
+		super.layoutSubviews()
+		run()
+	}
+
+	// A layer forgets its animations when its view leaves the window, and its colors are set for one appearance.
+	override func didMoveToWindow() {
+		super.didMoveToWindow()
+		run()
+	}
+
+	@objc private func returned() { run() }
+
+	private func run() {
+		guard window != nil, bounds.width > 0 else { return }
+		shape.run(in: bounds, flipped: false, colors: MorphLayer.colors.map { $0.resolvedColor(with: traitCollection).cgColor }, still: still)
+	}
+}
+
+#endif
+
+// The shape itself, which both platforms' views hold.
+final class MorphLayer: CAShapeLayer {
+	@MainActor static var colors: [NativeColor] { [Th.Native.yellow, Th.Native.red, Th.Native.blueMark] }
+
+	private func outline(_ points: [CGPoint], in box: CGRect, flipped: Bool) -> CGPath {
 		let path = CGMutablePath()
-		path.addLines(between: points.map { CGPoint(x: $0.x * bounds.width, y: (1 - $0.y) * bounds.height) })
+		path.addLines(between: points.map { CGPoint(x: $0.x * box.width, y: (flipped ? 1 - $0.y : $0.y) * box.height) })
 		path.closeSubpath()
 		return path
 	}
 
-	private func run() {
-		guard window != nil, bounds.width > 0 else { return }
-		let paths = [Morph.triangle, Morph.square, Morph.circle].map(path)
-		var colors: [CGColor] = []
-		effectiveAppearance.performAsCurrentDrawingAppearance { colors = [Th.NS.yellow, Th.NS.red, Th.NS.blueMark].map(\.cgColor) }
+	func run(in box: CGRect, flipped: Bool, colors: [CGColor], still: Bool) {
+		let paths = [Morph.triangle, Morph.square, Morph.circle].map { outline($0, in: box, flipped: flipped) }
 		// The shape is its color and nothing else: no edge, in the list or anywhere.
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
-		shape.frame = bounds
-		shape.path = paths[0]
-		shape.fillColor = colors[0]
+		frame = box
+		path = paths[0]
+		fillColor = colors[0]
 		CATransaction.commit()
-		shape.removeAllAnimations()
+		removeAllAnimations()
 		guard !still else { return }
 
 		// The keyframes of the page's CSS animation: 0–22% triangle, 33–55% square, 66–88% circle, then back.
@@ -190,9 +252,9 @@ final class MorphView: NSView {
 		morph.repeatCount = .infinity
 		morph.isRemovedOnCompletion = false
 		// Each mark begins at the last whole period of one clock, so all of them are at the same point of the change.
-		let now = shape.convertTime(CACurrentMediaTime(), from: nil)
+		let now = convertTime(CACurrentMediaTime(), from: nil)
 		morph.beginTime = now - now.truncatingRemainder(dividingBy: Morph.period)
-		shape.add(morph, forKey: "morph")
+		add(morph, forKey: "morph")
 	}
 }
 
@@ -331,13 +393,17 @@ struct Avatar: View {
 // Pictures a command returned, decoded once each.
 @MainActor
 enum Pictures {
-	private static var images: [UUID: NSImage] = [:]
+	private static var images: [UUID: NativeImage] = [:]
 
-	static func image(_ picture: Picture) -> NSImage {
+	// A picture's points are its pixels, whatever density its file claims.
+	static func image(_ picture: Picture) -> NativeImage {
 		if let image = images[picture.id] { return image }
+		#if os(macOS)
 		let image = NSImage(data: picture.data) ?? NSImage()
-		// A picture's points are its pixels, whatever density its file claims.
 		image.size = picture.size
+		#else
+		let image = UIImage(data: picture.data, scale: 1) ?? UIImage()
+		#endif
 		images[picture.id] = image
 		return image
 	}
@@ -347,7 +413,11 @@ enum Pictures {
 		let directory = FileManager.default.temporaryDirectory.appending(path: "tiny-harness-pictures")
 		let url = directory.appending(path: "Picture \(picture.id.uuidString.prefix(8)).png")
 		if FileManager.default.fileExists(atPath: url.path) { return url }
+		#if os(macOS)
 		guard let tiff = image(picture).tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return nil }
+		#else
+		guard let png = image(picture).pngData() else { return nil }
+		#endif
 		try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 		return (try? png.write(to: url)) == nil ? nil : url
 	}

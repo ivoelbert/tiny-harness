@@ -1,6 +1,10 @@
 // Writing to the agent: the composer, its menus, and messages waiting for a turn. The composer is paper with the
-// black edge. Its text is the Mac's own text view.
+// black edge. Its text is the system's own text view.
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import SwiftUI
 
 struct Composer: View {
@@ -8,17 +12,19 @@ struct Composer: View {
 	@Environment(Shell.self) private var shell
 	@Bindable var session: SessionModel
 	@State private var focused = false
-	@State private var height: CGFloat = 24
+	@State private var height: CGFloat = Th.messageLine + 4
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 8) {
 			ZStack(alignment: .topLeading) {
 				if session.draft.isEmpty {
-					Text(session.running && session.ready ? "Queue a follow-up" : "Ask the agent to build, fix, or explore something")
-						.font(.geist(Th.text)).foregroundStyle(Th.ink3).frame(height: Th.messageLine).padding(.top, 2)
+					// A phone has room for fewer words, and the composer must not grow to hold its own hint.
+					Text(session.running && session.ready ? "Queue a follow-up" : Th.phone ? "Ask the agent to build or fix something" : "Ask the agent to build, fix, or explore something")
+						.font(.geist(Th.text)).foregroundStyle(Th.ink3).lineLimit(1).frame(height: Th.messageLine).padding(.top, 2)
 						.allowsHitTesting(false).accessibilityHidden(true)
 				}
-				ComposerText(text: $session.draft, focused: $focused, height: $height, writing: shell.writing) { Task { await session.send() } }
+				// Only the session on show answers a request to write. An iPhone keeps the screens under it alive.
+				ComposerText(text: $session.draft, focused: $focused, height: $height, writing: app.current === session ? shell.writing : 0) { Task { await session.send() } }
 					.frame(height: height)
 			}
 			HStack(spacing: 4) {
@@ -47,7 +53,7 @@ struct Composer: View {
 		.background(Th.blueMark.offset(y: focused ? 4 : 0))
 		.animation(Th.ease(0.2), value: focused)
 		.frame(maxWidth: Th.column)
-		.padding(.horizontal, 28).padding(.bottom, 20)
+		.padding(.horizontal, Th.phone ? 10 : 28).padding(.bottom, Th.phone ? 10 : 20)
 		.frame(maxWidth: .infinity)
 	}
 }
@@ -85,12 +91,13 @@ struct QueuedMessages: View {
 		.frame(height: 34 * CGFloat(min(session.queueRows.count, 3)))
 		.background(Th.fill)
 		.frame(maxWidth: Th.column)
-		.padding(.horizontal, 28)
+		.padding(.horizontal, Th.phone ? 10 : 28)
 	}
 }
 
 // The composer's text. Return sends or queues and Shift-Return starts a new line. It grows up to a limit, then
 // scrolls.
+#if os(macOS)
 struct ComposerText: NSViewRepresentable {
 	@Binding var text: String
 	@Binding var focused: Bool
@@ -145,14 +152,14 @@ struct ComposerText: NSViewRepresentable {
 		let style = NSMutableParagraphStyle()
 		style.minimumLineHeight = Th.messageLine
 		style.maximumLineHeight = Th.messageLine
-		let font = Fonts.nsFont("Geist", Th.text, 400)
+		let font = Fonts.native("Geist", Th.text, 400)
 		field.font = font
 		field.defaultParagraphStyle = style
 		// The letters stand in the middle of their line, as the placeholder's do.
-		field.typingAttributes = [.font: font, .paragraphStyle: style, .foregroundColor: Th.NS.ink, .baselineOffset: (Th.messageLine - (font.ascender - font.descender + font.leading)) / 2]
-		field.textColor = Th.NS.ink
-		field.insertionPointColor = Th.NS.ink
-		field.selectedTextAttributes = [.backgroundColor: Th.NS.yellow, .foregroundColor: Th.NS.black]
+		field.typingAttributes = [.font: font, .paragraphStyle: style, .foregroundColor: Th.Native.ink, .baselineOffset: (Th.messageLine - (font.ascender - font.descender + font.leading)) / 2]
+		field.textColor = Th.Native.ink
+		field.insertionPointColor = Th.Native.ink
+		field.selectedTextAttributes = [.backgroundColor: Th.Native.yellow, .foregroundColor: Th.Native.black]
 		field.string = text
 		field.setAccessibilityLabel("Message")
 		field.setAccessibilityIdentifier("composer")
@@ -213,6 +220,132 @@ struct ComposerText: NSViewRepresentable {
 	}
 }
 
+#else
+
+// The composer's text on the iPhone. The keyboard's Return starts a new line, as it does in every app that writes
+// messages there, and the round button sends. With a keyboard attached, Return sends and Shift-Return starts a line.
+struct ComposerText: UIViewRepresentable {
+	@Binding var text: String
+	@Binding var focused: Bool
+	@Binding var height: CGFloat
+	// Grows when the person asked to write: a new session.
+	let writing: Int
+	let onSubmit: () -> Void
+
+	// The newest request to write that a composer answered. A new session's composer comes on screen after the request
+	// was made, so it compares with this and not with what it first saw.
+	private static var answered = 0
+
+	final class Field: UITextView {
+		var onSubmit: () -> Void = {}
+		var onWidth: () -> Void = {}
+		var wantsKeyboard = false
+		private var width: CGFloat = 0
+
+		override func didMoveToWindow() {
+			super.didMoveToWindow()
+			guard window != nil, wantsKeyboard else { return }
+			wantsKeyboard = false
+			DispatchQueue.main.async { [weak self] in self?.becomeFirstResponder() }
+		}
+
+		override func layoutSubviews() {
+			super.layoutSubviews()
+			guard bounds.width != width else { return }
+			width = bounds.width
+			onWidth()
+		}
+
+		override var keyCommands: [UIKeyCommand]? {
+			let send = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(submit))
+			send.wantsPriorityOverSystemBehavior = true
+			return [send]
+		}
+
+		@objc private func submit() { onSubmit() }
+	}
+
+	func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+	func makeUIView(context: Context) -> Field {
+		let coordinator = context.coordinator
+		let field = Field(usingTextLayoutManager: false)
+		field.delegate = coordinator
+		field.onSubmit = { coordinator.parent.onSubmit() }
+		field.onWidth = { [weak field] in
+			guard let field else { return }
+			DispatchQueue.main.async { coordinator.measure(field) }
+		}
+		field.backgroundColor = .clear
+		field.smartQuotesType = .no
+		field.smartDashesType = .no
+		field.textContainerInset = UIEdgeInsets(top: 2, left: 0, bottom: 2, right: 0)
+		field.textContainer.lineFragmentPadding = 0
+		field.font = Fonts.native("Geist", Th.text, 400)
+		field.textColor = Th.Native.ink
+		field.tintColor = Th.Native.ink
+		field.text = text
+		coordinator.dress(field)
+		field.accessibilityLabel = "Message"
+		field.accessibilityIdentifier = "composer"
+		field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+		answer(field)
+		return field
+	}
+
+	func updateUIView(_ field: Field, context: Context) {
+		context.coordinator.parent = self
+		answer(field)
+		guard field.text != text else { return }
+		field.text = text
+		context.coordinator.dress(field)
+		DispatchQueue.main.async { context.coordinator.measure(field) }
+	}
+
+	private func answer(_ field: Field) {
+		guard writing > Self.answered else { return }
+		Self.answered = writing
+		if field.window == nil { field.wantsKeyboard = true } else { DispatchQueue.main.async { field.becomeFirstResponder() } }
+	}
+
+	final class Coordinator: NSObject, UITextViewDelegate {
+		var parent: ComposerText
+		init(_ parent: ComposerText) { self.parent = parent }
+
+		// The letters stand in the middle of their line, as the placeholder's do. UIKit forgets a text view's typing
+		// attributes whenever its text is set, so the whole text is dressed after each change.
+		func dress(_ field: UITextView) {
+			let style = NSMutableParagraphStyle()
+			style.minimumLineHeight = Th.messageLine
+			style.maximumLineHeight = Th.messageLine
+			let font = Fonts.native("Geist", Th.text, 400)
+			let attributes: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: style, .foregroundColor: Th.Native.ink, .baselineOffset: (Th.messageLine - (font.ascender - font.descender + font.leading)) / 2]
+			field.textStorage.addAttributes(attributes, range: NSRange(location: 0, length: field.textStorage.length))
+			field.typingAttributes = attributes
+		}
+
+		func textViewDidChange(_ field: UITextView) {
+			parent.text = field.text
+			// Text an input method is still composing keeps the attributes that mark it.
+			if field.markedTextRange == nil { dress(field) }
+			measure(field)
+		}
+
+		func textViewDidBeginEditing(_ field: UITextView) { DispatchQueue.main.async { self.parent.focused = true } }
+		func textViewDidEndEditing(_ field: UITextView) { DispatchQueue.main.async { self.parent.focused = false } }
+
+		// The composer grows to a quarter of the screen, which leaves the conversation in view above the keyboard.
+		func measure(_ field: UITextView) {
+			field.layoutManager.ensureLayout(for: field.textContainer)
+			let used = field.layoutManager.usedRect(for: field.textContainer).height + field.textContainerInset.top + field.textContainerInset.bottom
+			let limit = max(120, (field.window?.bounds.height ?? 800) * 0.25)
+			let height = min(max(24, ceil(used)), limit)
+			if parent.height != height { parent.height = height }
+		}
+	}
+}
+#endif
+
 // ---- The model and effort ----
 
 private struct ModelChip: View {
@@ -229,7 +362,7 @@ private struct ModelChip: View {
 		}
 		.buttonStyle(.chip(active: open))
 		.disabled(session.sending && session.id == nil)
-		.popover(isPresented: $open, attachmentAnchor: .chipStart, arrowEdge: .top) { ModelMenu(session: session).paperMenu() }
+		.popover(isPresented: $open, attachmentAnchor: .chipStart, arrowEdge: .chipMenu) { ModelMenu(session: session).paperMenu() }
 		.help("Model and effort")
 		.accessibilityIdentifier("model")
 	}
@@ -302,6 +435,18 @@ private struct EffortStepStyle: ButtonStyle {
 
 // ---- Pieces of a paper menu ----
 
+extension Edge {
+	// A chip sits at the foot of the composer, so its menu opens above it. The Mac names that side by the chip's edge
+	// and the iPhone by the menu's.
+	static var chipMenu: Edge {
+		#if os(macOS)
+		.top
+		#else
+		.bottom
+		#endif
+	}
+}
+
 extension PopoverAttachmentAnchor {
 	// A chip's menu hangs from the chip's first word, not its middle. What is chosen in the menu changes the chip's
 	// words and so its width, and a menu hung from the middle would slide under the pointer with every choice.
@@ -358,7 +503,7 @@ private struct ConnectionsChip: View {
 			}
 			.buttonStyle(.chip(active: open, tone: on.isEmpty ? Th.ink3 : Th.ink))
 			.disabled(session.sending)
-			.popover(isPresented: $open, attachmentAnchor: .chipStart, arrowEdge: .top) {
+			.popover(isPresented: $open, attachmentAnchor: .chipStart, arrowEdge: .chipMenu) {
 				ConnectionsMenu(session: session) {
 					open = false
 					app.sheet = .connections(source?.id)
@@ -475,7 +620,7 @@ private struct ActStyle: ButtonStyle {
 				.background(RoundedRectangle(cornerRadius: running ? 0 : 17).fill(state.down ? color.mix(with: Th.black, by: 0.28) : state.lit ? color.mix(with: Th.black, by: 0.14) : color))
 				.opacity(running && !state.enabled ? 0.6 : 1)
 				.scaleEffect(state.down ? 0.94 : 1)
-				.contentShape(.focusEffect, RoundedRectangle(cornerRadius: running ? 0 : 17))
+				.focusShape(RoundedRectangle(cornerRadius: running ? 0 : 17))
 		}
 		.makeBody(configuration: configuration)
 	}

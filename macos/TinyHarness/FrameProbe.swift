@@ -3,9 +3,15 @@
 // prints one line a second to stderr, such as "frames 1797425000 shown 58 missed 2 worst 34ms busiest 21ms". A
 // refresh is missed when the main thread was still busy with the last one as it came due, which is what a person sees
 // as a stutter. `worst` is the longest time between two refreshes, and `busiest` the longest the main thread worked
-// without a rest: a long `worst` beside a short `busiest` is the system's doing, not the app's.
+// without a rest: a long `worst` beside a short `busiest` is the system's doing, not the app's. When TH_DEMO_FRAMES is
+// a path, such as /tmp/frames.log, the lines go to that file instead: nobody holds the stderr of an iPhone app that a
+// UI test started.
 #if DEBUG
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 final class FrameProbe: NSObject {
@@ -17,10 +23,20 @@ final class FrameProbe: NSObject {
 	private var worst: CFTimeInterval = 0
 	private var woke: CFTimeInterval = 0
 	private var busiest: CFTimeInterval = 0
+	private var out = FileHandle.standardError
 
 	func start() {
-		guard link == nil, let screen = NSScreen.main else { return }
+		guard link == nil else { return }
+		if let path = ProcessInfo.processInfo.environment["TH_DEMO_FRAMES"], path.hasPrefix("/") {
+			FileManager.default.createFile(atPath: path, contents: nil)
+			if let file = FileHandle(forWritingAtPath: path) { out = file }
+		}
+		#if os(macOS)
+		guard let screen = NSScreen.main else { return }
 		link = screen.displayLink(target: self, selector: #selector(tick))
+		#else
+		link = CADisplayLink(target: self, selector: #selector(tick))
+		#endif
 		link?.add(to: .main, forMode: .common)
 		let rests = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
 		let observer = CFRunLoopObserverCreateWithHandler(nil, rests, true, 0) { [weak self] _, activity in
@@ -45,7 +61,7 @@ final class FrameProbe: NSObject {
 		worst = max(worst, gap)
 		let now = Int(Date().timeIntervalSince1970)
 		guard now != second else { return }
-		FileHandle.standardError.write(Data("frames \(now) shown \(shown) missed \(missed) worst \(Int((worst * 1000).rounded()))ms busiest \(Int((busiest * 1000).rounded()))ms\n".utf8))
+		out.write(Data("frames \(now) shown \(shown) missed \(missed) worst \(Int((worst * 1000).rounded()))ms busiest \(Int((busiest * 1000).rounded()))ms\n".utf8))
 		second = now
 		shown = 0
 		missed = 0

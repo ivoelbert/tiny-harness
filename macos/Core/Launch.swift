@@ -1,0 +1,53 @@
+// How the app starts, on the Mac and on the iPhone: on the network as the person, or in debug builds on the demo. Each
+// app adds `Launch.platform()` beside its @main, which sets what Core asks of its platform (Platform.swift).
+import Foundation
+
+@MainActor
+enum Launch {
+	static func model() -> AppModel {
+		#if DEBUG
+		// TH_DEMO names macos/Fixtures. The demo answers in place of the Worker and of the browser, keeps what it
+		// remembers apart from the person's, and starts the same way every time (Demo.swift).
+		let env = ProcessInfo.processInfo.environment
+		if let directory = env["TH_DEMO"] {
+			let state = Set((env["TH_DEMO_STATE"] ?? "").split(separator: ",").map(String.init))
+			let suite = "tiny-harness-demo"
+			let defaults = UserDefaults(suiteName: suite)!
+			defaults.removePersistentDomain(forName: suite)
+			if let open = env["TH_DEMO_OPEN"] { defaults.set(open, forKey: "open") }
+			if let appearance = env["TH_DEMO_APPEARANCE"] { defaults.set(appearance, forKey: "appearance") }
+			let demo = Demo(directory: URL(fileURLWithPath: directory), state: state)
+			return AppModel(transport: demo, web: Demo.web, defaults: defaults, token: .some(state.contains("signed-out") ? nil : "demo"))
+		}
+		#endif
+		return AppModel()
+	}
+
+	// Where the demo starts, so any state can be looked at without clicking to it: TH_DEMO_PLACE is schedules,
+	// projects, or project, and TH_DEMO_SHEET is claude, settings, connections, project-connections, project,
+	// new-project, schedule, or new-schedule.
+	static func arrange(_ app: AppModel) {
+		#if DEBUG
+		let env = ProcessInfo.processInfo.environment
+		guard env["TH_DEMO"] != nil, app.phase == .signedIn else { return }
+		let project = app.projects.first?.id
+		switch env["TH_DEMO_PLACE"] {
+		case "schedules": app.showSchedules()
+		case "projects": app.show(.projects)
+		case "project": if let project { app.show(.project(project)) }
+		default: break
+		}
+		switch env["TH_DEMO_SHEET"] {
+		case "claude": app.sheet = .claude
+		case "settings": app.sheet = .settings
+		case "connections": app.sheet = .connections(nil)
+		case "project-connections": app.sheet = .connections(project)
+		case "project": app.sheet = .projectEditor(project)
+		case "new-project": app.sheet = .projectEditor(nil)
+		case "schedule": if let id = app.schedules.all.first(where: { $0.settings != nil })?.id { app.sheet = .schedule(id) }
+		case "new-schedule": app.sheet = .scheduleEditor
+		default: break
+		}
+		#endif
+	}
+}

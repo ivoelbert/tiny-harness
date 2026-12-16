@@ -1,9 +1,48 @@
-// What every sheet is made of. A sheet is the Mac's own: a heading, a grouped form of system controls in the system
+// What every sheet is made of. A sheet is the system's own: a heading, a grouped form of system controls in the system
 // font, and its buttons in the sheet's own bar, which `.toolbar` items with `.confirmationAction`,
-// `.cancellationAction`, and `.destructiveAction` fill. Return presses the confirming button and Esc the cancelling
-// one without any code here. Nothing in a sheet uses the paper styles of Design/Controls.swift.
+// `.cancellationAction`, and `.destructiveAction` fill. On the Mac, Return presses the confirming button and Esc the
+// cancelling one without any code here. On the iPhone the bar holds the buttons and the heading opens the form, where
+// a long one wraps whole, as it does on the Mac.
+// Nothing in a sheet uses the paper styles of Design/Controls.swift.
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import SwiftUI
+
+// The sheet over the window, one at a time (Sheet in Core/AppModel.swift).
+struct SheetView: View {
+	@Environment(AppModel.self) private var app
+	let sheet: Sheet
+
+	var body: some View {
+		SheetStack {
+			switch sheet {
+			case .claude: ClaudeSheet()
+			case .settings: SessionSettingsSheet(session: app.current)
+			case .connections(let project): ConnectionsSheet(projectId: project)
+			case .projectEditor(let id): ProjectEditorSheet(projectId: id)
+			case .schedule(let id): ScheduleSheet(id: id)
+			case .scheduleEditor: ScheduleEditorSheet()
+			}
+		}
+	}
+}
+
+// What a sheet is shown in. The Mac's sheet has its bar already. The iPhone's gets one from a navigation stack of its
+// own, so every sheet, also one opened over another, is wrapped in this.
+struct SheetStack<Content: View>: View {
+	@ViewBuilder let content: () -> Content
+
+	var body: some View {
+		#if os(macOS)
+		content()
+		#else
+		NavigationStack { content() }
+		#endif
+	}
+}
 
 struct SheetPage<Content: View>: View {
 	@Environment(\.dismiss) private var dismiss
@@ -12,6 +51,7 @@ struct SheetPage<Content: View>: View {
 	var width: CGFloat = 460
 	@ViewBuilder let content: () -> Content
 
+	#if os(macOS)
 	// A sheet is as tall as what it holds, up to the room its window has. Past that the form scrolls, and the heading
 	// and the buttons stay in view.
 	private var room: CGFloat {
@@ -35,6 +75,87 @@ struct SheetPage<Content: View>: View {
 		.fixedSize(horizontal: false, vertical: true)
 		// Esc closes every sheet, also one whose only button is Done.
 		.background { Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).hidden().accessibilityHidden(true) }
+	}
+	#else
+	// The form fills the sheet, and its first words are the sheet's heading and what the sheet is for. The bar keeps
+	// the name for VoiceOver and shows only the buttons: a name set between two buttons is cut short. A row of a form
+	// is one button to a touch unless its buttons are borderless, so here they all are.
+	var body: some View {
+		Form {
+			Section {
+				VStack(alignment: .leading, spacing: 6) {
+					Text(title).font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
+					if let lede { Text(lede).font(.subheadline).foregroundStyle(.secondary) }
+				}
+				.fixedSize(horizontal: false, vertical: true)
+				.listRowBackground(Color.clear)
+				.listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+			}
+			content()
+		}
+		.buttonStyle(.borderless)
+		// A switch that is on is the person's blue, as on the Mac, where the accent color already makes it so.
+		.tint(Color.accentColor)
+		.contentMargins(.top, 4, for: .scrollContent)
+		.navigationTitle(title)
+		.navigationBarTitleDisplayMode(.inline)
+		.toolbar(removing: .title)
+	}
+	#endif
+}
+
+// A field of a sheet's form. The Mac's form sets a field's name before it. The iPhone's shows the name only while the
+// field is empty, so there the row says it, and what is typed sits at the row's far end as a value does.
+struct SheetField: View {
+	let title: String
+	@Binding var text: String
+	var prompt: String?
+	// The field takes the keyboard when this is set, as `.focused` would on the field itself.
+	var focus: FocusState<Bool>.Binding?
+
+	init(_ title: String, text: Binding<String>, prompt: String? = nil, focus: FocusState<Bool>.Binding? = nil) {
+		self.title = title
+		_text = text
+		self.prompt = prompt
+		self.focus = focus
+	}
+
+	var body: some View {
+		#if os(macOS)
+		field
+		#else
+		LabeledContent(title) { field.multilineTextAlignment(.trailing) }
+		#endif
+	}
+
+	@ViewBuilder private var field: some View {
+		// The iPhone would repeat a field's name inside it as its hint, beside the name the row already shows.
+		let field = TextField(Th.phone ? "" : title, text: $text, prompt: prompt.map { Text($0) })
+		if let focus { field.focused(focus) } else { field }
+	}
+}
+
+extension View {
+	// For a field that holds a name a machine reads, such as a branch or an address: nothing corrects it, and the
+	// iPhone's keyboard does not capitalize it.
+	func typedExactly() -> some View {
+		#if os(macOS)
+		autocorrectionDisabled()
+		#else
+		autocorrectionDisabled().textInputAutocapitalization(.never)
+		#endif
+	}
+}
+
+extension ToolbarItemPlacement {
+	// Where a sheet's third button goes, such as Delete or Archive: beside the other two on the Mac, and in the bar at
+	// the foot of an iPhone's sheet, whose top bar has room for two buttons and the sheet's name.
+	static var sheetAside: ToolbarItemPlacement {
+		#if os(macOS)
+		.destructiveAction
+		#else
+		.bottomBar
+		#endif
 	}
 }
 

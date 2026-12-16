@@ -19,6 +19,7 @@ struct SessionPlace: View {
 			if !(session.id == nil && project?.archived == true) { Composer(session: session) }
 		}
 		.onPaper()
+		.paperBar()
 		.navigationTitle(session.id == nil ? "New Session" : Words.title(row?.title))
 		// A thread is read under its session, and a session under its project.
 		.navigationSubtitle(app.parent(of: session.id).map { Words.title($0.title) } ?? project?.name ?? "")
@@ -68,7 +69,7 @@ private struct CheckoutError: View {
 		.background(Th.dangerSoft)
 		.overlay(alignment: .leading) { Th.danger.frame(width: 3) }
 		.frame(maxWidth: Th.column)
-		.padding(.horizontal, 28).padding(.vertical, 8)
+		.padding(.horizontal, Th.phone ? 10 : 28).padding(.vertical, 8)
 		.transition(.opacity)
 		.accessibilityIdentifier("checkout-error")
 	}
@@ -98,10 +99,13 @@ struct WelcomeView: View {
 					.animation(Th.easeOut(0.7).delay(0.2), value: composed)
 			}
 			.frame(width: 264, height: 132, alignment: .topLeading)
+			// A phone's poster is smaller, as the page's is when it is narrow, and so is its heading.
+			.scaleEffect(Th.phone ? 0.72 : 1, anchor: .topLeading)
+			.frame(width: 264 * (Th.phone ? 0.72 : 1), height: 132 * (Th.phone ? 0.72 : 1), alignment: .topLeading)
 			.padding(.bottom, 36)
 			.accessibilityHidden(true)
 
-			Headline(text: project?.name ?? "what should we work on?", size: 46, tracking: -0.04)
+			Headline(text: project?.name ?? "what should we work on?", size: Th.phone ? 34 : 46, tracking: -0.04)
 				.padding(.bottom, 12)
 			let repo = session.setup.map { !$0.repo.isEmpty } ?? false
 			if let setup = session.setup, repo {
@@ -128,7 +132,7 @@ struct WelcomeView: View {
 				ConnectCard().padding(.top, repo ? 0 : 16)
 			}
 		}
-		.padding(.top, 72).padding(.bottom, 24)
+		.padding(.top, Th.phone ? 12 : 72).padding(.bottom, 24)
 		.onAppear { composed = true }
 	}
 }

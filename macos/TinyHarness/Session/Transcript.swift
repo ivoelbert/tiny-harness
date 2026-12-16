@@ -1,8 +1,7 @@
 // The open session's transcript, drawn from its items: the person's messages, the agent's replies and thoughts, the
 // steps it ran, and how each turn ended. The rules for each follow public/transcript.js and public/style.css. Every
-// piece of text here is the Mac's own text view (Design/Prose.swift), and every row that acts takes a style from
+// piece of text here is the system's own text view (Design/Prose.swift), and every row that acts takes a style from
 // Design/Controls.swift.
-import AppKit
 import QuickLook
 import SwiftUI
 
@@ -34,31 +33,12 @@ struct TranscriptView: View {
 			if let row = above ?? rows.min(by: { $0.value < $1.value }) { place = (item: row.key, top: row.value) }
 		}
 
-		// A view inside the scroll view, through which the Mac's own scroll view is reached.
-		weak var inside: NSView?
-
-		// Moves what is on show up by a distance, exactly. `ScrollPosition.scrollTo(y:)` cannot: it counts from under
-		// the toolbar the first time and from somewhere else when the transcript is next drawn.
-		func scroll(by distance: CGFloat) {
-			guard let scroll = inside?.enclosingScrollView else { return }
-			let clip = scroll.contentView
-			let down: CGFloat = scroll.documentView?.isFlipped == false ? -1 : 1
-			clip.scroll(to: CGPoint(x: clip.bounds.origin.x, y: clip.bounds.origin.y + down * distance))
-			scroll.reflectScrolledClipView(clip)
-		}
+		// The system's own scroll view, which moves what is on show up by a distance, exactly.
+		let reach = ScrollReach()
+		@MainActor func scroll(by distance: CGFloat) { reach.scroll(by: distance) }
 	}
 
-	private struct Inside: NSViewRepresentable {
-		let reading: Reading
-		func makeNSView(context: Context) -> NSView {
-			let view = NSView()
-			reading.inside = view
-			return view
-		}
-		func updateNSView(_ view: NSView, context: Context) {}
-	}
-
-	private struct Offsets: Equatable { var top: CGFloat; var below: CGFloat }
+	private struct Offsets: Equatable { var top: CGFloat; var below: CGFloat; var height: CGFloat }
 
 	init(session: SessionModel) {
 		self.session = session
@@ -119,22 +99,25 @@ struct TranscriptView: View {
 					Loader()
 				}
 			}
-			.background { Inside(reading: reading) }
+			.background { ScrollReach.Inside(reach: reading.reach) }
 			.frame(maxWidth: Th.column, alignment: .leading)
-			.padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 24)
+			.padding(.horizontal, Th.gutter).padding(.top, Th.phone ? 20 : 28).padding(.bottom, Th.phone ? 16 : 24)
 			.frame(maxWidth: .infinity)
 		}
+		.dismissingKeyboard()
 		// Text passing under the toolbar is cut off at a line, not faded: half-faded words behind the session's name
 		// read as a mistake on paper.
 		.scrollEdgeEffectStyle(.hard, for: .top)
 		.scrollPosition($position)
 		.onScrollGeometryChange(for: Offsets.self) { g in
-			Offsets(top: g.contentOffset.y, below: g.contentSize.height - g.visibleRect.maxY)
+			Offsets(top: g.contentOffset.y, below: g.contentSize.height - g.visibleRect.maxY, height: g.visibleRect.height)
 		} action: { old, new in
 			reading.top = new.top
 			reading.note()
 			if new.below < 80 { reading.following = true }
 			else if new.top < old.top - 2 { reading.following = false }
+			// The iPhone's keyboard takes room from the transcript without moving it. A reader at the end stays there.
+			if Th.phone && new.height < old.height && reading.following && new.below > 0.5 { position.scrollTo(edge: .bottom) }
 			// Offered only to a reader who has left the end, so it does not show for a moment while a session loads.
 			let away = new.below > 240 && !reading.following
 			if far != away { far = away }
@@ -210,7 +193,7 @@ private struct ItemView: View, Equatable {
 		case .user:
 			VStack(alignment: .trailing, spacing: 6) {
 				// Messages between agents are plain square blocks: the blue and its half circle are the person's.
-				ProseText(text: Prose.plain(item.text, font: Fonts.nsFont("Geist", Th.text, 450), color: item.fromAgent ? Th.NS.ink : Th.NS.white, height: Th.messageLine), maxWidth: 460, hugs: true)
+				ProseText(text: Prose.plain(item.text, font: Fonts.native("Geist", Th.text, 450), color: item.fromAgent ? Th.Native.ink : Th.Native.white, height: Th.messageLine), maxWidth: 460, hugs: true)
 					.padding(.vertical, 8).padding(.leading, item.fromAgent ? 14 : 20).padding(.trailing, 14)
 					.background(UnevenRoundedRectangle(topLeadingRadius: item.fromAgent ? 0 : 20, bottomLeadingRadius: item.fromAgent ? 0 : 20).fill(item.fromAgent ? Th.fill : Th.blue))
 					.enter(item, session, from: CGSize(width: 32, height: 0), duration: 0.45)
@@ -316,12 +299,12 @@ private struct ThoughtView: View {
 					Text("Thought").font(.jost(13.5))
 					Icon(name: "chevron-right", size: 12).rotationEffect(.degrees(open ? 90 : 0))
 				}
-				.frame(height: 26)
+				.frame(height: Th.phone ? 36 : 26)
 			}
 			.buttonStyle(FoldStyle())
 			.accessibilityValue(open ? "Expanded" : "Collapsed")
 			if open {
-				ProseText(text: Prose.plain(text, font: Fonts.nsFont("Geist", Th.text, 400), color: Th.NS.ink2, height: Th.textLine), maxWidth: Th.measure)
+				ProseText(text: Prose.plain(text, font: Fonts.native("Geist", Th.text, 400), color: Th.Native.ink2, height: Th.textLine), maxWidth: Th.measure)
 					.padding(.leading, 16).padding(.vertical, 2)
 					.overlay(alignment: .leading) { Rectangle().fill(Th.yellow).frame(width: 2) }
 					.padding(.leading, 4).padding(.top, 4).padding(.bottom, 8)
@@ -367,7 +350,8 @@ private struct StepRowView: View {
 							.font(step.mono ? .mono(12) : .geist(Th.text, 500))
 							.foregroundStyle(step.running ? Th.ink : Th.ink2)
 							.lineLimit(1).layoutPriority(1)
-						if let detail = step.detail, !detail.isEmpty {
+						// A phone's row has room for what the step is, not also for its command.
+						if !Th.phone, let detail = step.detail, !detail.isEmpty {
 							Text(detail).font(.mono(11.5)).foregroundStyle(Th.ink3).lineLimit(1)
 						}
 					}
@@ -375,7 +359,7 @@ private struct StepRowView: View {
 					if !step.meta.isEmpty { Text(step.meta).font(.jost(12.5)).foregroundStyle(step.failed ? Th.danger : Th.ink3).fixedSize() }
 					Icon(name: "chevron-right", size: 14).foregroundStyle(Th.ink3).rotationEffect(.degrees(open ? 90 : 0))
 				}
-				.padding(.horizontal, 12).frame(minHeight: 34)
+				.padding(.horizontal, 12).frame(minHeight: Th.row)
 			}
 			.buttonStyle(.row)
 			.accessibilityValue(open ? "Expanded" : "Collapsed")
@@ -383,9 +367,9 @@ private struct StepRowView: View {
 				VStack(alignment: .leading, spacing: 10) {
 					switch step.kind {
 					case .command:
-						OutputText(text: step.command, color: Th.NS.ink, ruled: true)
+						OutputText(text: step.command, color: Th.Native.ink, ruled: true)
 						if let output = step.output {
-							if !output.isEmpty { OutputText(text: output, color: Th.NS.ink2) }
+							if !output.isEmpty { OutputText(text: output, color: Th.Native.ink2) }
 							else if step.pictures.isEmpty {
 								Text("The command printed nothing.").font(.jost(13)).foregroundStyle(Th.ink3)
 									.padding(.vertical, 10).padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading).background(Th.codeBg)
@@ -447,13 +431,13 @@ private struct StepRowView: View {
 // A command or its output: a block of code background. A tall one scrolls inside it.
 private struct OutputText: View {
 	let text: String
-	let color: NSColor
+	let color: NativeColor
 	var ruled = false
 
 	var body: some View {
 		let shown = text.count > 200_000 ? String(text.prefix(200_000)) + "\n…" : text
 		ScrollView(.vertical) {
-			ProseText(text: Prose.plain(shown, font: Fonts.nsFont("Geist Mono", 12, 400), color: color, height: 18))
+			ProseText(text: Prose.plain(shown, font: Fonts.native("Geist Mono", 12, 400), color: color, height: 18))
 				.frame(maxWidth: .infinity, alignment: .leading)
 				.padding(.vertical, 10).padding(.horizontal, 12)
 		}
@@ -568,7 +552,7 @@ private struct PictureButton: View {
 		// A picture of a few pixels is drawn larger, with sharp edges, so it can be seen at all.
 		let tiny = image.size.width < 48 && image.size.height < 48
 		Button(action: action) {
-			Image(nsImage: image)
+			Image(native: image)
 				.resizable().interpolation(tiny ? .none : .high).scaledToFit()
 				.frame(maxWidth: tiny ? 96 : min(image.size.width, 520), maxHeight: tiny ? 96 : min(image.size.height, 320))
 				.background(Th.codeBg)

@@ -1,11 +1,17 @@
-// Text people read and select, set in the Mac's own text view: a reply's paragraphs, headings, and lists are one
-// piece of text, so a selection runs across them, links open, and Look Up, Copy, and the services menu work as they do
-// anywhere on the Mac. Code blocks, tables, and quotes are blocks of their own between those pieces. Core/Markdown.swift
-// reads the text; this file draws it.
+// Text people read and select, set in the system's own text view, NSTextView on the Mac and UITextView on the iPhone:
+// a reply's paragraphs, headings, and lists are one piece of text, so a selection runs across them, links open, and
+// Look Up, Copy, and the rest of the system's menu work as they do anywhere. Code blocks, tables, and quotes are blocks
+// of their own between those pieces. Core/Markdown.swift reads the text; this file draws it.
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import SwiftUI
 
 // ---- The text view ----
+
+#if os(macOS)
 
 // Selectable text that takes the height its words need at the width it is given.
 struct ProseText: NSViewRepresentable {
@@ -21,27 +27,8 @@ struct ProseText: NSViewRepresentable {
 		return view
 	}
 
-	// Only what differs from the text on show is replaced, from the first difference to the end. A reply being written
-	// grows at its end many times a second, and setting the whole of it again each time lays the whole of it out again.
 	func updateNSView(_ view: ProseTextView, context: Context) {
-		guard let storage = view.textStorage else { return }
-		let same = Self.shared(storage, text)
-		guard same < storage.length || same < text.length else { return }
-		storage.replaceCharacters(in: NSRange(location: same, length: storage.length - same), with: text.attributedSubstring(from: NSRange(location: same, length: text.length - same)))
-	}
-
-	// How far two texts are the same from their start, in letters and in how the letters are set.
-	static func shared(_ a: NSAttributedString, _ b: NSAttributedString) -> Int {
-		let letters = ((a.string as NSString).commonPrefix(with: b.string, options: .literal) as NSString).length
-		var at = 0
-		while at < letters {
-			var inA = NSRange(), inB = NSRange()
-			guard (a.attributes(at: at, effectiveRange: &inA) as NSDictionary).isEqual(to: b.attributes(at: at, effectiveRange: &inB)) else { break }
-			at = min(NSMaxRange(inA), NSMaxRange(inB))
-		}
-		at = min(at, letters)
-		// A letter made of several parts, such as an emoji, is replaced whole.
-		return at < a.length ? (a.string as NSString).rangeOfComposedCharacterSequence(at: at).location : at
+		if let storage = view.textStorage { Prose.set(text, in: storage) }
 	}
 
 	func sizeThatFits(_ proposal: ProposedViewSize, nsView: ProseTextView, context: Context) -> CGSize? {
@@ -75,8 +62,8 @@ final class ProseTextView: NSTextView {
 		view.isAutomaticLinkDetectionEnabled = false
 		view.displaysLinkToolTips = true
 		// Yellow is the agent's color, and what is selected is its words.
-		view.selectedTextAttributes = [.backgroundColor: Th.NS.yellow, .foregroundColor: Th.NS.black]
-		view.linkTextAttributes = [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: Th.NS.red, .cursor: NSCursor.pointingHand]
+		view.selectedTextAttributes = [.backgroundColor: Th.Native.yellow, .foregroundColor: Th.Native.black]
+		view.linkTextAttributes = [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: Th.Native.red, .cursor: NSCursor.pointingHand]
 		view.setContentHuggingPriority(.defaultLow, for: .horizontal)
 		return view
 	}
@@ -115,10 +102,91 @@ final class ProseTextView: NSTextView {
 	override var mouseDownCanMoveWindow: Bool { false }
 }
 
+#else
+
+// The same text on the iPhone. The selection, its handles, and its menu are the system's, in the person's blue.
+struct ProseText: UIViewRepresentable {
+	let text: NSAttributedString
+	// Prose stops at the measure. Code and table cells pass their own limit.
+	var maxWidth: CGFloat = .infinity
+	// Takes only the width its longest line needs, rather than all it is offered.
+	var hugs = false
+
+	func makeUIView(context: Context) -> ProseTextView {
+		let view = ProseTextView.make()
+		view.textStorage.setAttributedString(text)
+		return view
+	}
+
+	func updateUIView(_ view: ProseTextView, context: Context) { Prose.set(text, in: view.textStorage) }
+
+	func sizeThatFits(_ proposal: ProposedViewSize, uiView: ProseTextView, context: Context) -> CGSize? {
+		let offered = proposal.width.map { $0.isFinite ? $0 : CGFloat.greatestFiniteMagnitude } ?? .greatestFiniteMagnitude
+		let limit = min(offered, maxWidth)
+		// A layout asks what the text would do with no room at all, which is not worth setting a whole reply for.
+		if limit < 24 { return CGSize(width: max(0, limit), height: 20) }
+		let used = uiView.used(in: limit)
+		let width = hugs || limit == .greatestFiniteMagnitude ? ceil(used.width) : limit
+		return CGSize(width: width, height: ceil(used.height))
+	}
+}
+
+final class ProseTextView: UITextView {
+	static func make() -> ProseTextView {
+		// TextKit 1, whose layout manager says exactly how much room the text used.
+		let view = ProseTextView(usingTextLayoutManager: false)
+		view.isEditable = false
+		view.isSelectable = true
+		// The transcript scrolls, not this text.
+		view.isScrollEnabled = false
+		view.backgroundColor = .clear
+		view.textContainerInset = .zero
+		view.textContainer.lineFragmentPadding = 0
+		view.dataDetectorTypes = []
+		view.adjustsFontForContentSizeCategory = false
+		// Only web and mail links exist in the text (Markdown.safeLink), and a tap opens them in the browser.
+		view.linkTextAttributes = [.foregroundColor: Th.Native.ink, .underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: Th.Native.red]
+		view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+		view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+		return view
+	}
+
+	func used(in width: CGFloat) -> CGSize {
+		if textContainer.size.width != width { textContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude) }
+		layoutManager.ensureLayout(for: textContainer)
+		return layoutManager.usedRect(for: textContainer).size
+	}
+}
+
+#endif
+
 // ---- Markdown as attributed text ----
 
 @MainActor
 enum Prose {
+	// Puts a text on show in place of the one a text view holds. Only what differs is replaced, from the first
+	// difference to the end. A reply being written grows at its end many times a second, and setting the whole of it
+	// again each time lays the whole of it out again.
+	static func set(_ text: NSAttributedString, in storage: NSTextStorage) {
+		let same = shared(storage, text)
+		guard same < storage.length || same < text.length else { return }
+		storage.replaceCharacters(in: NSRange(location: same, length: storage.length - same), with: text.attributedSubstring(from: NSRange(location: same, length: text.length - same)))
+	}
+
+	// How far two texts are the same from their start, in letters and in how the letters are set.
+	static func shared(_ a: NSAttributedString, _ b: NSAttributedString) -> Int {
+		let letters = ((a.string as NSString).commonPrefix(with: b.string, options: .literal) as NSString).length
+		var at = 0
+		while at < letters {
+			var inA = NSRange(), inB = NSRange()
+			guard (a.attributes(at: at, effectiveRange: &inA) as NSDictionary).isEqual(to: b.attributes(at: at, effectiveRange: &inB)) else { break }
+			at = min(NSMaxRange(inA), NSMaxRange(inB))
+		}
+		at = min(at, letters)
+		// A letter made of several parts, such as an emoji, is replaced whole.
+		return at < a.length ? (a.string as NSString).rangeOfComposedCharacterSequence(at: at).location : at
+	}
+
 	// A piece of a reply: text that selects as one, or a block that stands alone.
 	enum Part {
 		case text(NSAttributedString)
@@ -129,14 +197,14 @@ enum Prose {
 	}
 
 	struct Tone {
-		var ink = Th.NS.ink
+		var ink = Th.Native.ink
 		var size = Th.text
 		static let reply = Tone()
-		static let quoted = Tone(ink: Th.NS.ink2)
+		static let quoted = Tone(ink: Th.Native.ink2)
 	}
 
 	// A paragraph whose lines are `height` apart, with the letters centered in each line as CSS line-height sets them.
-	static func style(_ font: NSFont, height: CGFloat, after: CGFloat = 0, before: CGFloat = 0, indent: CGFloat = 0, hang: CGFloat = 0) -> [NSAttributedString.Key: Any] {
+	static func style(_ font: NativeFont, height: CGFloat, after: CGFloat = 0, before: CGFloat = 0, indent: CGFloat = 0, hang: CGFloat = 0) -> [NSAttributedString.Key: Any] {
 		let paragraph = NSMutableParagraphStyle()
 		paragraph.minimumLineHeight = height
 		paragraph.maximumLineHeight = height
@@ -150,23 +218,23 @@ enum Prose {
 	}
 
 	// Plain text in one face: a thought, a command, its output.
-	static func plain(_ text: String, font: NSFont, color: NSColor, height: CGFloat) -> NSAttributedString {
+	static func plain(_ text: String, font: NativeFont, color: NativeColor, height: CGFloat) -> NSAttributedString {
 		var attributes = style(font, height: height)
 		attributes[.font] = font
 		attributes[.foregroundColor] = color
 		return NSAttributedString(string: text, attributes: attributes)
 	}
 
-	static func inline(_ nodes: [Inline], size: CGFloat, weight: CGFloat = 400, color: NSColor, slanted: Bool = false, struck: Bool = false, into out: NSMutableAttributedString) {
+	static func inline(_ nodes: [Inline], size: CGFloat, weight: CGFloat = 400, color: NativeColor, slanted: Bool = false, struck: Bool = false, into out: NSMutableAttributedString) {
 		for node in nodes {
 			switch node {
 			case .text(let text):
-				var attributes: [NSAttributedString.Key: Any] = [.font: Fonts.nsFont("Geist", size, weight, slanted: slanted), .foregroundColor: color]
+				var attributes: [NSAttributedString.Key: Any] = [.font: Fonts.native("Geist", size, weight, slanted: slanted), .foregroundColor: color]
 				if struck { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
 				out.append(NSAttributedString(string: text, attributes: attributes))
 			case .code(let text):
 				// Code in a line is a point smaller than the words around it, as a step's command is beside its name.
-				out.append(NSAttributedString(string: text, attributes: [.font: Fonts.nsFont("Geist Mono", size - 1, 400), .foregroundColor: color, .backgroundColor: Th.NS.fill]))
+				out.append(NSAttributedString(string: text, attributes: [.font: Fonts.native("Geist Mono", size - 1, 400), .foregroundColor: color, .backgroundColor: Th.Native.fill]))
 			case .strong(let children): inline(children, size: size, weight: 650, color: color, slanted: slanted, struck: struck, into: out)
 			case .em(let children): inline(children, size: size, weight: weight, color: color, slanted: true, struck: struck, into: out)
 			case .strike(let children): inline(children, size: size, weight: weight, color: color, slanted: slanted, struck: true, into: out)
@@ -184,12 +252,12 @@ enum Prose {
 		if start > 0 { out.append(NSAttributedString(string: "\n")) }
 		let body = NSMutableAttributedString()
 		if let marker {
-			body.append(NSAttributedString(string: marker + "\t", attributes: [.font: Fonts.nsFont("Geist", size, marker == "▪" ? 400 : 600), .foregroundColor: tone.ink]))
+			body.append(NSAttributedString(string: marker + "\t", attributes: [.font: Fonts.native("Geist", size, marker == "▪" ? 400 : 600), .foregroundColor: tone.ink]))
 		}
 		inline(nodes, size: size, weight: weight, color: tone.ink, into: body)
 		// A line break inside a paragraph stays in the paragraph, so its spacing applies once.
 		body.mutableString.replaceOccurrences(of: "\n", with: "\u{2028}", range: NSRange(location: 0, length: body.length))
-		let font = Fonts.nsFont("Geist", size, weight)
+		let font = Fonts.native("Geist", size, weight)
 		body.addAttributes(style(font, height: height, before: start > 0 ? gap : 0, indent: indent, hang: marker == nil ? 0 : 22), range: NSRange(location: 0, length: body.length))
 		out.append(body)
 	}
@@ -207,7 +275,7 @@ enum Prose {
 			case .paragraph(let nodes):
 				paragraph(nodes, size: size, tone: tone, height: Th.textLine, gap: 10, into: running)
 			case .heading(let level, let nodes):
-				let big: CGFloat = level == 1 ? 18 : level == 2 ? 15 : size
+				let big: CGFloat = level == 1 ? size + 5 : level == 2 ? size + 2 : size
 				paragraph(nodes, size: big, weight: 650, tone: tone, height: (big * 1.3).rounded(), gap: 20, into: running)
 			case .list(let ordered, let items):
 				var counts: [Int: Int] = [:]
@@ -285,7 +353,7 @@ private struct CodeBlock: View {
 			}
 			.padding(.leading, 14).padding(.trailing, 4).frame(height: 32)
 			ScrollView(.horizontal) {
-				ProseText(text: Prose.plain(text, font: Fonts.nsFont("Geist Mono", 12, 400), color: Th.NS.ink, height: 19))
+				ProseText(text: Prose.plain(text, font: Fonts.native("Geist Mono", Th.code, 400), color: Th.Native.ink, height: Th.codeLine))
 					.padding(.horizontal, 14).padding(.top, 2).padding(.bottom, 12)
 			}
 		}
@@ -314,8 +382,8 @@ private struct TableBlock: View {
 	// A cell wraps past 320 points, so one long cell does not stretch its column across the whole table.
 	private func cell(_ nodes: [Inline], weight: CGFloat) -> some View {
 		let text = NSMutableAttributedString()
-		Prose.inline(nodes, size: Th.text, weight: weight, color: Th.NS.ink, into: text)
-		text.addAttributes(Prose.style(Fonts.nsFont("Geist", Th.text, weight), height: Th.messageLine), range: NSRange(location: 0, length: text.length))
+		Prose.inline(nodes, size: Th.text, weight: weight, color: Th.Native.ink, into: text)
+		text.addAttributes(Prose.style(Fonts.native("Geist", Th.text, weight), height: Th.messageLine), range: NSRange(location: 0, length: text.length))
 		return ProseText(text: text, maxWidth: 320, hugs: true).padding(.vertical, 6)
 	}
 }

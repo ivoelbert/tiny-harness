@@ -1,17 +1,37 @@
-// The page's design tokens, for the Mac: the colors at the top of public/style.css, converted from OKLCH to sRGB by
-// day and at night, the typefaces, and the curves. docs/mac-app.md says where they apply: the content on paper is set
-// in them, and the window around it (sidebar, toolbar, sheets, menus) is the system's own.
-import AppKit
+// The page's design tokens, for the Mac and the iPhone: the colors at the top of public/style.css, converted from OKLCH
+// to sRGB by day and at night, the typefaces, and the curves. docs/mac-app.md says where they apply: the content on
+// paper is set in them, and what frames it (sidebar or list, toolbar, sheets, menus) is the system's own.
 import SwiftUI
 
+// The Mac's and the iPhone's own colors, fonts, and images, which the text views take (Prose.swift, Composer.swift).
+#if os(macOS)
+import AppKit
+typealias NativeColor = NSColor
+typealias NativeFont = NSFont
+typealias NativeImage = NSImage
+#else
+import UIKit
+typealias NativeColor = UIColor
+typealias NativeFont = UIFont
+typealias NativeImage = UIImage
+#endif
+
 enum Th {
-	fileprivate static func c(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 1) -> NSColor { NSColor(srgbRed: r, green: g, blue: b, alpha: a) }
-	fileprivate static func dynamic(_ light: NSColor, _ dark: NSColor) -> NSColor {
+	#if os(macOS)
+	fileprivate static func c(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 1) -> NativeColor { NSColor(srgbRed: r, green: g, blue: b, alpha: a) }
+	fileprivate static func dynamic(_ light: NativeColor, _ dark: NativeColor) -> NativeColor {
 		NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light }
 	}
+	#else
+	fileprivate static func c(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 1) -> NativeColor { UIColor(red: r, green: g, blue: b, alpha: a) }
+	fileprivate static func dynamic(_ light: NativeColor, _ dark: NativeColor) -> NativeColor {
+		UIColor { $0.userInterfaceStyle == .dark ? dark : light }
+	}
+	#endif
 
-	// The tokens as AppKit colors, for the text views (Prose.swift, Composer.swift). Each follows light and dark.
-	enum NS {
+	// The tokens as the platform's own colors, for the text views (Prose.swift, Composer.swift). Each follows light
+	// and dark.
+	enum Native {
 		static let red = c(0.8735, 0.1696, 0.1298)
 		static let yellow = c(0.9826, 0.7971, 0.1285)
 		static let blue = c(0.0473, 0.3366, 0.7087)
@@ -34,25 +54,25 @@ enum Th {
 		static let codeBg = dynamic(c(0.9323, 0.9140, 0.8725), c(0.0350, 0.0314, 0.0260))
 	}
 
-	static let red = Color(nsColor: NS.red)
-	static let yellow = Color(nsColor: NS.yellow)
-	static let blue = Color(nsColor: NS.blue)
-	static let black = Color(nsColor: NS.black)
-	static let white = Color(nsColor: NS.white)
+	static let red = Color(native: Native.red)
+	static let yellow = Color(native: Native.yellow)
+	static let blue = Color(native: Native.blue)
+	static let black = Color(native: Native.black)
+	static let white = Color(native: Native.white)
 
-	static let bg = Color(nsColor: NS.bg)
-	static let side = Color(nsColor: NS.side)
-	static let surface = Color(nsColor: NS.surface)
-	static let fill = Color(nsColor: NS.fill)
-	static let fillStrong = Color(nsColor: NS.fillStrong)
-	static let line = Color(nsColor: NS.line)
-	static let ink = Color(nsColor: NS.ink)
-	static let ink2 = Color(nsColor: NS.ink2)
-	static let ink3 = Color(nsColor: NS.ink3)
-	static let blueMark = Color(nsColor: NS.blueMark)
-	static let danger = Color(nsColor: NS.danger)
-	static let dangerSoft = Color(nsColor: NS.dangerSoft)
-	static let codeBg = Color(nsColor: NS.codeBg)
+	static let bg = Color(native: Native.bg)
+	static let side = Color(native: Native.side)
+	static let surface = Color(native: Native.surface)
+	static let fill = Color(native: Native.fill)
+	static let fillStrong = Color(native: Native.fillStrong)
+	static let line = Color(native: Native.line)
+	static let ink = Color(native: Native.ink)
+	static let ink2 = Color(native: Native.ink2)
+	static let ink3 = Color(native: Native.ink3)
+	static let blueMark = Color(native: Native.blueMark)
+	static let danger = Color(native: Native.danger)
+	static let dangerSoft = Color(native: Native.dangerSoft)
+	static let codeBg = Color(native: Native.codeBg)
 
 	// The curves in the tokens: --ease, --ease-out, and --spring.
 	static func ease(_ duration: Double) -> Animation { .timingCurve(0.2, 0, 0, 1, duration: duration) }
@@ -63,12 +83,63 @@ enum Th {
 	static let column: CGFloat = 760
 	static let measure: CGFloat = 560
 
-	// The size of what people and the agent wrote: replies, messages, thoughts, a step's name, and the composer. It is
-	// the Mac's own body size, the sidebar's, so the window reads as one text (docs/mac-app.md, "Text"). A reply runs
-	// long and takes the looser line. A message and the composer take the tighter one.
-	static let text: CGFloat = 13
-	static let textLine: CGFloat = 21
-	static let messageLine: CGFloat = 20
+	// A phone's screen is the page at its narrowest (the rules for narrow screens in public/style.css): the paper's
+	// margin is 16 points, not 28, and the large headings are a size smaller.
+	#if os(macOS)
+	static let phone = false
+	#else
+	static let phone = true
+	#endif
+	static let gutter: CGFloat = phone ? 16 : 28
+
+	// The size of what people and the agent wrote: replies, messages, thoughts, a step's name, and the composer. On the
+	// Mac it is the Mac's own body size, the sidebar's, so the window reads as one text (docs/mac-app.md, "Text"). On
+	// the iPhone it is 16 points, a point under the lists around it, for a screen held at arm's length. A reply runs
+	// long and takes the looser line. A message and the composer take the tighter one. Code in a reply is `code`.
+	static let text: CGFloat = phone ? 16 : 13
+	static let textLine: CGFloat = phone ? 24 : 21
+	static let messageLine: CGFloat = phone ? 22 : 20
+	static let code: CGFloat = phone ? 13 : 12
+	static let codeLine: CGFloat = phone ? 20 : 19
+
+	// What a finger acts on is taller than what a pointer does: 44 points is the least a finger hits surely. `row` is a
+	// row of a card or a menu, `listRow` a row of a list on paper, and `chip` a chip or a button that is only a mark.
+	static let row: CGFloat = phone ? 44 : 34
+	static let listRow: CGFloat = phone ? 44 : 38
+	static let chip: CGFloat = phone ? 36 : 30
+}
+
+extension Color {
+	init(native color: NativeColor) {
+		#if os(macOS)
+		self.init(nsColor: color)
+		#else
+		self.init(uiColor: color)
+		#endif
+	}
+}
+
+extension Image {
+	init(native image: NativeImage) {
+		#if os(macOS)
+		self.init(nsImage: image)
+		#else
+		self.init(uiImage: image)
+		#endif
+	}
+}
+
+// Text for the clipboard.
+@MainActor
+enum Clipboard {
+	static func copy(_ text: String) {
+		#if os(macOS)
+		NSPasteboard.general.clearContents()
+		NSPasteboard.general.setString(text, forType: .string)
+		#else
+		UIPasteboard.general.string = text
+		#endif
+	}
 }
 
 // Jost is the harness's own voice. Geist sets what people and the agent wrote, and Geist Mono sets commands and code.
@@ -81,25 +152,32 @@ enum Fonts {
 		}
 	}
 
-	private static var cache: [String: NSFont] = [:]
+	private static var cache: [String: NativeFont] = [:]
 	private static let weightAxis = 0x7767_6874 // 'wght'
 
-	// `slanted` leans the face for emphasis, as a browser does for a family without an italic.
-	static func nsFont(_ family: String, _ size: CGFloat, _ weight: CGFloat, slanted: Bool = false) -> NSFont {
+	// A face as the platform's own font. `slanted` leans it for emphasis, as a browser does for a family without an
+	// italic.
+	static func native(_ family: String, _ size: CGFloat, _ weight: CGFloat, slanted: Bool = false) -> NativeFont {
 		let key = "\(family) \(size) \(weight) \(slanted)"
 		if let font = cache[key] { return font }
+		#if os(macOS)
 		var descriptor = NSFontDescriptor(fontAttributes: [.family: family, NSFontDescriptor.AttributeName(kCTFontVariationAttribute as String): [weightAxis: weight]])
 		if slanted { descriptor = descriptor.withMatrix(AffineTransform(m11: 1, m12: 0, m21: 0.2, m22: 1, tX: 0, tY: 0)) }
 		let font = NSFont(descriptor: descriptor, size: size) ?? .systemFont(ofSize: size)
+		#else
+		var descriptor = UIFontDescriptor(fontAttributes: [.family: family, UIFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String): [weightAxis: weight]])
+		if slanted { descriptor = descriptor.withMatrix(CGAffineTransform(a: 1, b: 0, c: 0.2, d: 1, tx: 0, ty: 0)) }
+		let font = UIFont(descriptor: descriptor, size: size)
+		#endif
 		cache[key] = font
 		return font
 	}
 }
 
 extension Font {
-	@MainActor static func jost(_ size: CGFloat, _ weight: CGFloat = 400) -> Font { Font(Fonts.nsFont("Jost", size, weight)) }
-	@MainActor static func geist(_ size: CGFloat, _ weight: CGFloat = 400) -> Font { Font(Fonts.nsFont("Geist", size, weight)) }
-	@MainActor static func mono(_ size: CGFloat, _ weight: CGFloat = 400) -> Font { Font(Fonts.nsFont("Geist Mono", size, weight)) }
+	@MainActor static func jost(_ size: CGFloat, _ weight: CGFloat = 400) -> Font { Font(Fonts.native("Jost", size, weight) as CTFont) }
+	@MainActor static func geist(_ size: CGFloat, _ weight: CGFloat = 400) -> Font { Font(Fonts.native("Geist", size, weight) as CTFont) }
+	@MainActor static func mono(_ size: CGFloat, _ weight: CGFloat = 400) -> Font { Font(Fonts.native("Geist Mono", size, weight) as CTFont) }
 }
 
 // A large heading set solid, with line-height 1 as the page sets it. Text's own leading is far looser, so the words

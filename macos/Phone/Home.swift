@@ -1,0 +1,204 @@
+// The iPhone's first screen: the list of sessions, which is the Mac's sidebar as the iPhone's own list. Its rows, its
+// search, and its menus are the system's. The only marks of ours in it are the shape of a running turn and the
+// person's avatar, as in the Mac's sidebar. Core/Listing.swift decides what is listed.
+import SwiftUI
+
+struct Home: View {
+	@Environment(AppModel.self) private var app
+	@Environment(Shell.self) private var shell
+	// What is typed in Find. While it holds words, the list shows what they match in place of the sessions.
+	@State private var query = ""
+
+	var body: some View {
+		List {
+			if query.trimmingCharacters(in: .whitespaces).isEmpty { places } else { results }
+		}
+		.searchable(text: $query, prompt: "Find")
+		.navigationTitle("Sessions")
+		.toolbar {
+			ToolbarItem(placement: .topBarLeading) { AccountMenu(app: app, shell: shell) }
+			ToolbarItem(placement: .primaryAction) {
+				Button { shell.newSession(app, in: nil) } label: { Label("New Session", systemImage: "square.and.pencil") }
+					.accessibilityIdentifier("new-session")
+			}
+		}
+		.refreshable { await app.refresh() }
+	}
+
+	@ViewBuilder private var places: some View {
+		let waiting = app.schedules.waitingCount
+		let ended = app.claudeState == "ended"
+		// Sessions run on the person's plan, so the list says first when none is connected.
+		if !app.connected {
+			Section {
+				Button { app.sheet = .claude } label: {
+					Label(ended ? "Reconnect Claude" : "Connect Your Claude Plan", systemImage: "exclamationmark.circle")
+				}
+				.accessibilityIdentifier("connect-claude")
+			} footer: {
+				Text(ended ? "Your Claude connection ended. Sign in again to keep working." : "Sessions run on your Pro or Max plan. It takes a minute, once.")
+			}
+		}
+		Section {
+			GoRow { app.show(.projects) } title: {
+				Label { Text("Projects") } icon: { Image(systemName: "folder").foregroundStyle(.tint) }
+			}
+			// The count is of the schedules the agent proposed that wait for an answer.
+			GoRow { app.showSchedules() } title: {
+				Label { Text("Schedules") } icon: { Image(systemName: "calendar").foregroundStyle(.tint) }
+			} detail: {
+				if waiting > 0 {
+					Text("\(waiting)").foregroundStyle(.secondary)
+						.accessibilityLabel(waiting == 1 ? "1 proposed schedule waits for you" : "\(waiting) proposed schedules wait for you")
+				}
+			}
+		}
+		let groups = app.groups
+		ForEach(groups) { group in
+			let name = group.project?.name ?? "No Project"
+			Section {
+				ForEach(group.families) { family in
+					if family.threads.isEmpty {
+						SessionLine(row: family.session, busy: family.busy)
+					} else {
+						DisclosureGroup(isExpanded: Binding { !app.isFolded(family) } set: { app.fold(family.id, !$0) }) {
+							ForEach(family.threads) { SessionLine(row: $0, busy: $0.running) }
+						} label: {
+							SessionLine(row: family.session, busy: family.busy, chevron: false)
+						}
+					}
+				}
+			} header: {
+				HStack {
+					Text(name).lineLimit(1)
+					Spacer(minLength: 8)
+					Button { shell.newSession(app, in: group.project?.id) } label: { Image(systemName: "plus") }
+						.accessibilityLabel("New session in \(name)")
+				}
+			}
+		}
+		if groups.isEmpty {
+			Section {
+				Text("Your sessions appear here.").foregroundStyle(.secondary)
+			}
+		}
+	}
+
+	@ViewBuilder private var results: some View {
+		let found = app.find(query)
+		if !found.projects.isEmpty {
+			Section("Projects") {
+				ForEach(found.projects) { project in
+					GoRow { app.show(.project(project.id)) } title: {
+						Label { Text(project.name).lineLimit(1) } icon: { Image(systemName: project.archived ? "archivebox" : "folder").foregroundStyle(.tint) }
+					}
+				}
+			}
+		}
+		if !found.sessions.isEmpty {
+			Section("Sessions") {
+				ForEach(found.sessions) { row in
+					GoRow { app.open(row.id) } title: {
+						VStack(alignment: .leading, spacing: 1) {
+							Text(Words.title(row.title)).lineLimit(1)
+							if let project = app.projectName(row.projectId) { Text(project).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+						}
+					}
+				}
+			}
+		}
+		if found.projects.isEmpty && found.sessions.isEmpty {
+			Section {
+				Text("No matches. Try another name.").foregroundStyle(.secondary)
+			}
+		}
+	}
+}
+
+// A row that goes somewhere: its words, what it has to say at its far end, and the chevron every such row has on an
+// iPhone. It is a button and not a navigation link, because going somewhere is the model's to do (Shell.pushed).
+private struct GoRow<Title: View, Detail: View>: View {
+	var chevron = true
+	let action: () -> Void
+	@ViewBuilder let title: () -> Title
+	@ViewBuilder let detail: () -> Detail
+
+	var body: some View {
+		Button(action: action) {
+			HStack(spacing: 8) {
+				title()
+				Spacer(minLength: 0)
+				detail()
+				if chevron {
+					Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+				}
+			}
+			// A button's words take its tint. A row's words are the list's own black, and only its picture is tinted.
+			.foregroundStyle(Color.primary)
+			.contentShape(Rectangle())
+		}
+	}
+}
+
+extension GoRow where Detail == EmptyView {
+	init(action: @escaping () -> Void, @ViewBuilder title: @escaping () -> Title) {
+		self.init(action: action, title: title) { EmptyView() }
+	}
+}
+
+// One session's row: its name, and whether it is at work or holds a draft. A long press offers what can be done
+// with it, and a swipe deletes it, after asking.
+private struct SessionLine: View {
+	@Environment(AppModel.self) private var app
+	let row: SessionRow
+	let busy: Bool
+	var chevron = true
+
+	var body: some View {
+		GoRow(chevron: chevron) { app.open(row.id) } title: {
+			Text(Words.title(row.title)).lineLimit(1)
+		} detail: {
+			if busy {
+				Morph(size: 10).accessibilityLabel("Working").accessibilityHidden(false)
+			} else if app.hasDraft(row.id) {
+				Text("Draft").font(.subheadline).foregroundStyle(.secondary)
+			}
+		}
+		.contextMenu { SessionActions(app: app, row: row) }
+		.swipeActions(edge: .trailing, allowsFullSwipe: false) {
+			Button { Task { await app.delete(row.id) } } label: { Label("Delete", systemImage: "trash") }.tint(.red)
+		}
+		.accessibilityIdentifier("session-\(row.id)")
+	}
+}
+
+// The person, whose menu holds the account. A menu is drawn outside the screen's views, so the models are handed in.
+private struct AccountMenu: View {
+	let app: AppModel
+	@Bindable var shell: Shell
+
+	var body: some View {
+		let profile = app.me?.profile
+		let state = app.claudeState
+		Menu {
+			Section([profile?.name, profile?.email].compactMap { $0 }.joined(separator: " · ")) {
+				Button(state == "connected" ? "Claude Plan…" : state == "ended" ? "Reconnect Claude…" : "Connect Claude…", systemImage: "sparkle") { app.sheet = .claude }
+				Button("Connections…", systemImage: "powerplug") { app.sheet = .connections(nil) }
+				Picker("Appearance", systemImage: "circle.lefthalf.filled", selection: $shell.appearance) {
+					Text("Auto").tag("auto")
+					Text("Light").tag("light")
+					Text("Dark").tag("dark")
+				}
+				.pickerStyle(.menu)
+				Button("Open in Browser", systemImage: "safari") { Platform.open(app.api.base) }
+			}
+			Section {
+				Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right") { Task { await app.signOut() } }
+			}
+		} label: {
+			Avatar(name: profile?.name ?? "?", image: app.avatar, size: 30)
+		}
+		.accessibilityLabel("Account")
+		.accessibilityIdentifier("account")
+	}
+}

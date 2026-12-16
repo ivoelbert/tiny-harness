@@ -1,0 +1,34 @@
+// What can be done with a session, wherever it is offered: a toolbar's menu, a row's menu, and on the Mac the Session
+// menu. Menus are drawn outside the window's views (the menu bar, a context menu), where the environment does not
+// reach, so the model is handed in. Rename asks the list for the new name: the Mac's sidebar turns the row into a
+// field, and the iPhone asks in an alert.
+import SwiftUI
+
+struct SessionActions: View {
+	let app: AppModel
+	let row: SessionRow
+
+	var body: some View {
+		let thread = row.parentId != nil
+		Button("Rename") { app.renaming = row.id }
+		if app.shown == row.id { Button("Session Settings…") { app.sheet = .settings } }
+		// A thread stays with its session, so it does not move by itself.
+		if !thread {
+			Menu("Move to Project") {
+				ForEach(app.projects.filter { !$0.archived && $0.id != row.projectId }) { project in
+					Button(project.name) { Task { await app.move(row.id, to: project.id) } }
+				}
+				if row.projectId != nil {
+					Divider()
+					Button("No Project") { Task { await app.move(row.id, to: nil) } }
+				}
+			}
+		}
+		if let above = app.parent(of: row.id) { Button("Open “\(Words.title(above.title))”") { app.open(above.id) } }
+		else if let project = row.projectId, app.projects.contains(where: { $0.id == project }) { Button("Show Project") { app.show(.project(project)) } }
+		Button("Open in Browser") { Platform.open(URL(string: "/s/\(row.id)", relativeTo: app.api.base)!.absoluteURL) }
+			.keyboardShortcut(app.shown == row.id ? KeyboardShortcut("o", modifiers: [.command, .shift]) : nil)
+		Divider()
+		Button(thread ? "Delete Thread…" : "Delete Session…", role: .destructive) { Task { await app.delete(row.id) } }
+	}
+}

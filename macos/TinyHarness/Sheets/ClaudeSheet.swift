@@ -36,6 +36,7 @@ private struct ConnectSteps: View {
 			Section {
 				TextField("Code", text: $connect.code, prompt: Text("Code from claude.ai"))
 					.focused($typing)
+					.typedExactly()
 					.disabled(connect.sending)
 					.onSubmit { Task { await connect.submit() } }
 					.onChange(of: connect.code) { old, new in Task { await connect.edited(from: old, to: new) } }
@@ -94,7 +95,7 @@ private struct ConnectedPlan: View {
 			}
 		}
 		.toolbar {
-			ToolbarItem(placement: .destructiveAction) { Button("Disconnect…", role: .destructive) { Task { await app.disconnectClaude() } } }
+			ToolbarItem(placement: .sheetAside) { Button("Disconnect…", role: .destructive) { Task { await app.disconnectClaude() } } }
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}
 	}

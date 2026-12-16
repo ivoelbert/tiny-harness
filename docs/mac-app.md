@@ -79,8 +79,39 @@ A session stays open for hours while others work beside it. The app must cost no
 
 To measure, run a debug build with `TH_DEMO_FRAMES=1`. `TinyHarness/FrameProbe.swift` then prints, once a second, the frames shown, the frames missed, the longest gap between two frames, and the longest the main thread worked without rest. `macos/AGENTS.md` has the commands. Measure before and after any change to the transcript, the text views, or anything that animates. A screenshot cannot show a missed frame.
 
-One stall is known and open: about a second into a streamed reply, the main thread waits 60 to 100 ms for the GPU to take a layer's contents. It was measured on a virtual Mac, whose GPU is slow, and has not been measured on a real one.
+One stall is known and open: about a second into a streamed reply, the main thread waits 60 to 100 ms for the GPU to take a layer's contents. It was measured on a virtual Mac, whose GPU is slow, and has not been measured on a real one. It comes in some runs and not in others, so one run says little: over nine runs of a 300-word reply, the same build missed between 7 and 26 frames of 600.
+
+The iPhone app takes the same three decisions from the same files, each with its UIKit half: the working shape is the same layer in a `UIView`, the transcript is the same lazy stack, and its text view replaces only the end of its text (`Prose.set`). In `s-long` on a simulated iPhone 17 Pro, on the same virtual Mac, it missed no frame of 480 while idle, none of 600 with a turn at work and its shape on screen, none of 231 while a 300-word reply streamed, and 31 of 1980 (1.6%) across twelve fast swipes through the session. It has not been measured on a real iPhone, where a simulator's numbers do not carry over.
 
 ## The iPhone
 
-The iPhone app will draw the line in the same place: iOS draws navigation, lists, sheets, and menus, and we draw the conversation, the composer, and the calendar on paper. Everything that is not a view already lives in `macos/Core`, which builds for the iPhone today. The control styles and the tokens in `Design/` use AppKit only for the text views and will move with small changes.
+The iPhone app draws the line in the same place, with the same files: every place and every sheet is the Mac's view, built for both. **iOS draws what frames the paper, and we draw the paper.**
+
+| Part | What it is | What follows from that |
+|---|---|---|
+| The list of sessions | The first screen, the system's grouped `List` | It is the Mac's sidebar: Projects and Schedules, then each project's sessions with their threads folded under them. Find is the system's search field. Pulling down refreshes, a long press offers a session's actions, and a swipe deletes after asking. |
+| Places | Screens pushed on a `NavigationStack` | A session, the calendar, the projects, and one project. The bar's back button and the swipe from the edge are the system's. The bar's title is the name of what the screen shows, and the subtitle is where that is. |
+| Sheets | The system's sheet over a grouped `Form` | The bar holds Cancel and the confirming button, and a third button such as Delete is in the bar at the foot. The heading opens the form, where a long name wraps whole. |
+| Alerts | The system's alert | Every question and every failure, as on the Mac. Renaming a session asks for the name in one. |
+| Menus | Context menus and bar menus | The account's menu hangs from the person's avatar in the list's bar. The composer's two menus are paper inside the system's popover, as on the Mac. |
+
+The marks of ours in that chrome are the Mac's: the morphing shape on a session at work, and the person's blue avatar.
+
+On paper the iPhone follows the page's rules for narrow screens (`public/style.css`): a 16-point margin, large headings a size smaller, the welcome's poster at 0.72, sign-in as a band of poster over the way in, and a calendar that is always the list. The band's paper runs up under the clock, and its shapes start below the clock.
+
+Three things on paper are sized for the iPhone and not taken from the page or the Mac. Each is a token in `Design/Theme.swift`, so no place or sheet knows which device it is on.
+
+- **What people read is 16 points**, a point under the 17 of the lists and sheets the system draws around it, for the reason it is 13 on the Mac: the conversation reads as the text of the device it is on. Its lines are 24 points apart in a reply and 22 in a message and the composer. Code is 13 points.
+- **What a finger acts on is 44 points tall**: a step's row, a row of a menu, and a row of a list on paper (`Th.row`, `Th.listRow`). A chip under the composer and a button that is only a mark are 36 (`Th.chip`).
+- **A server's details go under its row in Connections**, a fact to a line at the row's whole width. Beside the buttons, a phone's line broke them in the middle.
+
+Where the iPhone differs from the Mac, by decision:
+
+- **Return starts a new line, and the round button sends.** That is what Return does in every app that writes messages on an iPhone. With a keyboard attached, Return sends and Shift-Return starts a line.
+- **Opening a session leaves the keyboard away**, so the conversation has the whole screen. A new session opens with the keyboard up, because the person asked to write. When the keyboard comes up under a reader at the end of a conversation, the end stays in view above the composer.
+- **The bar over a conversation or a project is paper**, and words are cut at its edge, as under the Mac's toolbar. The iPhone's own bar is glass, and the words behind the session's name showed through it.
+- **There is no Back and Forward.** The stack of screens is the history.
+- **A step's row says what the step is, not also its command.** The command is one tap away, in the open step.
+- **It does not notify when a turn ends.** iOS suspends the app in the background, so that needs push notifications from the Worker, which it does not send.
+- **It does not update itself.** TestFlight does.
+- **It is for the iPhone, held upright.** An iPad would want the Mac's split view.

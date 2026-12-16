@@ -1,7 +1,11 @@
 // Creating a project, changing its settings, and archiving it. Choosing a repository
 // opens a second sheet over this one, as an Open panel would. Core/Projects.swift saves the project and searches
 // GitHub.
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import SwiftUI
 
 struct ProjectEditorSheet: View {
@@ -25,8 +29,7 @@ struct ProjectEditorSheet: View {
 	var body: some View {
 		SheetPage(title: projectId == nil ? "New Project" : "Project Settings", lede: projectId == nil ? "Group related sessions and give them their own repository and connections." : nil) {
 			Section {
-				TextField("Name", text: $name)
-					.focused($naming)
+				SheetField("Name", text: $name, focus: $naming)
 					.onSubmit(submit)
 					.onChange(of: name) { if name.count > 64 { name = String(name.prefix(64)) } }
 					.accessibilityIdentifier("project-name")
@@ -47,8 +50,8 @@ struct ProjectEditorSheet: View {
 				}
 				// The branch of an existing project can change. A new one starts on the repository's default.
 				if projectId != nil && !repo.isEmpty {
-					TextField("Starting branch", text: $branch)
-						.autocorrectionDisabled()
+					SheetField("Starting branch", text: $branch)
+						.typedExactly()
 						.onSubmit(submit)
 						.onChange(of: branch) { if branch.count > 200 { branch = String(branch.prefix(200)) } }
 				}
@@ -80,14 +83,14 @@ struct ProjectEditorSheet: View {
 		}
 		.toolbar {
 			if projectId != nil {
-				ToolbarItem(placement: .destructiveAction) { Button("Archive", role: .destructive, action: archive).disabled(saving) }
+				ToolbarItem(placement: .sheetAside) { Button("Archive", role: .destructive, action: archive).disabled(saving) }
 			}
 			ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
 			ToolbarItem(placement: .confirmationAction) {
 				Button(projectId == nil ? "Create" : "Save", action: submit).disabled(saving || tooLong)
 			}
 		}
-		.sheet(isPresented: $picking) { RepoPicker(search: RepoSearch(app: app), pick: choose) }
+		.sheet(isPresented: $picking) { SheetStack { RepoPicker(search: RepoSearch(app: app), pick: choose) } }
 		.onAppear {
 			if let project {
 				name = project.name
@@ -147,7 +150,8 @@ struct ProjectEditorSheet: View {
 	}
 }
 
-// Bash needs literal quotes and double hyphens. TextEditor has no switch for the Mac's smart substitutions.
+// Bash needs literal quotes and double hyphens. TextEditor has no switch for the system's smart substitutions.
+#if os(macOS)
 private struct ScriptEditor: NSViewRepresentable {
 	@Binding var text: String
 
@@ -185,6 +189,43 @@ private struct ScriptEditor: NSViewRepresentable {
 	}
 }
 
+#else
+private struct ScriptEditor: UIViewRepresentable {
+	@Binding var text: String
+
+	func makeCoordinator() -> Coordinator { Coordinator($text) }
+
+	func makeUIView(context: Context) -> UITextView {
+		let field = UITextView()
+		field.delegate = context.coordinator
+		field.backgroundColor = .clear
+		field.smartQuotesType = .no
+		field.smartDashesType = .no
+		field.autocorrectionType = .no
+		field.autocapitalizationType = .none
+		field.spellCheckingType = .no
+		field.font = .monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .regular)
+		field.textContainerInset = UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
+		field.textContainer.lineFragmentPadding = 0
+		field.text = text
+		field.accessibilityLabel = "Setup script"
+		field.accessibilityIdentifier = "project-setup"
+		return field
+	}
+
+	func updateUIView(_ field: UITextView, context: Context) {
+		if field.text != text { field.text = text }
+	}
+
+	final class Coordinator: NSObject, UITextViewDelegate {
+		let text: Binding<String>
+		init(_ text: Binding<String>) { self.text = text }
+
+		func textViewDidChange(_ field: UITextView) { text.wrappedValue = field.text }
+	}
+}
+#endif
+
 // ---- Choosing a GitHub repository ----
 
 // A list to choose from, as in an Open panel: a click selects, and Choose, Return, or a double click takes it.
@@ -206,7 +247,7 @@ private struct RepoPicker: View {
 			TextField("Find a GitHub repository", text: $search.query)
 				.textFieldStyle(.roundedBorder)
 				.controlSize(.large)
-				.autocorrectionDisabled()
+				.typedExactly()
 				.focused($typing)
 				// The arrow keys walk the list from the field, as they do in Spotlight.
 				.onKeyPress(.downArrow) { step(1); return .handled }
@@ -224,7 +265,14 @@ private struct RepoPicker: View {
 				.onChange(of: selected) { if let selected { scroller.scrollTo("repo \(selected)") } }
 			}
 		}
+		#if os(macOS)
 		.frame(width: 480, height: 440)
+		#else
+		// A touch has no second click to give, so a tap on a repository takes it.
+		.onChange(of: selected) { if selected != nil { choose() } }
+		.navigationTitle("Repository")
+		.navigationBarTitleDisplayMode(.inline)
+		#endif
 		.toolbar {
 			ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
 			ToolbarItem(placement: .confirmationAction) { Button("Choose", action: choose).disabled(selected.flatMap { repos[$0] } == nil) }
@@ -259,7 +307,7 @@ private struct RepoPicker: View {
 			.help(repo.repo)
 		case .action(let title, let action):
 			Button(title) { Task { await search.run(action) } }
-				.buttonStyle(.link)
+				.sheetLink()
 				.disabled(search.paging || search.connecting)
 				.selectionDisabled()
 		}

@@ -10,10 +10,11 @@ struct PaperPage<Content: View>: View {
 		ScrollView {
 			VStack(alignment: .leading, spacing: 0) { content() }
 				.frame(maxWidth: Th.column, alignment: .leading)
-				.padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 32)
+				.padding(.horizontal, Th.gutter).padding(.top, Th.phone ? 12 : 28).padding(.bottom, 32)
 				.frame(maxWidth: .infinity)
 		}
 		.onPaper()
+		.paperBar()
 	}
 }
 
@@ -46,7 +47,7 @@ struct ProjectsPlace: View {
 		let archived = app.projects.filter(\.archived)
 		PaperPage {
 			HStack(alignment: .firstTextBaseline) {
-				Headline(text: "projects", size: 40)
+				Headline(text: "projects", size: Th.phone ? 26 : 40)
 				Spacer(minLength: 16)
 				// The one red action here: it makes something.
 				Button { app.sheet = .projectEditor(nil) } label: {
@@ -109,7 +110,7 @@ struct ProjectPlace: View {
 			let rows = app.sessions.filter { $0.projectId == project.id && !$0.run && $0.parentId == nil }
 			PaperPage {
 				// A project's name keeps its case, and wraps whole rather than being cut.
-				Headline(text: project.name, size: 40)
+				Headline(text: project.name, size: Th.phone ? 26 : 40)
 				if !project.repo.isEmpty {
 					HStack(spacing: 8) {
 						Image("github").renderingMode(.template).resizable().scaledToFit().frame(width: 15, height: 15)
@@ -121,25 +122,17 @@ struct ProjectPlace: View {
 					.padding(.top, 2)
 					.help("\(project.repo) · \(project.branch)")
 				}
-				HStack(spacing: 4) {
-					if project.archived {
-						Button("Restore project") { restore(project) }
-							.buttonStyle(.paper(.act, busy: restoring))
-							.disabled(restoring)
-					} else {
-						Button { shell.newSession(app, in: project.id) } label: {
-							HStack(spacing: 8) {
-								Icon(name: "plus", size: 16, weight: 2.2)
-								Text("New session")
-							}
-						}
-						.buttonStyle(.paper(.act))
-						.accessibilityIdentifier("new-session-here")
+				// One row where there is room. On a phone the project's own pages go under its one action.
+				ViewThatFits(in: .horizontal) {
+					HStack(spacing: 4) {
+						act(project)
+						Spacer(minLength: 12)
+						pages(project)
 					}
-					Spacer(minLength: 12)
-					chip("Schedules", "calendar") { app.showSchedules(.project(project.id)) }
-					chip("Connections", "plug") { app.sheet = .connections(project.id) }
-					if !project.archived { chip("Settings", "settings") { app.sheet = .projectEditor(project.id) } }
+					VStack(alignment: .leading, spacing: 12) {
+						act(project)
+						HStack(spacing: 4) { pages(project) }.padding(.leading, -8)
+					}
 				}
 				.padding(.top, 20).padding(.bottom, 28)
 				SectionLabel(text: "Sessions").padding(.bottom, 6)
@@ -169,6 +162,30 @@ struct ProjectPlace: View {
 			// The project was deleted elsewhere while its page was open.
 			Color.clear.onPaper().navigationTitle("Projects").onAppear { app.show(.projects, history: false) }
 		}
+	}
+
+	// The one red action of a project's page.
+	@ViewBuilder private func act(_ project: Project) -> some View {
+		if project.archived {
+			Button("Restore project") { restore(project) }
+				.buttonStyle(.paper(.act, busy: restoring))
+				.disabled(restoring)
+		} else {
+			Button { shell.newSession(app, in: project.id) } label: {
+				HStack(spacing: 8) {
+					Icon(name: "plus", size: 16, weight: 2.2)
+					Text("New session")
+				}
+			}
+			.buttonStyle(.paper(.act))
+			.accessibilityIdentifier("new-session-here")
+		}
+	}
+
+	@ViewBuilder private func pages(_ project: Project) -> some View {
+		chip("Schedules", "calendar") { app.showSchedules(.project(project.id)) }
+		chip("Connections", "plug") { app.sheet = .connections(project.id) }
+		if !project.archived { chip("Settings", "settings") { app.sheet = .projectEditor(project.id) } }
 	}
 
 	private func chip(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {

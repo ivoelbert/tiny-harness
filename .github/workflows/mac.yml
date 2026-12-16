@@ -26,8 +26,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # Core for the iPhone and the unit tests. The tests that click in the app need a screen, so they run before a
-      # push, not here (macos/AGENTS.md).
+      # The iPhone app's build and the unit tests. The tests that click in either app need a screen or a simulator,
+      # so they run before a push, not here (macos/AGENTS.md).
       - run: macos/check.sh
       - run: macos/package.sh
       - name: Publish

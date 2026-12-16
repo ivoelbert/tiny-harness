@@ -69,6 +69,9 @@ final class AppModel {
 	private var back: [Stop] = []
 	private var forward: [Stop] = []
 	private var here: Stop { Stop(place: place, id: current.id, projectId: current.projectId) }
+	// Counts each time the person asked to go somewhere, also to where the model already is. A platform whose own
+	// navigation follows the model reads it: the iPhone pushes a screen whenever it changes (Phone/PhoneApp.swift).
+	private(set) var moves = 0
 	// The list of sessions with the runs of schedules, which the Worker leaves out unless asked. The app keeps them so
 	// a run opens like any session, and leaves them out of its own lists.
 	private static let sessionsPath = "/sessions?runs=1"
@@ -263,6 +266,7 @@ final class AppModel {
 	// Sessions opened in this window keep their transcript, so going back to one shows it at once and reads only newer
 	// events.
 	func open(_ id: String?, projectId: String? = nil, history: Bool = true) {
+		if history { moves += 1 }
 		if history, let current, place != .session || current.id != id || (id == nil && current.projectId != projectId) { remember() }
 		place = .session
 		current?.unfollow()
@@ -338,6 +342,7 @@ final class AppModel {
 	func show(_ place: Place, history: Bool = true) {
 		if place == .schedules { return showSchedules(schedules.filter, history: history) }
 		if place == .session { return open(current.id, projectId: current.projectId, history: history) }
+		if history { moves += 1 }
 		if history, self.place != place { remember() }
 		renaming = nil
 		self.place = place
@@ -370,6 +375,7 @@ final class AppModel {
 
 	// The calendar, for every project or one. Opening any session comes back from it.
 	func showSchedules(_ filter: Schedules.Filter = .all, history: Bool = true) {
+		if history { moves += 1 }
 		if history, place != .schedules { remember() }
 		renaming = nil
 		place = .schedules
@@ -607,7 +613,7 @@ final class AppModel {
 
 	// A turn that ends while the window is in the background says so, the way a person would want from a long task.
 	func askToNotify() {
-		guard !asked, persists else { return }
+		guard !asked, persists, Platform.notifies else { return }
 		asked = true
 		UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
 	}

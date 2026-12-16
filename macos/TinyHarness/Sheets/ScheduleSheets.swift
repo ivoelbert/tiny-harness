@@ -18,12 +18,12 @@ struct ScheduleSheet: View {
 			if let schedule, let settings = schedule.settings { page(schedule, settings) } else { Color.clear.frame(width: 520, height: 200) }
 		}
 		.toolbar {
-			ToolbarItem(placement: .destructiveAction) { Button("Delete…", role: .destructive) { Task { await schedules.delete(id) } } }
+			ToolbarItem(placement: .sheetAside) { Button("Delete…", role: .destructive) { Task { await schedules.delete(id) } } }
 			ToolbarItem(placement: .cancellationAction) { Button("Edit…") { editing = true } }
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}
 		.sheet(isPresented: $editing) {
-			ScheduleEditor(schedule: schedule, form: ScheduleForm(schedule: schedule, project: nil, model: app.model, effort: app.effort))
+			SheetStack { ScheduleEditor(schedule: schedule, form: ScheduleForm(schedule: schedule, project: nil, model: app.model, effort: app.effort)) }
 		}
 		// A schedule deleted here or elsewhere takes its sheet along.
 		.onChange(of: schedule?.settings == nil) { _, gone in if gone { dismiss() } }
@@ -84,7 +84,7 @@ struct ScheduleSheet: View {
 			ForEach(runs) { RunRow(run: $0) }
 			if runs.isEmpty { Text("No runs yet.").foregroundStyle(.secondary) }
 			if schedules.moreRuns, let last = runs.last {
-				Button("Earlier Runs") { Task { await schedules.loadRuns(before: last.at) } }.buttonStyle(.link)
+				Button("Earlier Runs") { Task { await schedules.loadRuns(before: last.at) } }.sheetLink()
 			}
 		} else if let error = schedules.runsError {
 			SheetError(text: error)
@@ -155,8 +155,7 @@ private struct ScheduleEditor: View {
 	var body: some View {
 		SheetPage(title: schedule == nil ? "New Schedule" : "Edit Schedule", width: 520) {
 			Section {
-				TextField("Name", text: $form.name, prompt: Text("Close stale issues"))
-					.focused($naming)
+				SheetField("Name", text: $form.name, prompt: "Close stale issues", focus: $naming)
 					.accessibilityIdentifier("schedule-name")
 				Picker("Project", selection: $form.projectId) {
 					Text("No Project").tag("")
@@ -189,26 +188,30 @@ private struct ScheduleEditor: View {
 				.pickerStyle(.segmented)
 				switch form.kind {
 				case .days:
-					LabeledContent("On") {
-						// In the order of the person's week.
-						HStack(spacing: 4) {
-							ForEach(Times.week, id: \.self) { day in
-								Toggle(String((Times.dayNames[day] ?? day).prefix(3)), isOn: Binding { form.days.contains(day) } set: { on in
-									if on { form.days.insert(day) } else { form.days.remove(day) }
-								})
-								.toggleStyle(.button)
-								.accessibilityLabel(Times.dayNames[day] ?? day)
+					// In the order of the person's week. A phone's row is the seven days and nothing else, each two
+					// letters wide, so none is broken across lines.
+					let days = HStack(spacing: Th.phone ? 2 : 4) {
+						ForEach(Times.week, id: \.self) { day in
+							Toggle(isOn: Binding { form.days.contains(day) } set: { on in
+								if on { form.days.insert(day) } else { form.days.remove(day) }
+							}) {
+								Text((Times.dayNames[day] ?? day).prefix(Th.phone ? 2 : 3)).lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: Th.phone ? .infinity : nil)
 							}
+							.toggleStyle(.button)
+							.font(Th.phone ? .subheadline : nil)
+							.controlSize(Th.phone ? .small : .regular)
+							.accessibilityLabel(Times.dayNames[day] ?? day)
 						}
 					}
+					if Th.phone { days } else { LabeledContent("On") { days } }
 				case .hours:
 					Picker("Every", selection: $form.hours) {
 						ForEach(Times.hourSteps, id: \.self) { Text($0 == 1 ? "Hour" : "\($0) hours").tag($0) }
 					}
 				case .month:
-					TextField("Day of the month", text: $form.monthDay, prompt: Text("1"))
+					SheetField("Day of the month", text: $form.monthDay, prompt: "1")
 				}
-				TextField(form.kind == .hours ? "First run of the day" : "At", text: $form.at, prompt: Text("09:00"))
+				SheetField(form.kind == .hours ? "First run of the day" : "At", text: $form.at, prompt: "09:00")
 					.accessibilityIdentifier("schedule-at")
 			} footer: {
 				SheetNote(text: "Times are on a 24-hour clock in \(Times.elsewhere(form.timezone) ? Times.zoneName(form.timezone) : "your timezone"). A schedule runs once an hour at most.")

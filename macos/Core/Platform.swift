@@ -16,6 +16,9 @@ struct Question {
 enum Platform {
 	// Whether the app is in front, which decides whether a turn's end is worth a notification.
 	static var isActive: () -> Bool = { true }
+	// Whether the app keeps running in the background, so it can say there that a turn ended. An iPhone suspends it,
+	// so its app asks for no permission to send notifications it could never send.
+	static var notifies = true
 	static var open: (URL) -> Void = { _ in }
 	// The window a browser sign-in sheet attaches to.
 	static var anchor: () -> ASPresentationAnchor = { preconditionFailure("The app sets Platform.anchor when it starts.") }

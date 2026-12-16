@@ -24,7 +24,7 @@ struct SchedulesPlace: View {
 				Button("Today") { schedules.today() }.buttonStyle(.chip)
 				Button { schedules.step(1) } label: { Icon(name: "chevron-right") }
 					.buttonStyle(.mark).help("Next month").accessibilityLabel("Next month")
-				Text(Times.monthTitle(schedules.month)).font(.jost(26, 700)).tracking(-0.91).lineLimit(1).fixedSize()
+				Text(Times.monthTitle(schedules.month)).font(.jost(Th.phone ? 22 : 26, 700)).tracking(-0.91).lineLimit(1).fixedSize()
 					.padding(.leading, 10)
 					.accessibilityAddTraits(.isHeader)
 					.accessibilityIdentifier("month")
@@ -32,7 +32,7 @@ struct SchedulesPlace: View {
 			}
 			.padding(.leading, -8)
 			.frame(maxWidth: 1280)
-			.padding(.horizontal, 28).padding(.top, 12).padding(.bottom, 14)
+			.padding(.horizontal, Th.gutter).padding(.top, 12).padding(.bottom, 14)
 			.frame(maxWidth: .infinity)
 
 			ScrollViewReader { scroller in
@@ -58,10 +58,10 @@ struct SchedulesPlace: View {
 						ScheduleList()
 					}
 					.frame(maxWidth: 1280, alignment: .leading)
-					.padding(.horizontal, 28).padding(.bottom, 40)
+					.padding(.horizontal, Th.gutter).padding(.bottom, 40)
 					// The room the window gives, whatever the month drawn for the last width still takes.
 					.frame(minWidth: 0, maxWidth: .infinity)
-					.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(0, min($0 - 56, 1280)) }
+					.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(0, min($0 - 2 * Th.gutter, 1280)) }
 				}
 				.onChange(of: schedules.jump) { _, jump in
 					guard let jump else { return }
@@ -76,7 +76,7 @@ struct SchedulesPlace: View {
 		}
 		.onPaper()
 		// The bar stays put, so nothing scrolls under the toolbar and it needs no band of its own.
-		.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+		.barless()
 		.navigationTitle("Schedules")
 		.navigationSubtitle(filterName(schedules.filter))
 		.toolbar {
@@ -239,7 +239,7 @@ private struct EntryButton: View {
 						.font(.jost(12.5)).foregroundStyle(Th.ink3).lineLimit(1).layoutPriority(1)
 				}
 			}
-			.padding(.horizontal, 4).frame(height: listed ? 38 : 22)
+			.padding(.horizontal, 4).frame(height: listed ? Th.listRow : 22)
 		}
 		.buttonStyle(.row)
 		.help([Times.clock(entry.at), [entry.name, count].filter { !$0.isEmpty }.joined(separator: " "), name].joined(separator: " · "))
@@ -259,7 +259,7 @@ private struct MoreStyle: ButtonStyle {
 				Spacer(minLength: 0)
 			}
 			.foregroundStyle(state.lit || state.down ? Th.ink : Th.ink2)
-			.padding(.horizontal, 4).frame(height: tall ? 38 : 22)
+			.padding(.horizontal, 4).frame(height: tall ? Th.listRow : 22)
 			.background(state.down ? Th.fillStrong : state.lit ? Th.fill : .clear)
 		}
 		.makeBody(configuration: configuration)
@@ -382,7 +382,7 @@ struct ProposalCard: View {
 	@ViewBuilder private var prompt: some View {
 		if place == .conversation {
 			ScrollView {
-				ProseText(text: Prose.plain(info.prompt, font: Fonts.nsFont("Geist", Th.text, 400), color: Th.NS.ink2, height: Th.messageLine))
+				ProseText(text: Prose.plain(info.prompt, font: Fonts.native("Geist", Th.text, 400), color: Th.Native.ink2, height: Th.messageLine))
 					.frame(maxWidth: .infinity, alignment: .leading)
 			}
 			.frame(maxHeight: 172)
