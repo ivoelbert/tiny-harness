@@ -102,8 +102,9 @@ final class PlacesTests: AppTestCase {
 		XCTAssertFalse(setup.exists)
 		disclosure.coordinate(withNormalizedOffset: chevron).click()
 		appears(machine, "The machine sizes")
+		XCTAssertEqual(machine.value as? String, "2 vCPU · 8 GiB (Default)")
 		machine.click()
-		app.menuItems["2 vCPU · 8 GiB"].click()
+		app.menuItems["½ vCPU · 4 GiB"].click()
 		setup.click()
 		app.typeText("echo \"hello\"\rnode --version")
 		sheet.buttons["Save"].click()
@@ -112,7 +113,7 @@ final class PlacesTests: AppTestCase {
 		appears(disclosure, "Machine and Setup")
 		disclosure.coordinate(withNormalizedOffset: chevron).click()
 		appears(setup, "The saved script")
-		XCTAssertEqual(machine.value as? String, "2 vCPU · 8 GiB")
+		XCTAssertEqual(machine.value as? String, "½ vCPU · 4 GiB")
 		XCTAssertEqual(setup.value as? String, "echo \"hello\"\nnode --version")
 	}
 

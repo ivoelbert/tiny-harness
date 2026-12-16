@@ -54,7 +54,7 @@ class Machine {
 	interceptOutboundHttps() {}
 	monitor() { return new Promise(() => {}); }
 	snapshotContainer() { return { id: "disk" }; }
-	async exec([,, script, op, , from], options) {
+	async exec([,, script, op, , from, ...args], options) {
 		if (op === "read") {
 			if (script.includes("-f -s")) return { stdout: new ReadableStream({ start: (controller) => { this.followers.push(controller); } }) };
 			return { stdout: new Response(Buffer.from(this.log).subarray(Number(from) - 1)).body };
@@ -62,6 +62,8 @@ class Machine {
 		let text = "";
 		if (script.includes("--session-id")) {
 			assert.equal(options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1");
+			this.toolMemory = options.env.CLAUDE_CODE_TOOL_MEMORY_LIMIT;
+			this.prompt = args[args.indexOf("--system-prompt") + 1];
 			this.launches.push(await new Response(options.stdin).text());
 			this.status = "running";
 			this.log = "";
@@ -100,7 +102,7 @@ function family() {
 		const body = method === "PUT" || typeof data === "string" ? data : JSON.stringify(data);
 		return gateway.fetch(new Request(`http://threads.internal/${path}`, { method, body, headers: method === "PUT" ? { "content-length": String(body.length) } : {} }));
 	};
-	return { get, root, machine, events, registry, finish, api, restart(id = root) { sessions.delete(id); return get(id); } };
+	return { get, root, machine, events, registry, finish, api, rootStore: contexts.get(root).storage.kv, restart(id = root) { sessions.delete(id); return get(id); } };
 }
 
 test("a stalled follower and late bytes cannot lose a result, duplicate it, or revive an old turn", async () => {
@@ -183,6 +185,47 @@ test("a lost acknowledgement does not launch twice, a failed idle report is retr
 
 const batch = ["one", "two"].map(name => ({ name, prompt: `test ${name}` }));
 
+test("new sessions and threads get Standard 3 and tell Claude the same limits", async () => {
+	const { get, root, machine, api, registry } = family();
+	const project = registry.saveProject(null, { name: "Tools", repo: "", branch: "main", accountCheckout: false, archived: false });
+	const { session, setup } = registry.create({ projectId: project.id });
+	get(session.id).setOwner("owner", setup);
+	for (const parent of [root, session.id]) {
+		await get(parent).send(message("start"), parent);
+		const { id } = await (await api(parent, "", batch[0])).json();
+		for (const owner of [parent, id]) {
+			assert.equal(machine(owner).options.instance, "standard-3");
+			assert.equal(machine(owner).toolMemory, "7G");
+			assert.match(machine(owner).prompt, /2 vCPU and 8 GiB RAM/);
+		}
+	}
+});
+
+test("a legacy snapshot keeps Standard 1 while a fresh thread gets the current default", async () => {
+	const { root, rootStore, restart, machine, api } = family();
+	rootStore.delete("defaultMachine");
+	rootStore.put("snapshot", { id: "old-disk" });
+	rootStore.put("turns", 1);
+	await restart().send(message("continue"), root);
+	assert.equal(machine().options.containerSnapshot.id, "old-disk");
+	assert.equal(machine().options.instance, "standard-1");
+	assert.equal(machine().toolMemory, "3G");
+	assert.match(machine().prompt, /0\.5 vCPU and 4 GiB RAM/);
+	const { id } = await (await api(root, "", batch[0])).json();
+	assert.equal(machine(id).options.instance, "standard-3");
+});
+
+test("project builders use Standard 3 by default and only reuse the snapshot at that size", async () => {
+	const { get, registry, machine } = family();
+	const project = registry.saveProject(null, { name: "Tools", repo: "acme/tools", branch: "main", accountCheckout: false, archived: false });
+	const builder = get("builder");
+	await builder.projectBase("owner", project);
+	await builder.alarm();
+	assert.equal(machine("builder").options.instance, "standard-3");
+	assert.equal(await builder.projectBase("owner", { ...project, machine: "standard-3" }), "disk");
+	assert.equal(await builder.projectBase("owner", { ...project, machine: "standard-1" }), undefined);
+});
+
 test("a refused first message picks up a setup fix, then threads inherit that recipe even after another edit", async (t) => {
 	t.mock.method(console, "error", () => {});
 	const { get, registry, machine, api } = family();
@@ -197,12 +240,12 @@ test("a refused first message picks up a setup fix, then threads inherit that re
 	assert.equal(machine(session.id).running, false);
 	assert.deepEqual(machine(session.id).launches, []);
 	machine(session.id).setupFailure = false;
-	registry.saveProject(project.id, { ...settings, machine: "standard-3", setup: "install-tools" });
+	registry.saveProject(project.id, { ...settings, machine: "standard-1", setup: "install-tools" });
 	await get(session.id).send(message("start"), session.id);
 	registry.saveProject(project.id, { ...settings, machine: "standard-2", setup: "" });
 	const { id } = await (await api(session.id, "", batch[0])).json();
 	for (const owner of [session.id, id]) {
-		assert.equal(machine(owner).options.instance, "standard-3");
+		assert.equal(machine(owner).options.instance, "standard-1");
 		assert.equal(machine(owner).prepared, "install-tools");
 	}
 });

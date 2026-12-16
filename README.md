@@ -14,7 +14,7 @@ Give the project a name and optionally pick a repository. Search public reposito
 
 The harness prepares a clean clone in the background. Each new session gets its own copy, fetches changes from GitHub and checks out the chosen branch with full history. If the copy isn't ready or can't be restored, the session clones directly. A session never inherits another session's files or conversation.
 
-Under **Machine and Setup**, choose a larger machine for heavy builds or add a Bash script to install tools and dependencies. The default is ½ vCPU and 4 GiB of memory. Larger machines cost more. New sessions and their threads use the project's settings. If setup fails, you can fix the script and resend the first message in the same session.
+New sessions default to **2 vCPUs and 8 GiB of memory** (Standard 3). Under **Machine and Setup**, choose a different size for the project or add a Bash script to install tools and dependencies. Larger machines cost more. New sessions and their threads use the project's settings. If setup fails, you can fix the script and resend the first message in the same session.
 
 Setup runs in `/workspace` with a five-minute limit. The harness can run it ahead of time on a detached checkout and reuse the result for the same revision. Write a script you can run more than once, without changing tracked files or anything outside the machine. Keep secrets out of the script: the harness stores it as a project setting and saves the resulting files in snapshots.
 
@@ -36,7 +36,7 @@ A run is skipped, and shown as skipped with the reason, when the previous run of
 
 A session's agent can start threads: other sessions, each with its own agent on its own machine, that work at the same time. Ask for them: "fix each of these six issues in its own thread". The agent can start up to six at a time in one request and ask the harness to resume it when the next thread finishes or when all of them finish. You can close the app while it waits.
 
-A thread appears under its session in the sidebar. It starts with the same machine size, setup, repository, branch and connections, and a fresh checkout. A thread can flag a blocker to its active parent. They can exchange a file such as a patch without pushing a branch. Neither sees the other's disk.
+A thread appears under its session in the sidebar. It gets a fresh checkout with the same setup, repository, branch and connections. It inherits the machine size chosen for its parent or uses the current default if none was set. A thread can flag a blocker to its active parent. They can exchange a file such as a patch without pushing a branch. Neither sees the other's disk.
 
 You can write to a busy session or thread. **Queue** saves up to 32 follow-ups in order. Remove one before it runs with the × beside it. A new message replaces a wait for threads. **Stop** ends the current turn and cancels its queue, leaving other threads alone. If the turn fails, the harness also cancels the queue so it won't act on unfinished work.
 

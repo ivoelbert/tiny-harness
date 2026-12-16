@@ -19,11 +19,11 @@ struct Repo: Decodable {
 }
 
 extension Project {
-	static let defaultMachine = "standard-1"
+	static let defaultMachine = "standard-3"
 	static let machines: [(value: String, label: String)] = [
-		(defaultMachine, "½ vCPU · 4 GiB (Default)"),
+		("standard-1", "½ vCPU · 4 GiB"),
 		("standard-2", "1 vCPU · 6 GiB"),
-		("standard-3", "2 vCPU · 8 GiB"),
+		(defaultMachine, "2 vCPU · 8 GiB (Default)"),
 		("standard-4", "4 vCPU · 12 GiB"),
 	]
 	static let setupLimit = 8000

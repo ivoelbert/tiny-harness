@@ -36,7 +36,8 @@ export function projectBase(env: Env, user: string, source: Source, options?: Ba
 	return env.SESSION.getByName(`project:${user}:${id}:${repo}:${accountCheckout}`).projectBase(user, { id, repo, accountCheckout, setup, machine, branch }, options);
 }
 
-const recipe = (source: Source) => JSON.stringify([source.machine ?? "standard-1", source.setup || "", source.setup ? source.branch : ""]);
+const DEFAULT_MACHINE = "standard-3";
+const recipe = (source: Source) => JSON.stringify([source.machine ?? DEFAULT_MACHINE, source.setup || "", source.setup ? source.branch : ""]);
 
 // The turn in progress. `offset` is how many bytes of its output file are already in the log.
 type Turn = { id: string; n: number; offset: number; stopping: boolean; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true };
@@ -271,7 +272,7 @@ export class Session extends DurableObject<Env> {
 		try {
 			if (turn.stopping) return { accepted: true, turn: n };
 			const stdin = message.context ? `${message.context}\n${message.text}` : message.text;
-			const launched = await this.run(LAUNCH, [turnDir(n), this.claudeSession(), ...claudeCommand(message, setup, origin)], { stdin, cwd: "/workspace" });
+			const launched = await this.run(LAUNCH, [turnDir(n), this.claudeSession(), ...claudeCommand(message, this.machine(), setup, origin)], { stdin, cwd: "/workspace" });
 			if (launched.exitCode !== 0) throw new Error(`The turn did not start: ${launched.text.slice(0, 500)}`);
 			this.follow();
 		} catch (error) {
@@ -411,6 +412,7 @@ export class Session extends DurableObject<Env> {
 	// `origin` marks a session a schedule or another session's agent starts, whose first message the harness sends.
 	setOwner(user: string, setup?: Setup, off?: string[], origin?: Origin): void {
 		this.kv.put("owner", user);
+		this.kv.put("defaultMachine", DEFAULT_MACHINE);
 		if (origin === "schedule") this.kv.put("scheduled", true);
 		if (origin === "thread") this.kv.put("thread", true);
 		if (setup) {
@@ -428,6 +430,7 @@ export class Session extends DurableObject<Env> {
 			owner: this.owner(),
 			turns: this.kv.get<number>("turns") ?? 0,
 			turn: this.turn ?? null,
+			machine: this.machine(),
 			container: this.container.running,
 			idleSince: this.kv.get<number>("idleSince") ?? null,
 			claudeSession: this.kv.get<string>("claudeSession") ?? null,
@@ -743,7 +746,7 @@ export class Session extends DurableObject<Env> {
 			const project = (await this.env.REGISTRY.getByName(user).projects()).find((p) => p.id === source.id);
 			if (!project || project.archived || project.repo !== source.repo || project.accountCheckout !== source.accountCheckout || recipe(project) !== recipe(source)) return;
 			if (this.container.running) await this.container.destroy();
-			await this.ensureContainer(undefined, source.machine);
+			await this.ensureContainer(undefined, source.machine ?? DEFAULT_MACHINE);
 			await this.git(user, source.repo, source.accountCheckout, PREBUILD, source.setup ? source.branch : undefined);
 			if (source.setup) await this.prepare(source.setup, "builder");
 			const snapshot = await this.container.snapshotContainer({ name: `tiny-harness-project-${Date.now()}` });
@@ -758,13 +761,18 @@ export class Session extends DurableObject<Env> {
 
 	// ---- Container ----
 
+	// Keep the same size across turns and snapshot restores. Before sessions recorded their default it was Standard 1.
+	private machine(): keyof typeof MACHINES {
+		return this.kv.get<Setup>("setup")?.machine ?? this.kv.get<keyof typeof MACHINES>("defaultMachine") ?? "standard-1";
+	}
+
 	// Grant the Git read only during the initial checkout. Do not record a message or launch Claude
 	// until it succeeds, so the user can fix a branch and retry in the same session.
-	private async checkout({ repo, branch, scope, accountCheckout, machine, setup }: Setup): Promise<void> {
+	private async checkout({ repo, branch, scope, accountCheckout, setup }: Setup): Promise<void> {
 		const user = this.owner();
 		if (!user) throw new Error("No session owner");
 		const started = Date.now();
-		const source = scope && { id: scope, repo, accountCheckout, branch, setup, machine };
+		const source = scope && { id: scope, repo, accountCheckout, branch, setup, machine: this.machine() };
 		let base: string | undefined;
 		if (source && !this.container.running && !this.snapshotId()) {
 			try {
@@ -828,14 +836,14 @@ export class Session extends DurableObject<Env> {
 
 	// Starts the container from the last saved state, or from the image for a new session.
 	// A saved state that fails to restore is an error: starting from the image instead would silently drop the user's files.
-	private async ensureContainer(base?: string, machine = this.kv.get<Setup>("setup")?.machine): Promise<void> {
+	private async ensureContainer(base?: string, machine = this.machine()): Promise<void> {
 		const container = this.container;
 		if (container.running) return;
 		await this.intercept();
 		const snapshot = this.snapshotId() ?? base;
 		container.start({
 			...(snapshot ? { containerSnapshot: { id: snapshot } } : { image: container.images.base }),
-			instance: machine ?? "standard-1",
+			instance: machine,
 			enableInternet: true,
 			entrypoint: ["tini", "--", "sleep", "infinity"],
 		});
@@ -855,7 +863,7 @@ export class Session extends DurableObject<Env> {
 			env: script === LAUNCH ? {
 				...CONTAINER_ENV,
 				// On hosts with delegated cgroups, leave space for the CLI and the turn wrapper.
-				CLAUDE_CODE_TOOL_MEMORY_LIMIT: `${MACHINES[this.kv.get<Setup>("setup")?.machine ?? "standard-1"].memory - 1}G`,
+				CLAUDE_CODE_TOOL_MEMORY_LIMIT: `${MACHINES[this.machine()].memory - 1}G`,
 			} : CONTAINER_ENV,
 			stderr: "combined",
 			signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
@@ -954,8 +962,8 @@ const turnDir = (n: number) => `${TURNS_DIR}/${n}`;
 const roomIn = (client: Client) => (client.controller.desiredSize ?? 0) > 0;
 
 // Stock Claude Code, one prompt, the shell as its only tool, events as JSON lines.
-function claudeCommand(message: Message, setup?: Setup, origin?: Origin): string[] {
-	const { cpu, memory } = MACHINES[setup?.machine ?? "standard-1"];
+function claudeCommand(message: Message, machine: keyof typeof MACHINES, setup?: Setup, origin?: Origin): string[] {
+	const { cpu, memory } = MACHINES[machine];
 	const capacity = `\nThis machine has ${cpu} vCPU and ${memory} GiB RAM. Limit test workers and parallel builds to fit, even if the host reports more cores.\n`;
 	const prompt = SYSTEM_PROMPT + capacity + (origin === "schedule" ? SCHEDULED_RUN : origin === "thread" ? THREAD : "");
 	return [

@@ -111,6 +111,7 @@ $("edit-project").onclick = () => edit(browsing);
 
 const form = $("project-form");
 const fields = form.elements;
+const defaultMachine = fields.machine.value;
 const machineSettings = () => ({ machine: fields.machine.value, setup: fields.setup.value });
 let editing, repository;
 function edit(project, name = project?.name ?? "", settings = project) {
@@ -121,7 +122,7 @@ function edit(project, name = project?.name ?? "", settings = project) {
 	$("archive").hidden = !project;
 	fields.name.value = name;
 	$("project-machine").open = false;
-	fields.machine.value = settings?.machine ?? "standard-1";
+	fields.machine.value = settings?.machine ?? defaultMachine;
 	fields.setup.value = settings?.setup ?? "";
 	fields.setup.scrollTop = 0;
 	selectRepo(project ?? {});
