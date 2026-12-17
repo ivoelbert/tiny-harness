@@ -228,8 +228,8 @@ export class Registry extends DurableObject<Env> {
 	projects(): Project[] {
 		return this.sql.exec<{ settings: string }>("SELECT settings FROM projects ORDER BY rowid").toArray().map((row) => {
 			// Only projects that already opted into GitHub keep authenticated checkout on upgrade.
-			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, machine, setup } = JSON.parse(row.settings);
-			return { id, name, repo, branch, archived, accountCheckout, machine, setup };
+			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, setup } = JSON.parse(row.settings);
+			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, setup };
 		});
 	}
 
@@ -238,9 +238,9 @@ export class Registry extends DurableObject<Env> {
 		if (id && !projects.some((project) => project.id === id)) return { error: "No such project." };
 		const others = projects.filter((project) => project.id !== id);
 		if (others.some((project) => project.name.toLowerCase() === settings.name.toLowerCase())) return { error: "You already have a project with that name." };
-		// Older clients omit machine settings even when changing only a project's name.
+		// Older clients omit model and machine settings even when changing only a project's name.
 		const previous = projects.find((p) => p.id === id);
-		const project = { machine: previous?.machine, setup: previous?.repo === settings.repo ? previous.setup : undefined, ...settings, id: id ?? crypto.randomUUID() };
+		const project = { defaultModel: previous?.defaultModel, machine: previous?.machine, setup: previous?.repo === settings.repo ? previous.setup : undefined, ...settings, id: id ?? crypto.randomUUID() };
 		this.sql.exec("INSERT INTO projects VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings", project.id, JSON.stringify(project));
 		return project;
 	}
@@ -268,7 +268,9 @@ export class Registry extends DurableObject<Env> {
 		const { projectId } = options;
 		const project = projectId ? this.activeProject(projectId) : undefined;
 		if (projectId && !project) return;
-		const session = this.insert({ title: run?.title ?? "", projectId, scheduleId: run?.schedule ?? null, run: Boolean(run), parentId: null, model: options.model, effort: options.effort });
+		const model = options.model ?? project?.defaultModel ?? undefined;
+		const effort = options.effort ?? (model && "high");
+		const session = this.insert({ title: run?.title ?? "", projectId, scheduleId: run?.schedule ?? null, run: Boolean(run), parentId: null, model, effort });
 		return { session, setup: project && startingPoint(project, options) };
 	}
 

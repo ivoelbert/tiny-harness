@@ -158,6 +158,7 @@ struct Project: Decodable, Identifiable, Hashable {
 	var archived: Bool
 	var repo: String
 	var branch: String
+	var defaultModel: String?
 	var machine: String
 	var setup: String
 	// New sessions clone the repository with the person's own GitHub sign-in (src/projects.ts). Archiving or restoring
@@ -171,12 +172,13 @@ struct Project: Decodable, Identifiable, Hashable {
 		archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
 		repo = try c.decodeIfPresent(String.self, forKey: .repo) ?? ""
 		branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? "main"
+		defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel)
 		machine = try c.decodeIfPresent(String.self, forKey: .machine) ?? Self.defaultMachine
 		setup = try c.decodeIfPresent(String.self, forKey: .setup) ?? ""
 		accountCheckout = try c.decodeIfPresent(Bool.self, forKey: .accountCheckout) ?? false
 	}
 
-	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, machine, setup, accountCheckout }
+	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, defaultModel, machine, setup, accountCheckout }
 }
 struct ProviderInfo: Decodable, Identifiable { let id: String; let title: String }
 // An MCP server as GET /api/mcp lists it (McpServerInfo in src/mcp.ts). `name` is the key the agent calls it by.

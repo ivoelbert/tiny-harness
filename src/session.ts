@@ -10,7 +10,7 @@ import { LineReader, classify, toStored, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
 import { JOBS } from "./jobs";
 import { connectionRegistry, MACHINES, runnerFor, type Preferences, type Project, type Setup } from "./projects";
-import { originPrompt, SLACK_ANSWER, SLACK_INTENT, SYSTEM_PROMPT } from "./prompt";
+import { originPrompt, slackPrompt, SYSTEM_PROMPT } from "./prompt";
 import { replyOf, type ThreadReply } from "./threads";
 
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
@@ -156,7 +156,7 @@ const KEEP_ALIVE = encoder.encode(": keep-alive\n\n");
 export class Session extends DurableObject<Env> {
 	private readonly sql: SqlStorage;
 	private readonly kv: SyncKvStorage;
-	private slackAccess?: { scope: string; choice: Connections };
+	private slackAccess?: { scope: string; choice: Connections; user: string; key?: string; fresh?: boolean };
 	private turn: Turn | undefined;
 	// The task that follows the running turn's output. At most one exists.
 	private following: Turn | undefined;
@@ -399,7 +399,7 @@ export class Session extends DurableObject<Env> {
 
 	mcpAccess() {
 		// A disposable machine must never fall back to standalone sessions' account connections.
-		if (!this.owner()) return this.slackAccess ?? { scope: undefined, choice: { on: [] } };
+		if (!this.owner()) return { scope: this.slackAccess?.scope, choice: this.slackAccess?.choice ?? { on: [] } };
 		return { scope: this.kv.get<Setup>("setup")?.scope, choice: this.connections() };
 	}
 
@@ -511,30 +511,43 @@ export class Session extends DurableObject<Env> {
 		} else if (off) this.setConnections({ off });
 	}
 
-	// Only the answer gets the project's connections. No registered session, saved disk or tool log.
-	async slackConversation(user: string, project: Project, text: string, history: string) {
+	// Only a live Slack turn can request work. The worker supplies the owner, project and original message.
+	requestSlackSession(fresh: boolean) {
+		if (!this.slackAccess) return false;
+		this.slackAccess.fresh ??= fresh;
+		return true;
+	}
+
+	// A single turn with the thread and project connections. No registered session, saved disk or tool log.
+	async slackConversation(user: string, project: Project, text: string, history: string, choice: Preferences) {
 		if (this.owner() || this.container.running || this.snapshotId()) throw new Error("Expected a fresh machine.");
+		const provider = runnerFor(choice.model);
 		try {
-			await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user } }));
+			if (!provider) await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user } }));
 			await this.interceptConnections(user);
 			await this.ensureContainer(undefined, DEFAULT_MACHINE);
-			const ask = async (prompt: string, tools: string, stdin: string) => {
-				const result = await this.run('exec claude -p --output-format json --no-session-persistence --setting-sources "" --strict-mcp-config --permission-mode bypassPermissions --model sonnet --effort low --tools "$1" --system-prompt "$2" 2>/dev/null', [tools, prompt], { stdin, cwd: "/workspace", timeoutMs: 180_000 });
-				if (result.exitCode !== 0) throw new Error("Slack conversation failed.");
-				const reply = JSON.parse(result.text);
-				if (reply.is_error || typeof reply.result !== "string" || !reply.result.trim()) throw new Error("No answer.");
-				return reply.result.trim() as string;
-			};
-			const intent = (await ask(SLACK_INTENT, "", text)).toLowerCase();
-			if (intent === "work" || intent === "new") return { intent } as const;
-			if (intent !== "answer") return { reply: "Should I investigate or make a change?" };
 			if (project.repo) await this.git(user, project.repo, project.accountCheckout, CHECKOUT, project.branch);
 			const connections = await this.env.REGISTRY.getByName(connectionRegistry(user, project.id)).mcpUsable({});
-			this.slackAccess = { scope: project.id, choice: { on: connections } };
-			const question = JSON.stringify({ project: project.name, repo: project.repo, connections, history, question: text });
-			return { reply: await ask(SLACK_ANSWER, "Bash", question) };
+			this.slackAccess = { user, scope: project.id, choice: { on: connections } };
+			const stdin = JSON.stringify({ project: project.name, repo: project.repo, connections, history: JSON.parse(history), message: text });
+			let output: string;
+			if (provider) {
+				const key = this.slackAccess.key = crypto.randomUUID();
+				const runner = (provider === "codex" ? this.env.CODEX : this.env.GEMINI).getByName(user);
+				output = await runner.slackReply({ session: this.ctx.id.toString(), key, user }, choice, stdin);
+			} else {
+				const result = await this.run('exec claude -p --output-format json --no-session-persistence --setting-sources "" --strict-mcp-config --permission-mode bypassPermissions --model "$1" --effort "$2" --tools Bash --system-prompt "$3" 2>/dev/null', [choice.model, choice.effort, slackPrompt()], { stdin, cwd: "/workspace", timeoutMs: 300_000 });
+				if (result.exitCode !== 0) throw new Error("Slack conversation failed.");
+				output = result.text;
+			}
+			const reply = JSON.parse(output);
+			if (reply.is_error) throw new Error("Slack conversation failed.");
+			if (this.slackAccess.fresh !== undefined) return { fresh: this.slackAccess.fresh };
+			if (typeof reply.result !== "string" || !reply.result.trim()) throw new Error("No answer.");
+			return { reply: reply.result.trim() as string };
 		} finally {
 			this.slackAccess = undefined;
+			for (const command of this.commands) command.abort();
 			if (this.container.running) await this.container.destroy();
 		}
 	}
@@ -622,9 +635,12 @@ export class Session extends DurableObject<Env> {
 	// Only the private runner's outbound binding can call this, for this exact turn.
 	async workspaceShell(user: string, key: string, command: string) {
 		const turn = this.turn;
-		if (!key || turn?.neon !== key || turn.stopping || turn.neonDone || this.owner() !== user || !this.container.running) return;
+		if (!key || !this.container.running) return;
+		if (turn) {
+			if (turn.neon !== key || turn.stopping || turn.neonDone || this.owner() !== user) return;
+		} else if (this.slackAccess?.key !== key || this.slackAccess.user !== user) return;
 		const id = crypto.randomUUID();
-		this.append({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", id, input: { command } }] } });
+		if (turn) this.append({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", id, input: { command } }] } });
 		const controller = new AbortController();
 		this.commands.add(controller);
 		let text: string, exitCode: number;
@@ -646,9 +662,9 @@ export class Session extends DurableObject<Env> {
 		} finally {
 			this.commands.delete(controller);
 		}
-		if (this.turn !== turn || turn.stopping) return;
+		if (this.turn !== turn || turn?.stopping || (!turn && !this.slackAccess)) return;
 		const content = exitCode === 0 ? text : `${text}\nExit code ${exitCode}`;
-		this.append({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: exitCode !== 0 }] } });
+		if (turn) this.append({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: exitCode !== 0 }] } });
 		return { content: [{ type: "text", text: content || "Exited successfully with no output." }], isError: exitCode !== 0 };
 	}
 

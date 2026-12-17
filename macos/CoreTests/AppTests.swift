@@ -702,6 +702,38 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(app.sessions.filter { $0.projectId == "p-site" }.map(\.id).sorted(), ["s-copy", "s-flaky", "s-pricing", "t-audit", "t-docs"])
 	}
 
+	func testProjectDefaultModelFollowsTheProjectUnlessTheDraftHasAChoice() async throws {
+		let app = await TestApp.make(["gemini"])
+		app.model = "fable"
+		let old = try XCTUnwrap(app.projects.first { $0.id == "p-harness" })
+		XCTAssertNil(old.defaultModel)
+		let project = try await app.saveProject(old, old.fields.merging(["defaultModel": "sonnet"]) { $1 })
+		XCTAssertEqual(project.fields["defaultModel"] as? String, "sonnet")
+		let existing = await opened("s-flaky", in: app)
+		XCTAssertEqual(existing.model, "opus")
+
+		app.fresh(project.id, carry: false)
+		XCTAssertEqual(app.current.model, "sonnet")
+		app.choose(effort: "max")
+		app.current.draft = "Review the changes"
+		let other = try await app.saveProject(nil, ["name": "Review", "defaultModel": "neon"])
+		app.fresh(other.id, carry: true)
+		XCTAssertEqual(app.current.draft, "Review the changes")
+		XCTAssertEqual(app.current.model, "neon")
+		XCTAssertEqual(app.current.effort, "xhigh")
+		XCTAssertEqual(app.model, "fable")
+		XCTAssertEqual(app.effort, "max")
+
+		let cleared = try await app.saveProject(other, other.fields.merging(["defaultModel": NSNull()]) { $1 })
+		XCTAssertNil(cleared.defaultModel)
+		XCTAssertTrue(cleared.fields["defaultModel"] is NSNull)
+		XCTAssertEqual(app.current.model, "fable")
+		app.choose(model: "opus", effort: "medium")
+		app.fresh(project.id, carry: true)
+		XCTAssertEqual(app.current.model, "opus")
+		XCTAssertEqual(app.current.draft, "Review the changes")
+	}
+
 	func testProjectMachineAndSetupDefaultAndSurviveArchiveAndRestore() async throws {
 		let app = await TestApp.make()
 		let old = try XCTUnwrap(app.projects.first { $0.id == "p-harness" })

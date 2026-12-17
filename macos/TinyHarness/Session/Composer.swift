@@ -427,7 +427,7 @@ private struct ModelMenu: View {
 			MenuLabel(text: "effort")
 			HStack(spacing: 4) {
 				ForEach(Array(efforts.enumerated()), id: \.element.value) { index, option in
-					Button { app.choose(model: session.model, effort: option.value) } label: { Text(option.label) }
+					Button { app.choose(effort: option.value) } label: { Text(option.label) }
 						.buttonStyle(EffortStepStyle(index: index, chosen: index == level, below: index < level))
 						.help(option.name)
 						.accessibilityLabel(option.name)

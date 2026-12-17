@@ -265,9 +265,23 @@ final class AppModel {
 
 	// ---- Sessions ----
 
+	private func startingModel(_ project: Project?) -> String {
+		newSessionModels.first { $0.value == project?.defaultModel }?.value ?? model
+	}
+
 	private func blank(_ projectId: String?) -> SessionModel {
+		let project = projects.first { $0.id == projectId }
+		let model = startingModel(project)
+		let effort = Plan(model: model).adjustedEffort(self.effort)
+		if let cached = blanks[projectId ?? ""] {
+			if !cached.sending && !cached.hasText && !cached.choseModel {
+				cached.model = model
+				cached.effort = effort
+			}
+			return cached
+		}
 		let session = SessionModel(id: nil, projectId: projectId, model: model, effort: effort, app: self)
-		if let project = projects.first(where: { $0.id == projectId }), !project.repo.isEmpty { session.setup = (project.repo, project.branch) }
+		if let project, !project.repo.isEmpty { session.setup = (project.repo, project.branch) }
 		return session
 	}
 
@@ -295,9 +309,8 @@ final class AppModel {
 			session.follow()
 			Task { await loadSetup(session) }
 		} else {
-			let key = projectId ?? ""
-			current = blanks[key] ?? blank(projectId)
-			blanks[key] = current
+			current = blank(projectId)
+			blanks[projectId ?? ""] = current
 		}
 		defaults.set(id, forKey: "open")
 	}
@@ -321,22 +334,21 @@ final class AppModel {
 		!(blanks[projectId ?? ""]?.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
 	}
 
-	// A new session in a project. Changing the project of the new session being written takes its draft, model, and
-	// effort along, unless that project already has a draft of its own.
+	// Changing projects takes the draft and the person's choices along, unless that project has a draft of its own.
 	func fresh(_ projectId: String?, carry: Bool) {
 		let from = current!
 		let take = carry && place == .session && from.id == nil && projectId != from.projectId && !from.draft.isEmpty && !hasBlankDraft(projectId)
 		open(nil, projectId: projectId)
-		guard take else { return }
+		guard take, !current.sending else { return }
 		current.draft = from.draft
 		from.draft = ""
 		// A draft whose plan went away must still wait for an explicit choice in its new project.
-		if from.planUnavailable {
+		if from.choseModel || from.planUnavailable {
 			current.model = from.model
-			current.effort = from.effort
-		} else {
-			choose(model: from.model, effort: from.effort)
+			current.choseModel = true
+			from.choseModel = false
 		}
+		current.effort = current.plan.adjustedEffort(from.effort)
 	}
 
 	// Moving files the session elsewhere; its machine keeps its files and the connections it started with.
@@ -349,10 +361,14 @@ final class AppModel {
 		}
 	}
 
-	// A project's repository or branch changed: new sessions written in it start from the new place.
-	func projectSaved(_ project: Project) {
+	// A project's starting point changed. Only the unsent session can pick it up.
+	func projectSaved(_ project: Project, modelChanged: Bool) {
 		guard let blank = blanks[project.id], !blank.sending else { return }
 		blank.setup = project.repo.isEmpty ? nil : (project.repo, project.branch)
+		if modelChanged, !blank.choseModel, !(blank.hasText && blank.planUnavailable) {
+			blank.model = startingModel(project)
+			blank.effort = blank.plan.adjustedEffort(blank.effort)
+		}
 	}
 
 	// ---- Places ----
@@ -476,7 +492,9 @@ final class AppModel {
 		if let index = sessions.firstIndex(where: { $0.id == id }), sessions[index].title != title { sessions[index].title = title }
 	}
 
-	func choose(model: String, effort: String) {
+	// Choosing effort alone must not turn a project's model into the last model used everywhere.
+	func choose(model choice: String? = nil, effort: String) {
+		let model = choice ?? current.model
 		guard current.models.contains(where: { $0.value == model }), !(current.sending && current.id == nil) else { return }
 		let effort = Plan(model: model).adjustedEffort(effort)
 		current.model = model
@@ -490,7 +508,10 @@ final class AppModel {
 				do { try await api.call("PATCH", "/sessions/\(id)", ["model": model, "effort": effort]) } catch { report(error) }
 			}
 		} else {
-			self.model = model
+			if let choice {
+				current.choseModel = true
+				self.model = choice
+			}
 			self.effort = effort
 		}
 	}

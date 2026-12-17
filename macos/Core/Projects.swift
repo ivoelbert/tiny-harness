@@ -30,7 +30,10 @@ extension Project {
 
 	// The project as PUT /api/projects/:id takes it back whole, for archiving and restoring.
 	var fields: [String: Any] {
-		["name": name, "repo": repo, "branch": branch, "archived": archived, "accountCheckout": accountCheckout, "machine": machine, "setup": setup]
+		[
+			"name": name, "repo": repo, "branch": branch, "archived": archived, "accountCheckout": accountCheckout,
+			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine, "setup": setup,
+		]
 	}
 }
 
@@ -38,12 +41,15 @@ extension AppModel {
 	// POST /api/projects creates a project and PUT /api/projects/:id replaces one. The Worker answers the project as
 	// it saved it, which replaces the app's copy.
 	func saveProject(_ project: Project?, _ data: [String: Any]) async throws -> Project {
+		// Leave an unchanged model in place even if its plan is no longer available. Only null clears it.
+		var data = data
+		if let project, project.defaultModel == (data["defaultModel"] as? String) { data["defaultModel"] = nil }
 		let answer = try await api.call(project == nil ? "POST" : "PUT", project.map { "/projects/\($0.id)" } ?? "/projects", data)
 		let saved = try JSONDecoder().decode(Project.self, from: answer)
 		if let index = projects.firstIndex(where: { $0.id == saved.id }) { projects[index] = saved } else { projects.append(saved) }
 		// The new session being written in this project starts where the project now does, as the page's
 		// projectHooks.updated does. An archived project takes no new sessions, so the window leaves it.
-		projectSaved(saved)
+		projectSaved(saved, modelChanged: project?.defaultModel != saved.defaultModel)
 		if current.id == nil && current.projectId == saved.id && saved.archived { open(nil, history: false) }
 		if saved.archived && place == .project(saved.id) { place = .projects }
 		return saved

@@ -381,7 +381,7 @@ export default {
 				return json(projects);
 			}
 			if ((!id && method === "POST") || (id && method === "PUT")) {
-				const data = parseProject(await request.json().catch(() => null));
+				const data = parseProject(await request.json().catch(() => null), plans);
 				if ("error" in data) return json(data, 400);
 				const project = await registry.saveProject(id ?? null, data);
 				if (!("error" in project)) ctx.waitUntil(prepareProjects(env, user, [project]));
@@ -448,7 +448,7 @@ export default {
 				const created = await registry.create(options);
 				if (!created) return json({ error: "This project is no longer available." }, 404);
 				const { session, setup } = created;
-				await env.SESSION.getByName(session.id).setOwner(user, setup, options.off, { provider: runnerFor(options.model) });
+				await env.SESSION.getByName(session.id).setOwner(user, setup, options.off, { provider: runnerFor(session.model) });
 				return json({ ...session, setup }, 201);
 			}
 			return json({ error: "Method not allowed" }, 405);

@@ -295,7 +295,7 @@
 		<div id="channels-guide" hidden>
 			<p class="sheet-lede">Mention <strong>@Tiny</strong> in a connected Slack channel. In a DM, you can choose any active project.</p>
 			<p class="sheet-lede">Only the person who connected Slack can ask questions or start work. Everyone in the channel sees Tiny’s replies.</p>
-			<p class="sheet-lede">Questions stay in Slack. Work uses your Claude plan and this project’s connections.</p>
+			<p class="sheet-lede">Questions stay in Slack. Tiny uses this project’s default model and connections for questions and new sessions.</p>
 		</div>
 	</div>
 </dialog>
@@ -316,6 +316,8 @@
 		</div>
 		<label class="field"><span class="field-label">Starting branch</span><input name="branch" required maxlength="200" spellcheck="false" autocapitalize="off"></label>
 		<p class="field-help" id="repo-help"></p>
+		<label class="field"><span class="field-label">Default model</span><select name="defaultModel" aria-describedby="project-model-help"></select></label>
+		<p class="field-help" id="project-model-help">For new sessions and Slack. With Last used, Slack uses Opus.</p>
 		<details class="sub" id="project-machine">
 			<summary><svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-right"/></svg>Machine and setup</summary>
 			<label class="field">

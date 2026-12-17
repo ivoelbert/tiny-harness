@@ -1,12 +1,15 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { CODEX_ENDPOINT, CODEX_SERVER, CODEX_TURN, START_CODEX } from "./privateCodex";
 import { PRIVATE_FORK } from "./privateFork";
-import { CODEX_PROMPT, NEON_PROMPT, originPrompt, THREADS_PROMPT } from "./prompt";
+import { CODEX_PROMPT, NEON_PROMPT, originPrompt, slackPrompt, THREADS_PROMPT } from "./prompt";
 import { plansFor, runnerFor, type Preferences } from "./projects";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, type Origin } from "./session";
 import { seal, unseal } from "./vault";
 
-type Run = { user: string; session: string; key: string };
+type Run = { user: string; session: string; key: string; slack?: boolean };
+function workspaceFor(env: Env, run: Run) {
+	return run.slack ? env.SESSION.get(env.SESSION.idFromString(run.session)) : env.SESSION.getByName(run.session);
+}
 type Home = { connectedAt: number; savedAt: number; disk: string; ended?: boolean };
 const HOST = "workspace.internal";
 const IDLE = 10 * 60_000;
@@ -198,7 +201,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			return active;
 		});
 		// Stop calls back into this object to settle the turn, so release the lock first.
-		await Promise.all(runs.map(run => this.env.SESSION.getByName(run.session).stop(run.key)));
+		await Promise.all(runs.map(run => workspaceFor(this.env, run).stop(run.key)));
 	}
 
 	private route() {
@@ -218,12 +221,27 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const dir = DIR(run.key);
 			const command = codex ? ["--input-type=module", "-e", CODEX_TURN, CODEX_ENDPOINT, model] : ["/opt/neon-turn.mjs", dir];
 			const args = [dir, "", "node", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
-			const prompt = (codex ? CODEX_PROMPT : NEON_PROMPT) + originPrompt(origin);
+			const prompt = run.slack ? slackPrompt(this.provider) : (codex ? CODEX_PROMPT : NEON_PROMPT) + originPrompt(origin);
 			// Codex replays the original developer instructions on resume. Teach older conversations once.
 			const update = codex && conversation && !this.kv.get(`threads:${run.session}`) ? THREADS_PROMPT : undefined;
 			const launched = await this.run(DETACH, args, JSON.stringify({ prompt, text, update }), 120_000);
 			if (launched.exitCode) throw new Error("The agent did not start.");
 		});
+	}
+
+	// Both adapters end a successful turn with a result line. No resume or fork point for a Slack answer.
+	async slackReply(run: Run, choice: Preferences, text: string) {
+		try {
+			const error = await this.launch({ ...run, slack: true }, choice, text);
+			if (error) throw new Error(error);
+			const output = await this.run(`while [ ! -f "$1/exit" ]; do sleep 0.2; done
+tail -n 1 "$1/out.jsonl"`, [DIR(run.key)], undefined, 300_000);
+			const state = await this.status(run.key, false);
+			if (state.running || state.error || output.exitCode) throw new Error(state.error ?? "No Slack answer.");
+			return output.text;
+		} finally {
+			await this.forget(run.session);
+		}
 	}
 
 	async read(key: string, offset: number, follow: boolean) {
@@ -389,7 +407,7 @@ export class WorkspaceEgress extends WorkerEntrypoint<Env, { runner: string; pro
 			if (typeof command !== "string" || !command || command.includes("\0") || new TextEncoder().encode(command).length > 100_000) {
 				return reply({ isError: true, content: [{ type: "text", text: "Send a command up to 100,000 bytes." }] });
 			}
-			const result = await this.env.SESSION.getByName(run.session).workspaceShell(run.user, run.key, command);
+			const result = await workspaceFor(this.env, run).workspaceShell(run.user, run.key, command);
 			return reply(result ?? { isError: true, content: [{ type: "text", text: "This turn has ended." }] });
 		}
 		return Response.json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });

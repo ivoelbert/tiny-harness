@@ -533,8 +533,13 @@ actor Demo: Transport {
 		let setup = body["setup"] as? String ?? ""
 		guard Project.machines.contains(where: { $0.value == machine }) else { throw Refusal(message: "Choose a machine size.") }
 		guard setup.utf16.count <= Project.setupLimit else { throw Refusal(message: "Keep the setup script to 8,000 characters or fewer.") }
-		let saved: [String: Any] = ["id": id ?? self.id("project"), "name": name, "repo": body["repo"] ?? "", "branch": branch, "archived": body["archived"] ?? false, "accountCheckout": body["accountCheckout"] ?? false, "machine": machine, "setup": setup]
-		if let index = projects.firstIndex(where: { $0["id"] as? String == id }) { projects[index] = saved } else { projects.append(saved) }
+		let index = projects.firstIndex { $0["id"] as? String == id }
+		let saved: [String: Any] = [
+			"id": id ?? self.id("project"), "name": name, "repo": body["repo"] ?? "", "branch": branch, "archived": body["archived"] ?? false,
+			"accountCheckout": body["accountCheckout"] ?? false, "machine": machine, "setup": setup,
+			"defaultModel": body["defaultModel"] ?? index.flatMap { projects[$0]["defaultModel"] } ?? NSNull(),
+		]
+		if let index { projects[index] = saved } else { projects.append(saved) }
 		return saved
 	}
 

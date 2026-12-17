@@ -173,6 +173,8 @@ final class SessionModel {
 	var started = false
 	var draft = ""
 	var model: String
+	// A choice in the composer follows the draft; a project's default stays in the project.
+	@ObservationIgnored var choseModel = false
 	var effort: String
 	var setup: (repo: String, branch: String)?
 	// What GET /sessions/<id> adds to the starting point: the project whose connections it uses, and its instructions.

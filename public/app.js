@@ -527,6 +527,16 @@ function startingPoint(project) {
 	return { scope: project.id, repo: project.repo, branch: project.branch };
 }
 
+function startingModel(project) {
+	const models = newSessionModels().map(({ value }) => value);
+	return [project?.defaultModel, localStorage.getItem("model")].find(model => models.includes(model)) ?? "opus";
+}
+
+// If a draft lost access, leave its provider alone until the person chooses another one.
+function unavailableDraft(session) {
+	return !session.id && session.draft?.text && state.me[planFor(session.model)] === undefined;
+}
+
 function renderWorkspace() {
 	renderProjectHeader();
 	renderModelMenu();
@@ -547,7 +557,7 @@ function renderWorkspace() {
 	}
 }
 
-function openSession(id, { history: how = "replace", projectId = null } = {}) {
+function openSession(id, { history: how = "replace", projectId = null, carryDraft = false } = {}) {
 	state.view = "session";
 	$("app").classList.remove("schedules");
 	$("open-schedules").removeAttribute("aria-current");
@@ -564,10 +574,20 @@ function openSession(id, { history: how = "replace", projectId = null } = {}) {
 	if (!session) {
 		session = blankSession(id);
 		// Sessions created before model preferences always use Claude.
-		session.model = id ? row?.model ?? "opus" : localStorage.getItem("model");
+		if (id) session.model = row?.model ?? "opus";
 		session.effort = row?.effort ?? localStorage.getItem("effort");
 		if (!id && state.project) session.setup = startingPoint(state.project);
 		session.draft = row ? (row.draft ??= {}) : {};
+	}
+	if (!id && !session.sending && !session.draft.text) {
+		// Take the draft and its explicit choice, not the previous project's default.
+		if (carryDraft && !previous.id && previous.draft?.text) {
+			if (unavailableDraft(previous)) previous.draft.model = previous.model;
+			session.draft = previous.draft;
+			previous.draft = {};
+			session.effort = previous.effort;
+		}
+		session.model = session.draft.model ?? startingModel(state.project);
 	}
 	state.current = session;
 	session.projectId = projectId;
@@ -690,23 +710,15 @@ hooks.openThread = async (id) => {
 	}
 };
 
-projectHooks.fresh = (projectId, carryDraft) => {
-	const { current } = state;
-	const carry = carryDraft && !current.id && current.draft.text && projectId !== current.projectId && !blanks.get(projectId)?.draft.text;
-	openSession(null, { history: "push", projectId });
-	if (carry) {
-		input.value = current.draft.text;
-		input.dispatchEvent(new Event("input"));
-		input.setSelectionRange(current.draft.start, current.draft.end);
-		current.draft = {};
-		choose(current.model, current.effort);
-	}
-};
+projectHooks.fresh = (projectId, carryDraft) => openSession(null, { history: "push", projectId, carryDraft });
 projectHooks.open = (id) => openSession(id, { history: "push" });
 projectHooks.hasDraft = (id) => blanks.get(id)?.draft.text;
-projectHooks.updated = (project) => {
+projectHooks.updated = (project, modelChanged) => {
 	const blank = blanks.get(project.id);
-	if (blank && !blank.sending) blank.setup = startingPoint(project);
+	if (blank && !blank.sending) {
+		blank.setup = startingPoint(project);
+		if (modelChanged && !blank.draft.model && !unavailableDraft(blank)) blank.model = startingModel(project);
+	}
 	if (state.current === blank && project.archived) return openSession(null);
 	renderWorkspace();
 };
@@ -934,12 +946,12 @@ function availableModels() {
 	const provider = state.current.id && planFor(listed(state.current.id)?.model ?? state.current.model);
 	return newSessionModels().filter(({ value }) => !provider || provider === planFor(value));
 }
-function choose(model, effort) {
+function choose({ model, effort }) {
 	const { current } = state;
 	if (current.sending && !current.id) return;
-	if (!availableModels().some((option) => option.value === model)) return;
-	if (model === NEON.value && effort === "max") effort = "xhigh";
-	const choice = { model, effort };
+	const choice = { model: model ?? current.model, effort: effort ?? current.effort };
+	if (!availableModels().some((option) => option.value === choice.model)) return;
+	if (choice.model === NEON.value && choice.effort === "max") choice.effort = "xhigh";
 	Object.assign(current, choice);
 	if (current.id) {
 		Object.assign(listed(current.id), choice);
@@ -947,8 +959,11 @@ function choose(model, effort) {
 			.then(() => api("PATCH", `/sessions/${current.id}`, choice))
 			.catch((error) => toast(error.message, "alert"));
 	} else {
-		localStorage.setItem("model", model);
-		localStorage.setItem("effort", effort);
+		if (model) {
+			current.draft.model = model;
+			localStorage.setItem("model", model);
+		}
+		localStorage.setItem("effort", choice.effort);
 	}
 	renderModelMenu();
 }
@@ -961,11 +976,11 @@ function renderModelMenu() {
 		$("effort-label").textContent = "";
 		return;
 	}
-	// If a draft lost access, leave its provider alone until the person chooses another one.
-	const unavailable = !state.current.id && state.me[activePlan()] === undefined && state.current.draft.text;
+	const unavailable = unavailableDraft(state.current);
 	const chosenModel = (unavailable ? [NEON, ...CODEX] : models).find((option) => option.value === state.current.model) ?? models[0];
 	const efforts = effortsFor(chosenModel.value);
-	const chosenEffort = efforts.find((option) => option.value === state.current.effort) ?? efforts.find((option) => option.value === "high");
+	const fallback = state.current.effort === "max" ? "xhigh" : "high";
+	const chosenEffort = efforts.find((option) => option.value === state.current.effort) ?? efforts.find((option) => option.value === fallback);
 	const model = chosenModel.value;
 	const effort = chosenEffort.value;
 	Object.assign(state.current, { model, effort });
@@ -985,7 +1000,7 @@ function renderModelMenu() {
 			const text = el("span", "option-text");
 			text.append(el("span", "", option.label), el("small", "", option.hint));
 			item.append(text, el("span", "option-check"));
-			item.addEventListener("click", () => choose(option.value, effort));
+			item.addEventListener("click", () => choose({ model: option.value }));
 			return item;
 		}),
 	);
@@ -1001,7 +1016,7 @@ function renderModelMenu() {
 			step.style.setProperty("--level", String(index + 1));
 			box.append(step);
 			item.append(box, el("span", "", option.label));
-			item.addEventListener("click", () => choose(model, option.value));
+			item.addEventListener("click", () => choose({ effort: option.value }));
 			return item;
 		}),
 	);

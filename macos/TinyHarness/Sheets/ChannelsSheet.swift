@@ -67,7 +67,7 @@ struct ChannelsSheet: View {
 			VStack(alignment: .leading, spacing: 8) {
 				Text("Mention @Tiny in a connected channel, or DM Tiny to choose an active project.")
 				Text("Only you can ask Tiny to work. Everyone in the channel can read the replies.")
-				Text("Questions stay in Slack. Work uses your Claude plan and this project’s connections.")
+				Text("Questions stay in Slack. Tiny uses this project’s default model and connections for questions and new sessions.")
 			}
 			.font(.callout).fixedSize(horizontal: false, vertical: true)
 		}

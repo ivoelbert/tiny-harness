@@ -2,9 +2,10 @@
 // signed event never needs to search accounts or trust an account, project or session ID in message text.
 import { DurableObject } from "cloudflare:workers";
 import { appsOf } from "./catalog";
-import { connectionRegistry, type Project } from "./projects";
+import { connectionRegistry, runnerFor, type Preferences, type Project } from "./projects";
 import { slackWork } from "./prompt";
 import type { SessionInfo } from "./registry";
+import { codexFor, geminiFor } from "./runner";
 import { mayJoin } from "./signin";
 import { fallbackTitle } from "./title";
 import { seal, unseal } from "./vault";
@@ -250,9 +251,15 @@ export class Slack extends DurableObject<Env> {
 				return done();
 			}
 			this.sql.exec("INSERT OR IGNORE INTO pins VALUES (?, ?, NULL)", thread, project.id);
-			const plan = await registry.claudeInfo();
-			if (!plan || plan.endedAt || plan.expiresAt <= Date.now()) {
-				await post(`Connect Claude in <${origin}|tiny-harness> first, then ask me again.`, true);
+			const choice: Preferences = { model: project.defaultModel ?? "opus", effort: "high" };
+			const provider = runnerFor(choice.model);
+			const plan = provider ? undefined : await registry.claudeInfo();
+			const connected = provider === "codex" ? (await codexFor(this.env, user)?.info())?.state === "connected"
+				: provider === "gemini" ? (await geminiFor(this.env, user)?.info())?.state === "connected"
+				: plan && !plan.endedAt && plan.expiresAt > Date.now();
+			if (!connected) {
+				const name = provider === "codex" ? "ChatGPT" : provider === "gemini" ? "Gemini" : "Claude";
+				await post(`Connect ${name} in <${origin}|tiny-harness> or change the project’s default model, then ask me again.`, true);
 				return done();
 			}
 			if (!active()) return;
@@ -261,7 +268,7 @@ export class Slack extends DurableObject<Env> {
 			const history = await this.history(token, current, request);
 			if (!active()) return;
 			const machine = this.env.SESSION.get(this.env.SESSION.newUniqueId());
-			const answer = await machine.slackConversation(user, project, request.text, history);
+			const answer = await machine.slackConversation(user, project, request.text, history, choice);
 			if (!(await registry.projects()).some(p => p.id === project.id && !p.archived) || !active()) return done();
 			if (answer.reply !== undefined) {
 				await post({ markdown_text: escape(answer.reply.slice(0, 3600)) });
@@ -269,16 +276,16 @@ export class Slack extends DurableObject<Env> {
 			}
 			// Once dispatch begins an interrupted alarm must not send the same request a second time.
 			this.sql.exec("UPDATE inbox SET state = 'starting' WHERE id = ?", id);
-			let session: SessionInfo | undefined = pin?.session && answer.intent === "work" ? await registry.projectSession(project.id, pin.session) : undefined;
+			let session: SessionInfo | undefined = pin?.session && !answer.fresh ? await registry.projectSession(project.id, pin.session) : undefined;
 			if (session?.deleteAt) session = undefined;
 			const continuing = !!session;
 			if (!session) {
 				const connections = await this.env.REGISTRY.getByName(connectionRegistry(user, project.id)).mcpUsable(appsOf(this.env));
 				if (!active()) return;
-				const created = await registry.create({ projectId: project.id, connections, model: "opus", effort: "high" });
+				const created = await registry.create({ projectId: project.id, connections, ...choice });
 				if (!created) return done();
 				session = created.session;
-				await this.env.SESSION.getByName(session.id).setOwner(user, created.setup);
+				await this.env.SESSION.getByName(session.id).setOwner(user, created.setup, undefined, { provider });
 				await registry.setTitle(session.id, fallbackTitle(request.text));
 			}
 			if (!active()) return;
@@ -304,7 +311,7 @@ export class Slack extends DurableObject<Env> {
 			console.error("Slack request failed", id, String(error));
 			const state = this.sql.exec<{ state: string }>("SELECT state FROM inbox WHERE id = ?", id).toArray()[0]?.state;
 			if (state === "sent" || !state) return;
-			await post("I couldn’t finish this request. Check the project and Claude connection in tiny-harness.", true).catch(() => {});
+			await post("I couldn’t finish this request. Check the project and its model connection in tiny-harness.", true).catch(() => {});
 			done();
 		} finally {
 			if (clearStatus && current.version === this.installation()?.version) await setStatus("");

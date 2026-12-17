@@ -16,6 +16,7 @@ struct ProjectEditorSheet: View {
 	@State private var repo = ""
 	@State private var branch = "main"
 	@State private var accountCheckout = false
+	@State private var defaultModel: String?
 	@State private var machine = Project.defaultMachine
 	@State private var setup = ""
 	@State private var error: String?
@@ -63,6 +64,19 @@ struct ProjectEditorSheet: View {
 				}
 			}
 			Section {
+				let models = app.newSessionModels
+				Picker("Default model", selection: $defaultModel) {
+					Text("Last used").tag(String?.none)
+					if let defaultModel, !models.contains(where: { $0.value == defaultModel }) {
+						Text("\(SessionModel.meta(defaultModel, nil)) (unavailable)").tag(Optional(defaultModel)).disabled(true)
+					}
+					ForEach(models, id: \.value) { Text($0.label).tag(Optional($0.value)) }
+				}
+				.accessibilityIdentifier("project-model")
+			} footer: {
+				SheetNote(text: "For new sessions and Slack. With Last used, Slack uses Opus.")
+			}
+			Section {
 				DisclosureGroup("Machine and Setup") {
 					Picker("Machine size", selection: $machine) {
 						ForEach(Project.machines, id: \.value) { Text($0.label).tag($0.value) }
@@ -97,6 +111,7 @@ struct ProjectEditorSheet: View {
 				repo = project.repo
 				branch = project.branch
 				accountCheckout = project.accountCheckout
+				defaultModel = project.defaultModel
 				machine = project.machine
 				setup = project.setup
 			}
@@ -123,7 +138,10 @@ struct ProjectEditorSheet: View {
 	// it has and shows that answer.
 	private func submit() {
 		guard !saving, !tooLong else { return }
-		save(["name": name, "repo": repo, "accountCheckout": accountCheckout, "branch": branch.trimmingCharacters(in: .whitespacesAndNewlines), "machine": machine, "setup": setup])
+		save([
+			"name": name, "repo": repo, "accountCheckout": accountCheckout, "branch": branch.trimmingCharacters(in: .whitespacesAndNewlines),
+			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine, "setup": setup,
+		])
 	}
 
 	// Archiving keeps the project as it was saved, not what is in the form.

@@ -1,5 +1,5 @@
 import { api } from "./api.js";
-import { state, listed, familyRoot } from "./state.js";
+import { state, listed, familyRoot, newSessionModels, modelText } from "./state.js";
 import { $, el, icon, plural, toast, titleText } from "./ui.js";
 import { enabledServers, openConnections, startOAuth, titleOf } from "./connections.js";
 import { openChannels } from "./channels.js";
@@ -107,12 +107,12 @@ $("project-schedules").onclick = () => {
 };
 $("edit-project").onclick = () => edit(browsing);
 
-// ---- Project name, repository and machine ----
+// ---- Project settings ----
 
 const form = $("project-form");
 const fields = form.elements;
 const defaultMachine = fields.machine.value;
-const machineSettings = () => ({ machine: fields.machine.value, setup: fields.setup.value });
+const projectSettings = () => ({ defaultModel: fields.defaultModel.value || null, machine: fields.machine.value, setup: fields.setup.value });
 let editing, repository;
 function edit(project, name = project?.name ?? "", settings = project) {
 	editing = project;
@@ -121,6 +121,15 @@ function edit(project, name = project?.name ?? "", settings = project) {
 	$("project-error").textContent = "";
 	$("archive").hidden = !project;
 	fields.name.value = name;
+	const model = settings?.defaultModel ?? "";
+	const models = newSessionModels();
+	fields.defaultModel.replaceChildren(new Option("Last used", ""), ...models.map(({ label, value }) => new Option(label, value)));
+	if (model && !models.some(({ value }) => value === model)) {
+		const unavailable = new Option(`${modelText({ model })} (unavailable)`, model);
+		unavailable.disabled = true;
+		fields.defaultModel.append(unavailable);
+	}
+	fields.defaultModel.value = model;
 	$("project-machine").open = false;
 	fields.machine.value = settings?.machine ?? defaultMachine;
 	fields.setup.value = settings?.setup ?? "";
@@ -142,7 +151,7 @@ function selectRepo({ repo = "", branch = "main", accountCheckout = false }) {
 $("remove-repo").onclick = () => selectRepo({});
 form.onsubmit = (event) => {
 	event.preventDefault();
-	void saveProject(editing, { name: fields.name.value, ...repository, branch: fields.branch.value.trim(), ...machineSettings() });
+	void saveProject(editing, { name: fields.name.value, ...repository, branch: fields.branch.value.trim(), ...projectSettings() });
 };
 $("archive").onclick = () => saveProject(editing, { ...editing, archived: true });
 
@@ -150,10 +159,13 @@ async function saveProject(project, data) {
 	const dialog = $("project-editor");
 	$("project-submit").disabled = $("archive").disabled = $("project-start").disabled = true;
 	try {
+		// Leave an unchanged model in place even if its plan is no longer available.
+		if (project && project.defaultModel === data.defaultModel) delete data.defaultModel;
 		const saved = await api(project ? "PUT" : "POST", project ? `/projects/${project.id}` : "/projects", data);
-		if (project) Object.assign(project, { machine: undefined, setup: undefined }, saved);
+		const modelChanged = (project?.defaultModel ?? null) !== (saved.defaultModel ?? null);
+		if (project) Object.assign(project, { defaultModel: undefined, machine: undefined, setup: undefined }, saved);
 		else state.projects.push(saved);
-		projectHooks.updated(project ?? saved);
+		projectHooks.updated(project ?? saved, modelChanged);
 		if (dialog.open && editing === project) {
 			dialog.close();
 			if (!library.open && !project) return projectHooks.fresh(saved.id, changing);
@@ -176,7 +188,7 @@ export function resumePicker() {
 	const { id, name, directory, settings } = JSON.parse(saved);
 	const project = projectOf(id);
 	if (directory) showProjects(project);
-	edit(project, name, settings);
+	edit(project, name, { ...project, ...settings });
 	pickRepo();
 	return true;
 }
@@ -208,7 +220,7 @@ function pickRepo() {
 			if (github.builtin.ready) repos.append(row("Connect GitHub", "", async ({ currentTarget: button }) => {
 				button.disabled = true;
 				try {
-					await startOAuth(button, "github", null, null, { id: editing?.id, name: fields.name.value, directory: library.open, settings: machineSettings() });
+					await startOAuth(button, "github", null, null, { id: editing?.id, name: fields.name.value, directory: library.open, settings: projectSettings() });
 				} catch (error) {
 					button.disabled = false;
 					repos.replaceChildren(el("p", "field-error", error.message), button);

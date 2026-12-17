@@ -10,7 +10,7 @@ export const MACHINES = {
 	"standard-4": { cpu: 4, memory: 12 },
 };
 export type Preferences = { model: (typeof MODELS)[number] | (typeof CODEX_MODELS)[number] | "neon"; effort: (typeof EFFORTS)[number] };
-export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; machine?: keyof typeof MACHINES; setup?: string };
+export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; defaultModel?: Preferences["model"] | null; machine?: keyof typeof MACHINES; setup?: string };
 // Sessions created before project connections have no scope and use their original account grants.
 export type Setup = Pick<Project, "repo" | "branch" | "accountCheckout" | "machine" | "setup"> & { scope?: string; connections: string[]; instructions?: string };
 export type NewSession = Partial<Preferences> & { projectId: string | null; branch?: string; connections?: string[]; off?: string[] };
@@ -50,16 +50,17 @@ export function validBranch(branch: unknown): branch is string {
 		&& branch.split("/").every((part) => part && !part.startsWith(".") && !part.endsWith(".lock"));
 }
 
-export function parseProject(input: unknown): Omit<Project, "id"> | { error: string } {
-	const { name, repo = "", branch = "main", archived = false, accountCheckout = false, machine, setup } = (input ?? {}) as Partial<Project>;
+export function parseProject(input: unknown, plans: Plans = {}): Omit<Project, "id"> | { error: string } {
+	const { name, repo = "", branch = "main", archived = false, accountCheckout = false, defaultModel, machine, setup } = (input ?? {}) as Partial<Project>;
 	const title = typeof name === "string" ? name.trim() : "";
 	if (!title || title.length > 64 || /\p{Cc}/u.test(title) || title.toLowerCase() === "no project") return { error: "Choose a project name of 1 to 64 characters other than “No project”." };
 	if (typeof repo !== "string" || (repo && (!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[\w.-]{1,100}$/.test(repo) || /\/\.{1,2}$/.test(repo)))) return { error: "Use a GitHub repository like owner/repo." };
 	if (!validBranch(branch)) return { error: "Enter a valid branch name." };
 	if (typeof archived !== "boolean" || typeof accountCheckout !== "boolean") return { error: "Check the project settings and try again." };
+	if (defaultModel != null && !preferences({ model: defaultModel, effort: "high" }, plans)) return { error: "Choose an available default model." };
 	if (machine !== undefined && (typeof machine !== "string" || !Object.hasOwn(MACHINES, machine))) return { error: "Choose a machine size." };
 	if (setup !== undefined && (typeof setup !== "string" || setup.length > 8000 || setup.includes("\0"))) return { error: "Use up to 8,000 characters for setup." };
-	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout, ...(machine && { machine }), ...(setup !== undefined && { setup }) };
+	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout, ...(defaultModel !== undefined && { defaultModel }), ...(machine && { machine }), ...(setup !== undefined && { setup }) };
 }
 
 export function parseSession(input: unknown, plans: Plans = {}): NewSession | undefined {

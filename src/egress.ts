@@ -99,6 +99,9 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 		const user = this.ctx.props?.user;
 		if (!sessionId || !user) return reply(503, { error: "The MCP gateway lost track of this session. It works again after the container restarts." });
 		const session = this.env.SESSION.get(this.env.SESSION.idFromString(sessionId));
+		if (request.method === "POST" && url.pathname === "/-/session" && await session.requestSlackSession(url.searchParams.get("fresh") === "1")) {
+			return reply(200, { message: "Handoff requested. The harness will send the original message and post the link when this turn finishes." });
+		}
 		const route = parseRoute(url.pathname);
 		const method = request.method;
 		if (!route || (method !== "GET" && method !== "POST")) return reply(404, { error: `No such address. GET ${ROOT}/ explains what exists.` });
