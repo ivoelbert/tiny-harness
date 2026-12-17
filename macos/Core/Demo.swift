@@ -34,6 +34,10 @@ actor Demo: Transport {
 		var me = read("me.json") as? [String: Any] ?? [:]
 		if state.contains("no-claude") { me["claude"] = NSNull() }
 		if state.contains("claude-ended"), var claude = me["claude"] as? [String: Any] { claude["state"] = "ended"; me["claude"] = claude }
+		if state.contains("no-gemini") { me["gemini"] = NSNull() }
+		if state.contains("gemini") || state.contains("gemini-ended") {
+			me["gemini"] = ["state": state.contains("gemini-ended") ? "ended" : "connected", "connectedAt": Date().timeIntervalSince1970 * 1000]
+		}
 		self.me = me
 		sessions = empty ? [] : read("sessions.json") as? [[String: Any]] ?? []
 		projects = empty ? [] : read("projects.json") as? [[String: Any]] ?? []
@@ -178,6 +182,24 @@ actor Demo: Transport {
 			if let project { projectServers[project] = all } else { servers = all }
 			return saved
 
+		case ("POST", "gemini", 1) where me["gemini"] != nil:
+			if let info = me["gemini"] as? [String: Any], let state = info["state"] as? String,
+				state == "connected" || body["reset"] as? Double != info["connectedAt"] as? Double {
+				return ["step": state, "gemini": info]
+			}
+			me["gemini"] = NSNull()
+			return ["step": "open", "url": "https://accounts.google.com/demo"]
+		case ("POST", "gemini", 2) where at(1) == "code" && me["gemini"] != nil:
+			guard let code = body["code"] as? String, code.count >= 8 else { return ["step": "refused", "reason": "code"] }
+			let gemini: [String: Any] = ["state": "connected", "connectedAt": now()]
+			me["gemini"] = gemini
+			return ["step": "connected", "gemini": gemini]
+		case ("DELETE", "gemini", 1) where me["gemini"] != nil:
+			me["gemini"] = NSNull()
+			for row in sessions where row["model"] as? String == "neon" {
+				if let id = row["id"] as? String { turns[id]?.cancel() }
+			}
+			return [:] as [String: Any]
 		case ("POST", "claude", 1): return ["step": "open", "url": "https://claude.ai/demo"]
 		case ("POST", "claude", 2) where at(1) == "code":
 			if body["code"] as? String == "wrong" { return ["step": "refused", "reason": "code", "again": "https://claude.ai/demo"] }
@@ -316,8 +338,9 @@ actor Demo: Transport {
 	private func message(_ id: String, _ body: [String: Any]) throws -> [String: Any] {
 		let index = try session(id)
 		let text = body["text"] as? String ?? ""
-		if me["claude"] is NSNull || (me["claude"] as? [String: Any])?["state"] as? String != "connected" {
-			return ["accepted": false, "reason": "Connect your Claude plan to send messages.", "code": "claude-missing"]
+		let plan = sessions[index]["model"] as? String == "neon" ? "gemini" : "claude"
+		if (me[plan] as? [String: Any])?["state"] as? String != "connected" {
+			return ["accepted": false, "reason": "Connect your \(plan.capitalized) plan to send messages.", "code": "\(plan)-missing"]
 		}
 		if text.contains("no branch") { return ["accepted": false, "reason": "The branch “\(body["branch"] as? String ?? "main")” does not exist in this repository.", "code": "checkout"] }
 		let busy = sessions[index]["running"] as? Bool == true
@@ -407,7 +430,7 @@ actor Demo: Transport {
 		let next = queues[id]?.first
 		if next != nil { end["continuing"] = true }
 		emit(id, end)
-		if !stopped && !failed { emit(id, saved(turn)) }
+		if !stopped && !failed && sessions.first(where: { $0["id"] as? String == id })?["model"] as? String != "neon" { emit(id, saved(turn)) }
 		if let next {
 			queues[id]?.removeFirst()
 			begin(id, next)

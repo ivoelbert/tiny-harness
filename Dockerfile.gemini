@@ -1,0 +1,8 @@
+# This machine never mounts a project. Install Google's binary directly on the person's first connection.
+FROM mirror.gcr.io/library/node:24-trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tini util-linux dbus gnome-keyring \
+	&& rm -rf /var/lib/apt/lists/*
+COPY scripts/install-agy.sh scripts/neon-turn.mjs /opt/
+WORKDIR /agent
+ENTRYPOINT ["tini", "--"]
+CMD ["sleep", "infinity"]

@@ -11,6 +11,9 @@ cd "${0:A:h}"
 typeset -A states=(
 	signin "TH_DEMO_STATE=signed-out"
 	claude "TH_DEMO_STATE=no-claude"
+	gemini "TH_DEMO_STATE=no-gemini TH_DEMO_SHEET=gemini"
+	reconnect "TH_DEMO_STATE=gemini-ended TH_DEMO_SHEET=gemini"
+	connected "TH_DEMO_STATE=gemini TH_DEMO_SHEET=gemini"
 	empty "TH_DEMO_STATE=empty"
 	home ""
 	session "TH_DEMO_OPEN=s-flaky"
@@ -23,7 +26,7 @@ typeset -A states=(
 	newschedule "TH_DEMO_SHEET=new-schedule"
 	newproject "TH_DEMO_SHEET=new-project"
 )
-order=(signin claude empty home session long schedules projects project connections settings newschedule newproject)
+order=(signin claude gemini reconnect connected empty home session long schedules projects project connections settings newschedule newproject)
 app=$1
 [[ $app == phone || $app == mac ]] || { echo "usage: macos/shots.sh phone|mac [state ...], where a state is one of: $order"; exit 1; }
 shift

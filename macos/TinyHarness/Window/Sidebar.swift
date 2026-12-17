@@ -305,12 +305,16 @@ private struct SidebarFoot: View {
 	var body: some View {
 		@Bindable var shell = shell
 		let profile = app.me?.profile
-		let state = app.claudeState
+		let claude = app.me?.claude?.state == "connected"
+		let gemini = app.me?.gemini?.state == "connected"
+		let subtitle = gemini ? (claude ? "Claude and Gemini" : "Gemini plan")
+			: claude ? "Claude plan" : app.me?.claude?.state == "ended" ? "Reconnect Claude" : "Claude not connected"
 		VStack(spacing: 8) {
 			update
 			Menu {
 				Section("\(profile?.name ?? "") · \(profile?.email ?? "")") {
-					Button(state == "connected" ? "Claude Plan…" : state == "ended" ? "Reconnect Claude…" : "Connect Claude…") { app.sheet = .claude }
+					Button(app.planTitle(.claude)) { app.sheet = .plan(.claude) }
+					if app.offersGemini { Button(app.planTitle(.gemini)) { app.sheet = .plan(.gemini) } }
 					Button("Connections…") { app.sheet = .connections(nil) }
 					Picker("Appearance", selection: $shell.appearance) {
 						Text("Auto").tag("auto")
@@ -326,9 +330,9 @@ private struct SidebarFoot: View {
 					Avatar(name: profile?.name ?? "?", image: app.avatar, size: 26)
 					VStack(alignment: .leading, spacing: 0) {
 						Text(profile?.name ?? "").fontWeight(.medium).lineLimit(1)
-						Text(state == "connected" ? "Claude plan" : state == "ended" ? "Reconnect Claude" : "Claude not connected")
+						Text(subtitle)
 							.font(.caption)
-							.foregroundStyle(state == "connected" ? AnyShapeStyle(.secondary) : AnyShapeStyle(Th.danger))
+							.foregroundStyle(claude || gemini ? AnyShapeStyle(.secondary) : AnyShapeStyle(Th.danger))
 					}
 					Spacer(minLength: 0)
 				}

@@ -1,0 +1,125 @@
+// The person's plan: sign in through the CLI, or inspect and disconnect a connected plan.
+import SwiftUI
+
+struct PlanSheet: View {
+	@Environment(AppModel.self) private var app
+	let plan: Plan
+
+	var body: some View {
+		if app.me?[plan]?.state == "connected" { ConnectedPlan(plan: plan) }
+		else { ConnectSteps(connect: PlanConnect(app: app, plan: plan)) }
+	}
+}
+
+private struct ConnectSteps: View {
+	@Environment(AppModel.self) private var app
+	@Environment(\.dismiss) private var dismiss
+	@State var connect: PlanConnect
+	@FocusState private var typing: Bool
+
+	private var gemini: Bool { connect.plan == .gemini }
+	private var ended: Bool { app.me?[connect.plan]?.state == "ended" }
+	private var lede: String {
+		if gemini {
+			return ended ? "Your connection ended. Starting a new sign-in clears Gemini’s conversation memory. Your messages and project files stay."
+				: "Gemini 4 Neon runs through Antigravity on your Google AI Pro or Ultra plan. It won’t spend extra credits."
+		}
+		return ended ? "Your Claude connection ended. Sign in again to keep working. Your sessions and files stay."
+			: "Sign in once to run Claude sessions on your plan, the way Claude Code does on your own computer."
+	}
+
+	var body: some View {
+		let title = ended ? "Reconnect \(connect.plan.name)" : gemini ? "Connect Gemini" : "Connect Your Claude Plan"
+		let site = gemini ? "Google" : "claude.ai"
+		SheetPage(title: title, lede: lede) {
+			Section(gemini ? "1. Sign in with Google" : "1. Sign in on claude.ai") {
+				if connect.link == nil && !connect.preparing && (connect.error != nil || (gemini && ended)) {
+					let reset = gemini && ended ? app.me?.gemini?.connectedAt : nil
+					Button(connect.error == nil ? "Start Sign-In" : "Try Again") {
+						connect.error = nil
+						Task { await connect.prepare(reset: reset) }
+					}
+				} else {
+					LabeledContent(connect.opened ? "Opened in your browser" : connect.link == nil ? "Preparing sign-in…" : "\(gemini ? "Google" : "Claude") shows you a code") {
+						Button("Open \(site)") {
+							connect.open()
+							typing = true
+						}
+						.disabled(connect.link == nil || connect.sending)
+					}
+				}
+			}
+			Section {
+				TextField("Code", text: $connect.code, prompt: Text("Code from \(site)"))
+					.focused($typing)
+					.typedExactly()
+					.disabled(connect.sending || connect.link == nil)
+					.onSubmit { Task { await connect.submit() } }
+					.onChange(of: connect.code) { old, new in Task { await connect.edited(from: old, to: new) } }
+					.accessibilityIdentifier("\(connect.plan.rawValue)-code")
+				SheetError(text: connect.error)
+			} header: {
+				Text(gemini ? "2. Paste the code from Google" : "2. Paste the code Claude shows you")
+			} footer: {
+				SheetNote(text: gemini ? "You sign in on Google’s own page. Your password stays with Google, and your credentials never enter a session."
+					: "This is Claude Code’s own sign-in. tiny-harness never sees your password, and the connection is encrypted and never placed in a session’s machine.", symbol: "lock")
+			}
+		}
+		.toolbar {
+			if gemini && ended {
+				ToolbarItem(placement: .sheetAside) { Button("Disconnect…", role: .destructive) { Task { await app.disconnect(.gemini) } }.disabled(connect.preparing) }
+			}
+			ToolbarItem(placement: .cancellationAction) { Button("Not Now") { dismiss() } }
+			ToolbarItem(placement: .confirmationAction) {
+				Button { Task { await connect.submit() } } label: { BusyLabel(title: "Connect", busy: connect.slow) }
+					.disabled(connect.sending || connect.code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+			}
+		}
+		// Preparing a replacement Antigravity home discards its history. Wait for an explicit request.
+		.task { if !gemini || !ended { await connect.prepare() } }
+	}
+}
+
+// The connected plan: how much of its limits is used, when it was connected, and Disconnect.
+private struct ConnectedPlan: View {
+	@Environment(AppModel.self) private var app
+	@Environment(\.dismiss) private var dismiss
+	let plan: Plan
+
+	private func day(_ ms: Double?) -> String {
+		guard let ms else { return "" }
+		return Date(timeIntervalSince1970: ms / 1000).formatted(.dateTime.month(.wide).day().year())
+	}
+
+	var body: some View {
+		SheetPage(
+			title: "\(plan.name) Is Connected",
+			lede: plan == .gemini ? "Choose Gemini 4 Neon in a new session. Antigravity uses your plan’s allowance and won’t spend extra credits."
+				: "Claude sessions count toward your plan’s limits, just as they do in Claude Code on your computer."
+		) {
+			if plan == .claude && !app.usage.isEmpty {
+				Section("Usage") {
+					ForEach(app.usage, id: \.name) { window in
+						ProgressView(value: Double(min(100, window.percent)), total: 100) {
+							Text(window.name)
+						} currentValueLabel: {
+							Text("\(window.percent)% used").foregroundStyle(window.percent >= 95 ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+						}
+						// A limit nearly reached is red, because it is about to stop the work.
+						.tint(window.percent >= 75 ? .red : .accentColor)
+						.accessibilityLabel("\(window.name), \(window.percent)% used")
+					}
+				}
+			}
+			Section {
+				LabeledContent("Plan", value: plan == .gemini ? "Google AI Pro or Ultra" : "Your Claude plan")
+				LabeledContent("Connected", value: day(app.me?[plan]?.connectedAt))
+				if let expiry = app.me?[plan]?.expiresAt { LabeledContent("Good until", value: day(expiry)) }
+			}
+		}
+		.toolbar {
+			ToolbarItem(placement: .sheetAside) { Button("Disconnect…", role: .destructive) { Task { await app.disconnect(plan) } } }
+			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+		}
+	}
+}

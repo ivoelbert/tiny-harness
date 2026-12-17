@@ -16,7 +16,7 @@ const hooks = registerHooks({
 const { Session } = await import("../src/session.ts");
 const { Registry } = await import("../src/registry.ts");
 const { ThreadsEgress } = await import("../src/egress.ts");
-const { default: worker } = await import("../src/index.ts");
+const { default: worker, Gemini, WorkspaceEgress } = await import("../src/index.ts");
 hooks.deregister();
 
 const message = (text: string) => ({ text, model: "opus", effort: "high", queue: true } as const);
@@ -29,6 +29,7 @@ function storage() {
 		kv: {
 			put: (key, value) => records.set(key, structuredClone(value)),
 			get: (key) => structuredClone(records.get(key)),
+			list: ({ prefix }) => structuredClone([...records].filter(([key]) => key.startsWith(prefix))),
 			delete: (key) => records.delete(key),
 		},
 		sql: { exec(query, ...values) {
@@ -39,7 +40,7 @@ function storage() {
 		} },
 		setAlarm(at) { this.alarm = at; },
 		deleteAlarm() { delete this.alarm; },
-		deleteAll() { records.clear(); db.close(); },
+		deleteAll() { records.clear(); if (db.isOpen) db.close(); },
 	};
 }
 
@@ -159,8 +160,207 @@ function family() {
 		const body = method === "PUT" || typeof data === "string" ? data : JSON.stringify(data);
 		return gateway.fetch(new Request(`http://threads.internal/${path}`, { method, body, headers: method === "PUT" ? { "content-length": String(body.length) } : {} }));
 	};
-	return { get, root, machine, events, registry, finish, api, rootStore: contexts.get(root).storage.kv, restart(id = root) { sessions.delete(id); return get(id); } };
+	return { env, get, root, machine, events, registry, finish, api, rootStore: contexts.get(root).storage.kv, restart(id = root) { sessions.delete(id); return get(id); } };
 }
+
+const neon = { model: "neon", effort: "xhigh" };
+
+async function personalGemini() {
+	const familyState = family();
+	const { env, registry } = familyState;
+	const user = crypto.randomUUID();
+	const secret = await registry.signedIn({ name: "Someone", email: "person@example.org", provider: "github" });
+	const pending = [];
+	const request = async (path, data?, method = data ? "POST" : "GET") => {
+		const response = await worker.fetch(new Request(`https://h.example/api/${path}`, {
+			method, headers: { cookie: `__Host-th-session=${user}.${secret}` }, body: JSON.stringify(data),
+		}), env, { waitUntil: p => pending.push(p) });
+		await Promise.all(pending.splice(0));
+		return response;
+	};
+	const runner = new Machine();
+	runner.images.agent = "agent";
+	runner.snapshotContainer = () => ({ id: "private" });
+	const routes = [], launches = [], turns = [];
+	const directories = new Map();
+	const exec = runner.exec.bind(runner);
+	runner.exec = async (args, options) => {
+		if (args[2].includes("agy login --no-browser")) return { output: () => ({ exitCode: 0, stdout: Buffer.from("https://accounts.google.com/example") }) };
+		if (args[2].includes("cat >code")) assert.equal(await new Response(options.stdin).text(), "one-time-example\n");
+		if (args.includes("/opt/neon-turn.mjs")) {
+			launches.push(args.slice(-3));
+			runner.launches.push(JSON.parse(await new Response(options.stdin).text()).text);
+			const turn = new Machine();
+			turns.push(turn);
+			directories.set(args[4], turn);
+			return { output: () => ({ exitCode: 0, stdout: Buffer.from("") }) };
+		}
+		if (directories.has(args[4])) return directories.get(args[4]).exec(args, options);
+		return exec(args, options);
+	};
+	const context = { id: user, storage: storage(), container: runner, blockConcurrencyWhile: f => f(), exports: { WorkspaceEgress: ctx => routes.push(new WorkspaceEgress(ctx, env)) } };
+	let gemini = new Gemini(context, env);
+	const lookup = id => { assert.equal(id, user); return gemini; };
+	env.GEMINI = { getByName: lookup, get: lookup, idFromString: String };
+	env.GEMINI_USER_ID = user;
+	env.MCP_KEY = "ab".repeat(32);
+	const connect = async (reset?: number) => {
+		assert.equal((await (await request("gemini", { reset })).json()).url, "https://accounts.google.com/example");
+		assert.equal((await (await request("gemini/code", { code: "one-time-example" })).json()).gemini.state, "connected");
+	};
+	const call = url => routes.at(-1).fetch(new Request(url, { method: "POST", body: JSON.stringify({ id: 1, method: "tools/call", params: { name: "bash", arguments: { command: "pwd" } } }) }));
+	return { ...familyState, request, connect, runner, gemini, call, launches, turns, restartRunner() { gemini = new Gemini(context, env); } };
+}
+
+test("only the opted-in account sees Neon, and a session never switches providers or titles a Gemini prompt with Claude", async (t) => {
+	const { env, registry, root, request, connect } = await personalGemini();
+	const owner = env.GEMINI_USER_ID;
+	env.GEMINI_USER_ID = crypto.randomUUID();
+	assert.equal((await (await request("me")).json()).gemini, undefined);
+	assert.equal((await request("gemini", {})).status, 404);
+	assert.equal((await request("sessions", neon)).status, 400);
+	env.GEMINI_USER_ID = owner;
+	assert.equal((await (await request("me")).json()).gemini, null);
+	assert.equal((await request("sessions", { ...neon, effort: "max" })).status, 400);
+	assert.equal((await request(`sessions/${root}`, neon, "PATCH")).status, 400);
+	const { id } = await (await request("sessions", neon)).json();
+	const send = `sessions/${id}/messages`;
+	assert.equal((await request(send, message("switch"))).status, 400);
+	assert.equal((await (await request(send, { text: "hello" })).json()).code, "gemini-missing");
+	const claude = t.mock.method(registry, "claudeToken", () => undefined);
+	await connect();
+	assert.equal((await (await request(send, { text: "check\nthis" })).json()).accepted, true);
+	assert.equal(claude.mock.callCount(), 0);
+	assert.equal(registry.list().find(s => s.id === id).title, "check this");
+});
+
+test("parallel Neon sessions keep their shells, histories and queues when one stops or is erased", async () => {
+	const { connect, request, get, machine, runner, restartRunner, launches, turns, call, events } = await personalGemini();
+	await connect();
+	const { id: a } = await (await request("sessions", neon)).json();
+	const { id: b } = await (await request("sessions", neon)).json();
+	for (const id of [a, b]) {
+		await get(id).send({ ...neon, text: id }, id);
+		await get(id).send({ ...neon, text: `next ${id}`, queue: true }, id);
+		const workspace = machine(id), exec = workspace.exec.bind(workspace);
+		workspace.exec = (args, options) => args[0] === "timeout" ? { stdout: new Response(id).body, exitCode: 0 } : exec(args, options);
+	}
+	assert.deepEqual(runner.launches, [a, b]);
+	restartRunner();
+	const first = launches[0][1], second = launches[1][1];
+	const pwd = async url => (await (await call(url)).json()).result.content[0].text;
+	assert.equal(await pwd(first), a);
+	assert.equal(await pwd(second), b);
+	turns[0].log = JSON.stringify({ type: "system", subtype: "init", session_id: "history-a" }) + "\n";
+	await get(a).stop();
+	assert.equal(turns[0].status, "143");
+	assert.equal(turns[1].status, "running");
+	assert.equal((await call(first)).status, 404);
+	assert.equal(await pwd(second), b);
+	turns[1].log = JSON.stringify({ type: "system", subtype: "init", session_id: "history-b" }) + "\n" + result("only b");
+	turns[1].status = "0";
+	await get(b).alarm();
+	assert.deepEqual(runner.launches, [a, b, `next ${b}`]);
+	assert.equal(launches[2][2], "history-b");
+	assert.equal(events(a).some(event => event.type === "result"), false);
+	await get(a).send({ ...neon, text: "resume" }, a);
+	assert.equal(launches[3][2], "history-a");
+	await get(a).erase();
+	assert.equal(turns[3].status, "143");
+	assert.equal(await pwd(launches[2][1]), b);
+	assert.equal(runner.running, true);
+});
+
+test("a replacement Neon runner ignores lost turns and disconnect stops all live sessions", async () => {
+	const { connect, request, runner, get, launches, call, events } = await personalGemini();
+	await connect();
+	const { id: a } = await (await request("sessions", neon)).json();
+	const { id: b } = await (await request("sessions", neon)).json();
+	await get(a).send({ ...neon, text: "lost" }, a);
+	runner.destroy();
+	await get(b).send({ ...neon, text: "new" }, b);
+	assert.equal((await call(launches[0][1])).status, 404);
+	await get(a).alarm();
+	assert.match(events(a).find(e => e.type === "harness.turn_end").error, /runner stopped/);
+	await get(a).send({ ...neon, text: "retry" }, a);
+	assert.deepEqual(runner.launches, ["lost", "new", "retry"]);
+	await request("gemini", undefined, "DELETE");
+	assert.equal(get(a).reply().state, "stopped");
+	assert.equal(get(b).reply().state, "stopped");
+});
+
+test("an expired Neon login cancels queued work until reconnect", async () => {
+	const { connect, request, runner, gemini, turns, get, events } = await personalGemini();
+	await connect();
+	const info = gemini.info();
+	assert.deepEqual((await (await request("gemini", {})).json()).gemini, info);
+	const { id } = await (await request("sessions", neon)).json();
+	const other = await (await request("sessions", neon)).json();
+	await request(`sessions/${id}/messages`, { text: "first" });
+	await request(`sessions/${id}/messages`, { text: "queued", queue: true });
+	await gemini.alarm(); // an old idle alarm arriving after the new launch
+	assert.equal(runner.running, true);
+	turns[0].status = "11";
+	await get(id).alarm();
+	assert.equal(gemini.info().state, "ended");
+	assert.equal(events(id).filter(e => e.type === "harness.unqueued").length, 1);
+	assert.equal((await request(`sessions/${other.id}/messages`, { text: "retry" })).status, 409);
+	// A device that last saw no connection (or a different one) must not erase this history.
+	for (const body of [{}, { reset: info.connectedAt - 1 }]) {
+		assert.equal((await (await request("gemini", body)).json()).step, "ended");
+		assert.equal(gemini.snapshotId(), "private");
+	}
+	await connect(info.connectedAt);
+	await request(`sessions/${other.id}/messages`, { text: "retry" });
+	assert.deepEqual(runner.launches, ["first", "retry"]);
+});
+
+test("Neon sends only shell commands to the workspace and resumes once after a failed checkpoint", async () => {
+	const { connect, request, runner, gemini, call, launches, turns, get, machine, restart, events } = await personalGemini();
+	await connect();
+	runner.destroy();
+	const { id } = await (await request("sessions", neon)).json();
+	const session = get(id), workspace = machine(id);
+	await session.send({ ...neon, text: "first" }, id);
+	assert.equal(runner.options.containerSnapshot.id, "private");
+	assert.equal(workspace.options.image, "image");
+	assert.deepEqual(workspace.launches, []);
+	assert.equal(launches[0][0], "xhigh");
+	const exec = workspace.exec.bind(workspace);
+	workspace.exec = (args, options) => {
+		if (args[0] !== "timeout") return exec(args, options);
+		assert.equal(options.cwd, "/workspace");
+		assert.equal(args.at(-1), "pwd");
+		return { stdout: new Response("/workspace\n").body, exitCode: 0 };
+	};
+	const url = launches[0][1];
+	assert.equal((await call(url + "other")).status, 404);
+	assert.equal((await (await call(url)).json()).result.content[0].text, "/workspace\n");
+	assert.equal(events(id).find(e => e.type === "user").message.content[0].content, "/workspace\n");
+	assert.equal((await session.send({ ...neon, text: "second", queue: true }, id)).queued, true);
+	let saves = 0;
+	workspace.snapshotContainer = () => { if (!saves++) throw new Error("transient"); return { id: "project" }; };
+	turns[0].log = JSON.stringify({ type: "system", subtype: "init", session_id: "history" }) + "\n" + result("first answer");
+	turns[0].status = "0";
+	await session.alarm();
+	assert.deepEqual(runner.launches, ["first"]);
+	await restart(id).alarm();
+	assert.deepEqual(runner.launches, ["first", "second"]);
+	assert.equal(launches[1][2], "history");
+	assert.equal((await call(url)).status, 404);
+	assert.equal(get(id).snapshotId(), "project");
+	assert.equal(gemini.snapshotId(), "private");
+	turns[1].status = "10";
+	await get(id).alarm();
+	assert.match(events(id).filter(e => e.type === "harness.turn_end").at(-1).error, /quota/);
+	assert.equal(gemini.info().state, "connected");
+	await get(id).send({ ...neon, text: "retry" }, id);
+	await request("gemini", undefined, "DELETE");
+	assert.equal(runner.running, false);
+	assert.equal(gemini.info(), null);
+	assert.equal(workspace.stoppedJobs, true);
+	assert.equal(get(id).reply().state, "stopped");
+});
 
 test("a stalled follower and late bytes cannot lose a result, duplicate it, or revive an old turn", async () => {
 	const { get, root, machine, finish, events } = family();

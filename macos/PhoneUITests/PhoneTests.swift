@@ -180,6 +180,41 @@ final class PhoneTests: PhoneTestCase {
 		XCTAssertTrue(chip.label.contains("Sonnet"), "The chip reads “\(chip.label)”.")
 	}
 
+	func testGeminiPlanAndNeonEffort() {
+		launch(state: "gemini,no-claude")
+		app.buttons["account"].firstMatch.tap()
+		button("Gemini Plan").tap()
+		appears(app.staticTexts["Gemini Is Connected"], "The Google plan")
+		app.buttons["Done"].firstMatch.tap()
+		app.buttons["new-session"].firstMatch.tap()
+		let chip = app.buttons["model"].firstMatch
+		appears(chip, "The model menu")
+		chip.tap()
+		app.buttons["neon"].firstMatch.tap()
+		XCTAssertFalse(app.buttons["Max"].exists)
+		button("Extra high").tap()
+		XCTAssertTrue(chip.label.contains("Gemini 4 Neon"), chip.label)
+		XCTAssertTrue(chip.label.contains("Extra high"), chip.label)
+	}
+
+	func testGeminiReconnectWaitsForConsentAndDisconnectAsksFirst() {
+		launch(state: "gemini-ended")
+		app.buttons["account"].firstMatch.tap()
+		button("Reconnect Gemini").tap()
+		let code = app.textFields["gemini-code"]
+		appears(code, "The Google code field")
+		XCTAssertFalse(code.isEnabled)
+		button("Start Sign-In").tap()
+		code.tap()
+		code.typeText("demo-code\n")
+		appears(app.staticTexts["Gemini Is Connected"], "The reconnected plan")
+		button("Disconnect").tap()
+		app.alerts.buttons["Disconnect"].firstMatch.tap()
+		goes(app.staticTexts["Gemini Is Connected"], "The plan sheet")
+		app.buttons["account"].firstMatch.tap()
+		appears(button("Connect Gemini"), "Sign-in after disconnecting")
+	}
+
 	func testWithoutAPlanTheListOffersToConnectAndTheSheetCloses() {
 		launch(state: "no-claude")
 		app.buttons["connect-claude"].firstMatch.tap()

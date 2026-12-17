@@ -453,7 +453,7 @@ struct ScheduleForm {
 		hours = rule?.hours ?? 6
 		monthDay = String(rule?.monthDay ?? 1)
 		at = rule?.at ?? "09:00"
-		self.model = settings?.model ?? model
+		self.model = settings?.model ?? (model == NEON.value ? "opus" : model)
 		self.effort = settings?.effort ?? effort
 		timezone = settings?.timezone ?? Times.zone
 		on = settings?.on ?? true

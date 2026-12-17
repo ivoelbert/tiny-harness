@@ -94,8 +94,9 @@ struct TinyHarnessApp: App {
 				}
 			}
 			CommandGroup(after: .appSettings) {
-				Button(app.connected ? "Claude Plan…" : "Connect Claude…") { app.sheet = .claude }
+				Button(app.planTitle(.claude)) { app.sheet = .plan(.claude) }
 					.disabled(!signedIn)
+				if app.offersGemini { Button(app.planTitle(.gemini)) { app.sheet = .plan(.gemini) } }
 				Button("Connections…") { app.sheet = .connections(nil) }
 					.disabled(!signedIn)
 				Divider()
@@ -264,10 +265,12 @@ struct PreferencesView: View {
 			if app.phase == .signedIn, let profile = app.me?.profile {
 				Section("Account") {
 					LabeledContent(profile.name, value: profile.email)
-					LabeledContent("Claude") {
-						Button(app.connected ? "Claude Plan…" : app.claudeState == "ended" ? "Reconnect…" : "Connect…") {
-							app.sheet = .claude
-							NSApp.windows.first { $0.identifier?.rawValue == "main" }?.makeKeyAndOrderFront(nil)
+					ForEach(app.offersGemini ? [Plan.claude, .gemini] : [.claude], id: \.self) { plan in
+						LabeledContent(plan.name) {
+							Button(app.planTitle(plan)) {
+								app.sheet = .plan(plan)
+								NSApp.windows.first { $0.identifier?.rawValue == "main" }?.makeKeyAndOrderFront(nil)
+							}
 						}
 					}
 					LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Updater.build))")

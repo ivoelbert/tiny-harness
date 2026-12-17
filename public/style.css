@@ -584,8 +584,8 @@ a.menu-item { text-decoration: none; }
 .mark .icon { width: 13px; height: 13px; }
 .menu-item:hover .mark { background: var(--bg); color: var(--ink); }
 
-/* Effort as a stair of five blocks: each step thinks more than the last, and the steps up to the chosen one are lit. */
-.effort { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 2px 4px 0; }
+/* Each step thinks more than the last, and the steps up to the chosen one are lit. */
+.effort { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 2px 4px 0; }
 .effort button { display: grid; justify-items: center; gap: 6px; padding: 6px 0 4px; font-size: 12px; color: var(--ink-3); transition: color 0.15s, background-color 0.1s; }
 .effort button:hover { background: var(--fill); color: var(--ink); }
 .effort .step { align-self: end; width: 100%; max-width: 36px; height: calc(var(--level) * 6px); background: var(--fill-strong); transition: background-color 0.2s var(--ease); }
@@ -680,7 +680,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 #create-project { flex: none; padding: 12px 26px; border-top: var(--hair); font-weight: 600; }
 .pending { animation: fade 0.2s 0.2s both; }
 
-/* Connecting Claude: two numbered steps on blue circles, and a step that is done turns yellow. */
+/* Connecting a plan: two numbered steps on blue circles, and a step that is done turns yellow. */
 .claude-top { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 18px; }
 .how { display: grid; gap: 16px; margin: 20px 0 0; padding: 0; list-style: none; counter-reset: how; }
 .how li { display: grid; grid-template-columns: 24px 1fr; gap: 8px 12px; align-items: center; counter-increment: how; }
@@ -694,6 +694,10 @@ dialog:not([open])::backdrop { opacity: 0; }
 .claude-open { justify-self: stretch; height: 38px; }
 .claude-open.busy { color: var(--ink-3); pointer-events: none; }
 .claude-open.busy .icon { display: none; }
+#claude-submit { position: relative; }
+#claude-submit.busy span { visibility: hidden; }
+#claude-submit.busy::after { position: absolute; }
+#plan-forget { padding-inline: 4px; }
 .field-error { margin: 12px 0 0; font-size: 13.5px; color: var(--danger); }
 .field-error:empty { display: none; }
 .assurance { display: flex; gap: 10px; margin: 18px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--ink-3); }
@@ -702,7 +706,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 .key-card dt, .key-card dd { margin: 0; padding: 9px 14px; }
 .key-card dt { color: var(--ink-3); }
 .key-card dd { font-weight: 500; }
-.key-card :is(dt, dd):not(:nth-last-child(-n + 2)) { box-shadow: inset 0 -1px 0 var(--line); }
+.key-card :is(dt, dd):nth-last-child(n + 3 of :not([hidden])) { box-shadow: inset 0 -1px 0 var(--line); }
 /* How much of the plan's limits is used, from the last turn in this browser. */
 #usage { display: grid; gap: 14px; margin: 20px 0 2px; }
 .meter { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 4px 8px; font-size: 12.5px; color: var(--ink-2); }
@@ -909,7 +913,7 @@ select {
 	#bar .icon-btn { width: 40px; height: 40px; justify-content: center; }
 	.side-actions .side-link, .session, .choices .menu-item { min-height: 42px; }
 	.composer-row .chip { padding: 0 4px; gap: 4px; font-size: 13px; }
-	#project-form :is(input, select, textarea), #query, #repo-query, #branch { font-size: 16px; }
+	#project-form :is(input, select, textarea), #query, #repo-query, #branch, #claude-code { font-size: 16px; }
 	:is(#library, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
 	#library.directory #library-list { margin-inline: 14px; }
 	#library.directory #library-title { font-size: 26px; line-height: 34px; }
@@ -951,6 +955,17 @@ select {
 	:is(#schedule, #schedule-editor) :is(.sheet-head, .sheet-body) { padding-inline: 14px; }
 	.schedule-actions { padding-inline: 8px; }
 	.schedule-actions .grow { flex-basis: 100%; }
+}
+
+/* Leave room for Queue beside the longer Neon label. The plug still opens the full list. */
+@media (max-width: 420px) {
+	.neon + #mcp-button:has(~ #enqueue:not([hidden])) { min-width: 30px; justify-content: center; }
+	.neon + #mcp-button:has(~ #enqueue:not([hidden])) :is(#mcp-label, .icon-sm) { position: absolute; width: 1px; clip-path: inset(50%); }
+}
+@media (max-width: 360px) {
+	.neon:has(~ #enqueue:not([hidden])) #effort-label { position: absolute; clip-path: inset(50%); }
+	#claude-form .sheet-actions { gap: 4px; }
+	#claude-form .sheet-actions .btn { padding-inline: 6px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

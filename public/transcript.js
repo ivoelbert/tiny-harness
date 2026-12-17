@@ -1,7 +1,7 @@
 // The open session's transcript: how each stored event is drawn, the status of the turn that runs, the button that
 // sends or stops, scrolling with the newest output, and the plan's usage the events report.
 import { render } from "./markdown.js";
-import { state, MODELS, EFFORTS } from "./state.js";
+import { state, MODELS, NEON, EFFORTS } from "./state.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { sessionServers, titleOf, MARKS } from "./connections.js";
 import { showProposal, settleProposal } from "./schedules.js";
@@ -22,7 +22,7 @@ export function blankSession(id) {
 	return { id, lastSeq: 0, stream: null, running: false, connections: { off: [] }, loadingSetup: !!id, log, pending: new Map(), queued: new Map(), startedAt: 0, ready: !id, usage: null, sent: null };
 }
 
-const MODEL_NAMES = Object.fromEntries(MODELS.map((option) => [option.value, option.label]));
+const MODEL_NAMES = Object.fromEntries([...MODELS, NEON].map((option) => [option.value, option.label]));
 const EFFORT_NAMES = Object.fromEntries(EFFORTS.map((option) => [option.value, option.name]));
 let timer;
 

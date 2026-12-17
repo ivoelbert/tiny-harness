@@ -43,6 +43,28 @@ final class PlacesTests: AppTestCase {
 		}
 	}
 
+	func testGeminiPlanAndNeonEffort() {
+		launch(state: "no-gemini")
+		menu("tiny-harness", "Connect Gemini…")
+		let code = app.sheets.textFields["gemini-code"]
+		appears(code, "The Google code field")
+		code.click()
+		app.typeText("demo-code\r")
+		appears(app.sheets.staticTexts["Gemini Is Connected"], "The connected plan")
+		app.sheets.buttons["Done"].click()
+		goes(app.sheets.firstMatch, "The Gemini sheet")
+		let chip = app.buttons["model"]
+		chip.click()
+		app.popovers.buttons["Max"].click()
+		app.popovers.buttons["neon"].click()
+		XCTAssertTrue(chip.label.contains("Gemini 4 Neon"), chip.label)
+		XCTAssertTrue(chip.label.contains("Extra high"), chip.label)
+		XCTAssertFalse(app.popovers.buttons["Max"].exists)
+		app.popovers.buttons["Low"].click()
+		app.typeKey(.escape, modifierFlags: [])
+		XCTAssertTrue(chip.label.contains("Low"), chip.label)
+	}
+
 	func testConnectingClaudeWithACode() {
 		launch(state: "no-claude")
 		menu("tiny-harness", "Connect Claude…")

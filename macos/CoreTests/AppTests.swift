@@ -278,7 +278,7 @@ final class AppTests: XCTestCase {
 		XCTAssertTrue(session.queueRows.isEmpty)
 		XCTAssertTrue(session.running)
 		XCTAssertEqual(session.status, status)
-		XCTAssertEqual(app.sheet, .claude)
+		XCTAssertEqual(app.sheet, .plan(.claude))
 	}
 
 	func testAReplyBeingWrittenShowsEveryWordAndGivesWayToItsFinalCopy() async {
@@ -329,18 +329,18 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(session.draft, "Hello there")
 		XCTAssertFalse(session.running)
 		XCTAssertFalse(session.items.contains { $0.kind == .user })
-		XCTAssertEqual(app.sheet, .claude)
+		XCTAssertEqual(app.sheet, .plan(.claude))
 		// The Claude sheet says why. An alert as well would say it twice.
 		XCTAssertTrue(reported.isEmpty)
 	}
 
 	func testARefusedClaudeCodeIsExplainedUntilAnotherIsTyped() async {
 		let app = await TestApp.make(["no-claude"])
-		let connect = ClaudeConnect(app: app)
+		let connect = PlanConnect(app: app, plan: .claude)
 		await connect.prepare()
 		connect.code = "wrong"
 		await connect.submit()
-		XCTAssertFalse(app.connected)
+		XCTAssertNil(app.me?.claude)
 		// The field is emptied for the next code, which the sheet reports as an edit like any other.
 		XCTAssertEqual(connect.code, "")
 		await connect.edited(from: "wrong", to: "")
@@ -348,6 +348,99 @@ final class AppTests: XCTestCase {
 		connect.code = "a"
 		await connect.edited(from: "", to: "a")
 		XCTAssertNil(connect.error)
+	}
+
+	func testGeminiIsOptInAndARefusedCodeKeepsTheDraft() async {
+		let ordinary = await TestApp.make()
+		ordinary.defaults.set("neon", forKey: "model")
+		ordinary.choose(model: "neon", effort: "low")
+		XCTAssertEqual(ordinary.current.model, "opus")
+		XCTAssertEqual(ordinary.model, "opus")
+		XCTAssertFalse(ordinary.offersGemini)
+
+		let app = await TestApp.make(["no-gemini"])
+		app.choose(model: "neon", effort: "max")
+		let session = app.current!
+		XCTAssertEqual(session.effort, "xhigh")
+		session.draft = "Write a song"
+		await session.send()
+		XCTAssertEqual(app.sheet, .plan(.gemini))
+		XCTAssertNil(session.id)
+		let connect = PlanConnect(app: app, plan: .gemini)
+		await connect.prepare()
+		connect.code = "wrong"
+		await connect.submit()
+		XCTAssertEqual(connect.code, "")
+		XCTAssertTrue(connect.error?.contains("Google") == true)
+		XCTAssertEqual(connect.link?.host, "accounts.google.com")
+		connect.code = "demo-code"
+		await connect.edited(from: "", to: connect.code)
+		XCTAssertEqual(app.me?.gemini?.state, "connected")
+		XCTAssertEqual(session.draft, "Write a song")
+		await app.disconnect(.gemini)
+		XCTAssertTrue(app.offersGemini)
+		XCTAssertNil(app.me?.gemini)
+		XCTAssertEqual(app.me?.claude?.state, "connected")
+
+		// Losing access while writing must not silently send the draft to another provider.
+		app.me = ordinary.me
+		app.sheet = nil
+		await session.send()
+		XCTAssertTrue(session.geminiUnavailable)
+		XCTAssertNil(app.sheet)
+		XCTAssertNil(session.id)
+		XCTAssertEqual(session.draft, "Write a song")
+		app.choose(model: "sonnet", effort: "medium")
+		XCTAssertFalse(session.geminiUnavailable)
+	}
+
+	func testNeonSessionsShareAPlanAcrossDevicesButKeepTheirOwnProviderAndQueue() async throws {
+		let app = await TestApp.make(["no-gemini", "no-claude"])
+		let other = AppModel(transport: app.api.transport, web: Demo.web, defaults: UserDefaults(suiteName: UUID().uuidString)!, token: .some("demo"))
+		await other.start()
+		let connect = PlanConnect(app: app, plan: .gemini)
+		await connect.prepare()
+		connect.code = "demo-code"
+		await connect.submit()
+		let stale = PlanConnect(app: other, plan: .gemini)
+		await stale.prepare()
+		XCTAssertNil(stale.link)
+		XCTAssertEqual(other.me?.gemini?.state, "connected")
+		await other.refresh()
+		XCTAssertEqual(other.me?.gemini?.state, "connected")
+		other.choose(model: "neon", effort: "high")
+		let a = other.current!
+		a.draft = "slow task"
+		await a.send()
+		let id = try XCTUnwrap(a.id)
+		other.choose(model: "opus", effort: "low")
+		XCTAssertEqual(a.model, "neon")
+		XCTAssertEqual(a.effort, "high")
+		other.choose(model: "neon", effort: "medium")
+		a.draft = "next"
+		await a.send()
+		await TestApp.wait("queued Neon effort") { a.queued.first?.meta == "Gemini 4 Neon · Medium effort" }
+		await app.refresh()
+		let reopened = await opened(id, in: app)
+		XCTAssertEqual(reopened.models.map(\.value), ["neon"])
+		XCTAssertTrue(reopened.running)
+		other.fresh(nil, carry: false)
+		let b = other.current!
+		XCTAssertEqual(b.model, "neon")
+		XCTAssertEqual(ScheduleForm(schedule: nil, project: nil, model: other.model, effort: other.effort).model, "opus")
+		b.draft = "another task"
+		await b.send()
+		await reopened.stop()
+		await TestApp.wait("one stopped, the other completed") { !reopened.running && !b.running }
+		XCTAssertEqual(reopened.items.last?.kind, .stopped)
+		XCTAssertEqual(b.items.last?.kind, .end)
+		XCTAssertNil(b.items.last?.forkTurn)
+		await app.disconnect(.gemini)
+		b.draft = "keep me"
+		await b.send()
+		XCTAssertEqual(other.sheet, .plan(.gemini))
+		XCTAssertEqual(b.draft, "keep me")
+		XCTAssertTrue(reported.isEmpty)
 	}
 
 	func testAMissingBranchIsSaidUnderTheSessionNotInAnAlert() async {

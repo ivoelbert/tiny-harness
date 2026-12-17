@@ -1,11 +1,11 @@
-// The page: sign in with Google or GitHub, connect Claude, list sessions, show one session's events as they arrive, and
+// The page: sign in with Google or GitHub, connect a plan, list sessions, show one session's events as they arrive, and
 // send messages. Everything shown comes from the session's event log, so a reload or a second device shows the same.
 // The parts live in their own modules: ui.js (small shared pieces), api.js, state.js, claude.js, connections.js, and
 // transcript.js (drawing one session). This one ties them together.
 import { api, onSignedOut } from "./api.js";
-import { state, MODELS, EFFORTS } from "./state.js";
+import { state, MODELS, NEON, EFFORTS } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
-import { openClaude, claudeHooks } from "./claude.js";
+import { openPlan, planHooks } from "./claude.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, showSetup, find } from "./projects.js";
 import { scheduleHooks, setSchedules, openCalendar, calendarPath, timezone } from "./schedules.js";
@@ -15,10 +15,6 @@ state.current = blankSession(null);
 // Sessions opened in this tab, most recent last, so going back to one shows it at once and reads only newer events.
 const opened = new Map();
 const OPENED_LIMIT = 12;
-const preferences = {
-	model: MODELS.find((option) => option.value === localStorage.getItem("model"))?.value ?? "opus",
-	effort: EFFORTS.find((option) => option.value === localStorage.getItem("effort"))?.value ?? "high",
-};
 // A new composer per project, and a lightweight bookmark for each visited session, even after its DOM is evicted.
 const blanks = new Map();
 const listed = (id) => state.sessions.find((s) => s.id === id);
@@ -183,37 +179,64 @@ function renderAccount() {
 		};
 		img.src = "/auth/avatar";
 	}
-	const claudeState = me.claude?.state ?? "none";
-	const connected = claudeState === "connected";
-	const ended = claudeState === "ended";
-	$("account-sub").textContent = connected ? "Claude plan" : ended ? "Reconnect Claude" : "Claude not connected";
-	$("account-sub").classList.toggle("warn", !connected);
-	$("menu-claude").textContent = connected ? "Connected" : ended ? "Reconnect" : "Connect";
-	$("menu-claude").classList.toggle("on", connected);
-	$("connect-claude").hidden = connected;
-	$("connect-claude-title").textContent = ended ? "Reconnect Claude" : "Connect your Claude plan";
-	$("connect-claude-text").textContent = ended ? "Your Claude connection ended. Sign in again to keep working." : "Sessions run on your Pro or Max plan. It takes a minute, once.";
-	$("connect-claude-button").textContent = ended ? "Reconnect" : "Connect";
-	// The plan's usage, from the last turn in this browser, while that plan is still the one connected.
-	if (!connected) {
+	$("menu-gemini").closest("button").hidden = me.gemini === undefined;
+	for (const provider of ["claude", "gemini"]) {
+		const status = me[provider]?.state;
+		const label = $(`menu-${provider}`);
+		label.textContent = status === "connected" ? "Connected" : status === "ended" ? "Reconnect" : "Connect";
+		label.classList.toggle("on", status === "connected");
+	}
+	renderPlan();
+	// Claude's usage, from the last turn in this browser, while that plan is still the one connected.
+	if (me.claude?.state !== "connected") {
 		localStorage.removeItem(usageKey());
 		$("usage").hidden = true;
 	} else if ($("usage").hidden) showUsage(JSON.parse(localStorage.getItem(usageKey()) ?? "null"));
 }
-claudeHooks.changed = renderAccount;
-$("connect-claude-button").addEventListener("click", openClaude);
+planHooks.changed = renderAccount;
 
-// Asks again who is signed in, as after a turn that failed because Anthropic no longer accepted the plan.
+// The welcome and sidebar follow the selected model, not whichever plan was connected last.
+function activePlan() {
+	return state.view === "session" && state.current.model === NEON.value && state.me.gemini !== undefined ? "gemini" : "claude";
+}
+function renderPlan() {
+	const provider = activePlan();
+	const gemini = provider === "gemini";
+	const name = gemini ? "Gemini" : "Claude";
+	const status = state.me[provider]?.state;
+	const connected = status === "connected";
+	const ended = status === "ended";
+	$("account-sub").textContent = connected ? `${name} plan` : ended ? `Reconnect ${name}` : `${name} not connected`;
+	$("account-sub").classList.toggle("warn", !connected);
+	$("connect-claude").hidden = connected || (state.current.model === NEON.value && state.me.gemini === undefined);
+	$("connect-claude-title").textContent = ended ? `Reconnect ${name}` : gemini ? "Connect Gemini" : "Connect your Claude plan";
+	$("connect-claude-text").textContent = ended ? `Your ${name} connection ended. Sign in again to keep working.`
+		: gemini ? "Neon uses your Google AI Pro or Ultra plan, without extra credits." : "Claude runs on your Pro or Max plan. It takes a minute, once.";
+	$("connect-claude-button").textContent = ended ? "Reconnect" : "Connect";
+}
+$("connect-claude-button").addEventListener("click", () => openPlan(activePlan()));
+
+// A turn can fail because the plan ended. Another device may also have changed it while this tab was away.
 let meTimer;
-hooks.turnFailed = () => {
+function refreshPlans() {
 	clearTimeout(meTimer);
 	meTimer = setTimeout(async () => {
 		try {
-			state.me = await api("GET", "/me");
+			const me = await api("GET", "/me");
+			if (!state.me || $("claude").open) return;
+			const eligibilityChanged = (state.me.gemini === undefined) !== (me.gemini === undefined);
+			state.me = me;
 			renderAccount();
+			if (eligibilityChanged) renderWorkspace();
 		} catch {}
 	}, 500);
-};
+}
+hooks.turnFailed = refreshPlans;
+document.addEventListener("visibilitychange", () => {
+	if (document.hidden || state.me?.gemini === undefined || $("claude").open) return;
+	refreshPlans();
+	void refreshSessions().catch(() => {});
+});
 
 // Light and dark, from the account menu: Auto follows the device. The menu stays open, so the person sees the change.
 const APPEARANCES = [
@@ -246,7 +269,7 @@ $("account-menu").addEventListener("click", (event) => {
 	if (!item) return;
 	$("account-menu").hidePopover();
 	$("app").classList.remove("menu-open");
-	if (item.dataset.action === "claude") openClaude();
+	if (item.dataset.action === "claude" || item.dataset.action === "gemini") openPlan(item.dataset.action);
 	else if (item.dataset.action === "connections") openConnections();
 	else if (item.dataset.action === "debug") void openDebug();
 	else if (item.dataset.action === "signout") void signOut();
@@ -317,6 +340,7 @@ function showCalendar(project, push = true) {
 	const path = calendarPath(project);
 	if (push && location.pathname + location.search !== path) history.pushState(null, "", path);
 	document.title = "Schedules · tiny-harness";
+	renderPlan();
 	renderSessions();
 	openCalendar(project);
 }
@@ -487,7 +511,7 @@ function renderWorkspace() {
 	renderModelMenu();
 	renderSessionMcp();
 	renderSessions();
-	const hidden = !!state.project?.archived && !state.current.id;
+	const hidden = !availableModels().length || (!!state.project?.archived && !state.current.id);
 	if ($("composer").hidden !== hidden) {
 		$("composer").hidden = hidden;
 		if (!hidden) resizeInput();
@@ -510,9 +534,10 @@ function openSession(id, { history: how = "replace", projectId = null } = {}) {
 	let session = id ? opened.get(id) : blanks.get(projectId);
 	if (!session) {
 		session = blankSession(id);
-		Object.assign(session, preferences);
+		// A pre-existing session with no saved model is Claude, even if the last new one used Neon.
+		session.model = row?.model ?? localStorage.getItem("model");
+		session.effort = row?.effort ?? localStorage.getItem("effort");
 		if (!id && state.project) session.setup = startingPoint(state.project);
-		if (row?.model) Object.assign(session, { model: row.model, effort: row.effort });
 		session.draft = row ? (row.draft ??= {}) : {};
 	}
 	state.current = session;
@@ -832,9 +857,20 @@ input.addEventListener("keydown", (event) => {
 	}
 });
 
-// The model and effort menu. Effort is a stair of five steps, lit up to the one chosen.
+// A session keeps its provider. Claude sessions can change models; Neon sessions can change effort only.
+function availableModels() {
+	const eligible = state.me.gemini !== undefined;
+	if (!state.current.id) return eligible ? [...MODELS, NEON] : MODELS;
+	// If access ends, old Neon sessions are read-only, never switched to Claude.
+	if (listed(state.current.id)?.model === NEON.value) return eligible ? [NEON] : [];
+	return MODELS;
+}
+const effortsFor = (model) => model === NEON.value ? EFFORTS.filter((option) => option.value !== "max") : EFFORTS;
 function choose(model, effort) {
 	const { current } = state;
+	if (current.sending && !current.id) return;
+	if (!availableModels().some((option) => option.value === model)) return;
+	if (model === NEON.value && effort === "max") effort = "xhigh";
 	const choice = { model, effort };
 	Object.assign(current, choice);
 	if (current.id) {
@@ -843,22 +879,37 @@ function choose(model, effort) {
 			.then(() => api("PATCH", `/sessions/${current.id}`, choice))
 			.catch((error) => toast(error.message, "alert"));
 	} else {
-		Object.assign(preferences, choice);
 		localStorage.setItem("model", model);
 		localStorage.setItem("effort", effort);
 	}
 	renderModelMenu();
 }
 function renderModelMenu() {
-	const { model, effort } = state.current;
+	const models = availableModels();
+	if (!models.length) {
+		renderPlan();
+		$("model-menu").hidePopover();
+		$("model-label").textContent = "Unavailable";
+		$("effort-label").textContent = "";
+		return;
+	}
+	// If a draft lost access, leave its provider alone until the person chooses another one.
+	const unavailable = !state.current.id && state.current.model === NEON.value && state.me.gemini === undefined && state.current.draft.text;
+	const chosenModel = unavailable ? NEON : models.find((option) => option.value === state.current.model) ?? models[0];
+	const efforts = effortsFor(chosenModel.value);
+	const chosenEffort = efforts.find((option) => option.value === state.current.effort) ?? efforts.find((option) => option.value === "high");
+	const model = chosenModel.value;
+	const effort = chosenEffort.value;
+	Object.assign(state.current, { model, effort });
+	renderPlan();
 	$("model-button").disabled = state.current.sending && !state.current.id;
-	const chosenModel = MODELS.find((option) => option.value === model);
-	const chosenEffort = EFFORTS.find((option) => option.value === effort);
-	const level = EFFORTS.indexOf(chosenEffort);
-	$("model-label").textContent = chosenModel.label;
+	$("model-button").classList.toggle("neon", model === NEON.value);
+	const level = efforts.indexOf(chosenEffort);
+	$("model-label").textContent = unavailable ? "Unavailable" : chosenModel.label;
 	$("effort-label").textContent = chosenEffort.value === "medium" ? "Medium" : chosenEffort.label;
+	$("model-choices").hidden = models.length === 1;
 	$("model-options").replaceChildren(
-		...MODELS.map((option) => {
+		...models.map((option) => {
 			const item = el("button", "menu-item");
 			item.type = "button";
 			item.setAttribute("role", "radio");
@@ -871,7 +922,7 @@ function renderModelMenu() {
 		}),
 	);
 	$("effort-options").replaceChildren(
-		...EFFORTS.map((option, index) => {
+		...efforts.map((option, index) => {
 			const item = el("button", index < level ? "lit" : "");
 			item.type = "button";
 			item.setAttribute("role", "radio");
@@ -898,7 +949,9 @@ $("composer").addEventListener("submit", async (event) => {
 	event.preventDefault();
 	const text = input.value;
 	const { current } = state;
-	if (!text.trim() || !current.ready || current.stopping || current.sending) return;
+	if (!text.trim() || !current.ready || current.stopping || current.sending || $("composer").hidden) return;
+	if (current.model === NEON.value && state.me.gemini === undefined) return toast("Gemini is no longer available. Choose another model to send this draft.", "alert");
+	if (current.model === NEON.value && state.me.gemini?.state !== "connected") return openPlan("gemini");
 	const queue = current.running;
 	const { projectId, model, effort, connections } = current;
 	const branch = !current.started && current.setup?.repo ? current.setup.branch : undefined;
@@ -927,6 +980,7 @@ $("composer").addEventListener("submit", async (event) => {
 		if (!current.id) {
 			const choice = projectId ? { connections: connections.off.length ? enabledServers(connections).map((s) => s.name) : undefined } : connections;
 			const session = await api("POST", "/sessions", { projectId, model, effort, branch, ...choice });
+			session.model ??= model;
 			session.draft = current.draft;
 			session.running = true;
 			state.sessions = state.sessions.filter((other) => other.id !== session.id);
@@ -980,10 +1034,11 @@ $("composer").addEventListener("submit", async (event) => {
 			}
 		}
 		renderSessions();
-		if (error.code === "claude-missing" && state.current === current) {
-			state.me.claude = state.me.claude && { ...state.me.claude, state: "ended" };
+		const provider = model === NEON.value ? "gemini" : "claude";
+		if (error.code === `${provider}-missing` && state.current === current && state.me[provider] !== undefined) {
+			state.me[provider] = state.me[provider] && { ...state.me[provider], state: "ended" };
 			renderAccount();
-			openClaude();
+			openPlan(provider);
 		} else if (!current.checkoutError || state.current !== current) toast(error.message, "alert");
 	} finally {
 		current.sending = false;

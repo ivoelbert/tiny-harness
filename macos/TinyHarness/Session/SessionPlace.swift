@@ -16,7 +16,10 @@ struct SessionPlace: View {
 			if let error = session.checkoutError { CheckoutError(session: session, text: error) }
 			if session.ready && !session.queueRows.isEmpty { QueuedMessages(session: session) }
 			// An archived project takes no new sessions until it is restored.
-			if !(session.id == nil && project?.archived == true) { Composer(session: session) }
+			if session.models.isEmpty {
+				Text("Gemini is no longer available. This session is read-only.")
+					.font(.jost(14)).foregroundStyle(Th.ink2).padding(16)
+			} else if !(session.id == nil && project?.archived == true) { Composer(session: session) }
 		}
 		.onPaper()
 		.paperBar()
@@ -128,8 +131,10 @@ struct WelcomeView: View {
 			}
 			if project?.archived == true {
 				Text("This project is archived. Restore it to start sessions here.").font(.jost(14)).foregroundStyle(Th.ink2).padding(.top, 4)
-			} else if !app.connected {
-				ConnectCard().padding(.top, repo ? 0 : 16)
+			} else if session.geminiUnavailable {
+				Text("Gemini is no longer available. Choose another model to send this draft.").font(.jost(14)).foregroundStyle(Th.ink2).padding(.top, 4)
+			} else if app.me?[session.plan]?.state != "connected" {
+				ConnectCard(plan: session.plan).padding(.top, repo ? 0 : 16)
 			}
 		}
 		.padding(.top, Th.phone ? 12 : 72).padding(.bottom, 24)
@@ -146,18 +151,21 @@ private extension View {
 // Sessions run on the person's plan, so a new session says when none is connected.
 private struct ConnectCard: View {
 	@Environment(AppModel.self) private var app
+	let plan: Plan
 
 	var body: some View {
-		let ended = app.claudeState == "ended"
+		let ended = app.me?[plan]?.state == "ended"
+		let title = ended ? "Reconnect \(plan.name)" : plan == .gemini ? "Connect Gemini" : "Connect your Claude plan"
+		let detail = plan == .gemini ? "Neon uses your Google AI Pro or Ultra plan, without extra credits." : "Sessions run on your Pro or Max plan. It takes a minute, once."
 		HStack(spacing: 14) {
 			Icon(name: "spark").foregroundStyle(Th.white).frame(width: 36, height: 36).background(Th.red)
 			VStack(alignment: .leading, spacing: 2) {
-				Text(ended ? "Reconnect Claude" : "Connect your Claude plan").font(.jost(15, 600))
-				Text(ended ? "Your Claude connection ended. Sign in again to keep working." : "Sessions run on your Pro or Max plan. It takes a minute, once.")
+				Text(title).font(.jost(15, 600))
+				Text(ended ? "Your \(plan.name) connection ended. Sign in again to keep working." : detail)
 					.font(.jost(13.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
 			}
 			Spacer(minLength: 0)
-			Button(ended ? "Reconnect" : "Connect") { app.sheet = .claude }.buttonStyle(.paper(.act))
+			Button(ended ? "Reconnect" : "Connect") { app.sheet = .plan(plan) }.buttonStyle(.paper(.act))
 		}
 		.padding(16).background(Th.surface).edge()
 		.accessibilityIdentifier("connect-card")

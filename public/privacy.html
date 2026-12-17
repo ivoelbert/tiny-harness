@@ -24,13 +24,14 @@
 </header>
 <main class="doc-body">
 	<h1>Privacy</h1>
-	<p class="doc-date">Updated December 12, 2026</p>
-	<p><span class="nowrap">tiny-harness</span> runs Claude Code for you in the cloud, on your own Claude plan. This page lists what it keeps, who else sees it, and how to remove it. Ivo Elbert runs <span class="nowrap">tiny-harness</span>; write to <a href="mailto:ivo.elbert1@gmail.com">ivo.elbert1@gmail.com</a> with any question.</p>
+	<p class="doc-date">Updated December 16, 2026</p>
+	<p><span class="nowrap">tiny-harness</span> runs agents in the cloud on your own subscription. This page lists what it keeps, who else sees it, and how to remove it. Ivo Elbert runs <span class="nowrap">tiny-harness</span>; write to <a href="mailto:ivo.elbert1@gmail.com">ivo.elbert1@gmail.com</a> with any question.</p>
 
 	<h2>What <span class="nowrap">tiny-harness</span> keeps</h2>
 	<ul>
 		<li><strong>Your account:</strong> the name, email address, and picture Google or GitHub shares when you sign in, and which of the two you used. The token Google or GitHub sends is used once to read these and then discarded.</li>
 		<li><strong>Your Claude connection:</strong> the token Claude Code creates when you connect your plan. It is stored encrypted and sent only to Anthropic. No page or request ever shows it again.</li>
+		<li><strong>Your Gemini connection, if available:</strong> signing in to Google for Antigravity is separate from signing in to <span class="nowrap">tiny-harness</span>. Antigravity keeps your Google AI credentials and conversation memory on a separate machine, outside your sessions.</li>
 		<li><strong>Your projects:</strong> names, repository and branch choices, and project connections. Older projects may also have saved instructions and session defaults. Archiving a project hides it without deleting it.</li>
 		<li><strong>Your sessions:</strong> the messages you send, what the agent does and answers, and the session's files, which are saved after every turn so they are there when you come back.</li>
 		<li><strong>Your connections:</strong> the MCP servers you add, with their addresses and the credentials or sign-ins you give them, stored encrypted.</li>
@@ -40,9 +41,10 @@
 	<h2>Who else sees it</h2>
 	<ul>
 		<li><strong>Anthropic</strong> receives what the agent sends to Claude, on your plan and under Anthropic's own terms and privacy policy, as Claude Code on your computer would.</li>
+		<li><strong>Google</strong> receives the sign-in credentials for Antigravity and what the agent sends to Gemini, under Google’s terms and privacy policy. Gemini 4 Neon uses your Google AI Pro or Ultra allowance, not extra credits.</li>
 		<li><strong>The MCP servers you connect</strong> receive the calls the agent makes to them.</li>
 		<li><strong>GitHub</strong> receives public repository searches and requests to list or clone repositories. Browsing your repositories and cloning one you picked from that list use your account’s GitHub connection. Sessions you let use GitHub act there as you: what the agent does with GitHub’s own tools reaches it through your connection.</li>
-		<li><strong>Ivo Elbert</strong>, who runs <span class="nowrap">tiny-harness</span>, can open a session, its log, and its files to find and fix a problem in it. Your Claude and MCP credentials are never in a session, so this never shows them.</li>
+		<li><strong>Ivo Elbert</strong>, who runs <span class="nowrap">tiny-harness</span>, can open a session, its log, and its files to find and fix a problem in it. Your plan and MCP credentials are never in a session, so this never shows them.</li>
 		<li><strong>Cloudflare</strong> hosts <span class="nowrap">tiny-harness</span>. Its machines run your sessions and store everything above, and it keeps request logs for a few days.</li>
 	</ul>
 	<p>Nobody else. <span class="nowrap">tiny-harness</span> does not sell or share your data, and uses it only to run your sessions and fix problems in them.</p>
@@ -51,6 +53,7 @@
 	<ul>
 		<li>Delete a session to delete its messages and its machine. The saved copies of its files are deleted within the hour.</li>
 		<li>Disconnect Claude to delete its token, and remove an MCP server to delete its credentials.</li>
+		<li>Disconnecting Gemini or resetting an expired connection removes the Antigravity machine and its keyring password. Gemini starts fresh next time. Your visible messages and project files stay. Cloudflare may keep older copies of the Antigravity disk for up to 30 days.</li>
 		<li>Sign out to end the sign-in on that browser.</li>
 		<li>To delete your account and everything in it, email <a href="mailto:ivo.elbert1@gmail.com">ivo.elbert1@gmail.com</a> from the address you sign in with.</li>
 	</ul>

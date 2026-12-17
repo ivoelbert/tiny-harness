@@ -28,7 +28,7 @@ struct Composer: View {
 					.frame(height: height)
 			}
 			HStack(spacing: 4) {
-				ModelChip(session: session).fixedSize()
+				ModelChip(session: session)
 				// It gives way first when the composer is narrow.
 				ConnectionsChip(session: session)
 				Spacer(minLength: 0)
@@ -353,14 +353,25 @@ private struct ModelChip: View {
 	@State private var open = false
 
 	var body: some View {
+		let effort = EFFORTS.first { $0.value == session.effort }
 		Button { open.toggle() } label: {
 			HStack(spacing: 6) {
-				Text(MODELS.first { $0.value == session.model }?.label ?? session.model)
-				Text(EFFORTS.first { $0.value == session.effort }?.name ?? session.effort).font(.jost(13.5)).foregroundStyle(Th.ink2)
+				ViewThatFits(in: .horizontal) {
+					HStack(spacing: 6) {
+						Text(session.modelName)
+						Text(effort?.name ?? session.effort).font(.jost(13.5)).foregroundStyle(Th.ink2)
+					}
+					HStack(spacing: 6) {
+						Text(session.plan == .gemini ? "Neon" : session.modelName)
+						Text(effort?.label ?? session.effort).font(.jost(13.5)).foregroundStyle(Th.ink2)
+					}
+				}
 				Icon(name: "chevron-down", size: 14).foregroundStyle(Th.ink3)
 			}
 		}
 		.buttonStyle(.chip(active: open))
+		.layoutPriority(1)
+		.accessibilityLabel("\(session.modelName), \(effort?.name ?? session.effort)")
 		.disabled(session.sending && session.id == nil)
 		.popover(isPresented: $open, attachmentAnchor: .chipStart, arrowEdge: .chipMenu) { ModelMenu(session: session).paperMenu() }
 		.help("Model and effort")
@@ -368,16 +379,18 @@ private struct ModelChip: View {
 	}
 }
 
-// Effort is a stair of five steps, lit up to the one chosen, with the chosen step in red.
+// A session keeps its provider. Neon has one model and four effort levels.
 private struct ModelMenu: View {
 	@Environment(AppModel.self) private var app
 	let session: SessionModel
 
 	var body: some View {
-		let level = EFFORTS.firstIndex { $0.value == session.effort } ?? 2
+		let models = session.models
+		let efforts = session.plan == .gemini ? EFFORTS.filter { $0.value != "max" } : EFFORTS
+		let level = efforts.firstIndex { $0.value == session.effort } ?? 2
 		VStack(alignment: .leading, spacing: 0) {
-			MenuLabel(text: "model")
-			ForEach(MODELS, id: \.value) { option in
+			if models.count > 1 { MenuLabel(text: "model") }
+			ForEach(models.count > 1 ? models : [], id: \.value) { option in
 				let chosen = option.value == session.model
 				Button { app.choose(model: option.value, effort: session.effort) } label: {
 					HStack(spacing: 10) {
@@ -391,12 +404,13 @@ private struct ModelMenu: View {
 					}
 				}
 				.buttonStyle(.menuRow)
+				.accessibilityIdentifier(option.value)
 				.accessibilityAddTraits(chosen ? .isSelected : [])
 			}
-			MenuRule()
+			if models.count > 1 { MenuRule() }
 			MenuLabel(text: "effort")
 			HStack(spacing: 4) {
-				ForEach(Array(EFFORTS.enumerated()), id: \.element.value) { index, option in
+				ForEach(Array(efforts.enumerated()), id: \.element.value) { index, option in
 					Button { app.choose(model: session.model, effort: option.value) } label: { Text(option.label) }
 						.buttonStyle(EffortStepStyle(index: index, chosen: index == level, below: index < level))
 						.help(option.name)
@@ -405,7 +419,7 @@ private struct ModelMenu: View {
 				}
 			}
 			.padding(.horizontal, 4).padding(.top, 2)
-			Text(EFFORTS[level].hint).font(.jost(12.5)).foregroundStyle(Th.ink3).padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
+			Text(efforts[level].hint).font(.jost(12.5)).foregroundStyle(Th.ink3).padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
 		}
 	}
 }
@@ -494,14 +508,19 @@ private struct ConnectionsChip: View {
 		let on = mcp.enabled(for: session)
 		let source = app.projects.first { $0.id == mcp.scope(of: session) }
 		if !usable.isEmpty && !mcp.isLoading(session) {
+			let label = Self.label(on: on, usable: usable)
 			Button { open.toggle() } label: {
 				HStack(spacing: 6) {
 					Icon(name: "plug", size: 16)
-					Text(Self.label(on: on, usable: usable)).truncationMode(.tail)
+					ViewThatFits(in: .horizontal) {
+						Text(label)
+						Text(on.isEmpty ? "Off" : String(on.count))
+					}
 					Icon(name: "chevron-down", size: 14).foregroundStyle(Th.ink3)
 				}
 			}
 			.buttonStyle(.chip(active: open, tone: on.isEmpty ? Th.ink3 : Th.ink))
+			.accessibilityLabel(label)
 			.disabled(session.sending)
 			.popover(isPresented: $open, attachmentAnchor: .chipStart, arrowEdge: .chipMenu) {
 				ConnectionsMenu(session: session) {
@@ -588,7 +607,7 @@ private struct ActButton: View {
 		let running = session.running && session.ready
 		let disabled = running
 			? session.id == nil || (session.sending && !session.started) || session.stopping
-			: !session.ready || session.sending || !session.hasText
+			: !session.ready || session.sending || !session.hasText || session.geminiUnavailable
 		Button {
 			Task { if running { await session.stop() } else { await session.send() } }
 		} label: {

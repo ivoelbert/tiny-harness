@@ -83,7 +83,9 @@ struct QueuedMessage: Identifiable {
 	var cancelling = false
 }
 
-let MODELS: [(value: String, label: String, hint: String)] = [
+typealias ModelOption = (value: String, label: String, hint: String)
+let NEON: ModelOption = ("neon", "Gemini 4 Neon", "Google AI Pro or Ultra · Antigravity")
+let MODELS: [ModelOption] = [
 	("opus", "Opus", "Strong all-rounder for long tasks"),
 	("fable", "Fable", "Deepest reasoning, slower"),
 	("sonnet", "Sonnet", "Faster, for everyday work"),
@@ -150,6 +152,17 @@ final class SessionModel {
 
 	var showStatus: Bool { running && ready }
 	var hasText: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+	var plan: Plan { model == NEON.value ? .gemini : .claude }
+	var geminiUnavailable: Bool { plan == .gemini && app?.offersGemini != true }
+	var modelName: String { Self.modelName(model) }
+	private static func modelName(_ model: String) -> String {
+		model == NEON.value ? NEON.label : MODELS.first { $0.value == model }?.label ?? model
+	}
+	var models: [ModelOption] {
+		if id == nil { return app?.newSessionModels ?? MODELS }
+		if plan == .gemini { return geminiUnavailable ? [] : [NEON] }
+		return MODELS
+	}
 
 	init(id: String?, projectId: String?, model: String, effort: String, app: AppModel) {
 		self.id = id
@@ -405,7 +418,7 @@ final class SessionModel {
 				items.append(end)
 			}
 			summary = nil
-			// A turn can fail because Anthropic stopped accepting the plan. The account then says so.
+			// A turn can fail because the plan connection ended.
 			if failed { app?.refreshMe() }
 			if watched, !continuing, let id { app?.turnEnded(id, stopped: stopped, failed: failed) }
 		case "harness.saved":
@@ -424,9 +437,8 @@ final class SessionModel {
 
 	static func meta(_ model: String?, _ effort: String?) -> String {
 		guard let model else { return "" }
-		let name = MODELS.first { $0.value == model }?.label ?? model
 		let level = EFFORTS.first { $0.value == effort }?.name ?? effort ?? ""
-		return "\(name) · \(level) effort"
+		return "\(modelName(model)) · \(level) effort"
 	}
 
 	func setRunning(_ value: Bool) {
@@ -610,7 +622,8 @@ final class SessionModel {
 	// An idle session shows the message at once. While busy only the stream knows whether the new message
 	// queued or started a turn straight away, and we must not disturb the turn already on screen.
 	func send() async {
-		guard let app, hasText, ready, !sending, !stopping else { return }
+		guard let app, hasText, ready, !sending, !stopping, !geminiUnavailable else { return }
+		if plan == .gemini && app.me?.gemini?.state != "connected" { app.sheet = .plan(.gemini); return }
 		let queue = running
 		let text = draft
 		let model = self.model, effort = self.effort
@@ -671,7 +684,7 @@ final class SessionModel {
 			draft = draft.isEmpty ? text : text + "\n" + draft
 			let code = (error as? APIError)?.code
 			if code == "checkout" { checkoutError = error.localizedDescription }
-			if code == "claude-missing" { app.claudeEnded() }
+			if code == "\(plan.rawValue)-missing", app.current === self { app.planEnded(plan) }
 			else if code != "checkout" || app.current !== self { app.report(error) }
 		}
 	}

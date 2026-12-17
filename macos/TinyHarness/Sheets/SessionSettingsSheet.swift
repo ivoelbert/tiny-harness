@@ -31,7 +31,7 @@ struct SessionSettingsSheet: View {
 				if choosing { SheetNote(text: "This session starts on this branch. The project keeps its own.") }
 			}
 			Section {
-				LabeledContent("Model and effort", value: "\(MODELS.first { $0.value == session.model }?.label ?? session.model) · \(EFFORTS.first { $0.value == session.effort }?.name ?? session.effort)")
+				LabeledContent("Model and effort", value: "\(session.modelName) · \(EFFORTS.first { $0.value == session.effort }?.name ?? session.effort)")
 				let scope = app.projects.first { $0.id == (session.scope ?? session.projectId) }?.name ?? "Account"
 				LabeledContent("Connections · \(scope)", value: app.mcp.enabledTitles(for: session).joined(separator: ", ").nonEmpty ?? "None")
 			}

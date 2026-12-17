@@ -27,6 +27,12 @@
 			"class_name": "ClaudeLogin",
 			"scheduling_policy": "durable_object",
 			"images": { "login": { "dockerfile": "./Dockerfile.login" } }
+		},
+		// Private Antigravity home, separate from the untrusted project disk. Opt in with GEMINI_USER_ID.
+		{
+			"class_name": "Gemini",
+			"scheduling_policy": "durable_object",
+			"images": { "agent": { "dockerfile": "./Dockerfile.gemini" } }
 		}
 	],
 	"durable_objects": {
@@ -34,13 +40,15 @@
 			{ "name": "SESSION", "class_name": "Session" },
 			{ "name": "REGISTRY", "class_name": "Registry" },
 			{ "name": "ACCOUNTS", "class_name": "Accounts" },
-			{ "name": "CLAUDE_LOGIN", "class_name": "ClaudeLogin" }
+			{ "name": "CLAUDE_LOGIN", "class_name": "ClaudeLogin" },
+			{ "name": "GEMINI", "class_name": "Gemini" }
 		]
 	},
 	"exports": {
 		"Session": { "type": "durable-object", "storage": "sqlite" },
 		"Registry": { "type": "durable-object", "storage": "sqlite" },
 		"Accounts": { "type": "durable-object", "storage": "sqlite" },
-		"ClaudeLogin": { "type": "durable-object", "storage": "sqlite" }
+		"ClaudeLogin": { "type": "durable-object", "storage": "sqlite" },
+		"Gemini": { "type": "durable-object", "storage": "sqlite" }
 	}
 }

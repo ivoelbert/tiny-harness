@@ -42,7 +42,7 @@ const DEFAULT_MACHINE = "standard-3";
 const recipe = (source: Source) => JSON.stringify([source.machine ?? DEFAULT_MACHINE, source.setup || "", source.setup ? source.branch : ""]);
 
 // The turn in progress. `offset` is how many bytes of its output file are already in the log.
-type Turn = { id: string; n: number; offset: number; stopping: boolean; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true };
+type Turn = { id: string; n: number; offset: number; stopping: boolean; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true; neon?: string; conversation?: string; neonDone?: { error?: string } };
 
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number };
 
@@ -75,15 +75,17 @@ const CONTAINER_ENV = {
 	IS_SANDBOX: "1",
 };
 
-// $1 turn directory, $2 Claude session ID (empty for Codex), then the command. Standard input is the message.
-// Starts the turn in its own process session and returns once the turn's wrapper has recorded its PID.
-const LAUNCH = `
-dir=$1; shift
-rm -rf -- "${TURNS_DIR}"/[0-9]*
+const INSTALL_JOB = `
 cat > /usr/local/bin/job.new <<'JOB_SCRIPT'
 ${JOBS}
 JOB_SCRIPT
 chmod 755 /usr/local/bin/job.new && mv /usr/local/bin/job.new /usr/local/bin/job || exit 1
+`;
+
+// $1 turn directory, $2 Claude session ID (empty for other agents), then the command. Standard input is the message.
+// Starts the turn in its own process session and returns once the turn's wrapper has recorded its PID.
+export const DETACH = `
+dir=$1; shift
 mkdir -p "$dir" && cat > "$dir/input" && : > "$dir/out.jsonl" || exit 1
 setsid bash -c '
 	dir=$1; session=$2; shift 2
@@ -102,13 +104,14 @@ setsid bash -c '
 for _ in $(seq 50); do [ -s "$dir/wrapper.pid" ] && exit 0; sleep 0.1; done
 exit 1
 `;
+const LAUNCH = INSTALL_JOB + `rm -rf -- "${TURNS_DIR}"/[0-9]*\n` + DETACH;
 
 // A process that has exited stays in the process table until its parent collects it, so "exists" is not "alive".
 const ALIVE = `alive() { [ -n "$1" ] && [ -d "/proc/$1" ] && ! grep -q "^State:[[:space:]]*Z" "/proc/$1/status" 2>/dev/null; }`;
 
 // $1 turn directory, $2 first byte to print (counting from 1). Prints the turn's output as it is written
 // and ends shortly after the turn does. It may miss the last bytes; READ_REST prints from any offset to the end.
-const FOLLOW = `
+export const FOLLOW = `
 ${ALIVE}
 tail -c "+$2" -f -s 0.2 "$1/out.jsonl" &
 wrapper=$(cat "$1/wrapper.pid")
@@ -116,11 +119,11 @@ while [ ! -f "$1/exit" ] && alive "$wrapper"; do sleep 0.2; done
 sleep 0.5
 kill $!
 `;
-const READ_REST = `exec tail -c "+$2" "$1/out.jsonl"`;
+export const READ_REST = `exec tail -c "+$2" "$1/out.jsonl"`;
 
 // Prints the exit code, "running" with the file size, or "gone" if the turn died without an exit code.
 // The wrapper is checked first: once it is dead, an exit code it wrote is already on disk.
-const STATUS = `
+export const STATUS = `
 ${ALIVE}
 if alive "$(cat "$1/wrapper.pid" 2>/dev/null)" || alive "$(cat "$1/pid" 2>/dev/null)"; then state=running; else state=gone; fi
 if [ -f "$1/exit" ]; then cat "$1/exit"
@@ -139,7 +142,7 @@ cmp -s "$ca" "$trusted" || { cp "$ca" "$trusted" && update-ca-certificates >/dev
 
 // Asks Claude Code to stop, and kills the turn's whole process session when it has not stopped in 10 seconds.
 // The request is SIGTERM because a shell starts its background commands with SIGINT ignored.
-const STOP = `
+export const STOP = `
 kill -TERM "$(cat "$1/pid")" 2>/dev/null
 for _ in $(seq 100); do [ -f "$1/exit" ] && exit 0; sleep 0.1; done
 kill -KILL -- "-$(cat "$1/wrapper.pid")" 2>/dev/null
@@ -156,6 +159,7 @@ export class Session extends DurableObject<Env> {
 	private turn: Turn | undefined;
 	// The task that follows the running turn's output. At most one exists.
 	private following: Turn | undefined;
+	private readonly commands = new Set<AbortController>();
 	private queue: Promise<unknown> = Promise.resolve();
 	private readonly clients = new Set<Client>();
 	private keepAlive: ReturnType<typeof setInterval> | undefined;
@@ -184,6 +188,7 @@ export class Session extends DurableObject<Env> {
 
 	// `failed` is set when the turn was recorded but could not start, which the session's log explains.
 	async send(message: Message, id: string): Promise<Delivery> {
+		if ((message.model === "neon") !== !!this.kv.get("neon")) return { accepted: false, reason: "Start a new session to change providers." };
 		if (this.turn && message.queue) return this.enqueueMessage(message);
 		return this.exclusive(async () => {
 			if (this.turn && message.queue) return this.enqueueMessage(message);
@@ -252,7 +257,7 @@ export class Session extends DurableObject<Env> {
 	}
 
 	private begin(id: string, n: number, message: { text: string; model: string; effort: string; agent?: boolean; fromThread?: string }, scheduled?: boolean, queuedId?: string): Turn {
-		const turn: Turn = { id, n, offset: 0, stopping: false };
+		const turn: Turn = { id, n, offset: 0, stopping: false, neon: message.model === "neon" ? crypto.randomUUID() : undefined };
 		this.turn = turn;
 		this.kv.put("turn", turn);
 		this.kv.put("turns", n);
@@ -283,7 +288,17 @@ export class Session extends DurableObject<Env> {
 		try {
 			if (turn.stopping) return { accepted: true, turn: n };
 			const stdin = message.context ? `${message.context}\n${message.text}` : message.text;
-			await this.launch(turn, stdin, [this.claudeSession(), ...claudeCommand(message, this.machine(), setup, origin)]);
+			if (turn.neon) {
+				const installed = await this.run(INSTALL_JOB, []);
+				if (installed.exitCode !== 0) throw new Error("Couldn’t install the job command.");
+				const error = await this.gemini().launch({ session: id, key: turn.neon, user: this.owner()! }, message.effort, stdin);
+				if (error) {
+					await this.finish(turn, 1, error);
+					return { accepted: true, turn: n, failed: true };
+				}
+			} else {
+				await this.launch(turn, stdin, [this.claudeSession(), ...claudeCommand(message, this.machine(), setup, origin)]);
+			}
 			this.follow();
 		} catch (error) {
 			this.problem("launch", error);
@@ -296,9 +311,9 @@ export class Session extends DurableObject<Env> {
 		if (launched.exitCode !== 0) throw new Error(`The turn did not start: ${launched.text.slice(0, 500)}`);
 	}
 
-	async stop(): Promise<{ stopping: boolean }> {
+	async stop(neonKey?: string): Promise<{ stopping: boolean }> {
 		const turn = this.turn;
-		if (!turn) return { stopping: false };
+		if (!turn || (neonKey && turn.neon !== neonKey)) return { stopping: false };
 		turn.stopping = true;
 		this.kv.put("turn", turn);
 		await this.exclusive(() => this.turn === turn ? this.settle() : Promise.resolve());
@@ -478,8 +493,9 @@ export class Session extends DurableObject<Env> {
 	}
 
 	// `origin` marks a session a schedule or another session's agent starts, whose first message the harness sends.
-	setOwner(user: string, setup?: Setup, off?: string[], origin?: Origin): void {
+	setOwner(user: string, setup?: Setup, off?: string[], origin?: Origin | "neon"): void {
 		this.kv.put("owner", user);
+		if (origin === "neon") this.kv.put("neon", true);
 		this.kv.put("defaultMachine", DEFAULT_MACHINE);
 		if (origin === "schedule") this.kv.put("scheduled", true);
 		if (origin === "thread") this.kv.put("thread", true);
@@ -562,6 +578,42 @@ export class Session extends DurableObject<Env> {
 		return this.run(command, [], { cwd: "/workspace", timeoutMs });
 	}
 
+	private gemini() {
+		return this.env.GEMINI.getByName(this.owner()!);
+	}
+	// Only the private Antigravity machine's outbound binding can call this, for this exact turn.
+	async neonShell(user: string, key: string, command: string) {
+		const turn = this.turn;
+		if (!key || turn?.neon !== key || turn.stopping || turn.neonDone || this.owner() !== user || !this.container.running) return;
+		const id = crypto.randomUUID();
+		this.append({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", id, input: { command } }] } });
+		const controller = new AbortController();
+		this.commands.add(controller);
+		let text: string, exitCode: number;
+		try {
+			// Drain the pipe even beyond the display limit: closing it early can change the command's result.
+			const process = await this.container.exec(["timeout", "-k", "5", "110", "bash", "-c", command], {
+				cwd: "/workspace", env: CONTAINER_ENV, stderr: "combined", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(125_000)]),
+			});
+			const decoder = new TextDecoder();
+			text = "";
+			for await (const chunk of process.stdout as ReadableStream<Uint8Array>) {
+				if (text.length <= 100_000) text += decoder.decode(chunk, { stream: true });
+			}
+			text = text.length > 100_000 ? text.slice(0, 100_000) + "\nOutput truncated." : text + decoder.decode();
+			exitCode = await process.exitCode;
+		} catch {
+			text = "The shell was interrupted. Check the workspace before retrying.";
+			exitCode = 1;
+		} finally {
+			this.commands.delete(controller);
+		}
+		if (this.turn !== turn || turn.stopping) return;
+		const content = exitCode === 0 ? text : `${text}\nExit code ${exitCode}`;
+		this.append({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: exitCode !== 0 }] } });
+		return { content: [{ type: "text", text: content || "Exited successfully with no output." }], isError: exitCode !== 0 };
+	}
+
 	// Tells the page the session's name, which arrives after its first message.
 	async announceTitle(title: string): Promise<void> {
 		this.append({ type: "harness.title", title });
@@ -569,6 +621,10 @@ export class Session extends DurableObject<Env> {
 
 	async erase(): Promise<void> {
 		await this.exclusive(async () => {
+			if (this.kv.get("neon")) {
+				for (const command of this.commands) command.abort();
+				await this.gemini().forget(this.kv.get<string>("name"));
+			}
 			for (const client of this.clients) client.controller.close();
 			this.clients.clear();
 			if (this.container.running) await this.container.destroy();
@@ -661,7 +717,7 @@ export class Session extends DurableObject<Env> {
 	// Makes sure the running turn's output is being followed. Safe to call at any time.
 	private follow(): void {
 		const turn = this.turn;
-		if (!turn || turn.waiting || this.following === turn) return;
+		if (!turn || turn.waiting || turn.neonDone || this.following === turn) return;
 		this.following = turn;
 		this.ctx.waitUntil(this.followTurn(turn).finally(() => {
 			if (this.following === turn) this.following = undefined;
@@ -684,9 +740,11 @@ export class Session extends DurableObject<Env> {
 	// Copies the turn's output from its current offset into the log, until the command ends.
 	private async read(turn: Turn, script: string): Promise<void> {
 		const offset = turn.offset;
-		const process = await this.container.exec(["bash", "-c", script, "read", turnDir(turn.n), String(offset + 1)], { stderr: "ignore", signal: script === FOLLOW ? undefined : AbortSignal.timeout(30_000) });
+		const stream = turn.neon ? await this.gemini().read(turn.neon, offset, script === FOLLOW)
+			: (await this.container.exec(["bash", "-c", script, "read", turnDir(turn.n), String(offset + 1)], { stderr: "ignore", signal: script === FOLLOW ? undefined : AbortSignal.timeout(30_000) })).stdout;
+		if (!stream) return;
 		const reader = new LineReader(offset);
-		for await (const chunk of process.stdout as ReadableStream<Uint8Array>) this.ingest(turn, reader.push(chunk));
+		for await (const chunk of stream as ReadableStream<Uint8Array>) this.ingest(turn, reader.push(chunk));
 	}
 
 	// Runs without awaiting, so the stored events and the stored offset are written together or not at all.
@@ -706,6 +764,7 @@ export class Session extends DurableObject<Env> {
 				}
 				const disposition = classify(event as Record<string, unknown>);
 				const stored = event as Record<string, unknown>;
+				if (turn.neon && stored.subtype === "init" && typeof stored.session_id === "string") turn.conversation = stored.session_id;
 				if (stored.type === "result" && stored.is_error === true) turn.failed = true;
 				if (disposition === "store") this.appendJson(toStored(stored));
 				else if (disposition === "live") this.publish(frame(line.text));
@@ -721,7 +780,22 @@ export class Session extends DurableObject<Env> {
 		if (!turn) return;
 		if (turn.waiting) return this.finish(turn, 0);
 		if (!this.container.running) {
+			if (turn.neon) await this.gemini().release(turn.neon, true);
 			return this.finish(turn, null, "The machine stopped during this turn. Check the last saved work before retrying.", true);
+		}
+		if (turn.neon) {
+			if (turn.stopping) for (const command of this.commands) command.abort();
+			if (!turn.neonDone) {
+				const state = await this.gemini().status(turn.neon, turn.stopping);
+				if (state.size > turn.offset || !state.running) await this.read(turn, READ_REST);
+				if (state.running) return;
+				// The runner can already be serving another session when this workspace retries a save.
+				turn.neonDone = { error: state.error };
+				this.kv.put("turn", turn);
+				for (const command of this.commands) command.abort();
+			}
+			await this.gemini().release(turn.neon, false, turn.conversation);
+			return this.finish(turn, turn.neonDone.error ? 1 : 0, turn.neonDone.error);
 		}
 
 		const dir = turnDir(turn.n);
@@ -923,10 +997,11 @@ export class Session extends DurableObject<Env> {
 	private async intercept(): Promise<void> {
 		const user = this.owner();
 		if (!user) return;
-		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user } }));
+		const claude = this.kv.get("neon") ? undefined : user;
+		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user: claude } }));
 		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props: { session: this.ctx.id.toString(), user } }));
-		await this.container.interceptOutboundHttp(SCHEDULES_HOST, this.ctx.exports.SchedulesEgress({ props: { session: this.ctx.id.toString(), user } }));
-		await this.container.interceptOutboundHttp(THREADS_HOST, this.ctx.exports.ThreadsEgress({ props: { session: this.ctx.id.toString(), user } }));
+		await this.container.interceptOutboundHttp(SCHEDULES_HOST, this.ctx.exports.SchedulesEgress({ props: { session: this.ctx.id.toString(), user: claude } }));
+		await this.container.interceptOutboundHttp(THREADS_HOST, this.ctx.exports.ThreadsEgress({ props: { session: this.ctx.id.toString(), user: claude } }));
 		const github = this.ctx.exports.GitHubEgress({ props: { session: this.ctx.id.toString(), user } });
 		for (const host of GITHUB_HOSTS) await this.container.interceptOutboundHttps(host, github);
 	}
@@ -956,6 +1031,7 @@ export class Session extends DurableObject<Env> {
 	}
 
 	private recordFork(turn: number) {
+		if (this.kv.get("neon")) return; // A project snapshot alone can't fork Antigravity's private history.
 		const disk = this.snapshotId();
 		const saved = this.kv.get<number>("savedAt");
 		if (!disk || !saved) return;

@@ -38,7 +38,7 @@ jobs:
         run: |
           live=$(npx wrangler deployments list --json | jq -r '[.[] | select(.annotations["workers/triggered_by"] != "secret")] | last | .annotations["workers/message"] // ""')
           rollout=()
-          if [[ $live =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$live^{commit}" 2>/dev/null && git diff --quiet "$live" HEAD -- Dockerfile Dockerfile.login Dockerfile.codex scripts/codex-turn.mjs scripts/codex-fixture.mjs src/codex.ts wrangler.jsonc; then
+          if [[ $live =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$live^{commit}" 2>/dev/null && git diff --quiet "$live" HEAD -- Dockerfile Dockerfile.login Dockerfile.codex Dockerfile.gemini scripts/install-agy.sh scripts/neon-turn.mjs scripts/codex-turn.mjs scripts/codex-fixture.mjs src/codex.ts wrangler.jsonc; then
             echo "The container images are unchanged since $live, so only the Worker is deployed."
             rollout=(--containers-rollout none)
           else

@@ -8,15 +8,17 @@ export const MACHINES = {
 	"standard-3": { cpu: 2, memory: 8 },
 	"standard-4": { cpu: 4, memory: 12 },
 };
-export type Preferences = { model: (typeof MODELS)[number]; effort: (typeof EFFORTS)[number] };
+export type Preferences = { model: (typeof MODELS)[number] | "neon"; effort: (typeof EFFORTS)[number] };
 export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; machine?: keyof typeof MACHINES; setup?: string };
 // Sessions created before project connections have no scope and use their original account grants.
 export type Setup = Pick<Project, "repo" | "branch" | "accountCheckout" | "machine" | "setup"> & { scope?: string; connections: string[]; instructions?: string };
 export type NewSession = Partial<Preferences> & { projectId: string | null; branch?: string; connections?: string[]; off?: string[] };
 
-export function preferences(input: unknown): input is Preferences {
+// Threads and schedules still run on Claude. Only a person's own sessions can opt into Neon.
+export function preferences(input: unknown, neon = false): input is Preferences {
 	const choice = input as Preferences | null;
-	return !!choice && MODELS.includes(choice.model) && EFFORTS.includes(choice.effort);
+	return !!choice && EFFORTS.includes(choice.effort)
+		&& (choice.model === "neon" ? neon && choice.effort !== "max" : MODELS.includes(choice.model));
 }
 
 export function serverNames(names: unknown): names is string[] {
@@ -40,11 +42,11 @@ export function parseProject(input: unknown): Omit<Project, "id"> | { error: str
 	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout, ...(machine && { machine }), ...(setup !== undefined && { setup }) };
 }
 
-export function parseSession(input: unknown): NewSession | undefined {
+export function parseSession(input: unknown, neon = false): NewSession | undefined {
 	if (!input || typeof input !== "object" || Array.isArray(input)) return;
 	const { projectId = null, model, effort, branch, connections, off } = input as NewSession;
 	if (projectId !== null && (typeof projectId !== "string" || !projectId)) return;
-	if ((model !== undefined || effort !== undefined) && !preferences(input)) return;
+	if ((model !== undefined || effort !== undefined) && !preferences(input, neon)) return;
 	if (branch !== undefined && (!projectId || !validBranch(branch))) return;
 	if (connections !== undefined && (!projectId || !serverNames(connections))) return;
 	if (off !== undefined && (projectId || !serverNames(off))) return;

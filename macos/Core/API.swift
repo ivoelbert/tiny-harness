@@ -10,9 +10,33 @@ import ImageIO
 let DEFAULT_SERVER = URL(string: "https://tiny-harness.ivo-elbert1.workers.dev")!
 
 struct Profile: Decodable { var name: String; var email: String; var avatar: String? }
-// "connected", "ended" (Anthropic refused it, or it expired), or no connection at all.
-struct ClaudeInfo: Decodable { var state: String; var connectedAt: Double?; var expiresAt: Double? }
-struct Me: Decodable { var profile: Profile?; var claude: ClaudeInfo? }
+enum Plan: String {
+	case claude, gemini
+	var name: String { rawValue.capitalized }
+}
+
+struct PlanInfo: Decodable { var state: String; var connectedAt: Double?; var expiresAt: Double? }
+struct Me: Decodable {
+	var profile: Profile?
+	var claude: PlanInfo?
+	var gemini: PlanInfo?
+	let offersGemini: Bool
+
+	private enum CodingKeys: CodingKey { case profile, claude, gemini }
+	init(from decoder: Decoder) throws {
+		let c = try decoder.container(keyedBy: CodingKeys.self)
+		profile = try c.decodeIfPresent(Profile.self, forKey: .profile)
+		claude = try c.decodeIfPresent(PlanInfo.self, forKey: .claude)
+		// A missing key hides the personal preview. An explicit null offers sign-in.
+		offersGemini = c.contains(.gemini)
+		gemini = try c.decodeIfPresent(PlanInfo.self, forKey: .gemini)
+	}
+
+	subscript(plan: Plan) -> PlanInfo? {
+		get { plan == .gemini ? gemini : claude }
+		set { if plan == .gemini { gemini = newValue } else { claude = newValue } }
+	}
+}
 struct SessionRow: Decodable, Identifiable, Equatable {
 	let id: String
 	var title: String
@@ -218,6 +242,8 @@ final class API {
 		if method == "POST", path.hasSuffix("/messages"), (body as? [String: Any])?["queue"] as? Bool != true {
 			request.timeoutInterval = 13 * 60
 		}
+		// The first Gemini sign-in starts a private machine and installs Antigravity.
+		if method == "POST", path == "/api/gemini" { request.timeoutInterval = 5 * 60 }
 		if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
 		if let body {
 			request.setValue("application/json", forHTTPHeaderField: "content-type")

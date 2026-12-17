@@ -13,7 +13,7 @@ enum Place: Hashable { case session, schedules, projects, project(String) }
 // The sheet over the window, one at a time.
 enum Sheet: Hashable, Identifiable {
 	// The connected plan, or connecting it.
-	case claude
+	case plan(Plan)
 	// The open session's starting point, or its settings once it ran.
 	case settings
 	// MCP connections for the account (nil) or one project.
@@ -76,8 +76,10 @@ final class AppModel {
 	// a run opens like any session, and leaves them out of its own lists.
 	private static let sessionsPath = "/sessions?runs=1"
 
+	var offersGemini: Bool { me?.offersGemini == true }
+	var newSessionModels: [ModelOption] { offersGemini ? MODELS + [NEON] : MODELS }
 	var model: String {
-		get { defaults.string(forKey: "model").flatMap { m in MODELS.first { $0.value == m }?.value } ?? "opus" }
+		get { defaults.string(forKey: "model").flatMap { m in newSessionModels.first { $0.value == m }?.value } ?? "opus" }
 		set { defaults.set(newValue, forKey: "model") }
 	}
 	var effort: String {
@@ -85,8 +87,13 @@ final class AppModel {
 		set { defaults.set(newValue, forKey: "effort") }
 	}
 
-	var claudeState: String { me?.claude?.state ?? "none" }
-	var connected: Bool { claudeState == "connected" }
+	func planTitle(_ plan: Plan) -> String {
+		switch me?[plan]?.state {
+		case "connected": "\(plan.name) Plan…"
+		case "ended": "Reconnect \(plan.name)…"
+		default: "Connect \(plan.name)…"
+		}
+	}
 	var project: Project? { projects.first { $0.id == current?.projectId } }
 	var showingSchedules: Bool { place == .schedules }
 	// The session the window shows, which the Session menu acts on. Other places show none.
@@ -273,7 +280,7 @@ final class AppModel {
 		renaming = nil
 		if let id, let row = sessions.first(where: { $0.id == id }) {
 			let session = opened[id] ?? {
-				let made = SessionModel(id: id, projectId: row.projectId, model: row.model ?? model, effort: row.effort ?? effort, app: self)
+				let made = SessionModel(id: id, projectId: row.projectId, model: row.model ?? "opus", effort: row.effort ?? effort, app: self)
 				made.started = true
 				opened[id] = made
 				return made
@@ -404,7 +411,7 @@ final class AppModel {
 	}
 
 	// Another device or the page may have changed anything while the app was in the background, such as connecting
-	// Claude in the browser, so the app reads it again when it comes back to the front.
+	// a plan in the browser, so the app reads it again when it comes back to the front.
 	func refresh() async {
 		guard phase == .signedIn else { return }
 		async let me = try? api.get("/me", as: Me.self)
@@ -454,6 +461,8 @@ final class AppModel {
 	}
 
 	func choose(model: String, effort: String) {
+		guard current.models.contains(where: { $0.value == model }), !(current.sending && current.id == nil) else { return }
+		let effort = model == NEON.value && effort == "max" ? "xhigh" : effort
 		current.model = model
 		current.effort = effort
 		if let id = current.id {
@@ -547,31 +556,33 @@ final class AppModel {
 		}
 	}
 
-	func claudeEnded() {
-		if me?.claude != nil { me?.claude?.state = "ended" }
-		sheet = .claude
+	func planEnded(_ plan: Plan) {
+		me?[plan]?.state = "ended"
+		sheet = .plan(plan)
 	}
 
-	// The plan was connected in the Claude sheet: what depends on it shows at once.
-	func claudeConnected(_ info: ClaudeInfo?) {
-		if me == nil { me = Me(profile: nil, claude: nil) }
-		me?.claude = info ?? ClaudeInfo(state: "connected", connectedAt: nil, expiresAt: nil)
-		restoreUsage()
+	func connected(_ plan: Plan, info: PlanInfo) {
+		me?[plan] = info
+		if plan == .claude { restoreUsage() }
 		refreshMe()
 	}
 
-	func disconnectClaude() async {
+	func disconnect(_ plan: Plan) async {
 		let sure = await Platform.confirm(Question(
-			title: "Disconnect Claude?",
-			message: "Sessions stop running on your plan until you connect it again. Your sessions and their files stay. To revoke the connection at Anthropic too, open claude.ai, then Settings, then Claude Code.",
+			title: "Disconnect \(plan.name)?",
+			message: plan == .gemini
+				? "This stops all Neon sessions and erases Gemini’s conversation memory. Your messages and project files stay."
+				: "Claude sessions stop running on your plan until you connect it again. Your sessions and their files stay. To revoke the connection at Anthropic too, open claude.ai, then Settings, then Claude Code.",
 			confirm: "Disconnect"
 		))
 		guard sure else { return }
-		do { try await api.call("DELETE", "/claude") } catch { return report(error) }
-		defaults.removeObject(forKey: usageKey)
-		usage = []
+		do { try await api.call("DELETE", "/\(plan.rawValue)") } catch { return report(error) }
+		if plan == .claude {
+			defaults.removeObject(forKey: usageKey)
+			usage = []
+		}
 		sheet = nil
-		me?.claude = nil
+		me?[plan] = nil
 	}
 
 	// The page's address of what the window shows.
@@ -590,13 +601,13 @@ final class AppModel {
 			guard let used = reported[name]?["utilization"] as? Double else { return nil }
 			return (Self.windows.first { $0.0 == name }?.1 ?? name, Int((used * 100).rounded()))
 		}
-		guard !shown.isEmpty, connected else { return }
+		guard !shown.isEmpty, me?.claude?.state == "connected" else { return }
 		usage = shown
 		if let info, let data = try? JSONSerialization.data(withJSONObject: info) { defaults.set(data, forKey: usageKey) }
 	}
 
 	private func restoreUsage() {
-		guard connected else { return defaults.removeObject(forKey: usageKey) }
+		guard me?.claude?.state == "connected" else { return defaults.removeObject(forKey: usageKey) }
 		if let data = defaults.data(forKey: usageKey) { showUsage(try? JSONSerialization.jsonObject(with: data) as? [String: Any]) }
 	}
 

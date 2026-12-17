@@ -28,11 +28,11 @@ struct Home: View {
 
 	@ViewBuilder private var places: some View {
 		let waiting = app.schedules.waitingCount
-		let ended = app.claudeState == "ended"
+		let ended = app.me?.claude?.state == "ended"
 		// Sessions run on the person's plan, so the list says first when none is connected.
-		if !app.connected {
+		if app.me?.claude?.state != "connected" && app.me?.gemini?.state != "connected" {
 			Section {
-				Button { app.sheet = .claude } label: {
+				Button { app.sheet = .plan(.claude) } label: {
 					Label(ended ? "Reconnect Claude" : "Connect Your Claude Plan", systemImage: "exclamationmark.circle")
 				}
 				.accessibilityIdentifier("connect-claude")
@@ -180,10 +180,12 @@ private struct AccountMenu: View {
 
 	var body: some View {
 		let profile = app.me?.profile
-		let state = app.claudeState
 		Menu {
 			Section([profile?.name, profile?.email].compactMap { $0 }.joined(separator: " · ")) {
-				Button(state == "connected" ? "Claude Plan…" : state == "ended" ? "Reconnect Claude…" : "Connect Claude…", systemImage: "sparkle") { app.sheet = .claude }
+				Button(app.planTitle(.claude), systemImage: "sparkle") { app.sheet = .plan(.claude) }
+				if app.offersGemini {
+					Button(app.planTitle(.gemini), systemImage: "sparkles") { app.sheet = .plan(.gemini) }
+				}
 				Button("Connections…", systemImage: "powerplug") { app.sheet = .connections(nil) }
 				Picker("Appearance", systemImage: "circle.lefthalf.filled", selection: $shell.appearance) {
 					Text("Auto").tag("auto")

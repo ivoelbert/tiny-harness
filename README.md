@@ -4,6 +4,8 @@ A very small cloud harness for coding agents. Each session is one Linux containe
 
 People sign in with Google or GitHub, and each person connects their own Claude Pro or Max plan, once. Sessions draw on that plan the way Claude Code on their own computer would. Each account has its own projects, sessions and MCP connections.
 
+The web, Mac and iPhone apps also have an optional [personal Gemini 4 Neon preview](#personal-gemini-4-neon-preview). It uses Google AI Pro or Ultra through Google's Antigravity CLI.
+
 On a Mac, you can also use the native app: **[download tiny-harness for Mac](https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness.dmg)**, open it, and drag tiny-harness to Applications. See [Mac app](#mac-app).
 
 ## Projects
@@ -178,6 +180,18 @@ The cleanup then runs every 30 minutes. `npm run snapshot-cleanup remove` delete
 
 `wrangler dev` needs a kernel with TPROXY for the container's outbound handlers, so test on Cloudflare if your machine lacks it.
 
+### Personal Gemini 4 Neon preview
+
+Neon is off by default. This preview is for one person using their own plan. Google's [Antigravity terms, section 6](https://antigravity.google/terms/) cover tools built around the stock CLI. Don't offer this as a shared hosted service without clearing that use with Google.
+
+1. Find your tiny-harness `account.id` on one of your sessions in `GET /ops/sessions`. Run `npx wrangler secret put GEMINI_USER_ID` and enter that ID. No Google API key or extra OAuth app is needed.
+2. Open the account menu and choose **Gemini** on the web or **Connect Gemini** on Mac or iPhone. Sign in on Google's page and paste the returned code into the app. This is `agy login --no-browser`, separate from signing in to tiny-harness. Connect once, then use the same tiny-harness account on all three devices.
+3. Start a new session and choose **Gemini 4 Neon**. Choose low, medium, high or extra high effort. A session keeps its provider. You can run several Neon sessions at once and queue follow-ups in each. They share your plan quota, but each has its own conversation and workspace. Schedules, threads, forks and picture output remain Claude features.
+
+The first connection downloads the pinned CLI from Google. A separate Standard 1 machine runs it and holds its Linux keyring and conversation history. The Worker seals the keyring password with `MCP_KEY`. The CLI calls a single remote Bash tool bound to the current turn. Commands run in the usual project machine, which never gets the login. [Extra credits](https://antigravity.google/docs/cli/credits/) are disabled. Cloudflare still charges for both machines and their snapshots.
+
+The private machine sleeps after ten idle minutes. Its saved disk expires after 30 days without a new save. Stopping one session leaves the others running. Disconnecting Gemini stops all Neon sessions and discards the keyring password and Antigravity history. Session messages and project files stay, but Gemini starts with fresh context. Old disk snapshots can remain at Cloudflare for up to 30 days. To turn off the preview, disconnect first, then run `npx wrangler secret delete GEMINI_USER_ID`.
+
 ### Cloudflare spend, optional
 
 The web account menu offers **Debug** to one tiny-harness account. Opening it reads the current Workers Paid subscription and [daily billable usage](https://developers.cloudflare.com/billing/manage/billable-usage/) from Cloudflare. The total includes the fixed Workers plan and reported Workers, Containers and Durable Objects charges **across the Cloudflare account**. It cannot separate applications sharing those products. It excludes other products, taxes and credits. A cycle with no reported usage shows “Pending” until Cloudflare posts a reading.
@@ -196,7 +210,8 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 
 | Route | What it does |
 |---|---|
-| `GET /api/me` | Who is signed in, and their Claude connection (never the key) |
+| `GET /api/me` | Who is signed in and their plan connection status. Only the opted-in account sees `gemini` |
+| `POST /api/gemini`, `POST /api/gemini/code`, `DELETE /api/gemini` | Start Antigravity sign-in, submit the one-time code, or disconnect. Only the opted-in account can use these routes |
 | `GET /api/billing` | Current Cloudflare cycle, charges and latest usage day. Only the configured account can read it. |
 | `POST /api/claude` | Start connecting the account's Claude plan. Answers `{"step": "open", "url"}`, the claude.ai address to open |
 | `POST /api/claude/code` | Hand over the code claude.ai showed (`{"code"}`). Answers `{"step": "connected"}`, or `{"step": "refused", "reason", "again"}` with a fresh address |
@@ -206,7 +221,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `GET /api/sessions`, `POST /api/sessions` | List sessions, or create one with an optional `projectId`. Supply `connections` to choose a subset of the project's services. The list leaves out the sessions of scheduled runs unless you add `?runs=1` |
 | `GET /api/sessions/<id>`, `DELETE /api/sessions/<id>` | A session's state; delete it with its container |
 | `PATCH /api/sessions/<id>` | Rename a session with `title`, move it with `projectId`, or change `model` and `effort` together |
-| `POST /api/sessions/<id>/messages` | Start a turn: `{"text", "model", "effort"}`. `model` is `opus`, `fable`, or `sonnet`; `effort` is `low`, `medium`, `high`, `xhigh`, or `max`. An optional `timezone`, such as `Europe/Berlin`, is the one a schedule proposed in this session is set in |
+| `POST /api/sessions/<id>/messages` | Start a turn: `{"text", "model", "effort"}`. Claude models are `opus`, `fable`, or `sonnet`; `effort` is `low`, `medium`, `high`, `xhigh`, or `max`. Sessions created with `model: "neon"` only accept `neon` and exclude `max`. An optional `timezone`, such as `Europe/Berlin`, is the one a schedule proposed in this session is set in |
 | `DELETE /api/sessions/<id>/queue/<message>` | Remove a queued message by its `harness.queued` event's `id`. Send `queue: true` with a message to queue it if busy |
 | `POST /api/sessions/<id>/stop` | Stop the running turn or wait and cancel pending messages |
 | `GET /api/sessions/<id>/stream?after=<seq>` | Server-sent events: stored events after `seq`, then live ones |

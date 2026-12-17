@@ -165,7 +165,7 @@
 					<div id="cal-mode" class="segmented" role="radiogroup" aria-label="View"></div>
 					<button id="new-schedule" type="button" class="btn btn-secondary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New schedule</button>
 				</header>
-				<p id="cal-empty" class="sheet-lede" hidden>Nothing is scheduled yet. Ask the agent in any session, such as “every weekday at 9, close issues older than two months”, or make a schedule here.</p>
+				<p id="cal-empty" class="sheet-lede" hidden>Nothing is scheduled yet. Ask Claude in a session, such as “every weekday at 9, close issues older than two months”, or make a schedule here.</p>
 				<div id="cal-waiting"></div>
 				<div id="cal-body"></div>
 				<div id="cal-schedules"></div>
@@ -243,9 +243,11 @@
 </div>
 
 <div id="model-menu" class="menu menu-wide" popover>
-	<p class="menu-label">Model</p>
-	<div id="model-options" role="radiogroup" aria-label="Model"></div>
-	<div class="menu-sep"></div>
+	<div id="model-choices">
+		<p class="menu-label">Model</p>
+		<div id="model-options" role="radiogroup" aria-label="Model"></div>
+		<div class="menu-sep"></div>
+	</div>
 	<p class="menu-label">Effort</p>
 	<div id="effort-options" class="effort" role="radiogroup" aria-label="Effort"></div>
 	<p id="effort-hint" class="menu-hint"></p>
@@ -357,6 +359,11 @@
 		<span class="option-text">Claude</span>
 		<span id="menu-claude" class="menu-state"></span>
 	</button>
+	<button type="button" class="menu-item" data-action="gemini" hidden>
+		<svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>
+		<span class="option-text">Gemini</span>
+		<span id="menu-gemini" class="menu-state"></span>
+	</button>
 	<button type="button" class="menu-item" data-action="connections">
 		<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>
 		<span class="option-text">Connections</span>
@@ -399,36 +406,39 @@
 			</button>
 		</div>
 		<form id="claude-form">
-			<h2 id="claude-title">connect your claude plan</h2>
-			<p id="claude-lede" class="sheet-lede">Sign in to Claude once. Every session then runs on your plan, the way Claude Code does on your own computer.</p>
+			<h2 id="claude-title"></h2>
+			<p id="claude-lede" class="sheet-lede"></p>
 			<ol class="how">
 				<li id="claude-step-open">
-					<span class="how-title">Sign in on claude.ai</span>
+					<span id="plan-signin" class="how-title"></span>
 					<a id="claude-open" class="btn btn-secondary claude-open busy" target="_blank" rel="noopener noreferrer" aria-disabled="true">
 						<span id="claude-open-label">Preparing sign-in</span>
 						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-external"/></svg>
 					</a>
+					<button type="button" id="plan-retry" class="btn btn-secondary claude-open" hidden>Try again</button>
 				</li>
 				<li>
-					<label class="how-title" for="claude-code">Paste the code Claude shows you</label>
-					<input id="claude-code" name="code" placeholder="Code from claude.ai" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+					<label id="plan-paste" class="how-title" for="claude-code"></label>
+					<input id="claude-code" name="code" autocomplete="off" autocapitalize="off" spellcheck="false" required>
 				</li>
 			</ol>
 			<p id="claude-error" class="field-error" role="alert"></p>
-			<p class="assurance"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-lock"/></svg><span>This is Claude Code's own sign-in. tiny-harness never sees your password, and the connection is encrypted and never placed in a session's machine.</span></p>
+			<p class="assurance"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-lock"/></svg><span id="plan-assurance"></span></p>
 			<div class="sheet-actions">
+				<button type="button" id="plan-forget" class="btn btn-ghost btn-ghost-danger" hidden>Disconnect</button>
+				<span class="grow"></span>
 				<button type="button" class="btn btn-ghost" data-close>Not now</button>
 				<button id="claude-submit" class="btn btn-primary"><span>Connect</span></button>
 			</div>
 		</form>
 		<div id="claude-done" hidden>
-			<h2>claude is connected</h2>
-			<p class="sheet-lede">Every session runs on your plan. What the agent does counts toward your plan's limits, as Claude Code on your computer would.</p>
-			<div id="usage" hidden></div>
+			<h2 id="plan-connected"></h2>
+			<p id="plan-summary" class="sheet-lede"></p>
+			<div id="plan-usage"><div id="usage" hidden></div></div>
 			<dl class="key-card">
-				<dt>Plan</dt><dd>Your Claude plan</dd>
+				<dt>Plan</dt><dd id="plan-name"></dd>
 				<dt>Connected</dt><dd id="claude-when"></dd>
-				<dt>Good until</dt><dd id="claude-until"></dd>
+				<dt id="plan-expiry">Good until</dt><dd id="claude-until"></dd>
 			</dl>
 			<div class="sheet-actions">
 				<button type="button" id="claude-remove" class="btn btn-ghost btn-ghost-danger">Disconnect</button>

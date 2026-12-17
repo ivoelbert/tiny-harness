@@ -4,6 +4,7 @@ import { billingFor, readBilling } from "./billing";
 import { appsOf } from "./catalog";
 import { repositories } from "./checkout";
 import { claudeFor, looksLikeCode } from "./claude";
+import { geminiFor } from "./gemini";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { connectionRegistry, EFFORTS, MODELS, parseProject, parseSession, preferences, serverNames, validBranch, type Preferences, type Project } from "./projects";
@@ -29,11 +30,12 @@ import {
 	type Refusal,
 } from "./signin";
 import { cleanUp, type CleanupReport } from "./snapshots";
-import { TITLE_LENGTH, nameFor } from "./title";
+import { TITLE_LENGTH, fallbackTitle, nameFor } from "./title";
 
 export { Accounts } from "./accounts";
 export { GitEgress } from "./checkout";
 export { AnthropicEgress, GitHubEgress, McpEgress, SchedulesEgress, ThreadsEgress } from "./egress";
+export { Gemini, WorkspaceEgress } from "./gemini";
 export { ClaudeLogin } from "./login";
 export { Registry } from "./registry";
 export { Session } from "./session";
@@ -69,7 +71,7 @@ function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | 
 	if (typeof text !== "string" || text.trim() === "" || text.length > MAX_MESSAGE_CHARS) return undefined;
 	if (branch !== undefined && !validBranch(branch)) return undefined;
 	const choice = { model, effort };
-	return preferences(choice) ? { text, ...choice, branch, timezone: validTimezone(timezone) ? timezone : undefined, queue: queue === true } : undefined;
+	return preferences(choice, defaults.model === "neon") ? { text, ...choice, branch, timezone: validTimezone(timezone) ? timezone : undefined, queue: queue === true } : undefined;
 }
 
 function prepareProjects(env: Env, user: string, projects: Project[], maintenance = false) {
@@ -89,7 +91,8 @@ async function cleanUpSnapshots(env: Env): Promise<CleanupReport | undefined> {
 			const [sessions, projects] = await Promise.all([registry.list(), registry.projects()]);
 			// A session that cannot answer stops the cleanup: deleting without knowing its snapshot could delete its disk.
 			const current = await Promise.all(sessions.map((session) => env.SESSION.getByName(session.id).savedDisks()));
-			return [...current.flat(), ...await prepareProjects(env, user, projects, true)];
+			const agent = await geminiFor(env, user)?.snapshotId();
+			return [...current.flat(), agent, ...await prepareProjects(env, user, projects, true)];
 		}));
 		return lists.flat().filter((id) => id !== undefined);
 	});
@@ -243,6 +246,7 @@ export default {
 			return json({ error: "No such project." }, 404);
 		}
 		const registry = env.REGISTRY.getByName(connectionRegistry(user, scope ?? undefined));
+		const gemini = geminiFor(env, user);
 		const method = request.method;
 		if (collection === "repositories" && !id && method === "GET") {
 			const page = Number(url.searchParams.get("page") ?? "1");
@@ -252,13 +256,28 @@ export default {
 			return json(result, "error" in result ? 502 : 200);
 		}
 
-		// Who is signed in, and their Claude connection: "connected", "ended" (Anthropic refused it, or it expired),
-		// or null.
+		// Plans are connected, ended, or null. Omit Gemini entirely outside the personal preview.
 		if (collection === "me" && !id && method === "GET") {
 			const [profile, info] = await Promise.all([registry.profile(), registry.claudeInfo()]);
 			const ended = info && (info.endedAt !== undefined || info.expiresAt <= Date.now());
 			const claude = info ? { state: ended ? "ended" : "connected", connectedAt: info.connectedAt, expiresAt: info.expiresAt } : null;
-			return json({ profile: profile ?? null, claude, billing: !!billingFor(env, user) });
+			return json({ profile: profile ?? null, claude, gemini: await gemini?.info(), billing: !!billingFor(env, user) });
+		}
+
+		if (collection === "gemini" && gemini && !action) {
+			if (!id && method === "POST") {
+				const { reset } = (await request.json().catch(() => null) ?? {}) as { reset?: unknown };
+				return json(await gemini.open(typeof reset === "number" ? reset : undefined));
+			}
+			if (id === "code" && method === "POST") {
+				const { code } = (await request.json().catch(() => null) ?? {}) as { code?: unknown };
+				if (typeof code !== "string" || !/^[\w./~+-]{8,2048}$/.test(code)) return json({ step: "refused", reason: "code" });
+				return json(await gemini.paste(code));
+			}
+			if (!id && method === "DELETE") {
+				await gemini.disconnect();
+				return json({ removed: true });
+			}
 		}
 
 		if (collection === "billing" && !id && method === "GET") {
@@ -403,7 +422,7 @@ export default {
 			}
 			if (method === "POST") {
 				const empty = !request.body || request.headers.get("content-length") === "0";
-				const options = parseSession(empty ? {} : await request.json().catch(() => null));
+				const options = parseSession(empty ? {} : await request.json().catch(() => null), !!gemini);
 				if (!options) return json({ error: "Check the session settings and branch name." }, 400);
 				if (options.projectId && !options.connections) {
 					if (!(await registry.projects()).some((p) => p.id === options.projectId && !p.archived)) return json({ error: "No such project." }, 404);
@@ -412,7 +431,7 @@ export default {
 				const created = await registry.create(options);
 				if (!created) return json({ error: "This project is no longer available." }, 404);
 				const { session, setup } = created;
-				await env.SESSION.getByName(session.id).setOwner(user, setup, options.off);
+				await env.SESSION.getByName(session.id).setOwner(user, setup, options.off, options.model === "neon" ? "neon" : undefined);
 				return json({ ...session, setup }, 201);
 			}
 			return json({ error: "Method not allowed" }, 405);
@@ -423,6 +442,7 @@ export default {
 		const defaults = await registry.preferencesFor(id);
 		if (!defaults) return json({ error: "No such session" }, 404);
 		const session = env.SESSION.getByName(id);
+		const neon = defaults.model === "neon";
 
 		if (action === "fork" && method === "POST") {
 			const { turn } = (await request.json().catch(() => null) ?? {}) as { turn?: number };
@@ -434,7 +454,7 @@ export default {
 		if (!action && method === "GET") return json(await session.view());
 		if (!action && method === "PATCH") {
 			const data = (await request.json().catch(() => null)) ?? {};
-			if (preferences(data)) {
+			if (preferences(data, neon && !!gemini) && (data.model === "neon") === neon) {
 				await registry.setPreferences(id, data);
 				return json({ model: data.model, effort: data.effort });
 			}
@@ -456,9 +476,14 @@ export default {
 		}
 		if (action === "messages" && method === "POST") {
 			const message = parseMessage(await request.json().catch(() => null), defaults);
-			if (!message) return json({ error: `Send JSON with text, and optionally model (${MODELS.join(", ")}) and effort (${EFFORTS.join(", ")}).` }, 400);
-			const token = await claudeFor(env, user);
-			if (!token) return json({ error: "Connect Claude to send a message.", code: "claude-missing" }, 409);
+			if (!message || (message.model === "neon") !== neon) {
+				const error = neon ? "Send text and choose Neon with low, medium, high or extra high effort."
+					: `Send JSON with text, and optionally model (${MODELS.join(", ")}) and effort (${EFFORTS.join(", ")}).`;
+				return json({ error }, 400);
+			}
+			if (neon && (await gemini?.info())?.state !== "connected") return json({ error: "Connect Gemini to send a message.", code: "gemini-missing" }, 409);
+			const token = neon ? undefined : await claudeFor(env, user);
+			if (!neon && !token) return json({ error: "Connect Claude to send a message.", code: "claude-missing" }, 409);
 			// Don't name a session for a message that failed checkout and went back to the composer.
 			const result = await session.send(message, id);
 			// Where the person is, from their browser or else their address, for schedules the agent proposes.
@@ -466,7 +491,7 @@ export default {
 			if (result.accepted && await registry.touch(id, timezone)) {
 				ctx.waitUntil(
 					(async () => {
-						const title = await nameFor(token, message.text);
+						const title = token ? await nameFor(token, message.text) : fallbackTitle(message.text);
 						if (await registry.setTitle(id, title)) await session.announceTitle(title);
 					})(),
 				);
