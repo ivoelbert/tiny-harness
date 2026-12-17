@@ -418,18 +418,20 @@ export class Registry extends DurableObject<Env> {
 	// Starts a thread of `parent` as the page starts a session, with what the parent's session has: its project,
 	// its repository and branch in `setup`, and its `connections`. Then sends the agent's prompt as the first message.
 	async threadStart(user: string, parent: string, thread: NewThread, setup: Setup | undefined, connections: Connections): Promise<{ thread: SessionInfo; failed: boolean } | { error: string }> {
+		const { name, prompt, model, effort } = thread;
+		const provider = runnerFor(model);
+		const missing = await this.missingPlan(user, provider);
+		if (missing) return { error: `Connect ${missing} in tiny-harness to start a thread.` };
 		const row = this.sessionRow(parent);
 		if (!row) return { error: "This session is gone." };
 		if (row.delete_at) return { error: "This session is archived." };
 		if (row.parent_id) return { error: "This session is a thread, and a thread cannot start threads. Do the work here." };
-		const blocked = this.threadBlocked();
-		if (blocked) return { error: blocked };
-		const { name, prompt, model, effort } = thread;
+		if (runnerFor(info(row).model) !== provider) return { error: "Use the parent session’s plan for its threads." };
 		const created = this.insert({ title: name, projectId: row.project_id, scheduleId: null, run: false, parentId: parent, model, effort });
 		let sending = false;
 		try {
 			const session = this.env.SESSION.getByName(created.id);
-			await session.setOwner(user, setup, undefined, { origin: "thread" });
+			await session.setOwner(user, setup, undefined, { origin: "thread", provider });
 			await session.setConnections(connections);
 			sending = true;
 			const result = await session.send({ text: prompt, model, effort, agent: true }, created.id);
@@ -448,11 +450,11 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	// The agent of `parent` writes to one of its threads again.
-	async threadSend(parent: string, id: string, { prompt, model, effort }: ThreadMessage): Promise<{ sent: true; failed: boolean; queued: boolean } | { error: string }> {
+	async threadSend(user: string, parent: string, id: string, { prompt, model, effort }: ThreadMessage): Promise<{ sent: true; failed: boolean; queued: boolean } | { error: string }> {
+		const missing = await this.missingPlan(user, runnerFor(model));
+		if (missing) return { error: `Connect ${missing} in tiny-harness to continue this thread.` };
 		if (this.sessionRow(id)?.parent_id !== parent) return { error: "No such thread." };
 		if (this.sessionRow(parent)?.delete_at) return { error: "This session is archived." };
-		const blocked = this.threadBlocked();
-		if (blocked) return { error: blocked };
 		const result = await this.env.SESSION.getByName(id).send({ text: prompt, model, effort, agent: true, queue: true }, id);
 		if (!result.accepted) return { error: result.reason };
 		this.sql.exec("UPDATE sessions SET updated_at = ?, preferences = ? WHERE id = ?", Date.now(), JSON.stringify({ model, effort }), id);
@@ -467,13 +469,6 @@ export class Registry extends DurableObject<Env> {
 		if (state === "running") return { error: "This thread is running. Wait for its turn to end, then delete it." };
 		await this.erase(id);
 		return { deleted: true };
-	}
-
-	// Why a session cannot set a thread to work now, if it cannot. A session starts as many threads as its agent
-	// asks for: the person's plan is the only limit on how many run at once.
-	private threadBlocked(): string | undefined {
-		const claude = this.claudeInfo();
-		if (!claude || claude.endedAt || claude.expiresAt <= Date.now()) return "Claude is not connected. Only the user can connect it, in tiny-harness.";
 	}
 
 	// ---- Schedules ----

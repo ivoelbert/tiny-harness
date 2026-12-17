@@ -5,7 +5,7 @@
 // reaches it.
 
 // With its extension, so that Node can load this file in the tests.
-import { preferences, type Preferences } from "./projects.ts";
+import { CODEX_MODELS, EFFORTS, MODELS, runnerFor, sessionPreferences, type Preferences } from "./projects.ts";
 
 export const MAX_THREAD_PROMPT_CHARS = 100_000;
 // The longest a request waits for threads to finish. Claude Code ends a command after two minutes by default.
@@ -20,7 +20,13 @@ export type ThreadState = "running" | "done" | "failed" | "stopped" | "idle";
 export type ThreadReply = { state: ThreadState; reply: string | null; error: string | null };
 
 const PROMPT_HELP = `"prompt" is the thread's first message, up to ${MAX_THREAD_PROMPT_CHARS} characters. Write it for an agent that has not seen this conversation.`;
-const CHOICE_HELP = `"model" is opus, fable, or sonnet, and "effort" is low, medium, high, xhigh, or max.`;
+
+export function threadChoices(model?: Preferences["model"]) {
+	const runner = runnerFor(model);
+	const models = runner === "codex" ? CODEX_MODELS : runner === "gemini" ? ["neon"] : MODELS;
+	const efforts = runner === "gemini" ? EFFORTS.filter(e => e !== "max") : EFFORTS;
+	return `On this plan, "model": ${models.join(", ")}. "effort": ${efforts.join(", ")}.`;
+}
 
 function fields(input: unknown, allowed: string[]): Record<string, unknown> | { error: string } {
 	if (typeof input !== "object" || input === null || Array.isArray(input)) return { error: "Send one JSON object in the request body." };
@@ -33,7 +39,7 @@ function parsePrompt(body: Record<string, unknown>, defaults: Partial<Preference
 	const { prompt, model = defaults.model ?? "opus", effort = defaults.effort ?? "high" } = body;
 	if (typeof prompt !== "string" || prompt.trim() === "" || prompt.length > MAX_THREAD_PROMPT_CHARS) return { error: PROMPT_HELP };
 	const choice = { model, effort };
-	if (!preferences(choice)) return { error: CHOICE_HELP };
+	if (!sessionPreferences(choice, defaults.model)) return { error: threadChoices(defaults.model) };
 	return { prompt: prompt.trim(), ...choice };
 }
 

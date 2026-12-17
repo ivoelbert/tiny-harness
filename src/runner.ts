@@ -1,8 +1,9 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { CODEX_ENDPOINT, CODEX_SERVER, CODEX_TURN, START_CODEX } from "./privateCodex";
 import { PRIVATE_FORK } from "./privateFork";
-import { CODEX_PROMPT, NEON_PROMPT, SCHEDULED_RUN } from "./prompt";
+import { CODEX_PROMPT, NEON_PROMPT, originPrompt, THREADS_PROMPT } from "./prompt";
 import { plansFor, runnerFor, type Preferences } from "./projects";
-import { DETACH, FOLLOW, READ_REST, STATUS, STOP } from "./session";
+import { DETACH, FOLLOW, READ_REST, STATUS, STOP, type Origin } from "./session";
 import { seal, unseal } from "./vault";
 
 type Run = { user: string; session: string; key: string };
@@ -138,6 +139,8 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			if (check && !(await this.run(`test -f /run/agent/signed-in && ${CODEX_STATUS}`)).exitCode) {
 				await this.save(Date.now());
 				await this.run("rm -f /run/agent/signed-in");
+				// After reconnecting, discard the app-server that still has the old login in memory.
+				if (codex) await this.machine.destroy();
 				return { step: "connected", codex: this.info() };
 			}
 			return { step: "terminal", instance: this.ctx.id.toString() };
@@ -203,20 +206,22 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	}
 
 	// Serialize changes to the shared home, not the lifetime of the detached CLI processes.
-	launch(run: Run, { model, effort }: Preferences, text: string, scheduled: boolean) {
+	launch(run: Run, { model, effort }: Preferences, text: string, origin?: Origin) {
 		return this.exclusive(async () => {
 			if (runnerFor(model) !== this.provider || !plansFor(this.env, run.user)[this.provider] || this.info()?.state !== "connected") return this.reconnect;
 			if (!this.machine.running) await this.start(this.snapshotId());
 			else await this.keepAlive();
+			const codex = this.provider === "codex";
+			if (codex && (await this.run(START_CODEX, CODEX_SERVER)).exitCode) return "Codex couldn’t start. Try again.";
 			this.kv.put(`run:${run.key}`, run);
 			const conversation = this.kv.get<string>(`conversation:${run.session}`);
 			const dir = DIR(run.key);
-			// Only one Codex process at a time can refresh this login. Waiting turns are still stoppable.
-			const codex = this.provider === "codex";
-			const command = codex ? ["flock", "-F", "/run/agent/turn.lock", "node", "/opt/codex-exec.mjs", model] : ["node", "/opt/neon-turn.mjs", dir];
-			const args = [dir, "", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
-			const prompt = (codex ? CODEX_PROMPT : NEON_PROMPT) + (scheduled ? SCHEDULED_RUN : "");
-			const launched = await this.run(DETACH, args, JSON.stringify({ prompt, text }), 120_000);
+			const command = codex ? ["--input-type=module", "-e", CODEX_TURN, CODEX_ENDPOINT, model] : ["/opt/neon-turn.mjs", dir];
+			const args = [dir, "", "node", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
+			const prompt = (codex ? CODEX_PROMPT : NEON_PROMPT) + originPrompt(origin);
+			// Codex replays the original developer instructions on resume. Teach older conversations once.
+			const update = codex && conversation && !this.kv.get(`threads:${run.session}`) ? THREADS_PROMPT : undefined;
+			const launched = await this.run(DETACH, args, JSON.stringify({ prompt, text, update }), 120_000);
 			if (launched.exitCode) throw new Error("The agent did not start.");
 		});
 	}
@@ -288,6 +293,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 					}
 					await this.save(home.connectedAt);
 					if (conversation) this.kv.put(`conversation:${active.session}`, conversation);
+					if (completedTurn && this.provider === "codex") this.kv.put(`threads:${active.session}`, true);
 					if (point) this.kv.put(`fork:${active.session}:${completedTurn}`, point);
 				}
 			}
@@ -339,6 +345,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			}
 			for (const [key] of this.kv.list({ prefix: `fork:${session}:` })) this.kv.delete(key);
 			this.kv.delete(`conversation:${session}`);
+			this.kv.delete(`threads:${session}`);
 		});
 	}
 

@@ -211,7 +211,7 @@ private struct ConnectedPlan: View {
 		let lede = switch plan {
 		case .claude: "Claude sessions count toward your plan’s limits, just as they do in Claude Code on your computer."
 		case .gemini: "Choose Gemini 4 Neon for a new session or a schedule. Antigravity uses your plan’s allowance and won’t spend extra credits."
-		case .codex: "Choose a GPT model for a new session or a schedule. Codex uses your ChatGPT allowance and runs one turn at a time."
+		case .codex: "Choose a GPT model for a new session or a schedule. Sessions and their threads share your ChatGPT allowance."
 		}
 		SheetPage(title: "\(plan.name) Is Connected", lede: lede) {
 			if plan == .claude && !app.usage.isEmpty {

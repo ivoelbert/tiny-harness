@@ -10,7 +10,7 @@ import { connectionRegistry, plansFor } from "./projects";
 import { checkModelRequest } from "./policy";
 import type { ScheduleInfo } from "./registry";
 import { HOUR_STEPS, MAX_PROMPT_CHARS, WEEKDAYS, choiceHelp, localLabel, nextAfter, parseSchedule } from "./schedules";
-import { MAX_THREAD_PROMPT_CHARS, MAX_WAIT_SECONDS, parseThread, parseThreadMessage, waitSeconds, type NewThread } from "./threads";
+import { MAX_THREAD_PROMPT_CHARS, MAX_WAIT_SECONDS, parseThread, parseThreadMessage, threadChoices, waitSeconds, type NewThread } from "./threads";
 
 export const ANTHROPIC_HOST = "anthropic.internal";
 
@@ -399,7 +399,7 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 					`Each starts with this project's setup, connections and a fresh checkout. Exchange unpushed work with curl -fsS -T changes.patch ${THREADS}/<id>/file or GET that URL for its upload. One file up to 1 MiB per direction, overwritten on upload.`,
 					`GET ${THREADS}/<id> reads state, turn, queued count and all replies so far, even while running. Add ?turn=1 for an earlier turn or ?wait=${MAX_WAIT_SECONDS} for a short wait.`,
 					`When only threads remain, curl -s ${THREADS}/wake -d '{"mode":"all"}' and give a short progress update. After your turn ends the harness resumes you once when all currently running threads finish. Use "next" for the first completion. No polling. A queued message takes precedence and replaces the wait.`,
-					`POST ${THREADS}/<id> with {"prompt":"..."} continues a thread or queues the message if busy. On start or follow-up, optional model and effort default to the receiving session's settings.`,
+					`POST ${THREADS}/<id> with {"prompt":"..."} continues a thread or queues the message if busy. New threads inherit your model and effort. Follow-ups default to the thread's settings. ${threadChoices(base.preferences.model)}`,
 					`DELETE ${THREADS}/<id> deletes a thread whose turn has ended: its machine, its files, and its conversation. Delete threads when the user asks you to, such as "delete the threads once they are done". Otherwise leave them, because the user may want to read them.`,
 					"The user sees each thread under this session, can open it, and can write in it. Only the user can stop one.",
 				],
@@ -454,7 +454,7 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 			if (!thread) return reply(404, { error: `This session has no thread ${JSON.stringify(id)}. GET ${THREADS}/ lists its threads.` });
 			const message = parseThreadMessage(body, { model: thread.model, effort: thread.effort });
 			if ("error" in message) return reply(400, message);
-			const sent = await registry.threadSend(parent, id, message);
+			const sent = await registry.threadSend(user, parent, id, message);
 			if ("error" in sent) return reply(409, sent);
 			await session.recordThread({ thread: id, name: thread.title, again: true });
 			return reply(200, { id, name: thread.title, state: sent.failed ? "failed" : "running", queued: sent.queued, read: `curl -s ${THREADS}/${id}` });

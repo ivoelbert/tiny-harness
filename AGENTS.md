@@ -1,6 +1,7 @@
 # Product
 
-tiny-harness is for people who pay for a Claude plan. Each person signs in with Google or GitHub and connects their own Claude Pro or Max plan once, through Claude Code's own sign-in, and every session then runs on that plan. Do not replace that with Anthropic API keys or any other pay-per-token setup: nobody would use a harness at API prices. Keep within Anthropic's terms for hosted Claude Code: run the stock CLI, offer no Claude sign-in of our own, and send a plan's token only to Anthropic.
+- Make every feature available on web, Mac, and iPhone with every supported model from Claude, OpenAI, and Gemini. Limit a feature to a surface or model only when the feature itself requires it. Explain the constraint and keep the exception as narrow as possible.
+- People sign in with Google or GitHub and connect their own subscription through the provider's stock CLI. Use the plan they chose for the session. Do not replace it with API keys or any other pay-per-token setup. For Claude Pro and Max, follow Anthropic's terms for hosted Claude Code: run the stock CLI, offer no Claude sign-in of our own, and send a plan's token only to Anthropic.
 
 # Design
 

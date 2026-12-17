@@ -1,0 +1,88 @@
+// One stock app-server per private machine owns the ChatGPT login and coordinates refreshes.
+// Only this machine's turn clients can reach it. Project commands run on separate machines.
+const PORT = 47515;
+export const CODEX_ENDPOINT = `ws://127.0.0.1:${PORT}`;
+export const CODEX_SERVER = ["app-server", "-c", 'web_search="disabled"',
+	...["shell_tool", "view_image", "apps", "plugins", "multi_agent", "multi_agent_v2",
+		"image_generation", "browser_use", "computer_use", "hooks"].flatMap(feature => ["--disable", feature])];
+
+// Launches are serialized by the account's runner. A restored disk never restores a process.
+export const START_CODEX = `
+listening() { (true > /dev/tcp/127.0.0.1/${PORT}) 2>/dev/null; }
+if ! listening; then
+  setsid codex "$@" --listen ${CODEX_ENDPOINT} </dev/null >/dev/null 2>&1 &
+  for _ in $(seq 200); do listening && exit 0; sleep 0.1; done
+  exit 1
+fi`;
+
+// Send this client with the turn, including to homes restored from older images. Never forward
+// raw notifications: the server can announce other conversations on the same account.
+export const CODEX_TURN = String.raw`
+import { readFileSync } from "node:fs";
+
+const [endpoint, model, effort, url, conversation] = process.argv.slice(1);
+const { prompt, text, update } = JSON.parse(readFileSync(0, "utf8"));
+const socket = new WebSocket(endpoint);
+const send = (method, params) => socket.send(JSON.stringify({ id: method, method, params }));
+const emit = event => console.log(JSON.stringify(event));
+let thread, turn, answer, stopping = false;
+process.exitCode = 1;
+
+function fail(message) {
+  if (/usage limit|quota|rate limit/i.test(message)) process.exitCode = 10;
+  else if (/unauthorized|401|sign in|refresh token|log in again/i.test(message)) process.exitCode = 11;
+  else if (/model.*(available|unknown|not found|not supported|access)/i.test(message)) process.exitCode = 12;
+  socket.close();
+}
+
+function stop() {
+  stopping = true;
+  if (turn) send("turn/interrupt", { threadId: thread, turnId: turn });
+  else if (!thread) socket.close();
+}
+process.once("SIGTERM", stop);
+socket.onopen = () => send("initialize", { clientInfo: { name: "tiny_harness", version: "1" } });
+socket.onmessage = ({ data }) => {
+  const { method, id, result, error, params } = JSON.parse(data);
+  if (error) return fail(error.message);
+  if (method && id != null) return socket.send(JSON.stringify({ id, error: { code: -32601, message: "Unsupported request" } }));
+  if (id === "initialize") {
+    socket.send(JSON.stringify({ method: "initialized" }));
+    return send(conversation ? "thread/resume" : "thread/start", {
+      ...(conversation && { threadId: conversation, excludeTurns: true }),
+      model, cwd: process.cwd(), approvalPolicy: "never", sandbox: "read-only", developerInstructions: prompt,
+      config: { mcp_servers: { tiny: { url, required: true, default_tools_approval_mode: "approve", tool_timeout_sec: 130 } } },
+    });
+  }
+  const opened = id === "thread/start" || id === "thread/resume";
+  if (opened) {
+    thread = result.thread.id;
+    if (!thread || (conversation && thread !== conversation) || stopping) return socket.close();
+    emit({ type: "system", subtype: "init", model, session_id: thread });
+    if (update) return send("thread/inject_items", {
+      threadId: thread, items: [{ type: "message", role: "developer", content: [{ type: "input_text", text: update }] }],
+    });
+  }
+  if (opened || id === "thread/inject_items") {
+    if (stopping) return socket.close();
+    send("turn/start", { threadId: thread, effort, input: [{ type: "text", text }] });
+  } else if (id === "turn/start") {
+    turn = result.turn.id;
+    if (stopping) stop();
+  } else if (id === "thread/unsubscribe") {
+    socket.close();
+  } else if (turn && params?.threadId === thread && (params.turnId ?? params.turn?.id) === turn) {
+    if (method === "item/completed" && params.item.type === "agentMessage") {
+      const { text, phase } = params.item;
+      if (!phase || phase === "final_answer") answer = text;
+      emit({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
+    } else if (method === "turn/completed") {
+      if (params.turn.status !== "completed" || !answer) return fail(params.turn.error?.message);
+      emit({ type: "result", result: answer, duration_ms: params.turn.durationMs });
+      process.exitCode = 0;
+      // Unload the turn's workspace binding before a queued follow-up resumes with a new one.
+      send("thread/unsubscribe", { threadId: thread });
+    }
+  }
+};
+`;

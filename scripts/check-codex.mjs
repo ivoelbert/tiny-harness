@@ -1,6 +1,7 @@
 // Run the real Codex binary with an empty home. Only the Responses API is a stand-in.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,8 +10,9 @@ import { json } from "node:stream/consumers";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { classify, toStored } from "../src/events.ts";
+import { CODEX_SERVER, CODEX_TURN } from "../src/privateCodex.ts";
 import { PRIVATE_FORK } from "../src/privateFork.ts";
-import { CODEX_PROMPT } from "../src/prompt.ts";
+import { CODEX_PROMPT, THREADS_PROMPT } from "../src/prompt.ts";
 import { command, fixture } from "./codex-fixture.mjs";
 
 const runner = fileURLToPath(new URL("./codex-turn.mjs", import.meta.url));
@@ -71,18 +73,27 @@ test("Codex edits a file, streams a reply and resumes it in a new process", { ti
 	assert.equal(requests.length, 4, "a missing thread must not silently start a fresh conversation");
 });
 
-test("personal Codex calls the remote workspace and resumes from its private home", { timeout: 30000 }, async t => {
+test("personal Codex keeps parallel workspaces separate and resumes from its private home", { timeout: 30000 }, async t => {
 	const home = mkdtempSync(join(tmpdir(), "tiny-private-"));
-	t.after(() => rmSync(home, { recursive: true, force: true }));
 	const calls = [];
+	const bindings = new Set();
+	const both = Promise.withResolvers();
 	const { requests, server, port } = await fixture(false, async (req, res) => {
 		if (req.method !== "POST") return res.writeHead(405).end();
 		const { method, id, params } = await json(req);
 		if (id === undefined) return res.writeHead(202).end();
 		const reply = result => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result }));
-		if (method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tiny", version: "1" } });
+		if (method === "initialize") {
+			bindings.add(req.url);
+			return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tiny", version: "1" } });
+		}
 		if (method === "tools/list") return reply({ tools: [{ name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } }] });
-		if (method === "tools/call") calls.push([params.name, params.arguments.command]);
+		if (method === "tools/call") {
+			calls.push([req.url, params.name, params.arguments.command]);
+			// Neither turn can finish until both workspaces have a pending command.
+			if (calls.length === 2) both.resolve();
+			await both.promise;
+		}
 		return reply({ content: [{ type: "text", text: "from the shell" }] });
 	});
 	t.after(() => server.close());
@@ -96,13 +107,28 @@ requires_openai_auth=false
 supports_websockets=false
 `);
 	const env = { PATH: process.env.PATH, HOME: home, CODEX_HOME: home };
-	const script = fileURLToPath(new URL("./codex-exec.mjs", import.meta.url));
+	const daemon = spawn("codex", [...CODEX_SERVER, "--listen", "ws://127.0.0.1:0"], { cwd: home, env });
+	const exited = once(daemon, "exit");
+	t.after(async () => {
+		daemon.kill();
+		await exited;
+		rmSync(home, { recursive: true, force: true });
+	});
+	let endpoint;
+	for await (const line of createInterface({ input: daemon.stderr })) {
+		endpoint = line.match(/listening on: (ws:\/\/127\.0\.0\.1:\d+)/)?.[1];
+		if (endpoint) break;
+	}
+	assert.ok(endpoint);
 	const turn = (text, ...resume) => new Promise((resolve, reject) => {
-		const proc = execFile(process.execPath, [script, "gpt-6.3-astra", "high", `${url}/mcp`, ...resume], { cwd: home, env, timeout: 10000 }, (error, stdout) => {
+		const workspace = resume.length ? "/mcp/resumed" : text === "Sibling question" ? "/mcp/sibling" : "/mcp";
+		const proc = execFile(process.execPath, ["--input-type=module", "-e", CODEX_TURN, endpoint, "gpt-6.3-astra", "high", url + workspace, ...resume], { cwd: home, env, timeout: 10000 }, (error, stdout) => {
 			if (error) reject(error);
 			else resolve(stdout.trim().split("\n").map(line => JSON.parse(line)));
 		});
-		proc.stdin.end(JSON.stringify({ prompt: CODEX_PROMPT, text }));
+		// Existing sessions started before the thread instructions were added.
+		const prompt = text === "First question" ? "Use the remote workspace." : CODEX_PROMPT;
+		proc.stdin.end(JSON.stringify({ prompt, text, update: resume.length ? THREADS_PROMPT : undefined }));
 	});
 	const history = (...args) => new Promise((resolve, reject) => {
 		const proc = execFile(process.execPath, ["--input-type=module", "-", "codex", ...args], { cwd: home, env, timeout: 10000 }, (error, stdout) => {
@@ -111,14 +137,18 @@ supports_websockets=false
 		});
 		proc.stdin.end(PRIVATE_FORK);
 	});
-	const first = await turn("First question");
-	assert.deepEqual(calls, [["bash", command]]);
+	const [first, sibling] = await Promise.all([turn("First question"), turn("Sibling question")]);
+	assert.deepEqual(calls.sort(), [["/mcp", "bash", command], ["/mcp/sibling", "bash", "pwd"]]);
+	assert.notEqual(first[0].session_id, sibling[0].session_id);
+	assert.equal(sibling.at(-1).result, "Sibling reply");
 	assert.equal(existsSync(join(home, "note.txt")), false);
 	assert.deepEqual(first.map(event => event.type), ["system", "assistant", "result"]);
 	assert.equal(first.at(-1).result, "First reply 🐝");
 	assert.ok(first[0].session_id);
 	const point = await history(first[0].session_id);
 	const second = await turn("Follow-up", first[0].session_id);
+	assert.ok(bindings.has("/mcp/resumed"));
+	assert.match(JSON.stringify(requests.at(-1).input), /threads\.internal/);
 	assert.equal(second[0].session_id, first[0].session_id);
 	assert.equal(second.at(-1).result, "Second reply");
 	const fork = await history(first[0].session_id, point);
@@ -128,9 +158,9 @@ supports_websockets=false
 	assert.notEqual(tip, point);
 	const branch = await turn("Different follow-up", fork);
 	assert.equal(branch[0].session_id, fork);
-	const messages = requests[3].input.filter(item => item.role === "assistant" || item.role === "user");
+	const messages = requests.at(-1).input.filter(item => item.role === "assistant" || item.role === "user");
 	assert.deepEqual(messages.slice(-3).map(item => item.content[0].text), ["First question", "First reply 🐝", "Different follow-up"]);
 	assert.equal(await history(first[0].session_id), tip);
 	await assert.rejects(turn("Missing thread", "00000000-0000-0000-0000-000000000000"));
-	assert.equal(requests.length, 4);
+	assert.equal(requests.length, 6);
 });

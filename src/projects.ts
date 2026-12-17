@@ -20,7 +20,7 @@ export function runnerFor(model?: string) {
 	if (CODEX_MODELS.some(name => name === model)) return "codex";
 }
 
-// Sessions and schedules can use the account's private runners. Threads still use Claude.
+// The account's enabled private runners.
 export type Plans = { gemini?: boolean; codex?: boolean };
 export function plansFor(env: Env, user: string) {
 	const owners = env as { GEMINI_USER_ID?: string; CODEX_USER_ID?: string };
@@ -33,6 +33,12 @@ export function preferences(input: unknown, plans: Plans = {}): input is Prefere
 	const runner = runnerFor(choice.model);
 	if (runner) return !!plans[runner] && !(runner === "gemini" && choice.effort === "max");
 	return MODELS.some(name => name === choice.model);
+}
+
+// Messages and agent-started threads stay on the plan the person chose for the session.
+export function sessionPreferences(input: unknown, model?: Preferences["model"]): input is Preferences {
+	const runner = runnerFor(model);
+	return preferences(input, { gemini: runner === "gemini", codex: runner === "codex" }) && runnerFor(input.model) === runner;
 }
 
 export function serverNames(names: unknown): names is string[] {

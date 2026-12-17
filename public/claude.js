@@ -35,7 +35,7 @@ function showState(connected) {
 	if (!connected) return;
 	const gemini = provider === "gemini";
 	$("plan-connected").textContent = codex ? "ChatGPT is connected" : gemini ? "gemini is connected" : "claude is connected";
-	$("plan-summary").textContent = codex ? "Choose a GPT model for a new session or a schedule. Codex uses your ChatGPT allowance and runs one turn at a time."
+	$("plan-summary").textContent = codex ? "Choose a GPT model for a new session or a schedule. Sessions and their threads share your ChatGPT allowance."
 		: gemini
 		? "Choose Gemini 4 Neon for a new session or a schedule. Antigravity uses your plan’s allowance and won’t spend extra credits."
 		: "Claude sessions count toward your plan's limits, as Claude Code on your computer would.";

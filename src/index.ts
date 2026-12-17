@@ -7,7 +7,7 @@ import { claudeFor, looksLikeCode } from "./claude";
 import { codexFor, geminiFor } from "./runner";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
-import { connectionRegistry, EFFORTS, MODELS, parseProject, parseSession, preferences, runnerFor, serverNames, validBranch, type Preferences, type Project } from "./projects";
+import { connectionRegistry, EFFORTS, MODELS, parseProject, parseSession, preferences, runnerFor, serverNames, sessionPreferences, validBranch, type Preferences, type Project } from "./projects";
 import { parseSchedule, validTimezone } from "./schedules";
 import { projectBase, type Message } from "./session";
 import { slackApi, slackNative, slackWebhook } from "./slack";
@@ -73,8 +73,7 @@ function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | 
 	if (typeof text !== "string" || text.trim() === "" || text.length > MAX_MESSAGE_CHARS) return undefined;
 	if (branch !== undefined && !validBranch(branch)) return undefined;
 	const choice = { model, effort };
-	const runner = runnerFor(defaults.model);
-	return preferences(choice, { gemini: runner === "gemini", codex: runner === "codex" }) && runnerFor(choice.model) === runner
+	return sessionPreferences(choice, defaults.model)
 		? { text, ...choice, branch, timezone: validTimezone(timezone) ? timezone : undefined, queue: queue === true } : undefined;
 }
 

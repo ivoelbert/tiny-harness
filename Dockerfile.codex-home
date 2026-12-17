@@ -5,7 +5,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 	&& npm install -g @openai/codex@0.178.0 && codex --version && rm -rf /root/.npm \
 	&& mkdir -p -m 700 /root/.codex \
 	&& printf '%s\n' 'cli_auth_credentials_store = "keyring"' 'forced_login_method = "chatgpt"' > /root/.codex/config.toml
-COPY scripts/codex-exec.mjs /opt/
 COPY scripts/codex-login.sh /opt/
 WORKDIR /agent
 ENTRYPOINT ["tini", "--"]

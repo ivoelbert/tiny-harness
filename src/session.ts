@@ -10,7 +10,7 @@ import { LineReader, classify, toStored, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
 import { JOBS } from "./jobs";
 import { connectionRegistry, MACHINES, runnerFor, type Preferences, type Project, type Setup } from "./projects";
-import { SCHEDULED_RUN, SLACK_ANSWER, SLACK_INTENT, SYSTEM_PROMPT, THREAD } from "./prompt";
+import { originPrompt, SLACK_ANSWER, SLACK_INTENT, SYSTEM_PROMPT } from "./prompt";
 import { replyOf, type ThreadReply } from "./threads";
 
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
@@ -292,7 +292,7 @@ export class Session extends DurableObject<Env> {
 			if (turn.neon) {
 				const installed = await this.run(INSTALL_JOB, []);
 				if (installed.exitCode !== 0) throw new Error("Couldn’t install the job command.");
-				const error = await this.runner().launch({ session: id, key: turn.neon, user: this.owner()! }, { model: message.model, effort: message.effort }, stdin, scheduled);
+				const error = await this.runner().launch({ session: id, key: turn.neon, user: this.owner()! }, { model: message.model, effort: message.effort }, stdin, origin);
 				if (error) {
 					await this.finish(turn, 1, error);
 					return { accepted: true, turn: n, failed: true };
@@ -1048,7 +1048,7 @@ export class Session extends DurableObject<Env> {
 		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user: claude } }));
 		await this.interceptConnections(user);
 		await this.container.interceptOutboundHttp(SCHEDULES_HOST, this.ctx.exports.SchedulesEgress({ props: { session: this.ctx.id.toString(), user } }));
-		await this.container.interceptOutboundHttp(THREADS_HOST, this.ctx.exports.ThreadsEgress({ props: { session: this.ctx.id.toString(), user: claude } }));
+		await this.container.interceptOutboundHttp(THREADS_HOST, this.ctx.exports.ThreadsEgress({ props: { session: this.ctx.id.toString(), user } }));
 	}
 
 	private async interceptConnections(user: string) {
@@ -1206,7 +1206,7 @@ const roomIn = (client: Client) => (client.controller.desiredSize ?? 0) > 0;
 function claudeCommand(message: Message, machine: keyof typeof MACHINES, setup?: Setup, origin?: Origin): string[] {
 	const { cpu, memory } = MACHINES[machine];
 	const capacity = `\nThis machine has ${cpu} vCPU and ${memory} GiB RAM. Limit test workers and parallel builds to fit, even if the host reports more cores.\n`;
-	const prompt = SYSTEM_PROMPT + capacity + (origin === "schedule" ? SCHEDULED_RUN : origin === "thread" ? THREAD : "");
+	const prompt = SYSTEM_PROMPT + capacity + originPrompt(origin);
 	return [
 		"claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--tools", "Bash",

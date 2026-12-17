@@ -4,6 +4,7 @@ import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { CodexTranscript } from "../src/codex.ts";
+import { CODEX_TURN } from "../src/privateCodex.ts";
 
 // Run the actual gateway, registry and session against SQLite. Only the Worker runtime and machine are
 // stand-ins. The machine can hold a follower open indefinitely and deliver late bytes after an alarm.
@@ -80,6 +81,7 @@ class Machine {
 	setInactivityTimeout() {}
 	interceptOutboundHttp(host, handler) {
 		if (host === "schedules.internal") this.schedules = handler;
+		if (host === "threads.internal") this.threads = handler;
 		if (host === "mcp.internal") this.mcp = handler;
 	}
 	interceptOutboundHttps(host, handler) {
@@ -149,7 +151,7 @@ function family() {
 	const ctx = { storage: storage(), waitUntil: (p) => { void p; } };
 	ctx.storage.kv.put("claude", { expiresAt: Date.now() + 60000 });
 	function get(id) {
-		const handlers = { GitHubEgress, McpEgress, SchedulesEgress };
+		const handlers = { GitHubEgress, McpEgress, SchedulesEgress, ThreadsEgress };
 		const exports = new Proxy({}, { get: (_, name) => handlers[name] ? options => new handlers[name]({ ...options, waitUntil: ctx.waitUntil }, env) : () => ({}) });
 		if (!contexts.has(id)) contexts.set(id, { ...ctx, id, storage: storage(), container: new Machine(), exports, blockConcurrencyWhile: (f) => f() });
 		if (!sessions.has(id)) sessions.set(id, new Session(contexts.get(id), env));
@@ -166,7 +168,7 @@ function family() {
 		await get(id).alarm();
 	};
 	const api = (id, path, data?, method = data === undefined ? "GET" : "POST") => {
-		const gateway = new ThreadsEgress({ props: { user: "owner", session: id } }, env);
+		const gateway = machine(id).threads;
 		const body = method === "PUT" || typeof data === "string" ? data : JSON.stringify(data);
 		return gateway.fetch(new Request(`http://threads.internal/${path}`, { method, body, headers: method === "PUT" ? { "content-length": String(body.length) } : {} }));
 	};
@@ -498,12 +500,13 @@ async function personalRunner(Agent = Gemini) {
 		if (args[2].includes("agy login --no-browser")) return { output: () => ({ exitCode: 0, stdout: Buffer.from("https://accounts.google.com/example") }) };
 		if (args[2].includes("cat >code")) assert.equal(await new Response(options.stdin).text(), "one-time-example\n");
 		if (args[2].includes("codex login status")) return { output: () => ({ exitCode: runner.signedIn ? 0 : 1, stdout: Buffer.alloc(0) }) };
-		if (args.includes(Agent === Gemini ? "/opt/neon-turn.mjs" : "/opt/codex-exec.mjs")) {
+		if (args.includes(Agent === Gemini ? "/opt/neon-turn.mjs" : CODEX_TURN)) {
 			launches.push(args.slice(Agent === Gemini ? -3 : -4));
 			const { prompt, text } = JSON.parse(await new Response(options.stdin).text());
 			runner.prompt = prompt;
 			runner.launches.push(text);
 			const turn = new Machine();
+			turn.prompt = prompt;
 			turns.push(turn);
 			directories.set(args[4], turn);
 			return { output: () => ({ exitCode: 0, stdout: Buffer.from("") }) };
@@ -667,7 +670,7 @@ test("a GPT session proposes a schedule on its own model, and only approval lets
 	const { id } = await (await request("sessions", choice)).json();
 	await request(`sessions/${id}/messages`, { text: "Review daily", timezone: "America/Argentina/Cordoba" });
 	assert.match(runner.prompt, /schedules\.internal/);
-	assert.doesNotMatch(runner.prompt, /threads\.internal|scheduled run/);
+	assert.doesNotMatch(runner.prompt, /scheduled run/);
 	const gateway = machine(id).schedules;
 	const url = "http://schedules.internal/";
 	const help = await (await gateway.fetch(new Request(url))).text();
@@ -690,6 +693,7 @@ test("a GPT session proposes a schedule on its own model, and only approval lets
 	assert.equal(launches[1][3], "");
 	assert.equal(events(run.session)[0].scheduled, true);
 	assert.match(runner.prompt, /This is a scheduled run/);
+	assert.match(runner.prompt, /threads\.internal/);
 	assert.deepEqual(runner.launches, ["Review daily", daily.prompt]);
 	assert.equal((await request(`${path}/run`, {})).status, 409);
 	turns[1].status = "0";
@@ -764,6 +768,62 @@ test("only the configured owner can start Codex, and a browser request alone can
 	assert.equal((await request(send, { ...neon, text: "switch" })).status, 400);
 	assert.equal((await (await request(send, { text: "start" })).json()).code, "codex-missing");
 	assert.deepEqual(runner.launches, []);
+});
+
+for (const Agent of [Codex, Gemini]) test(`${Agent.name} starts sibling threads on its own plan, queues a follow-up and wakes on the same conversation`, async () => {
+	const { request, registry, runner, connect, get, events, turns, launches, api, call } = await personalRunner(Agent);
+	registry.claudeRemove();
+	const codex = Agent === Codex;
+	if (codex) {
+		await request("codex", {});
+		runner.signedIn = true;
+		await request("codex/check", {});
+	} else await connect();
+	const choice = codex ? { model: "gpt-6.3-astra", effort: "max" } : neon;
+	const { id } = await (await request("sessions", choice)).json();
+	await request(`sessions/${id}/messages`, { text: "Discuss each issue in its own thread" });
+	const help = await (await api(id, "")).text();
+	assert.ok(help.includes(choice.model));
+	assert.doesNotMatch(help, /opus/);
+	assert.match(turns[0].prompt, /threads\.internal/);
+	const first = { name: "Issue 1", prompt: "Investigate" };
+	const second = { name: "Issue 2", prompt: "Reproduce", model: codex ? "gpt-6.2-sol" : "neon", effort: "low" };
+	assert.equal((await api(id, "batch", [first, { ...second, model: "opus" }])).status, 400);
+	if (!codex) assert.equal((await api(id, "", { ...first, effort: "max" })).status, 400);
+	assert.deepEqual(registry.threads(id), []);
+	const { threads: [a, b] } = await (await api(id, "batch", [first, second])).json();
+	assert.deepEqual([a.state, b.state], ["running", "running"]);
+	assert.equal((await api(a.id, "", first)).status, 403);
+	assert.equal((await api(id, a.id, { prompt: "switch", model: "opus" })).status, 400);
+	assert.equal((await (await api(id, a.id, { prompt: "Continue" })).json()).queued, true);
+	assert.equal((await (await api(id, "wake", { mode: "all" })).json()).waiting, true);
+	assert.equal(new Set(launches.map(args => args.at(-2))).size, 3);
+	for (const [i, child] of [a, b].entries()) {
+		assert.equal(events(child.id)[0].model, i ? second.model : choice.model);
+		assert.equal(events(child.id)[0].effort, i ? "low" : choice.effort);
+		assert.match(turns[i + 1].prompt, /This session is a thread/);
+		assert.equal((await call(launches[i + 1].at(-2))).status, 200);
+		assert.equal(events(child.id).at(-1).type, "user");
+	}
+	const finish = async (session, index) => {
+		turns[index].log = JSON.stringify({ type: "system", subtype: "init", session_id: session }) + "\n" + result(`Answer ${index}`);
+		turns[index].status = "0";
+		await get(session).alarm();
+	};
+	await finish(id, 0);
+	await finish(a.id, 1);
+	assert.equal(launches[3].at(-1), a.id);
+	assert.match(turns[3].prompt, /This session is a thread/);
+	await finish(b.id, 2);
+	assert.equal(launches.length, 4);
+	await finish(a.id, 3);
+	await get(id).alarm();
+	assert.equal(launches[4].at(-1), id);
+	assert.equal((await (await api(id, a.id)).json()).reply, "Answer 3");
+	await request(codex ? "codex" : "gemini", undefined, "DELETE");
+	assert.equal((await api(id, "", first)).status, 409);
+	assert.equal((await api(id, a.id, { prompt: "more" })).status, 409);
+	assert.equal(registry.threads(id).length, 2);
 });
 
 test("Codex keeps the conversation on a queued model change, never uses Claude and stops on disconnect", async t => {
