@@ -384,22 +384,17 @@ private struct ModelMenu: View {
 	@Environment(AppModel.self) private var app
 	let session: SessionModel
 
-	var body: some View {
-		let models = session.models
-		let efforts = session.plan == .gemini ? EFFORTS.filter { $0.value != "max" } : EFFORTS
-		let level = efforts.firstIndex { $0.value == session.effort } ?? 2
-		VStack(alignment: .leading, spacing: 0) {
-			if models.count > 1 { MenuLabel(text: "model") }
-			ForEach(models.count > 1 ? models : [], id: \.value) { option in
+	private func choices(_ options: ArraySlice<ModelOption>, compact: Bool = false) -> some View {
+		VStack(spacing: 0) {
+			ForEach(options, id: \.value) { option in
 				let chosen = option.value == session.model
 				Button { app.choose(model: option.value, effort: session.effort) } label: {
-					HStack(spacing: 10) {
+					HStack(spacing: 6) {
 						VStack(alignment: .leading, spacing: 1) {
 							Text(option.label).font(.jost(14, chosen ? 600 : 400))
-							MenuHint(text: option.hint)
+							if !compact { MenuHint(text: option.hint) }
 						}
 						Spacer(minLength: 0)
-						// The chosen option is marked by the person's blue circle.
 						ChosenMark().opacity(chosen ? 1 : 0)
 					}
 				}
@@ -407,7 +402,28 @@ private struct ModelMenu: View {
 				.accessibilityIdentifier(option.value)
 				.accessibilityAddTraits(chosen ? .isSelected : [])
 			}
-			if models.count > 1 { MenuRule() }
+		}
+	}
+
+	var body: some View {
+		let models = session.models
+		let efforts = session.plan == .gemini ? EFFORTS.filter { $0.value != "max" } : EFFORTS
+		let level = efforts.firstIndex { $0.value == session.effort } ?? 2
+		VStack(alignment: .leading, spacing: 0) {
+			if models.count > 1 {
+				MenuLabel(text: "model")
+				// Keep every choice and the effort scale above the phone keyboard.
+				if Th.phone && models.count > 4 {
+					let split = (models.count + 1) / 2
+					HStack(alignment: .top, spacing: 0) {
+						choices(models.prefix(split), compact: true)
+						choices(models.dropFirst(split), compact: true)
+					}
+				} else {
+					choices(models[...])
+				}
+				MenuRule()
+			}
 			MenuLabel(text: "effort")
 			HStack(spacing: 4) {
 				ForEach(Array(efforts.enumerated()), id: \.element.value) { index, option in
@@ -607,7 +623,7 @@ private struct ActButton: View {
 		let running = session.running && session.ready
 		let disabled = running
 			? session.id == nil || (session.sending && !session.started) || session.stopping
-			: !session.ready || session.sending || !session.hasText || session.geminiUnavailable
+			: !session.ready || session.sending || !session.hasText || session.planUnavailable
 		Button {
 			Task { if running { await session.stop() } else { await session.send() } }
 		} label: {

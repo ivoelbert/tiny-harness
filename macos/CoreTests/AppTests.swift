@@ -350,13 +350,81 @@ final class AppTests: XCTestCase {
 		XCTAssertNil(connect.error)
 	}
 
+	func testCodexRequiresAnOfferAndTerminalSignInBeforeSending() async {
+		let ordinary = await TestApp.make(["gemini"])
+		ordinary.choose(model: "gpt-6.3-astra", effort: "max")
+		XCTAssertEqual(ordinary.current.model, "opus")
+		XCTAssertFalse(ordinary.plans.contains(.codex))
+
+		let app = await TestApp.make(["no-codex", "codex-pending"])
+		app.choose(model: "gpt-6.3-astra", effort: "max")
+		let session = app.current!
+		session.draft = "Keep this draft"
+		await session.send()
+		XCTAssertEqual(app.sheet, .plan(.codex))
+		let connect = PlanConnect(app: app, plan: .codex)
+		await connect.prepare()
+		XCTAssertTrue(connect.command?.hasSuffix(" -- sh /opt/codex-login.sh") == true)
+		XCTAssertNil(connect.link)
+		await connect.prepare(check: true)
+		XCTAssertNotNil(connect.error)
+		XCTAssertNil(app.me?.codex)
+		app.me = ordinary.me
+		app.sheet = nil
+		await session.send()
+		XCTAssertTrue(session.planUnavailable)
+		XCTAssertNil(session.id)
+		XCTAssertEqual(session.draft, "Keep this draft")
+		app.fresh("p-harness", carry: true)
+		await app.current.send()
+		XCTAssertEqual(app.current.plan, .codex)
+		XCTAssertNil(app.current.id)
+		XCTAssertEqual(app.current.draft, "Keep this draft")
+	}
+
+	func testChatGPTIsSharedAcrossDevicesAndOnlyGPTModelsCanContinueTheSession() async throws {
+		let app = await TestApp.make(["no-claude", "gemini", "no-codex"])
+		let phone = AppModel(transport: app.api.transport, web: Demo.web, defaults: UserDefaults(suiteName: UUID().uuidString)!, token: .some("demo"))
+		await phone.start()
+		let connect = PlanConnect(app: app, plan: .codex)
+		await connect.prepare()
+		await connect.prepare(check: true)
+		await phone.refresh()
+		XCTAssertEqual(phone.me?.codex?.state, "connected")
+		phone.choose(model: "gpt-6.3-astra", effort: "max")
+		XCTAssertEqual(ScheduleForm(schedule: nil, project: nil, model: phone.model, effort: phone.effort).model, "opus")
+		phone.current.draft = "slow task"
+		await phone.current.send()
+		let id = try XCTUnwrap(phone.current.id)
+		await app.refresh()
+		let session = await opened(id, in: app)
+		XCTAssertEqual(session.models.map(\.value), ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"])
+		app.choose(model: "neon", effort: "high")
+		app.choose(model: "opus", effort: "low")
+		XCTAssertEqual(session.modelName, "GPT-6.3 Astra")
+		XCTAssertEqual(session.effort, "max")
+		app.choose(model: "gpt-6.2-sol", effort: "medium")
+		session.draft = "next"
+		await session.send()
+		await TestApp.wait("GPT follow-up") { session.queued.first?.meta == "GPT-6.2 Sol · Medium effort" }
+		await app.disconnect(.codex)
+		await TestApp.wait("stopped on both devices") { !session.running && !phone.current.running }
+		XCTAssertEqual(app.connectedPlans, [.gemini])
+		phone.current.draft = "keep me"
+		await phone.current.send()
+		XCTAssertEqual(phone.sheet, .plan(.codex))
+		XCTAssertEqual(phone.current.draft, "keep me")
+		phone.me = await TestApp.make().me
+		XCTAssertTrue(phone.current.models.isEmpty)
+	}
+
 	func testGeminiIsOptInAndARefusedCodeKeepsTheDraft() async {
 		let ordinary = await TestApp.make()
 		ordinary.defaults.set("neon", forKey: "model")
 		ordinary.choose(model: "neon", effort: "low")
 		XCTAssertEqual(ordinary.current.model, "opus")
 		XCTAssertEqual(ordinary.model, "opus")
-		XCTAssertFalse(ordinary.offersGemini)
+		XCTAssertFalse(ordinary.plans.contains(.gemini))
 
 		let app = await TestApp.make(["no-gemini"])
 		app.choose(model: "neon", effort: "max")
@@ -378,7 +446,7 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(app.me?.gemini?.state, "connected")
 		XCTAssertEqual(session.draft, "Write a song")
 		await app.disconnect(.gemini)
-		XCTAssertTrue(app.offersGemini)
+		XCTAssertTrue(app.plans.contains(.gemini))
 		XCTAssertNil(app.me?.gemini)
 		XCTAssertEqual(app.me?.claude?.state, "connected")
 
@@ -386,12 +454,12 @@ final class AppTests: XCTestCase {
 		app.me = ordinary.me
 		app.sheet = nil
 		await session.send()
-		XCTAssertTrue(session.geminiUnavailable)
+		XCTAssertTrue(session.planUnavailable)
 		XCTAssertNil(app.sheet)
 		XCTAssertNil(session.id)
 		XCTAssertEqual(session.draft, "Write a song")
 		app.choose(model: "sonnet", effort: "medium")
-		XCTAssertFalse(session.geminiUnavailable)
+		XCTAssertFalse(session.planUnavailable)
 	}
 
 	func testNeonSessionsShareAPlanAcrossDevicesButKeepTheirOwnProviderAndQueue() async throws {

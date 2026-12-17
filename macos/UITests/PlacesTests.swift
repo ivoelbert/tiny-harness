@@ -43,6 +43,25 @@ final class PlacesTests: AppTestCase {
 		}
 	}
 
+	func testChatGPTConnectionAndModelChoice() {
+		launch(state: "no-codex,gemini", size: "760x620")
+		menu("tiny-harness", "Connect ChatGPT…")
+		let copy = app.sheets.buttons["Copy Command"]
+		appears(copy, "The Cloudflare command")
+		copy.click()
+		appears(app.sheets.buttons["Copied"], "Copy confirmation")
+		app.sheets.buttons["Check Connection"].click()
+		appears(app.sheets.staticTexts["ChatGPT Is Connected"], "The connected plan")
+		app.sheets.buttons["Done"].click()
+		goes(app.sheets.firstMatch, "The ChatGPT sheet")
+		let chip = app.buttons["model"]
+		chip.click()
+		app.popovers.buttons["gpt-6.3-astra"].click()
+		app.popovers.buttons["Max"].click()
+		XCTAssertTrue(chip.label.contains("GPT-6.3 Astra"), chip.label)
+		XCTAssertTrue(chip.label.contains("Max"), chip.label)
+	}
+
 	func testGeminiPlanAndNeonEffort() {
 		launch(state: "no-gemini")
 		menu("tiny-harness", "Connect Gemini…")

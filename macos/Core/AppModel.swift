@@ -77,8 +77,9 @@ final class AppModel {
 	// a run opens like any session, and leaves them out of its own lists.
 	private static let sessionsPath = "/sessions?runs=1"
 
-	var offersGemini: Bool { me?.offersGemini == true }
-	var newSessionModels: [ModelOption] { offersGemini ? MODELS + [NEON] : MODELS }
+	var plans: [Plan] { me?.plans ?? [.claude] }
+	var connectedPlans: [Plan] { plans.filter { me?[$0]?.state == "connected" } }
+	var newSessionModels: [ModelOption] { plans.flatMap(\.models) }
 	var model: String {
 		get { defaults.string(forKey: "model").flatMap { m in newSessionModels.first { $0.value == m }?.value } ?? "opus" }
 		set { defaults.set(newValue, forKey: "model") }
@@ -325,7 +326,13 @@ final class AppModel {
 		guard take else { return }
 		current.draft = from.draft
 		from.draft = ""
-		choose(model: from.model, effort: from.effort)
+		// A draft whose plan went away must still wait for an explicit choice in its new project.
+		if from.planUnavailable {
+			current.model = from.model
+			current.effort = from.effort
+		} else {
+			choose(model: from.model, effort: from.effort)
+		}
 	}
 
 	// Moving files the session elsewhere; its machine keeps its files and the connections it started with.
@@ -569,11 +576,14 @@ final class AppModel {
 	}
 
 	func disconnect(_ plan: Plan) async {
+		let message = switch plan {
+		case .codex: "This stops all Codex turns and erases its conversation memory. Your messages and project files stay."
+		case .gemini: "This stops all Neon sessions and erases Gemini’s conversation memory. Your messages and project files stay."
+		case .claude: "Claude sessions stop running on your plan until you connect it again. Your sessions and their files stay. To revoke the connection at Anthropic too, open claude.ai, then Settings, then Claude Code."
+		}
 		let sure = await Platform.confirm(Question(
 			title: "Disconnect \(plan.name)?",
-			message: plan == .gemini
-				? "This stops all Neon sessions and erases Gemini’s conversation memory. Your messages and project files stay."
-				: "Claude sessions stop running on your plan until you connect it again. Your sessions and their files stay. To revoke the connection at Anthropic too, open claude.ai, then Settings, then Claude Code.",
+			message: message,
 			confirm: "Disconnect"
 		))
 		guard sure else { return }

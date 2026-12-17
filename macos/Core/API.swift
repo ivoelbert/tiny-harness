@@ -11,8 +11,8 @@ let DEFAULT_SERVER = URL(string: "https://tiny-harness.ivo-elbert1.workers.dev")
 
 struct Profile: Decodable { var name: String; var email: String; var avatar: String? }
 enum Plan: String {
-	case claude, gemini
-	var name: String { rawValue.capitalized }
+	case claude, gemini, codex
+	var name: String { self == .codex ? "ChatGPT" : rawValue.capitalized }
 }
 
 struct PlanInfo: Decodable { var state: String; var connectedAt: Double?; var expiresAt: Double? }
@@ -20,23 +20,37 @@ struct Me: Decodable {
 	var profile: Profile?
 	var claude: PlanInfo?
 	var gemini: PlanInfo?
-	let offersGemini: Bool
+	var codex: PlanInfo?
+	let plans: [Plan]
 	let billing: Bool?
 
-	private enum CodingKeys: CodingKey { case profile, claude, gemini, billing }
+	private enum CodingKeys: CodingKey { case profile, claude, gemini, codex, billing }
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)
 		profile = try c.decodeIfPresent(Profile.self, forKey: .profile)
 		billing = try c.decodeIfPresent(Bool.self, forKey: .billing)
 		claude = try c.decodeIfPresent(PlanInfo.self, forKey: .claude)
 		// A missing key hides the personal preview. An explicit null offers sign-in.
-		offersGemini = c.contains(.gemini)
+		plans = [.claude] + (c.contains(.gemini) ? [.gemini] : []) + (c.contains(.codex) ? [.codex] : [])
 		gemini = try c.decodeIfPresent(PlanInfo.self, forKey: .gemini)
+		codex = try c.decodeIfPresent(PlanInfo.self, forKey: .codex)
 	}
 
 	subscript(plan: Plan) -> PlanInfo? {
-		get { plan == .gemini ? gemini : claude }
-		set { if plan == .gemini { gemini = newValue } else { claude = newValue } }
+		get {
+			switch plan {
+			case .claude: claude
+			case .gemini: gemini
+			case .codex: codex
+			}
+		}
+		set {
+			switch plan {
+			case .claude: claude = newValue
+			case .gemini: gemini = newValue
+			case .codex: codex = newValue
+			}
+		}
 	}
 }
 struct Bill: Decodable {
@@ -253,8 +267,8 @@ final class API {
 		if method == "POST", path.hasSuffix("/messages"), (body as? [String: Any])?["queue"] as? Bool != true {
 			request.timeoutInterval = 13 * 60
 		}
-		// The first Gemini sign-in starts a private machine and installs Antigravity.
-		if method == "POST", path == "/api/gemini" { request.timeoutInterval = 5 * 60 }
+		// Starting a private machine and saving its first snapshot can take a few minutes.
+		if method == "POST", ["/api/gemini", "/api/codex", "/api/codex/check"].contains(path) { request.timeoutInterval = 5 * 60 }
 		if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
 		if let body {
 			request.setValue("application/json", forHTTPHeaderField: "content-type")

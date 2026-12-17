@@ -94,9 +94,9 @@ struct TinyHarnessApp: App {
 				}
 			}
 			CommandGroup(after: .appSettings) {
-				Button(app.planTitle(.claude)) { app.sheet = .plan(.claude) }
-					.disabled(!signedIn)
-				if app.offersGemini { Button(app.planTitle(.gemini)) { app.sheet = .plan(.gemini) } }
+				ForEach(app.plans, id: \.self) { plan in
+					Button(app.planTitle(plan)) { app.sheet = .plan(plan) }.disabled(!signedIn)
+				}
 				Button("Connections…") { app.sheet = .connections(nil) }
 					.disabled(!signedIn)
 				if app.me?.billing == true { Button("Debug…") { app.sheet = .billing } }
@@ -266,7 +266,7 @@ struct PreferencesView: View {
 			if app.phase == .signedIn, let profile = app.me?.profile {
 				Section("Account") {
 					LabeledContent(profile.name, value: profile.email)
-					ForEach(app.offersGemini ? [Plan.claude, .gemini] : [.claude], id: \.self) { plan in
+					ForEach(app.plans, id: \.self) { plan in
 						LabeledContent(plan.name) {
 							Button(app.planTitle(plan)) {
 								app.sheet = .plan(plan)

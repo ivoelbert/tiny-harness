@@ -15,9 +15,8 @@ struct SessionPlace: View {
 			TranscriptView(session: session)
 			if let error = session.checkoutError { CheckoutError(session: session, text: error) }
 			if session.ready && !session.queueRows.isEmpty { QueuedMessages(session: session) }
-			// An archived project takes no new sessions until it is restored.
 			if session.models.isEmpty {
-				Text("Gemini is no longer available. This session is read-only.")
+				Text("\(session.plan.name) is no longer available. This session is read-only.")
 					.font(.jost(14)).foregroundStyle(Th.ink2).padding(16)
 			} else if !(session.id == nil && project?.archived == true) { Composer(session: session) }
 		}
@@ -131,8 +130,8 @@ struct WelcomeView: View {
 			}
 			if project?.archived == true {
 				Text("This project is archived. Restore it to start sessions here.").font(.jost(14)).foregroundStyle(Th.ink2).padding(.top, 4)
-			} else if session.geminiUnavailable {
-				Text("Gemini is no longer available. Choose another model to send this draft.").font(.jost(14)).foregroundStyle(Th.ink2).padding(.top, 4)
+			} else if session.planUnavailable {
+				Text("\(session.plan.name) is no longer available. Choose another model to send this draft.").font(.jost(14)).foregroundStyle(Th.ink2).padding(.top, 4)
 			} else if app.me?[session.plan]?.state != "connected" {
 				ConnectCard(plan: session.plan).padding(.top, repo ? 0 : 16)
 			}
@@ -155,8 +154,12 @@ private struct ConnectCard: View {
 
 	var body: some View {
 		let ended = app.me?[plan]?.state == "ended"
-		let title = ended ? "Reconnect \(plan.name)" : plan == .gemini ? "Connect Gemini" : "Connect your Claude plan"
-		let detail = plan == .gemini ? "Neon uses your Google AI Pro or Ultra plan, without extra credits." : "Sessions run on your Pro or Max plan. It takes a minute, once."
+		let title = ended ? "Reconnect \(plan.name)" : plan == .claude ? "Connect your Claude plan" : "Connect \(plan.name)"
+		let detail = switch plan {
+		case .claude: "Sessions run on your Pro or Max plan. It takes a minute, once."
+		case .gemini: "Neon uses your Google AI Pro or Ultra plan, without extra credits."
+		case .codex: "Codex runs on your private Cloudflare machine using your ChatGPT plan."
+		}
 		HStack(spacing: 14) {
 			Icon(name: "spark").foregroundStyle(Th.white).frame(width: 36, height: 36).background(Th.red)
 			VStack(alignment: .leading, spacing: 2) {

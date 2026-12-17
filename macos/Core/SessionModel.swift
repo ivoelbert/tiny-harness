@@ -85,6 +85,28 @@ struct QueuedMessage: Identifiable {
 
 typealias ModelOption = (value: String, label: String, hint: String)
 let NEON: ModelOption = ("neon", "Gemini 4 Neon", "Google AI Pro or Ultra · Antigravity")
+let CODEX: [ModelOption] = [
+	("gpt-6.3-astra", "GPT-6.3 Astra", "ChatGPT · Complex, long-running work"),
+	("gpt-6.2-astra", "GPT-6.2 Astra", "ChatGPT · Deep reasoning"),
+	("gpt-6.2-sol", "GPT-6.2 Sol", "ChatGPT · Faster everyday coding"),
+]
+
+extension Plan {
+	init(model: String?) {
+		if model == NEON.value { self = .gemini }
+		else if CODEX.contains(where: { $0.value == model }) { self = .codex }
+		else { self = .claude }
+	}
+
+	var models: [ModelOption] {
+		switch self {
+		case .claude: MODELS
+		case .gemini: [NEON]
+		case .codex: CODEX
+		}
+	}
+}
+
 let MODELS: [ModelOption] = [
 	("opus", "Opus", "Strong all-rounder for long tasks"),
 	("fable", "Fable", "Deepest reasoning, slower"),
@@ -152,16 +174,15 @@ final class SessionModel {
 
 	var showStatus: Bool { running && ready }
 	var hasText: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-	var plan: Plan { model == NEON.value ? .gemini : .claude }
-	var geminiUnavailable: Bool { plan == .gemini && app?.offersGemini != true }
+	var plan: Plan { Plan(model: model) }
+	var planUnavailable: Bool { app?.plans.contains(plan) != true }
 	var modelName: String { Self.modelName(model) }
 	private static func modelName(_ model: String) -> String {
-		model == NEON.value ? NEON.label : MODELS.first { $0.value == model }?.label ?? model
+		Plan(model: model).models.first { $0.value == model }?.label ?? model
 	}
 	var models: [ModelOption] {
 		if id == nil { return app?.newSessionModels ?? MODELS }
-		if plan == .gemini { return geminiUnavailable ? [] : [NEON] }
-		return MODELS
+		return planUnavailable ? [] : plan.models
 	}
 
 	init(id: String?, projectId: String?, model: String, effort: String, app: AppModel) {
@@ -622,8 +643,8 @@ final class SessionModel {
 	// An idle session shows the message at once. While busy only the stream knows whether the new message
 	// queued or started a turn straight away, and we must not disturb the turn already on screen.
 	func send() async {
-		guard let app, hasText, ready, !sending, !stopping, !geminiUnavailable else { return }
-		if plan == .gemini && app.me?.gemini?.state != "connected" { app.sheet = .plan(.gemini); return }
+		guard let app, hasText, ready, !sending, !stopping, !planUnavailable else { return }
+		if plan != .claude && app.me?[plan]?.state != "connected" { app.sheet = .plan(plan); return }
 		let queue = running
 		let text = draft
 		let model = self.model, effort = self.effort

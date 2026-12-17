@@ -305,16 +305,20 @@ private struct SidebarFoot: View {
 	var body: some View {
 		@Bindable var shell = shell
 		let profile = app.me?.profile
-		let claude = app.me?.claude?.state == "connected"
-		let gemini = app.me?.gemini?.state == "connected"
-		let subtitle = gemini ? (claude ? "Claude and Gemini" : "Gemini plan")
-			: claude ? "Claude plan" : app.me?.claude?.state == "ended" ? "Reconnect Claude" : "Claude not connected"
+		let connected = app.connectedPlans.map(\.name)
+		let subtitle = switch connected.count {
+		case 0: app.me?.claude?.state == "ended" ? "Reconnect Claude" : "No plan connected"
+		case 1: "\(connected[0]) plan"
+		case 2: connected.joined(separator: " and ")
+		default: "\(connected.count) plans connected"
+		}
 		VStack(spacing: 8) {
 			update
 			Menu {
 				Section("\(profile?.name ?? "") · \(profile?.email ?? "")") {
-					Button(app.planTitle(.claude)) { app.sheet = .plan(.claude) }
-					if app.offersGemini { Button(app.planTitle(.gemini)) { app.sheet = .plan(.gemini) } }
+					ForEach(app.plans, id: \.self) { plan in
+						Button(app.planTitle(plan)) { app.sheet = .plan(plan) }
+					}
 					Button("Connections…") { app.sheet = .connections(nil) }
 					if app.me?.billing == true { Button("Debug…") { app.sheet = .billing } }
 					Picker("Appearance", selection: $shell.appearance) {
@@ -333,7 +337,7 @@ private struct SidebarFoot: View {
 						Text(profile?.name ?? "").fontWeight(.medium).lineLimit(1)
 						Text(subtitle)
 							.font(.caption)
-							.foregroundStyle(claude || gemini ? AnyShapeStyle(.secondary) : AnyShapeStyle(Th.danger))
+							.foregroundStyle(connected.isEmpty ? AnyShapeStyle(Th.danger) : AnyShapeStyle(.secondary))
 					}
 					Spacer(minLength: 0)
 				}

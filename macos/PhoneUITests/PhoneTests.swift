@@ -198,6 +198,27 @@ final class PhoneTests: PhoneTestCase {
 		XCTAssertTrue(chip.label.contains("Sonnet"), "The chip reads “\(chip.label)”.")
 	}
 
+	func testChatGPTReconnectAndModelChoice() {
+		launch(state: "codex-ended,no-claude,gemini")
+		app.buttons["account"].firstMatch.tap()
+		button("Reconnect ChatGPT").tap()
+		appears(button("Copy Command"), "The Cloudflare command")
+		button("Check Connection").tap()
+		appears(app.staticTexts["ChatGPT Is Connected"], "The reconnected plan")
+		app.buttons["Done"].firstMatch.tap()
+		app.buttons["new-session"].firstMatch.tap()
+		let chip = app.buttons["model"].firstMatch
+		appears(chip, "The model menu")
+		chip.tap()
+		appears(button("Max"), "The effort scale")
+		XCTAssertTrue(app.buttons["opus"].firstMatch.isHittable)
+		XCTAssertLessThan(button("Max").frame.maxY, chip.frame.minY)
+		app.buttons["gpt-6.2-sol"].firstMatch.tap()
+		button("Max").tap()
+		XCTAssertTrue(chip.label.contains("GPT-6.2 Sol"), chip.label)
+		XCTAssertTrue(chip.label.contains("Max"), chip.label)
+	}
+
 	func testGeminiPlanAndNeonEffort() {
 		launch(state: "gemini,no-claude")
 		app.buttons["account"].firstMatch.tap()

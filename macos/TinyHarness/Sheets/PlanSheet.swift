@@ -7,7 +7,64 @@ struct PlanSheet: View {
 
 	var body: some View {
 		if app.me?[plan]?.state == "connected" { ConnectedPlan(plan: plan) }
+		else if plan == .codex { CodexSteps(connect: PlanConnect(app: app, plan: plan)) }
 		else { ConnectSteps(connect: PlanConnect(app: app, plan: plan)) }
+	}
+}
+
+// Codex signs in on the private machine. Only the command, never the sign-in code, passes through the app.
+private struct CodexSteps: View {
+	@Environment(AppModel.self) private var app
+	@Environment(\.dismiss) private var dismiss
+	@State var connect: PlanConnect
+	@State private var copied = false
+
+	var body: some View {
+		let ended = app.me?.codex?.state == "ended"
+		SheetPage(title: ended ? "Reconnect ChatGPT" : "Connect ChatGPT",
+			lede: "Sign in once on your private Cloudflare machine. You can then use your ChatGPT plan on all your devices.") {
+			Section {
+				if let command = connect.command {
+					// The machine ID is not a word. Don't insert hyphens when it wraps on the phone.
+					Text(verbatim: command).typesettingLanguage(.explicit(.init(identifier: "zxx")))
+						.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+					Button(copied ? "Copied" : "Copy Command") {
+						Clipboard.copy(command)
+						copied = true
+					}
+					.task(id: copied) {
+						guard copied else { return }
+						try? await Task.sleep(for: .seconds(1.6))
+						copied = false
+					}
+				} else if connect.preparing {
+					Text("Starting your Codex machine…")
+				} else {
+					Button("Try Again") { Task { await connect.prepare() } }
+				}
+			} header: {
+				Text("1. Run this in Terminal on your Mac")
+			} footer: {
+				Text("Use Node.js and Wrangler signed in to your Cloudflare account.")
+			}
+			Section("2. Sign in with ChatGPT") {
+				Text("Open the link in Terminal and enter the code only on OpenAI’s page. Come back here within 10 minutes to check the connection.")
+				SheetError(text: connect.error)
+			}
+		}
+		.toolbar {
+			if ended {
+				ToolbarItem(placement: .sheetAside) { Button("Disconnect…", role: .destructive) { Task { await app.disconnect(.codex) } }.disabled(connect.preparing) }
+			}
+			ToolbarItem(placement: .cancellationAction) { Button("Not Now") { dismiss() } }
+			ToolbarItem(placement: .confirmationAction) {
+				Button { Task { await connect.prepare(check: true) } } label: {
+					BusyLabel(title: "Check Connection", busy: connect.preparing && connect.command != nil)
+				}
+				.disabled(connect.preparing || connect.command == nil)
+			}
+		}
+		.task { await connect.prepare() }
 	}
 }
 
@@ -92,11 +149,12 @@ private struct ConnectedPlan: View {
 	}
 
 	var body: some View {
-		SheetPage(
-			title: "\(plan.name) Is Connected",
-			lede: plan == .gemini ? "Choose Gemini 4 Neon in a new session. Antigravity uses your plan’s allowance and won’t spend extra credits."
-				: "Claude sessions count toward your plan’s limits, just as they do in Claude Code on your computer."
-		) {
+		let lede = switch plan {
+		case .claude: "Claude sessions count toward your plan’s limits, just as they do in Claude Code on your computer."
+		case .gemini: "Choose Gemini 4 Neon in a new session. Antigravity uses your plan’s allowance and won’t spend extra credits."
+		case .codex: "Choose a GPT model in a new session. Codex uses your ChatGPT allowance and runs one turn at a time."
+		}
+		SheetPage(title: "\(plan.name) Is Connected", lede: lede) {
 			if plan == .claude && !app.usage.isEmpty {
 				Section("Usage") {
 					ForEach(app.usage, id: \.name) { window in
@@ -112,7 +170,7 @@ private struct ConnectedPlan: View {
 				}
 			}
 			Section {
-				LabeledContent("Plan", value: plan == .gemini ? "Google AI Pro or Ultra" : "Your Claude plan")
+				LabeledContent("Plan", value: plan == .gemini ? "Google AI Pro or Ultra" : "Your \(plan.name) plan")
 				LabeledContent("Connected", value: day(app.me?[plan]?.connectedAt))
 				if let expiry = app.me?[plan]?.expiresAt { LabeledContent("Good until", value: day(expiry)) }
 			}

@@ -30,7 +30,7 @@ struct Home: View {
 		let waiting = app.schedules.waitingCount
 		let ended = app.me?.claude?.state == "ended"
 		// Sessions run on the person's plan, so the list says first when none is connected.
-		if app.me?.claude?.state != "connected" && app.me?.gemini?.state != "connected" {
+		if app.connectedPlans.isEmpty {
 			Section {
 				Button { app.sheet = .plan(.claude) } label: {
 					Label(ended ? "Reconnect Claude" : "Connect Your Claude Plan", systemImage: "exclamationmark.circle")
@@ -182,9 +182,8 @@ private struct AccountMenu: View {
 		let profile = app.me?.profile
 		Menu {
 			Section([profile?.name, profile?.email].compactMap { $0 }.joined(separator: " · ")) {
-				Button(app.planTitle(.claude), systemImage: "sparkle") { app.sheet = .plan(.claude) }
-				if app.offersGemini {
-					Button(app.planTitle(.gemini), systemImage: "sparkles") { app.sheet = .plan(.gemini) }
+				ForEach(app.plans, id: \.self) { plan in
+					Button(app.planTitle(plan), systemImage: plan == .claude ? "sparkle" : "sparkles") { app.sheet = .plan(plan) }
 				}
 				Button("Connections…", systemImage: "powerplug") { app.sheet = .connections(nil) }
 				if app.me?.billing == true { Button("Debug…", systemImage: "chart.bar") { app.sheet = .billing } }

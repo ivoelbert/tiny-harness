@@ -34,9 +34,11 @@ actor Demo: Transport {
 		var me = read("me.json") as? [String: Any] ?? [:]
 		if state.contains("no-claude") { me["claude"] = NSNull() }
 		if state.contains("claude-ended"), var claude = me["claude"] as? [String: Any] { claude["state"] = "ended"; me["claude"] = claude }
-		if state.contains("no-gemini") { me["gemini"] = NSNull() }
-		if state.contains("gemini") || state.contains("gemini-ended") {
-			me["gemini"] = ["state": state.contains("gemini-ended") ? "ended" : "connected", "connectedAt": Date().timeIntervalSince1970 * 1000]
+		for plan in ["gemini", "codex"] {
+			if state.contains("no-\(plan)") { me[plan] = NSNull() }
+			if state.contains(plan) || state.contains("\(plan)-ended") {
+				me[plan] = ["state": state.contains("\(plan)-ended") ? "ended" : "connected", "connectedAt": Date().timeIntervalSince1970 * 1000]
+			}
 		}
 		if state.contains("no-billing") { me["billing"] = false }
 		self.me = me
@@ -196,6 +198,16 @@ actor Demo: Transport {
 			if let project { projectServers[project] = all } else { servers = all }
 			return saved
 
+		case ("POST", "codex", _) where me["codex"] != nil:
+			if let info = me["codex"] as? [String: Any], info["state"] as? String == "connected" {
+				return ["step": "connected", "codex": info]
+			}
+			if at(1) == "check" && !state.contains("codex-pending") {
+				let info: [String: Any] = ["state": "connected", "connectedAt": now()]
+				me["codex"] = info
+				return ["step": "connected", "codex": info]
+			}
+			return ["step": "terminal", "instance": String(repeating: "45a1bd72f073ce90", count: 4)]
 		case ("POST", "gemini", 1) where me["gemini"] != nil:
 			if let info = me["gemini"] as? [String: Any], let state = info["state"] as? String,
 				state == "connected" || body["reset"] as? Double != info["connectedAt"] as? Double {
@@ -208,9 +220,9 @@ actor Demo: Transport {
 			let gemini: [String: Any] = ["state": "connected", "connectedAt": now()]
 			me["gemini"] = gemini
 			return ["step": "connected", "gemini": gemini]
-		case ("DELETE", "gemini", 1) where me["gemini"] != nil:
-			me["gemini"] = NSNull()
-			for row in sessions where row["model"] as? String == "neon" {
+		case ("DELETE", let plan?, 1) where (plan == "gemini" || plan == "codex") && me[plan] != nil:
+			me[plan] = NSNull()
+			for row in sessions where Plan(model: row["model"] as? String).rawValue == plan {
 				if let id = row["id"] as? String { turns[id]?.cancel() }
 			}
 			return [:] as [String: Any]
@@ -352,9 +364,9 @@ actor Demo: Transport {
 	private func message(_ id: String, _ body: [String: Any]) throws -> [String: Any] {
 		let index = try session(id)
 		let text = body["text"] as? String ?? ""
-		let plan = sessions[index]["model"] as? String == "neon" ? "gemini" : "claude"
-		if (me[plan] as? [String: Any])?["state"] as? String != "connected" {
-			return ["accepted": false, "reason": "Connect your \(plan.capitalized) plan to send messages.", "code": "\(plan)-missing"]
+		let plan = Plan(model: sessions[index]["model"] as? String)
+		if (me[plan.rawValue] as? [String: Any])?["state"] as? String != "connected" {
+			return ["accepted": false, "reason": "Connect your \(plan.name) plan to send messages.", "code": "\(plan.rawValue)-missing"]
 		}
 		if text.contains("no branch") { return ["accepted": false, "reason": "The branch “\(body["branch"] as? String ?? "main")” does not exist in this repository.", "code": "checkout"] }
 		let busy = sessions[index]["running"] as? Bool == true
@@ -444,7 +456,7 @@ actor Demo: Transport {
 		let next = queues[id]?.first
 		if next != nil { end["continuing"] = true }
 		emit(id, end)
-		if !stopped && !failed && sessions.first(where: { $0["id"] as? String == id })?["model"] as? String != "neon" { emit(id, saved(turn)) }
+		if !stopped && !failed && Plan(model: sessions.first(where: { $0["id"] as? String == id })?["model"] as? String) == .claude { emit(id, saved(turn)) }
 		if let next {
 			queues[id]?.removeFirst()
 			begin(id, next)
