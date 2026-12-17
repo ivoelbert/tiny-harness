@@ -16,7 +16,9 @@ const hooks = registerHooks({
 });
 const { Session } = await import("../src/session.ts");
 const { Registry } = await import("../src/registry.ts");
-const { SchedulesEgress, ThreadsEgress } = await import("../src/egress.ts");
+const { GitHubEgress, McpEgress, SchedulesEgress, ThreadsEgress } = await import("../src/egress.ts");
+const { CHECKOUT } = await import("../src/checkout.ts");
+const { catalogEntry } = await import("../src/catalog.ts");
 const { default: worker, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
 hooks.deregister();
 
@@ -78,8 +80,11 @@ class Machine {
 	setInactivityTimeout() {}
 	interceptOutboundHttp(host, handler) {
 		if (host === "schedules.internal") this.schedules = handler;
+		if (host === "mcp.internal") this.mcp = handler;
 	}
-	interceptOutboundHttps() {}
+	interceptOutboundHttps(host, handler) {
+		if (host === "api.github.com") this.github = handler;
+	}
 	monitor() { return new Promise(() => {}); }
 	snapshotContainer() { return { id: "disk" }; }
 	async exec([,, script, op, , from, ...args], options) {
@@ -144,7 +149,8 @@ function family() {
 	const ctx = { storage: storage(), waitUntil: (p) => { void p; } };
 	ctx.storage.kv.put("claude", { expiresAt: Date.now() + 60000 });
 	function get(id) {
-		const exports = new Proxy({}, { get: (_, name) => name === "SchedulesEgress" ? props => new SchedulesEgress(props, env) : () => ({}) });
+		const handlers = { GitHubEgress, McpEgress, SchedulesEgress };
+		const exports = new Proxy({}, { get: (_, name) => handlers[name] ? options => new handlers[name]({ ...options, waitUntil: ctx.waitUntil }, env) : () => ({}) });
 		if (!contexts.has(id)) contexts.set(id, { ...ctx, id, storage: storage(), container: new Machine(), exports, blockConcurrencyWhile: (f) => f() });
 		if (!sessions.has(id)) sessions.set(id, new Session(contexts.get(id), env));
 		return sessions.get(id);
@@ -183,32 +189,35 @@ async function slackFixture(t, native = false) {
 	Object.assign(env, { MCP_KEY: "ab".repeat(32), SLACK_CLIENT_ID: "app", SLACK_CLIENT_SECRET: crypto.randomUUID(), SLACK_SIGNING_SECRET: signing,
 		SLACK: { getByName(id) { assert.equal(id, "T1"); return bot; } } });
 	const posts = [], prompts = [], answers = [], messages = [];
-	const history = { delay: 0, calls: 0, git: "", rejectStatus: false };
+	const history = { delay: 0, calls: 0, checkout: [], rejectStatus: false };
 	const statuses = [];
 	env.SESSION.newUniqueId = () => {
 		const id = crypto.randomUUID();
 		get(id);
 		const exec = machine(id).exec.bind(machine(id));
 		machine(id).exec = async (args, options) => {
-			if (args[2].includes("git log")) history.git = await new Response(options.stdin).text();
+			if (args[2] === CHECKOUT) history.checkout.push(args.slice(4));
 			if (!args[2].includes("exec claude")) return exec(args, options);
 			prompts.push({ id, tools: args[4], input: await new Response(options.stdin).text() });
-			return { output: () => ({ exitCode: 0, stdout: Buffer.from(JSON.stringify({ result: answers.shift() })) }) };
+			const answer = answers.shift();
+			const result = typeof answer === "function" ? await answer(machine(id)) : answer;
+			return { output: () => ({ exitCode: 0, stdout: Buffer.from(JSON.stringify({ result })) }) };
 		};
 		return id;
 	};
 	t.mock.method(globalThis, "fetch", async (url, options) => {
+		if (String(url) === "https://tracker.example/mcp") {
+			const { id, method, params } = JSON.parse(options.body);
+			if (method === "server/discover") return Response.json({ jsonrpc: "2.0", id, result: { supportedVersions: ["2026-07-28"], capabilities: { tools: {} } } });
+			assert.equal(method, "tools/call");
+			assert.equal(params.name, "search");
+			return Response.json({ jsonrpc: "2.0", id, result: { resultType: "complete", content: [{ type: "text", text: "Issue 42" }] } });
+		}
 		// Workers at our compatibility date reject "error" before contacting Slack or GitHub.
 		assert.equal(options.redirect, "manual");
 		const method = new URL(url).pathname.split("/").pop();
-		if (method === "pulls") {
-			assert.equal(url.origin + url.pathname, "https://api.github.com/repos/acme/site/pulls");
-			assert.equal(url.searchParams.get("base"), "release/v2");
-			assert.equal(options.headers.has("authorization"), false);
-			return Response.json([
-				{ number: 123, merged_at: "2026-09-01", merge_commit_sha: "0123456", body: "Improve navigation" },
-				{ number: 124, merged_at: null, body: "Abandoned" },
-			]);
+		if (url === "https://api.github.com/repos/acme/site/actions/runs") {
+			return Response.json({ privateRuns: options.headers.get("authorization") === "Bearer fixture-project" });
 		}
 		if (method === "oauth.v2.access") return Response.json({ ok: true, access_token: grant, team: { id: "T1", name: "Team" }, bot_user_id: "B1", authed_user: { id: "U1" } });
 		assert.equal(options.headers.authorization, `Bearer ${grant}`);
@@ -260,7 +269,7 @@ async function slackFixture(t, native = false) {
 	const mention = (ts, text, fields = {}) => hook({ type: "event_callback", team_id: "T1", event_id: `Ev${ts}`, event: { type: "app_mention", channel: "C1", thread_ts: "1.0", ts, user: "U1", text: `<@B1> ${text}`, ...fields } });
 	const pick = (ts, project, member = "U1") => hook({ type: "block_actions", team: { id: "T1" }, channel: { id: "C1" }, user: { id: member }, actions: [{ action_id: "tiny_project", block_id: `Ev${ts}`, selected_option: { value: project.id } }] });
 	const tick = () => { bot = new Slack(ctx, env); return bot.alarm(); };
-	return { ...f, one, two, link, tick, send, hook, mention, pick, posts, prompts, answers, messages, history, statuses, alarm: () => ctx.storage.alarm };
+	return { ...f, user, one, two, link, tick, send, hook, mention, pick, posts, prompts, answers, messages, history, statuses, alarm: () => ctx.storage.alarm };
 }
 
 test("only the Slack installer can route a signed mention; project choices are private and single-use", async t => {
@@ -364,7 +373,7 @@ test("Tiny clears its Slack status when only the owner receives an error", async
 	assert.deepEqual(statuses.map(s => s.status), ["is looking into it…", ""]);
 });
 
-test("Slack questions use the project's branch and merged PRs, and stop when the project is archived", async t => {
+test("Slack questions use the project's branch and stop when the project is archived", async t => {
 	const { one, link, tick, history, answers, mention, registry, prompts, posts, statuses } = await slackFixture(t);
 	const settings = { ...one, repo: "acme/site", branch: "release/v2", setup: "npm ci" };
 	registry.saveProject(one.id, settings);
@@ -373,7 +382,7 @@ test("Slack questions use the project's branch and merged PRs, and stop when the
 	answers.push("answer", `${answer} <!channel>`);
 	await mention("2.0", "Can you check?");
 	await tick();
-	assert.deepEqual(JSON.parse(history.git), { number: 123, commit: "0123456", summary: "Improve navigation" });
+	assert.deepEqual(history.checkout, [["acme/site", "release/v2"]]);
 	assert.deepEqual(statuses, [{ channel_id: "C1", thread_ts: "1.0", status: "is looking into it…", prompts: 0 }]);
 	assert.deepEqual(posts, [{ method: "chat.postMessage", channel: "C1", thread_ts: "1.0", markdown_text: `${answer} &lt;!channel&gt;`, unfurl_links: false, unfurl_media: false }]);
 	registry.saveProject(one.id, { ...settings, archived: true });
@@ -381,6 +390,39 @@ test("Slack questions use the project's branch and merged PRs, and stop when the
 	await tick();
 	assert.equal(prompts.length, 2);
 	assert.match(posts.at(-1).text, /isn’t available/);
+});
+
+test("Slack questions use only the selected project's GitHub and MCP connections, then release them", async t => {
+	const { env, user, one, link, tick, answers, mention, registry, posts, prompts, machine, events } = await slackFixture(t);
+	const project = {
+		mcpUsable: () => ["github", "tracker"],
+		mcpOpen: name => name === "github" ? { url: catalogEntry(name).url, signedIn: true, tools: null } : { url: "https://tracker.example/mcp", headers: {}, tools: ["search"] },
+		oauthToken: () => "fixture-project",
+	};
+	env.REGISTRY.getByName = name => name === `${user}:${one.id}` ? project : registry;
+	await registry.mcpPut("personal", "Personal", { url: "https://example.org/mcp", headers: {}, tools: null });
+	await link(one);
+	const runs = async m => (await (await m.github.fetch(new Request("https://api.github.com/repos/acme/site/actions/runs"))).json()).privateRuns;
+	const servers = async m => (await (await m.mcp.fetch(new Request("http://mcp.internal/"))).json()).servers.map(s => s.name);
+	answers.push(async m => {
+		assert.equal(await runs(m), false);
+		assert.deepEqual(await servers(m), []);
+		return "answer";
+	}, async m => {
+		assert.equal(await runs(m), true);
+		assert.deepEqual(await servers(m), ["tracker"]);
+		assert.equal((await m.mcp.fetch(new Request("http://mcp.internal/tracker/disabled", { method: "POST" }))).status, 404);
+		const search = await m.mcp.fetch(new Request("http://mcp.internal/tracker/search", { method: "POST", body: "{}" }));
+		return (await search.json()).content[0].text;
+	});
+	await mention("2.0", "Can you check GitHub and the tracker?");
+	await tick();
+	assert.equal(posts[0].markdown_text, "Issue 42");
+	assert.deepEqual(events(prompts[1].id), []);
+	assert.deepEqual(JSON.parse(prompts[1].input).connections, ["github", "tracker"]);
+	const m = machine(prompts[1].id);
+	assert.equal(await runs(m), false);
+	assert.deepEqual(await servers(m), []);
 });
 
 test("Slack investigation stays out of the list, then work and follow-ups use the pinned project and exact turn", async t => {
@@ -391,7 +433,7 @@ test("Slack investigation stays out of the list, then work and follow-ups use th
 	answers.push("answer", "PR #123 changed it.", "work", "work", "new");
 	await mention("2.0", "Can you check Glide?");
 	await tick();
-	assert.deepEqual(prompts.map(p => p.tools), ["", "Read,Glob,Grep"]);
+	assert.deepEqual(prompts.map(p => p.tools), ["", "Bash"]);
 	assert.equal(prompts[0].input, "Can you check Glide?");
 	assert.match(prompts[1].input, /Weird UX/);
 	assert.equal(machine(prompts[0].id).running, false);

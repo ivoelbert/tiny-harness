@@ -4,7 +4,7 @@
 // writes its events to a file, so the turn survives this object being evicted or redeployed. This object
 // follows that file, copies the events into its SQLite log, and forwards them to open pages.
 import { DurableObject } from "cloudflare:workers";
-import { CHECKOUT, GIT_HOST, PREBUILD, PREPARE, recentMerges } from "./checkout";
+import { CHECKOUT, GIT_HOST, PREBUILD, PREPARE } from "./checkout";
 import { ANTHROPIC_HOST, GITHUB_HOSTS, SCHEDULES_HOST, THREADS_HOST } from "./egress";
 import { LineReader, classify, toStored, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
@@ -156,6 +156,7 @@ const KEEP_ALIVE = encoder.encode(": keep-alive\n\n");
 export class Session extends DurableObject<Env> {
 	private readonly sql: SqlStorage;
 	private readonly kv: SyncKvStorage;
+	private slackAccess?: { scope: string; choice: Connections };
 	private turn: Turn | undefined;
 	// The task that follows the running turn's output. At most one exists.
 	private following: Turn | undefined;
@@ -397,6 +398,8 @@ export class Session extends DurableObject<Env> {
 	}
 
 	mcpAccess() {
+		// A disposable machine must never fall back to standalone sessions' account connections.
+		if (!this.owner()) return this.slackAccess ?? { scope: undefined, choice: { on: [] } };
 		return { scope: this.kv.get<Setup>("setup")?.scope, choice: this.connections() };
 	}
 
@@ -420,7 +423,7 @@ export class Session extends DurableObject<Env> {
 	// Called by the MCP gateway for every tool call, so the log shows what was called even when the
 	// command that made the call hid it.
 	async recordMcp(call: { server: string; tool: string; ok: boolean; ms: number; arguments: string; error?: string }): Promise<void> {
-		this.append({ type: "harness.mcp", ...call });
+		if (this.owner()) this.append({ type: "harness.mcp", ...call });
 	}
 
 	// Called by the schedules gateway when the agent proposes a schedule or a change to one, so the conversation
@@ -508,12 +511,12 @@ export class Session extends DurableObject<Env> {
 		} else if (off) this.setConnections({ off });
 	}
 
-	// A Slack conversation uses a disposable machine, never a registered session or a saved disk. No project
-	// setup, shell, MCP, or session grants. Git gets only the same one-repo read as a fresh checkout.
+	// Only the answer gets the project's connections. No registered session, saved disk or tool log.
 	async slackConversation(user: string, project: Project, text: string, history: string) {
 		if (this.owner() || this.container.running || this.snapshotId()) throw new Error("Expected a fresh machine.");
 		try {
 			await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user } }));
+			await this.interceptConnections(user);
 			await this.ensureContainer(undefined, DEFAULT_MACHINE);
 			const ask = async (prompt: string, tools: string, stdin: string) => {
 				const result = await this.run('exec claude -p --output-format json --no-session-persistence --setting-sources "" --strict-mcp-config --permission-mode bypassPermissions --model sonnet --effort low --tools "$1" --system-prompt "$2" 2>/dev/null', [tools, prompt], { stdin, cwd: "/workspace", timeoutMs: 180_000 });
@@ -525,21 +528,13 @@ export class Session extends DurableObject<Env> {
 			const intent = (await ask(SLACK_INTENT, "", text)).toLowerCase();
 			if (intent === "work" || intent === "new") return { intent } as const;
 			if (intent !== "answer") return { reply: "Should I investigate or make a change?" };
-			if (project.repo) {
-				const [merges] = await Promise.all([
-					recentMerges(this.env, connectionRegistry(user, project.id), project.repo, project.branch),
-					this.git(user, project.repo, project.accountCheckout, CHECKOUT, project.branch),
-				]);
-				const log = await this.run(`
-set -e
-cat > /tmp/tiny-history
-git log -250 --name-only --format='%H %s%n%b' | head -c 2000000 >> /tmp/tiny-history
-cp -T --remove-destination /tmp/tiny-history .tiny-history`, [], { cwd: "/workspace", stdin: merges.map(p => JSON.stringify(p)).join("\n") + "\n" });
-				if (log.exitCode !== 0) throw new Error("Couldn’t prepare project history.");
-			}
-			const question = JSON.stringify({ project: project.name, repo: project.repo, history, question: text });
-			return { reply: await ask(SLACK_ANSWER, "Read,Glob,Grep", question) };
+			if (project.repo) await this.git(user, project.repo, project.accountCheckout, CHECKOUT, project.branch);
+			const connections = await this.env.REGISTRY.getByName(connectionRegistry(user, project.id)).mcpUsable({});
+			this.slackAccess = { scope: project.id, choice: { on: connections } };
+			const question = JSON.stringify({ project: project.name, repo: project.repo, connections, history, question: text });
+			return { reply: await ask(SLACK_ANSWER, "Bash", question) };
 		} finally {
+			this.slackAccess = undefined;
 			if (this.container.running) await this.container.destroy();
 		}
 	}
@@ -1051,10 +1046,15 @@ cp -T --remove-destination /tmp/tiny-history .tiny-history`, [], { cwd: "/worksp
 		if (!user) return;
 		const claude = this.provider() ? undefined : user;
 		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user: claude } }));
-		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props: { session: this.ctx.id.toString(), user } }));
+		await this.interceptConnections(user);
 		await this.container.interceptOutboundHttp(SCHEDULES_HOST, this.ctx.exports.SchedulesEgress({ props: { session: this.ctx.id.toString(), user } }));
 		await this.container.interceptOutboundHttp(THREADS_HOST, this.ctx.exports.ThreadsEgress({ props: { session: this.ctx.id.toString(), user: claude } }));
-		const github = this.ctx.exports.GitHubEgress({ props: { session: this.ctx.id.toString(), user } });
+	}
+
+	private async interceptConnections(user: string) {
+		const props = { session: this.ctx.id.toString(), user };
+		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props }));
+		const github = this.ctx.exports.GitHubEgress({ props });
 		for (const host of GITHUB_HOSTS) await this.container.interceptOutboundHttps(host, github);
 	}
 

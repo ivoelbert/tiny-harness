@@ -16,25 +16,6 @@ export async function githubToken(env: Env, registryName: string) {
 
 type Repository = { full_name: string; default_branch: string; private: boolean };
 
-// A Slack investigation can match commits to recent merges, without giving the CLI GitHub access.
-// Private PRs require the project's connection. The account's checkout grant stays limited to Git.
-export async function recentMerges(env: Env, registryName: string, repo: string, branch: string) {
-	type Pull = { number: number; title: string; body: string | null; merge_commit_sha: string; merged_at: string | null };
-	const url = new URL(`https://api.github.com/repos/${repo}/pulls`);
-	url.search = new URLSearchParams({ base: branch, state: "closed", sort: "updated", direction: "desc" }).toString();
-	const headers = new Headers({ "user-agent": "tiny-harness", accept: "application/vnd.github+json" });
-	try {
-		const token = await githubToken(env, registryName);
-		if (token) headers.set("authorization", `Bearer ${token}`);
-		const response = await fetch(url, { headers, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(8000) });
-		if (!response.ok) return [];
-		const pulls = await response.json<Pull[]>();
-		return pulls.filter(p => p.merged_at).map(p => ({ number: p.number, title: p.title, commit: p.merge_commit_sha, summary: p.body?.slice(0, 800) }));
-	} catch {
-		return []; // The checkout and git history are still useful when the API is unavailable.
-	}
-}
-
 export async function repositories(env: Env, user: string, page: number, search: string) {
 	const headers = new Headers({ "user-agent": "tiny-harness", accept: "application/vnd.github+json" });
 	const url = new URL(search ? "https://api.github.com/search/repositories" : "https://api.github.com/user/repos");

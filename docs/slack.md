@@ -6,7 +6,7 @@ If Channels says Slack needs setup, the person running tiny-harness must [enable
 
 ## Try it in a thread
 
-1. Reply to a report with “@Tiny, can you check what changed?” Tiny can inspect the project's branch, recent commits and recent merged pull requests. Questions use your Claude plan without adding a session to your list.
+1. Reply to a report with “@Tiny, can you check what changed?” Tiny can inspect the project's branch and use its connections to check pull requests, GitHub Actions runs and other sources. Questions use your Claude plan without adding a session to your list.
 2. Reply “@Tiny, please revert that PR.” Tiny starts a project session, links it in the thread and posts the result. To read private PR descriptions, push or open a PR, connect GitHub in the project's **Connections**. Access to clone a repository alone doesn't grant those permissions.
 3. Mention Tiny in the same thread for follow-ups. Ask for a separate session to start fresh. You can also open the session in any client. Replies to messages you send in the app aren’t automatically posted to Slack.
 
@@ -14,9 +14,9 @@ If a channel has several projects, name one or choose from Tiny’s private menu
 
 ## Who can use it
 
-Each workspace is linked to one tiny-harness account and the Slack member who authorized it. Only that member can ask Tiny to act. **Everyone who can see the thread can read Tiny’s answers**, including information from a private repository. Only connect channels where that is appropriate. Opening a session link still requires the owner’s tiny-harness sign-in.
+Each workspace is linked to one tiny-harness account and the Slack member who authorized it. Only that member can ask Tiny to act. Questions and new work sessions use the same project connections, including any write permissions. **Everyone who can see the thread can read Tiny’s answers**, including information from private repositories and connected services. Only connect channels where that is appropriate. Opening a session link still requires the owner’s tiny-harness sign-in.
 
-Tiny reads the thread when asked, including other people's messages. It sends thread context to Claude and uses the project's connections for work. It doesn't listen to ordinary channel conversations. Describe screenshots in words because Tiny doesn't download Slack attachments. Very long threads may be incomplete, and Slack can delay access to history for apps installed outside their home organization.
+Tiny reads the thread when asked, including other people's messages. It sends thread context to Claude. It doesn't listen to ordinary channel conversations. Describe screenshots in words because Tiny doesn't download Slack attachments. Very long threads may be incomplete, and Slack can delay access to history for apps installed outside their home organization.
 
 Turn off a channel to unlink just that project. **Forget workspace** removes the bot connection for all your projects, including DMs. Neither action deletes sessions, stops work already started, or removes Slack messages. To remove the app itself, uninstall Tiny in Slack.
 
