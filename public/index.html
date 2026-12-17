@@ -364,6 +364,11 @@
 		<span class="option-text">Gemini</span>
 		<span id="menu-gemini" class="menu-state"></span>
 	</button>
+	<button type="button" class="menu-item" data-action="codex" hidden>
+		<svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>
+		<span class="option-text">ChatGPT</span>
+		<span id="menu-codex" class="menu-state"></span>
+	</button>
 	<button type="button" class="menu-item" data-action="connections">
 		<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>
 		<span class="option-text">Connections</span>
@@ -404,6 +409,26 @@
 			<button type="button" class="icon-btn" data-close aria-label="Close">
 				<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
 			</button>
+		</div>
+		<div id="codex-setup" hidden>
+			<h2 id="codex-title">connect ChatGPT</h2>
+			<p class="sheet-lede">Sign in once on your private Cloudflare machine. Codex can keep working when you close this page.</p>
+			<ol class="how">
+				<li>
+					<label class="how-title" for="codex-command">Run this command in Terminal</label>
+					<textarea id="codex-command" readonly spellcheck="false" placeholder="Starting your machine…"></textarea>
+					<button type="button" id="codex-copy" class="btn btn-secondary claude-open">Copy command</button>
+				</li>
+				<li>
+					<span class="how-title">Sign in with ChatGPT</span>
+					<p class="sheet-lede">Open the link from Codex and enter the code shown in Terminal. Then come back here.</p>
+				</li>
+			</ol>
+			<p id="codex-error" class="field-error" role="alert"></p>
+			<div class="sheet-actions">
+				<button type="button" class="btn btn-ghost" data-close>Not now</button>
+				<button type="button" id="codex-check" class="btn btn-primary">Check connection</button>
+			</div>
 		</div>
 		<form id="claude-form">
 			<h2 id="claude-title"></h2>

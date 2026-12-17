@@ -27,19 +27,22 @@ const GEMINI_REFUSALS = {
 
 // The dialog shows the two steps, or the connected plan. Both are in the dialog from the start, so it only swaps them.
 function showState(connected) {
-	form.hidden = connected;
+	const codex = provider === "codex";
+	form.hidden = connected || codex;
+	$("codex-setup").hidden = connected || !codex;
 	$("claude-done").hidden = !connected;
-	dialog.setAttribute("aria-labelledby", connected ? "plan-connected" : "claude-title");
+	dialog.setAttribute("aria-labelledby", connected ? "plan-connected" : codex ? "codex-title" : "claude-title");
 	if (!connected) return;
 	const gemini = provider === "gemini";
-	$("plan-connected").textContent = gemini ? "gemini is connected" : "claude is connected";
-	$("plan-summary").textContent = gemini
+	$("plan-connected").textContent = codex ? "ChatGPT is connected" : gemini ? "gemini is connected" : "claude is connected";
+	$("plan-summary").textContent = codex ? "Choose a GPT model in a new session. Codex uses your ChatGPT allowance and runs one turn at a time."
+		: gemini
 		? "Choose Gemini 4 Neon in a new session. Antigravity uses your plan’s allowance and won’t spend extra credits."
 		: "Claude sessions count toward your plan's limits, as Claude Code on your computer would.";
-	$("plan-name").textContent = gemini ? "Google AI Pro or Ultra" : "Your Claude plan";
+	$("plan-name").textContent = codex ? "Your ChatGPT plan" : gemini ? "Google AI Pro or Ultra" : "Your Claude plan";
 	$("claude-when").textContent = longDate(state.me[provider].connectedAt);
-	$("plan-usage").hidden = $("plan-expiry").hidden = $("claude-until").hidden = gemini;
-	if (!gemini) $("claude-until").textContent = longDate(state.me.claude.expiresAt);
+	$("plan-usage").hidden = $("plan-expiry").hidden = $("claude-until").hidden = provider !== "claude";
+	if (provider === "claude") $("claude-until").textContent = longDate(state.me.claude.expiresAt);
 	codeField.value = "";
 	link.removeAttribute("href");
 }
@@ -97,9 +100,47 @@ function clearError() {
 	codeField.removeAttribute("aria-invalid");
 }
 
+const command = $("codex-command");
+const copy = $("codex-copy");
+const check = $("codex-check");
+async function prepareCodex(verify) {
+	const current = ++attempt;
+	check.disabled = true;
+	copy.disabled = !command.value;
+	$("codex-error").textContent = "";
+	const step = await api("POST", verify ? "/codex/check" : "/codex").catch(() => null);
+	if (current !== attempt || !state.me) return;
+	check.disabled = false;
+	if (step?.step === "connected") {
+		state.me.codex = step.codex;
+		planHooks.changed();
+		showState(true);
+		$("claude-done").querySelector(".btn-primary").focus();
+	} else if (step?.step === "terminal" && /^[a-f0-9]{64}$/.test(step.instance)) {
+		command.value = `npx wrangler@4.172.0 containers ssh ${step.instance} -- sh /opt/codex-login.sh`;
+		copy.disabled = false;
+		check.textContent = "Check connection";
+		if (verify) $("codex-error").textContent = "Codex hasn’t confirmed your sign-in yet. Finish in Terminal and check again.";
+	} else {
+		check.textContent = "Try again";
+		$("codex-error").textContent = "Couldn’t reach your Codex machine. Try again in a moment.";
+	}
+}
+check.addEventListener("click", () => prepareCodex(!!command.value));
+command.addEventListener("click", () => command.select());
+copy.addEventListener("click", async () => {
+	try {
+		await navigator.clipboard.writeText(command.value);
+		copy.textContent = "Copied";
+	} catch {
+		command.select();
+		$("codex-error").textContent = "Copy the selected command in the field above.";
+	}
+});
+
 export function openPlan(name) {
 	const gemini = name === "gemini";
-	if (gemini && state.me.gemini === undefined) return;
+	if (state.me[name] === undefined) return;
 	provider = name;
 	attempt++;
 	form.reset();
@@ -108,6 +149,16 @@ export function openPlan(name) {
 	codeField.readOnly = false;
 	const connected = state.me[name]?.state === "connected";
 	const ended = state.me[name]?.state === "ended";
+	showState(connected);
+	if (connected || name === "codex") {
+		dialog.showModal();
+		if (connected) return $("claude-done").querySelector(".btn-primary").focus();
+		$("codex-title").textContent = ended ? "reconnect ChatGPT" : "connect ChatGPT";
+		command.value = "";
+		copy.textContent = "Copy command";
+		check.textContent = "Check connection";
+		return prepareCodex(false);
+	}
 	$("claude-title").textContent = ended ? `reconnect ${name}` : gemini ? "connect gemini" : "connect your claude plan";
 	if (gemini) {
 		$("claude-lede").textContent = ended
@@ -125,16 +176,14 @@ export function openPlan(name) {
 		? "You sign in on Google’s own page. Your password stays with Google, and your credentials never enter a session."
 		: "This is Claude Code's own sign-in. tiny-harness never sees your password, and the connection is encrypted and never placed in a session's machine.";
 	$("plan-forget").hidden = !gemini || !ended;
-	showState(connected);
 	// Preparing a fresh Antigravity login replaces the old runtime. Don't do that just by opening the dialog.
 	if (gemini && ended) {
 		setOpenLink(null);
 		link.hidden = true;
 		$("plan-retry").textContent = "Reset and start sign-in";
 		$("plan-retry").hidden = false;
-	} else if (!connected) void prepareSignIn();
+	} else void prepareSignIn();
 	dialog.showModal();
-	if (connected) $("claude-done").querySelector(".btn-primary").focus();
 }
 dialog.addEventListener("close", () => {
 	if (dialog.open) return;
@@ -189,8 +238,9 @@ async function disconnect() {
 	const gemini = name === "gemini";
 	dialog.close();
 	const ok = await confirmAction({
-		title: `disconnect ${name}?`,
-		text: gemini
+		title: `disconnect ${name === "codex" ? "ChatGPT" : name}?`,
+		text: name === "codex" ? "This stops your Codex turns and removes the private machine and its conversation memory. Your messages and project files stay."
+			: gemini
 			? "This removes the Gemini runtime and erases its conversation memory. Your messages stay visible and your project files stay intact."
 			: "Claude sessions stop running on your plan until you connect it again. Your sessions and their files stay. To revoke the connection at Anthropic too, open claude.ai, then Settings, then Claude Code.",
 		ok: "Disconnect",
@@ -200,7 +250,7 @@ async function disconnect() {
 		await api("DELETE", `/${name}`);
 		state.me[name] = null;
 		planHooks.changed();
-		toast(gemini ? "Gemini is disconnected" : "Claude is disconnected");
+		toast(name === "codex" ? "ChatGPT is disconnected" : gemini ? "Gemini is disconnected" : "Claude is disconnected");
 	} catch (error) {
 		toast(error.message, "alert");
 	}

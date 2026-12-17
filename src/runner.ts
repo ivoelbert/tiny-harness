@@ -1,5 +1,6 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { NEON_PROMPT } from "./prompt";
+import { CODEX_PROMPT, NEON_PROMPT } from "./prompt";
+import { runnerFor, type Preferences } from "./projects";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP } from "./session";
 import { seal, unseal } from "./vault";
 
@@ -10,17 +11,21 @@ const IDLE = 10 * 60_000;
 const TURNS = "/var/lib/tiny-harness/turns";
 const DIR = (key: string) => `${TURNS}/${key}`;
 const REFUSED = { step: "refused", reason: "failed" };
-const RECONNECT = "Reconnect Gemini in the account menu, then send your message again.";
-
-const enabled = (env: Env, user: string) => user === (env as { GEMINI_USER_ID?: string }).GEMINI_USER_ID;
-export const geminiFor = (env: Env, user: string) => enabled(env, user) ? env.GEMINI.getByName(user) : undefined;
+const CODEX_STATUS = 'codex login status 2>&1 | grep -q "Logged in using ChatGPT"';
+type Provider = "gemini" | "codex";
+function enabled(env: Env, user: string, provider: Provider) {
+	const owners = env as { GEMINI_USER_ID?: string; CODEX_USER_ID?: string };
+	return user === (provider === "codex" ? owners.CODEX_USER_ID : owners.GEMINI_USER_ID);
+}
+export const geminiFor = (env: Env, user: string) => enabled(env, user, "gemini") ? env.GEMINI.getByName(user) : undefined;
+export const codexFor = (env: Env, user: string) => enabled(env, user, "codex") ? env.CODEX.getByName(user) : undefined;
 
 // Give the unmodified CLI Linux's Secret Service. Only the keyring password crosses this boundary.
 const UNLOCK = `
 set -e
 rm -rf -- "${TURNS}"
 mkdir -p -m 700 "$XDG_RUNTIME_DIR"
-rm -f "$XDG_RUNTIME_DIR/bus"
+rm -f "$XDG_RUNTIME_DIR/bus" "$XDG_RUNTIME_DIR/signed-in"
 dbus-daemon --session --fork --address="$DBUS_SESSION_BUS_ADDRESS" </dev/null
 gnome-keyring-daemon --unlock --components=secrets >/dev/null`;
 
@@ -47,7 +52,11 @@ for _ in $(seq 300); do
 done
 exit 1`;
 
-export class Gemini extends DurableObject<Env> {
+abstract class PrivateRunner extends DurableObject<Env> {
+	protected abstract get provider(): Provider;
+	private get reconnect() {
+		return `Reconnect ${this.provider === "codex" ? "ChatGPT" : "Gemini"} in the account menu, then send your message again.`;
+	}
 	private readonly kv: SyncKvStorage;
 	private readonly machine: Container;
 	private queue: Promise<unknown> = Promise.resolve();
@@ -101,7 +110,7 @@ export class Gemini extends DurableObject<Env> {
 		await this.keepAlive();
 		if ((await this.run(UNLOCK, [], password, 120_000)).exitCode) {
 			await this.machine.destroy();
-			throw new Error("Couldn’t start the Antigravity keyring.");
+			throw new Error("Couldn’t start the private keyring.");
 		}
 	}
 
@@ -116,8 +125,31 @@ export class Gemini extends DurableObject<Env> {
 		return { state: home.ended || expired ? "ended" : "connected", connectedAt: home.connectedAt };
 	}
 
+	// The owner signs in directly over Cloudflare SSH. The page never receives a device code
+	// or an OAuth token. Reconnect in place when possible so Codex can still resume old chats.
+	prepareCodex(check: boolean) {
+		return this.exclusive(async () => {
+			if (this.provider !== "codex") return REFUSED;
+			const codex = this.info();
+			if (codex?.state === "connected") return { step: "connected", codex };
+			if (!this.machine.running) {
+				const home = this.kv.get<Home>("home");
+				if (home && Date.now() - home.savedAt >= 30 * 86_400_000) await this.clear();
+				await this.start(this.snapshotId());
+			} else if (this.active().length) return REFUSED;
+			await this.keepAlive();
+			if (check && !(await this.run(`test -f /run/agent/signed-in && ${CODEX_STATUS}`)).exitCode) {
+				await this.save(Date.now());
+				await this.run("rm -f /run/agent/signed-in");
+				return { step: "connected", codex: this.info() };
+			}
+			return { step: "terminal", instance: this.ctx.id.toString() };
+		});
+	}
+
 	open(reset?: number) {
 		return this.exclusive(async () => {
+			if (this.provider !== "gemini") return REFUSED;
 			// Another device may have connected since this one read /me. Reset only the expired home it confirmed.
 			const gemini = this.info();
 			if (gemini && (gemini.state === "connected" || reset !== gemini.connectedAt)) return { step: gemini.state, gemini };
@@ -170,21 +202,24 @@ export class Gemini extends DurableObject<Env> {
 	}
 
 	private route() {
-		return this.machine.interceptOutboundHttp(HOST, this.ctx.exports.WorkspaceEgress({ props: { runner: this.ctx.id.toString() } }));
+		return this.machine.interceptOutboundHttp(HOST, this.ctx.exports.WorkspaceEgress({ props: { runner: this.ctx.id.toString(), provider: this.provider } }));
 	}
 
 	// Serialize changes to the shared home, not the lifetime of the detached CLI processes.
-	launch(run: Run, effort: string, text: string) {
+	launch(run: Run, { model, effort }: Preferences, text: string) {
 		return this.exclusive(async () => {
-			if (!enabled(this.env, run.user) || this.info()?.state !== "connected") return RECONNECT;
+			if (runnerFor(model) !== this.provider || !enabled(this.env, run.user, this.provider) || this.info()?.state !== "connected") return this.reconnect;
 			if (!this.machine.running) await this.start(this.snapshotId());
 			else await this.keepAlive();
 			this.kv.put(`run:${run.key}`, run);
 			const conversation = this.kv.get<string>(`conversation:${run.session}`);
 			const dir = DIR(run.key);
-			const args = [dir, "", "node", "/opt/neon-turn.mjs", dir, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
-			const launched = await this.run(DETACH, args, JSON.stringify({ prompt: NEON_PROMPT, text }), 120_000);
-			if (launched.exitCode) throw new Error("Antigravity did not start.");
+			// Only one Codex process at a time can refresh this login. Waiting turns are still stoppable.
+			const codex = this.provider === "codex";
+			const command = codex ? ["flock", "-F", "/run/agent/turn.lock", "node", "/opt/codex-exec.mjs", model] : ["node", "/opt/neon-turn.mjs", dir];
+			const args = [dir, "", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
+			const launched = await this.run(DETACH, args, JSON.stringify({ prompt: codex ? CODEX_PROMPT : NEON_PROMPT, text }), 120_000);
+			if (launched.exitCode) throw new Error("The agent did not start.");
 		});
 	}
 
@@ -198,18 +233,22 @@ export class Gemini extends DurableObject<Env> {
 
 	status(key: string, stop: boolean) {
 		return this.exclusive(async () => {
-			if (!this.workspace(key)) return { running: false, size: 0, error: "The Gemini runner stopped. Check the workspace before retrying." };
+			if (!this.workspace(key)) return { running: false, size: 0, error: "The private runner stopped. Check the workspace before retrying." };
 			await this.keepAlive();
 			const [status, size] = (await this.run(STATUS, [DIR(key)])).text.split(" ");
 			if (status === "running" && !stop) return { running: true, size: Number(size) };
 			if (status === "running") await this.run(STOP, [DIR(key)]);
 			const home = this.kv.get<Home>("home")!;
 			// A CLI without a login can exit before printing any structured result.
-			if (!stop && (status === "11" || (status !== "0" && (await this.run("agy login --status >/dev/null")).exitCode === 1))) {
+			const codex = this.provider === "codex";
+			if (!stop && (status === "11" || (status !== "0" && (await this.run(codex ? CODEX_STATUS : "agy login --status >/dev/null")).exitCode === 1))) {
 				this.kv.put("home", { ...home, ended: true });
-				return { running: false, size: 0, error: RECONNECT };
+				return { running: false, size: 0, error: this.reconnect };
 			}
 			const error = status === "0" || stop ? undefined
+				: codex ? status === "10" ? "Codex reached your plan limit. Try again after it resets."
+					: status === "12" ? "This model isn’t available on your ChatGPT plan. Choose another GPT model."
+					: "Codex couldn’t finish this turn. Check the workspace before retrying."
 				: status === "10" ? "Gemini reached its plan limit. Try again after your quota resets. Extra credits are off."
 				: status === "12" ? "Gemini 4 Neon isn’t available on this account. Choose a paid Google AI Pro or Ultra plan."
 				: "Antigravity couldn’t finish this turn. Check the workspace before retrying.";
@@ -257,8 +296,8 @@ export class Gemini extends DurableObject<Env> {
 			if (conversation && home && this.info()?.state === "connected") {
 				if (!this.machine.running) await this.start(home.disk);
 				else await this.keepAlive();
-				const cleaned = await this.run('agy conversations clean --yes "$1"', [conversation]);
-				if (cleaned.exitCode) throw new Error("Couldn’t remove the Antigravity conversation.");
+				const cleaned = await this.run(this.provider === "codex" ? 'codex delete --force "$1"' : 'agy conversations clean --yes "$1"', [conversation]);
+				if (cleaned.exitCode) throw new Error("Couldn’t remove the private conversation.");
 				await this.save(home.connectedAt);
 			}
 			this.kv.delete(`conversation:${session}`);
@@ -276,15 +315,23 @@ export class Gemini extends DurableObject<Env> {
 	}
 }
 
+export class Gemini extends PrivateRunner {
+	protected get provider() { return "gemini" as const; }
+}
+export class Codex extends PrivateRunner {
+	protected get provider() { return "codex" as const; }
+}
+
 // Stateless Streamable HTTP MCP. Only the private runner can resolve a turn key to a project.
-export class WorkspaceEgress extends WorkerEntrypoint<Env, { runner: string }> {
+export class WorkspaceEgress extends WorkerEntrypoint<Env, { runner: string; provider: Provider }> {
 	async fetch(request: Request) {
 		const url = new URL(request.url);
 		if (!this.ctx.props?.runner || url.hostname !== HOST || !/^\/[a-f0-9-]{36}$/.test(url.pathname)) return new Response(null, { status: 404 });
 		if (request.method !== "POST") return new Response(null, { status: 405 });
-		const runner = this.env.GEMINI.get(this.env.GEMINI.idFromString(this.ctx.props.runner));
+		const binding = this.ctx.props.provider === "codex" ? this.env.CODEX : this.env.GEMINI;
+		const runner = binding.get(binding.idFromString(this.ctx.props.runner));
 		const run = await runner.workspace(url.pathname.slice(1));
-		if (!run || !enabled(this.env, run.user)) return new Response(null, { status: 404 });
+		if (!run || !enabled(this.env, run.user, this.ctx.props.provider)) return new Response(null, { status: 404 });
 		const { method, id, params } = await request.json<{ method: string; id?: number | string; params?: { name?: string; arguments?: { command?: unknown } } }>();
 		if (id === undefined) return new Response(null, { status: 202 });
 		const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
@@ -297,7 +344,7 @@ export class WorkspaceEgress extends WorkerEntrypoint<Env, { runner: string }> {
 			if (typeof command !== "string" || !command || command.includes("\0") || new TextEncoder().encode(command).length > 100_000) {
 				return reply({ isError: true, content: [{ type: "text", text: "Send a command up to 100,000 bytes." }] });
 			}
-			const result = await this.env.SESSION.getByName(run.session).neonShell(run.user, run.key, command);
+			const result = await this.env.SESSION.getByName(run.session).workspaceShell(run.user, run.key, command);
 			return reply(result ?? { isError: true, content: [{ type: "text", text: "This turn has ended." }] });
 		}
 		return Response.json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });

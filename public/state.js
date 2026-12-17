@@ -11,6 +11,11 @@ export const MODELS = [
 	{ value: "sonnet", label: "Sonnet", hint: "Faster, for everyday work" },
 ];
 export const NEON = { value: "neon", label: "Gemini 4 Neon", hint: "Google AI Pro or Ultra · Antigravity" };
+export const CODEX = [
+	{ value: "gpt-6.3-astra", label: "GPT-6.3 Astra", hint: "ChatGPT · Complex, long-running work" },
+	{ value: "gpt-6.2-astra", label: "GPT-6.2 Astra", hint: "ChatGPT · Deep reasoning" },
+	{ value: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "ChatGPT · Faster everyday coding" },
+];
 export const EFFORTS = [
 	{ value: "low", label: "Low", name: "Low", hint: "Quick answers with little thinking." },
 	{ value: "medium", label: "Med", name: "Medium", hint: "Some thinking before each step." },

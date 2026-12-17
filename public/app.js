@@ -3,7 +3,7 @@
 // The parts live in their own modules: ui.js (small shared pieces), api.js, state.js, claude.js, connections.js, and
 // transcript.js (drawing one session). This one ties them together.
 import { api, onSignedOut } from "./api.js";
-import { state, MODELS, NEON, EFFORTS } from "./state.js";
+import { state, MODELS, NEON, CODEX, EFFORTS } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
 import { openPlan, planHooks } from "./claude.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
@@ -179,10 +179,10 @@ function renderAccount() {
 		};
 		img.src = "/auth/avatar";
 	}
-	$("menu-gemini").closest("button").hidden = me.gemini === undefined;
-	for (const provider of ["claude", "gemini"]) {
+	for (const provider of ["claude", "gemini", "codex"]) {
 		const status = me[provider]?.state;
 		const label = $(`menu-${provider}`);
+		label.closest("button").hidden = me[provider] === undefined;
 		label.textContent = status === "connected" ? "Connected" : status === "ended" ? "Reconnect" : "Connect";
 		label.classList.toggle("on", status === "connected");
 	}
@@ -196,21 +196,26 @@ function renderAccount() {
 planHooks.changed = renderAccount;
 
 // The welcome and sidebar follow the selected model, not whichever plan was connected last.
+function planFor(model) {
+	if (model === NEON.value) return "gemini";
+	return CODEX.some(option => option.value === model) ? "codex" : "claude";
+}
 function activePlan() {
-	return state.view === "session" && state.current.model === NEON.value && state.me.gemini !== undefined ? "gemini" : "claude";
+	return state.view === "session" ? planFor(state.current.model) : "claude";
 }
 function renderPlan() {
 	const provider = activePlan();
 	const gemini = provider === "gemini";
-	const name = gemini ? "Gemini" : "Claude";
+	const name = provider === "codex" ? "ChatGPT" : gemini ? "Gemini" : "Claude";
 	const status = state.me[provider]?.state;
 	const connected = status === "connected";
 	const ended = status === "ended";
 	$("account-sub").textContent = connected ? `${name} plan` : ended ? `Reconnect ${name}` : `${name} not connected`;
 	$("account-sub").classList.toggle("warn", !connected);
-	$("connect-claude").hidden = connected || (state.current.model === NEON.value && state.me.gemini === undefined);
-	$("connect-claude-title").textContent = ended ? `Reconnect ${name}` : gemini ? "Connect Gemini" : "Connect your Claude plan";
+	$("connect-claude").hidden = connected || state.me[provider] === undefined;
+	$("connect-claude-title").textContent = ended ? `Reconnect ${name}` : provider === "claude" ? "Connect your Claude plan" : `Connect ${name}`;
 	$("connect-claude-text").textContent = ended ? `Your ${name} connection ended. Sign in again to keep working.`
+		: provider === "codex" ? "Codex runs on your private Cloudflare machine using your ChatGPT plan."
 		: gemini ? "Neon uses your Google AI Pro or Ultra plan, without extra credits." : "Claude runs on your Pro or Max plan. It takes a minute, once.";
 	$("connect-claude-button").textContent = ended ? "Reconnect" : "Connect";
 }
@@ -224,7 +229,7 @@ function refreshPlans() {
 		try {
 			const me = await api("GET", "/me");
 			if (!state.me || $("claude").open) return;
-			const eligibilityChanged = (state.me.gemini === undefined) !== (me.gemini === undefined);
+			const eligibilityChanged = ["gemini", "codex"].some(name => (state.me[name] === undefined) !== (me[name] === undefined));
 			state.me = me;
 			renderAccount();
 			if (eligibilityChanged) renderWorkspace();
@@ -233,7 +238,7 @@ function refreshPlans() {
 }
 hooks.turnFailed = refreshPlans;
 document.addEventListener("visibilitychange", () => {
-	if (document.hidden || state.me?.gemini === undefined || $("claude").open) return;
+	if (document.hidden || (state.me?.gemini === undefined && state.me?.codex === undefined) || $("claude").open) return;
 	refreshPlans();
 	void refreshSessions().catch(() => {});
 });
@@ -269,7 +274,7 @@ $("account-menu").addEventListener("click", (event) => {
 	if (!item) return;
 	$("account-menu").hidePopover();
 	$("app").classList.remove("menu-open");
-	if (item.dataset.action === "claude" || item.dataset.action === "gemini") openPlan(item.dataset.action);
+	if (["claude", "gemini", "codex"].includes(item.dataset.action)) openPlan(item.dataset.action);
 	else if (item.dataset.action === "connections") openConnections();
 	else if (item.dataset.action === "debug") void openDebug();
 	else if (item.dataset.action === "signout") void signOut();
@@ -534,8 +539,8 @@ function openSession(id, { history: how = "replace", projectId = null } = {}) {
 	let session = id ? opened.get(id) : blanks.get(projectId);
 	if (!session) {
 		session = blankSession(id);
-		// A pre-existing session with no saved model is Claude, even if the last new one used Neon.
-		session.model = row?.model ?? localStorage.getItem("model");
+		// Sessions created before model preferences always use Claude.
+		session.model = id ? row?.model ?? "opus" : localStorage.getItem("model");
 		session.effort = row?.effort ?? localStorage.getItem("effort");
 		if (!id && state.project) session.setup = startingPoint(state.project);
 		session.draft = row ? (row.draft ??= {}) : {};
@@ -857,13 +862,13 @@ input.addEventListener("keydown", (event) => {
 	}
 });
 
-// A session keeps its provider. Claude sessions can change models; Neon sessions can change effort only.
+// A session keeps its provider. Losing access makes its history read-only.
 function availableModels() {
-	const eligible = state.me.gemini !== undefined;
-	if (!state.current.id) return eligible ? [...MODELS, NEON] : MODELS;
-	// If access ends, old Neon sessions are read-only, never switched to Claude.
-	if (listed(state.current.id)?.model === NEON.value) return eligible ? [NEON] : [];
-	return MODELS;
+	const provider = state.current.id && planFor(listed(state.current.id)?.model ?? state.current.model);
+	return [...MODELS, NEON, ...CODEX].filter(({ value }) => {
+		const plan = planFor(value);
+		return (!provider || provider === plan) && state.me[plan] !== undefined;
+	});
 }
 const effortsFor = (model) => model === NEON.value ? EFFORTS.filter((option) => option.value !== "max") : EFFORTS;
 function choose(model, effort) {
@@ -894,8 +899,8 @@ function renderModelMenu() {
 		return;
 	}
 	// If a draft lost access, leave its provider alone until the person chooses another one.
-	const unavailable = !state.current.id && state.current.model === NEON.value && state.me.gemini === undefined && state.current.draft.text;
-	const chosenModel = unavailable ? NEON : models.find((option) => option.value === state.current.model) ?? models[0];
+	const unavailable = !state.current.id && state.me[activePlan()] === undefined && state.current.draft.text;
+	const chosenModel = (unavailable ? [NEON, ...CODEX] : models).find((option) => option.value === state.current.model) ?? models[0];
 	const efforts = effortsFor(chosenModel.value);
 	const chosenEffort = efforts.find((option) => option.value === state.current.effort) ?? efforts.find((option) => option.value === "high");
 	const model = chosenModel.value;
@@ -903,7 +908,7 @@ function renderModelMenu() {
 	Object.assign(state.current, { model, effort });
 	renderPlan();
 	$("model-button").disabled = state.current.sending && !state.current.id;
-	$("model-button").classList.toggle("neon", model === NEON.value);
+	$("model-button").classList.toggle("long-model", planFor(model) !== "claude");
 	const level = efforts.indexOf(chosenEffort);
 	$("model-label").textContent = unavailable ? "Unavailable" : chosenModel.label;
 	$("effort-label").textContent = chosenEffort.value === "medium" ? "Medium" : chosenEffort.label;
@@ -950,8 +955,9 @@ $("composer").addEventListener("submit", async (event) => {
 	const text = input.value;
 	const { current } = state;
 	if (!text.trim() || !current.ready || current.stopping || current.sending || $("composer").hidden) return;
-	if (current.model === NEON.value && state.me.gemini === undefined) return toast("Gemini is no longer available. Choose another model to send this draft.", "alert");
-	if (current.model === NEON.value && state.me.gemini?.state !== "connected") return openPlan("gemini");
+	const plan = planFor(current.model);
+	if (state.me[plan] === undefined) return toast("This model is no longer available. Choose another model to send this draft.", "alert");
+	if (plan !== "claude" && state.me[plan]?.state !== "connected") return openPlan(plan);
 	const queue = current.running;
 	const { projectId, model, effort, connections } = current;
 	const branch = !current.started && current.setup?.repo ? current.setup.branch : undefined;
@@ -1034,7 +1040,7 @@ $("composer").addEventListener("submit", async (event) => {
 			}
 		}
 		renderSessions();
-		const provider = model === NEON.value ? "gemini" : "claude";
+		const provider = planFor(model);
 		if (error.code === `${provider}-missing` && state.current === current && state.me[provider] !== undefined) {
 			state.me[provider] = state.me[provider] && { ...state.me[provider], state: "ended" };
 			renderAccount();

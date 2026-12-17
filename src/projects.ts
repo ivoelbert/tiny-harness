@@ -1,6 +1,7 @@
 import { validName } from "./mcp.ts";
 
 export const MODELS = ["opus", "fable", "sonnet"] as const;
+export const CODEX_MODELS = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"] as const;
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export const MACHINES = {
 	"standard-1": { cpu: 0.5, memory: 4 },
@@ -8,17 +9,25 @@ export const MACHINES = {
 	"standard-3": { cpu: 2, memory: 8 },
 	"standard-4": { cpu: 4, memory: 12 },
 };
-export type Preferences = { model: (typeof MODELS)[number] | "neon"; effort: (typeof EFFORTS)[number] };
+export type Preferences = { model: (typeof MODELS)[number] | (typeof CODEX_MODELS)[number] | "neon"; effort: (typeof EFFORTS)[number] };
 export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; machine?: keyof typeof MACHINES; setup?: string };
 // Sessions created before project connections have no scope and use their original account grants.
 export type Setup = Pick<Project, "repo" | "branch" | "accountCheckout" | "machine" | "setup"> & { scope?: string; connections: string[]; instructions?: string };
 export type NewSession = Partial<Preferences> & { projectId: string | null; branch?: string; connections?: string[]; off?: string[] };
 
-// Threads and schedules still run on Claude. Only a person's own sessions can opt into Neon.
-export function preferences(input: unknown, neon = false): input is Preferences {
+export function runnerFor(model?: string) {
+	if (model === "neon") return "gemini";
+	if (CODEX_MODELS.some(name => name === model)) return "codex";
+}
+
+// Threads and schedules still run on Claude. Only a person's own sessions can opt into other plans.
+type Plans = { gemini?: boolean; codex?: boolean };
+export function preferences(input: unknown, plans: Plans = {}): input is Preferences {
 	const choice = input as Preferences | null;
-	return !!choice && EFFORTS.includes(choice.effort)
-		&& (choice.model === "neon" ? neon && choice.effort !== "max" : MODELS.includes(choice.model));
+	if (!choice || !EFFORTS.includes(choice.effort)) return false;
+	const runner = runnerFor(choice.model);
+	if (runner) return !!plans[runner] && !(runner === "gemini" && choice.effort === "max");
+	return MODELS.some(name => name === choice.model);
 }
 
 export function serverNames(names: unknown): names is string[] {
@@ -42,11 +51,11 @@ export function parseProject(input: unknown): Omit<Project, "id"> | { error: str
 	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout, ...(machine && { machine }), ...(setup !== undefined && { setup }) };
 }
 
-export function parseSession(input: unknown, neon = false): NewSession | undefined {
+export function parseSession(input: unknown, plans: Plans = {}): NewSession | undefined {
 	if (!input || typeof input !== "object" || Array.isArray(input)) return;
 	const { projectId = null, model, effort, branch, connections, off } = input as NewSession;
 	if (projectId !== null && (typeof projectId !== "string" || !projectId)) return;
-	if ((model !== undefined || effort !== undefined) && !preferences(input, neon)) return;
+	if ((model !== undefined || effort !== undefined) && !preferences(input, plans)) return;
 	if (branch !== undefined && (!projectId || !validBranch(branch))) return;
 	if (connections !== undefined && (!projectId || !serverNames(connections))) return;
 	if (off !== undefined && (projectId || !serverNames(off))) return;

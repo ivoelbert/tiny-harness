@@ -1,13 +1,15 @@
 // Run the real Codex binary with an empty home. Only the Responses API is a stand-in.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { json } from "node:stream/consumers";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { classify, toStored } from "../src/events.ts";
+import { CODEX_PROMPT } from "../src/prompt.ts";
 import { command, fixture } from "./codex-fixture.mjs";
 
 const runner = fileURLToPath(new URL("./codex-turn.mjs", import.meta.url));
@@ -66,4 +68,50 @@ test("Codex edits a file, streams a reply and resumes it in a new process", { ti
 	await assert.rejects(turn("Rejected", init.session_id), /Fixture rejected request/);
 	await assert.rejects(turn("Missing thread", "00000000-0000-0000-0000-000000000000"));
 	assert.equal(requests.length, 4, "a missing thread must not silently start a fresh conversation");
+});
+
+test("personal Codex calls the remote workspace and resumes from its private home", { timeout: 30000 }, async t => {
+	const home = mkdtempSync(join(tmpdir(), "tiny-private-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	const calls = [];
+	const { requests, server, port } = await fixture(false, async (req, res) => {
+		if (req.method !== "POST") return res.writeHead(405).end();
+		const { method, id, params } = await json(req);
+		if (id === undefined) return res.writeHead(202).end();
+		const reply = result => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+		if (method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tiny", version: "1" } });
+		if (method === "tools/list") return reply({ tools: [{ name: "bash", inputSchema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } }] });
+		if (method === "tools/call") calls.push([params.name, params.arguments.command]);
+		return reply({ content: [{ type: "text", text: "from the shell" }] });
+	});
+	t.after(() => server.close());
+	const url = `http://127.0.0.1:${port}`;
+	writeFileSync(join(home, "config.toml"), `model_provider="test"
+[model_providers.test]
+name="test"
+base_url="${url}/v1"
+wire_api="responses"
+requires_openai_auth=false
+supports_websockets=false
+`);
+	const env = { PATH: process.env.PATH, HOME: home, CODEX_HOME: home };
+	const script = fileURLToPath(new URL("./codex-exec.mjs", import.meta.url));
+	const turn = (text, ...resume) => new Promise((resolve, reject) => {
+		const proc = execFile(process.execPath, [script, "gpt-6.3-astra", "high", `${url}/mcp`, ...resume], { cwd: home, env, timeout: 10000 }, (error, stdout) => {
+			if (error) reject(error);
+			else resolve(stdout.trim().split("\n").map(line => JSON.parse(line)));
+		});
+		proc.stdin.end(JSON.stringify({ prompt: CODEX_PROMPT, text }));
+	});
+	const first = await turn("First question");
+	assert.deepEqual(calls, [["bash", command]]);
+	assert.equal(existsSync(join(home, "note.txt")), false);
+	assert.deepEqual(first.map(event => event.type), ["system", "assistant", "result"]);
+	assert.equal(first.at(-1).result, "First reply 🐝");
+	assert.ok(first[0].session_id);
+	const second = await turn("Follow-up", first[0].session_id);
+	assert.equal(second[0].session_id, first[0].session_id);
+	assert.equal(second.at(-1).result, "Second reply");
+	await assert.rejects(turn("Missing thread", "00000000-0000-0000-0000-000000000000"));
+	assert.equal(requests.length, 3);
 });

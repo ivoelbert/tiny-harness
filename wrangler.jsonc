@@ -33,6 +33,11 @@
 			"class_name": "Gemini",
 			"scheduling_policy": "durable_object",
 			"images": { "agent": { "dockerfile": "./Dockerfile.gemini" } }
+		},
+		{
+			"class_name": "Codex",
+			"scheduling_policy": "durable_object",
+			"images": { "agent": { "dockerfile": "./Dockerfile.codex-home" } }
 		}
 	],
 	"durable_objects": {
@@ -41,7 +46,8 @@
 			{ "name": "REGISTRY", "class_name": "Registry" },
 			{ "name": "ACCOUNTS", "class_name": "Accounts" },
 			{ "name": "CLAUDE_LOGIN", "class_name": "ClaudeLogin" },
-			{ "name": "GEMINI", "class_name": "Gemini" }
+			{ "name": "GEMINI", "class_name": "Gemini" },
+			{ "name": "CODEX", "class_name": "Codex" }
 		]
 	},
 	"exports": {
@@ -49,6 +55,7 @@
 		"Registry": { "type": "durable-object", "storage": "sqlite" },
 		"Accounts": { "type": "durable-object", "storage": "sqlite" },
 		"ClaudeLogin": { "type": "durable-object", "storage": "sqlite" },
-		"Gemini": { "type": "durable-object", "storage": "sqlite" }
+		"Gemini": { "type": "durable-object", "storage": "sqlite" },
+		"Codex": { "type": "durable-object", "storage": "sqlite" }
 	}
 }

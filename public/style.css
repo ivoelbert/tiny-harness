@@ -694,6 +694,9 @@ dialog:not([open])::backdrop { opacity: 0; }
 .claude-open { justify-self: stretch; height: 38px; }
 .claude-open.busy { color: var(--ink-3); pointer-events: none; }
 .claude-open.busy .icon { display: none; }
+#codex-setup #codex-command {
+	min-width: 0; height: 6lh; padding: 0.5lh 12px; resize: none; font: 12px/1.5 var(--mono); overflow-wrap: anywhere;
+}
 #claude-submit { position: relative; }
 #claude-submit.busy span { visibility: hidden; }
 #claude-submit.busy::after { position: absolute; }
@@ -957,13 +960,13 @@ select {
 	.schedule-actions .grow { flex-basis: 100%; }
 }
 
-/* Leave room for Queue beside the longer Neon label. The plug still opens the full list. */
+/* Leave room for Queue beside longer model names. The plug still opens the full list. */
 @media (max-width: 420px) {
-	.neon + #mcp-button:has(~ #enqueue:not([hidden])) { min-width: 30px; justify-content: center; }
-	.neon + #mcp-button:has(~ #enqueue:not([hidden])) :is(#mcp-label, .icon-sm) { position: absolute; width: 1px; clip-path: inset(50%); }
+	.long-model + #mcp-button:has(~ #enqueue:not([hidden])) { min-width: 30px; justify-content: center; }
+	.long-model + #mcp-button:has(~ #enqueue:not([hidden])) :is(#mcp-label, .icon-sm) { position: absolute; width: 1px; clip-path: inset(50%); }
 }
 @media (max-width: 360px) {
-	.neon:has(~ #enqueue:not([hidden])) #effort-label { position: absolute; clip-path: inset(50%); }
+	.long-model:has(~ #enqueue:not([hidden])) #effort-label { position: absolute; clip-path: inset(50%); }
 	#claude-form .sheet-actions { gap: 4px; }
 	#claude-form .sheet-actions .btn { padding-inline: 6px; }
 }

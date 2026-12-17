@@ -1,0 +1,12 @@
+# The owner's private CLI host. No project files, login relay or model proxy.
+FROM mirror.gcr.io/library/node:24-trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git tini procps util-linux dbus gnome-keyring \
+	&& rm -rf /var/lib/apt/lists/* \
+	&& npm install -g @openai/codex@0.178.0 && codex --version && rm -rf /root/.npm \
+	&& mkdir -p -m 700 /root/.codex \
+	&& printf '%s\n' 'cli_auth_credentials_store = "keyring"' 'forced_login_method = "chatgpt"' > /root/.codex/config.toml
+COPY scripts/codex-exec.mjs /opt/
+COPY scripts/codex-login.sh /opt/
+WORKDIR /agent
+ENTRYPOINT ["tini", "--"]
+CMD ["sleep", "infinity"]

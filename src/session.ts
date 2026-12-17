@@ -9,7 +9,7 @@ import { ANTHROPIC_HOST, GITHUB_HOSTS, SCHEDULES_HOST, THREADS_HOST } from "./eg
 import { LineReader, classify, toStored, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
 import { JOBS } from "./jobs";
-import { MACHINES, type Preferences, type Project, type Setup } from "./projects";
+import { MACHINES, runnerFor, type Preferences, type Project, type Setup } from "./projects";
 import { SCHEDULED_RUN, SYSTEM_PROMPT, THREAD } from "./prompt";
 import { replyOf, type ThreadReply } from "./threads";
 
@@ -188,7 +188,7 @@ export class Session extends DurableObject<Env> {
 
 	// `failed` is set when the turn was recorded but could not start, which the session's log explains.
 	async send(message: Message, id: string): Promise<Delivery> {
-		if ((message.model === "neon") !== !!this.kv.get("neon")) return { accepted: false, reason: "Start a new session to change providers." };
+		if (runnerFor(message.model) !== this.provider()) return { accepted: false, reason: "Start a new session to change providers." };
 		if (this.turn && message.queue) return this.enqueueMessage(message);
 		return this.exclusive(async () => {
 			if (this.turn && message.queue) return this.enqueueMessage(message);
@@ -257,7 +257,7 @@ export class Session extends DurableObject<Env> {
 	}
 
 	private begin(id: string, n: number, message: { text: string; model: string; effort: string; agent?: boolean; fromThread?: string }, scheduled?: boolean, queuedId?: string): Turn {
-		const turn: Turn = { id, n, offset: 0, stopping: false, neon: message.model === "neon" ? crypto.randomUUID() : undefined };
+		const turn: Turn = { id, n, offset: 0, stopping: false, neon: runnerFor(message.model) ? crypto.randomUUID() : undefined };
 		this.turn = turn;
 		this.kv.put("turn", turn);
 		this.kv.put("turns", n);
@@ -291,7 +291,7 @@ export class Session extends DurableObject<Env> {
 			if (turn.neon) {
 				const installed = await this.run(INSTALL_JOB, []);
 				if (installed.exitCode !== 0) throw new Error("Couldn’t install the job command.");
-				const error = await this.gemini().launch({ session: id, key: turn.neon, user: this.owner()! }, message.effort, stdin);
+				const error = await this.runner().launch({ session: id, key: turn.neon, user: this.owner()! }, { model: message.model, effort: message.effort }, stdin);
 				if (error) {
 					await this.finish(turn, 1, error);
 					return { accepted: true, turn: n, failed: true };
@@ -493,9 +493,9 @@ export class Session extends DurableObject<Env> {
 	}
 
 	// `origin` marks a session a schedule or another session's agent starts, whose first message the harness sends.
-	setOwner(user: string, setup?: Setup, off?: string[], origin?: Origin | "neon"): void {
+	setOwner(user: string, setup?: Setup, off?: string[], origin?: Origin | "gemini" | "codex"): void {
 		this.kv.put("owner", user);
-		if (origin === "neon") this.kv.put("neon", true);
+		if (origin === "gemini" || origin === "codex") this.kv.put("provider", origin);
 		this.kv.put("defaultMachine", DEFAULT_MACHINE);
 		if (origin === "schedule") this.kv.put("scheduled", true);
 		if (origin === "thread") this.kv.put("thread", true);
@@ -578,11 +578,15 @@ export class Session extends DurableObject<Env> {
 		return this.run(command, [], { cwd: "/workspace", timeoutMs });
 	}
 
-	private gemini() {
-		return this.env.GEMINI.getByName(this.owner()!);
+	private provider() {
+		return this.kv.get<"gemini" | "codex">("provider") ?? (this.kv.get("neon") ? "gemini" : undefined);
 	}
-	// Only the private Antigravity machine's outbound binding can call this, for this exact turn.
-	async neonShell(user: string, key: string, command: string) {
+
+	private runner() {
+		return (this.provider() === "codex" ? this.env.CODEX : this.env.GEMINI).getByName(this.owner()!);
+	}
+	// Only the private runner's outbound binding can call this, for this exact turn.
+	async workspaceShell(user: string, key: string, command: string) {
 		const turn = this.turn;
 		if (!key || turn?.neon !== key || turn.stopping || turn.neonDone || this.owner() !== user || !this.container.running) return;
 		const id = crypto.randomUUID();
@@ -621,9 +625,9 @@ export class Session extends DurableObject<Env> {
 
 	async erase(): Promise<void> {
 		await this.exclusive(async () => {
-			if (this.kv.get("neon")) {
+			if (this.provider()) {
 				for (const command of this.commands) command.abort();
-				await this.gemini().forget(this.kv.get<string>("name"));
+				await this.runner().forget(this.kv.get<string>("name"));
 			}
 			for (const client of this.clients) client.controller.close();
 			this.clients.clear();
@@ -740,7 +744,7 @@ export class Session extends DurableObject<Env> {
 	// Copies the turn's output from its current offset into the log, until the command ends.
 	private async read(turn: Turn, script: string): Promise<void> {
 		const offset = turn.offset;
-		const stream = turn.neon ? await this.gemini().read(turn.neon, offset, script === FOLLOW)
+		const stream = turn.neon ? await this.runner().read(turn.neon, offset, script === FOLLOW)
 			: (await this.container.exec(["bash", "-c", script, "read", turnDir(turn.n), String(offset + 1)], { stderr: "ignore", signal: script === FOLLOW ? undefined : AbortSignal.timeout(30_000) })).stdout;
 		if (!stream) return;
 		const reader = new LineReader(offset);
@@ -780,13 +784,13 @@ export class Session extends DurableObject<Env> {
 		if (!turn) return;
 		if (turn.waiting) return this.finish(turn, 0);
 		if (!this.container.running) {
-			if (turn.neon) await this.gemini().release(turn.neon, true);
+			if (turn.neon) await this.runner().release(turn.neon, true);
 			return this.finish(turn, null, "The machine stopped during this turn. Check the last saved work before retrying.", true);
 		}
 		if (turn.neon) {
 			if (turn.stopping) for (const command of this.commands) command.abort();
 			if (!turn.neonDone) {
-				const state = await this.gemini().status(turn.neon, turn.stopping);
+				const state = await this.runner().status(turn.neon, turn.stopping);
 				if (state.size > turn.offset || !state.running) await this.read(turn, READ_REST);
 				if (state.running) return;
 				// The runner can already be serving another session when this workspace retries a save.
@@ -794,7 +798,7 @@ export class Session extends DurableObject<Env> {
 				this.kv.put("turn", turn);
 				for (const command of this.commands) command.abort();
 			}
-			await this.gemini().release(turn.neon, false, turn.conversation);
+			await this.runner().release(turn.neon, false, turn.conversation);
 			return this.finish(turn, turn.neonDone.error ? 1 : 0, turn.neonDone.error);
 		}
 
@@ -997,7 +1001,7 @@ export class Session extends DurableObject<Env> {
 	private async intercept(): Promise<void> {
 		const user = this.owner();
 		if (!user) return;
-		const claude = this.kv.get("neon") ? undefined : user;
+		const claude = this.provider() ? undefined : user;
 		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user: claude } }));
 		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props: { session: this.ctx.id.toString(), user } }));
 		await this.container.interceptOutboundHttp(SCHEDULES_HOST, this.ctx.exports.SchedulesEgress({ props: { session: this.ctx.id.toString(), user: claude } }));
@@ -1031,7 +1035,7 @@ export class Session extends DurableObject<Env> {
 	}
 
 	private recordFork(turn: number) {
-		if (this.kv.get("neon")) return; // A project snapshot alone can't fork Antigravity's private history.
+		if (this.provider()) return; // A project snapshot alone can't fork the runner's private history.
 		const disk = this.snapshotId();
 		const saved = this.kv.get<number>("savedAt");
 		if (!disk || !saved) return;

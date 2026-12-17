@@ -32,6 +32,7 @@ const work = `
 
 export const SYSTEM_PROMPT = environment + pictures + workspace + automation + work;
 export const NEON_PROMPT = environment + `- Your Bash tool is mcp_tiny_bash. It runs in the remote project, not in Antigravity's own directory. Each call starts in /workspace and has 110 seconds.` + workspace + work;
+export const CODEX_PROMPT = environment + `- Use the tiny MCP server's bash tool for all project work. In functions.exec call text(await tools.mcp__tiny__bash({command: "pwd"})). Each command runs in the remote /workspace for up to 110 seconds. Codex's local directory is not the project.` + workspace + work;
 
 // Added for a session a schedule starts. Its first message is the one the person saved, sent by the harness.
 export const SCHEDULED_RUN = `

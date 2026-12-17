@@ -4,7 +4,7 @@ A very small cloud harness for coding agents. Each session is one Linux containe
 
 People sign in with Google or GitHub, and each person connects their own Claude Pro or Max plan, once. Sessions draw on that plan the way Claude Code on their own computer would. Each account has its own projects, sessions and MCP connections.
 
-The web, Mac and iPhone apps also have an optional [personal Gemini 4 Neon preview](#personal-gemini-4-neon-preview). It uses Google AI Pro or Ultra through Google's Antigravity CLI.
+The web, Mac and iPhone apps also have an optional [personal Gemini 4 Neon preview](#personal-gemini-4-neon-preview). It uses Google AI Pro or Ultra through Google's Antigravity CLI. The web app also supports [personal Codex sessions](#personal-codex-sessions) on the Cloudflare owner's ChatGPT plan.
 
 On a Mac, you can also use the native app: **[download tiny-harness for Mac](https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness.dmg)**, open it, and drag tiny-harness to Applications. See [Mac app](#mac-app).
 
@@ -192,6 +192,18 @@ The first connection downloads the pinned CLI from Google. A separate Standard 1
 
 The private machine sleeps after ten idle minutes. Its saved disk expires after 30 days without a new save. Stopping one session leaves the others running. Disconnecting Gemini stops all Neon sessions and discards the keyring password and Antigravity history. Session messages and project files stay, but Gemini starts with fresh context. Old disk snapshots can remain at Cloudflare for up to 30 days. To turn off the preview, disconnect first, then run `npx wrangler secret delete GEMINI_USER_ID`.
 
+### Personal Codex sessions
+
+This is off by default. Use it only for your own account on a private deployment you administer. OpenAI documents [running Codex on a private dev box](https://learn.chatgpt.com/docs/environments/dev-box) and [device sign-in](https://developers.openai.com/codex/auth). That does not establish approval for a hosted integration. Don't enable it for other users. See OpenAI's [Sign in with ChatGPT guidance](https://developers.openai.com/siwc/token-sharing-open-source) before offering a service.
+
+1. Restrict sign-in to your own email with `ALLOWED_EMAILS`. Find your tiny-harness `account.id` in `GET /ops/sessions`. Run `npx wrangler secret put CODEX_USER_ID` and enter that ID. No OpenAI API key is needed.
+2. Choose **ChatGPT** in the web account menu. Run the displayed command in a terminal with Node and [Wrangler access to your Cloudflare account](https://developers.cloudflare.com/containers/guides/ssh/). This runs `codex login --device-auth` directly on your private machine. Enable device code login in ChatGPT's security settings if prompted. Only use the code from your own terminal on OpenAI's page. Return to tiny-harness and choose **Check connection** within ten minutes.
+3. Choose a GPT model in a new web session. Availability and usage limits depend on your ChatGPT plan. You can change GPT models and queue follow-ups. Codex works on one turn at a time across sessions, even with your computer off. It reports completed messages and workspace commands. Schedules, threads, forks and picture output remain Claude-only.
+
+The stock CLI manages its own login in a Linux keyring and keeps conversation history on a separate Standard 1 machine. The Worker seals the keyring password with `MCP_KEY`. The browser never handles a ChatGPT code or credential. Codex uses the current turn's remote Bash tool in the project machine. Cloudflare charges for both machines and their snapshots. Limit Cloudflare write access to yourself: account administrators can open a shell on the private machine.
+
+The machine sleeps after ten idle minutes. After 30 days without a new save, its disk expires and you need to sign in again. Disconnecting ChatGPT stops Codex turns and discards the keyring password and private history. Messages and project files stay. Cloudflare can retain earlier snapshots for up to 30 days. Disconnect before running `npx wrangler secret delete CODEX_USER_ID`.
+
 ### Cloudflare spend, optional
 
 On the web, Mac and iPhone, the account menu offers **Debug** to one tiny-harness account. Opening it reads the current Workers Paid subscription and [daily billable usage](https://developers.cloudflare.com/billing/manage/billable-usage/) from Cloudflare. The total includes the fixed Workers plan and reported Workers, Containers and Durable Objects charges **across the Cloudflare account**. It cannot separate applications sharing those products. It excludes other products, taxes and credits. A cycle with no reported usage shows “Pending” until Cloudflare posts a reading.
@@ -210,7 +222,8 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 
 | Route | What it does |
 |---|---|
-| `GET /api/me` | Who is signed in and their plan connection status. Only the opted-in account sees `gemini` |
+| `GET /api/me` | Who is signed in and their plan connection status. Only the respective owner sees `gemini` or `codex` |
+| `POST /api/codex`, `POST /api/codex/check`, `DELETE /api/codex` | Start the owner's private machine, check the CLI sign-in, or disconnect |
 | `POST /api/gemini`, `POST /api/gemini/code`, `DELETE /api/gemini` | Start Antigravity sign-in, submit the one-time code, or disconnect. Only the opted-in account can use these routes |
 | `GET /api/billing` | Current Cloudflare cycle, charges and latest usage day. Only the configured account can read it. |
 | `POST /api/claude` | Start connecting the account's Claude plan. Answers `{"step": "open", "url"}`, the claude.ai address to open |
@@ -271,8 +284,8 @@ npm test        # unit tests: request policy, event reader, MCP validation and s
 npm run test:codex  # optional: run stock Codex against a local Responses fixture
 ```
 
-**Codex is an operator check, not a connected plan.** `npm run test:codex` runs the pinned CLI with an empty home and scripted model responses on loopback. It checks a real shell edit, streaming, resuming in a new process, and a rejected request.
+`npm run test:codex` runs the pinned CLI with an empty home and scripted model responses on loopback. It checks a real shell edit, streaming, resuming in a new process, and a rejected request. It also checks the personal runner against a simulated remote workspace, including a follow-up and a missing conversation.
 
 To exercise the deployed runner, send `POST /ops/codex` with operator authorization and no body. A fresh Cloudflare machine runs two fixed turns through the session launcher and SQLite log. The second turn must resume the first conversation, including its earlier messages. The response reports the CLI version, file contents, replies, event count and `inference: "scripted"`. The machine has no internet access, user account or project disk. The check deletes the machine and log when it finishes.
 
-Normal sessions still use Claude Code. Neither check signs in to ChatGPT or uses an API key. OpenAI directs [remotely hosted apps](https://developers.openai.com/siwc/token-sharing-open-source) to its interest form. The [published terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) rule out persisting plan tokens on a managed server, so the Claude token storage design cannot be reused for ChatGPT.
+Neither check signs in to ChatGPT or uses an API key. They do not verify live model availability or plan access.
