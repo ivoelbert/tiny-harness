@@ -9,7 +9,7 @@
 //   { monthDay: 31, at: "09:00" }          on that day of each month, or on the last day of a shorter month
 
 // With its extension, so that Node can load this file in the tests.
-import { preferences, type Preferences } from "./projects.ts";
+import { CODEX_MODELS, EFFORTS, MODELS, preferences, type Plans, type Preferences } from "./projects.ts";
 
 export const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 export type Weekday = (typeof WEEKDAYS)[number];
@@ -63,9 +63,14 @@ export function validTimezone(timezone: unknown): timezone is string {
 	}
 }
 
+export function choiceHelp(plans: Plans) {
+	const models = [...MODELS, ...(plans.gemini ? ["neon"] : []), ...(plans.codex ? CODEX_MODELS : [])];
+	return `"model": ${models.join(", ")}. "effort": ${EFFORTS.join(", ")}.${plans.gemini ? " Neon supports up to xhigh." : ""}`;
+}
+
 // Checks what the page or the agent sent for a schedule. Each refusal says what to send instead, because the
 // agent reads it too.
-export function parseSchedule(input: unknown): ScheduleSettings | { error: string } {
+export function parseSchedule(input: unknown, plans: Plans = {}): ScheduleSettings | { error: string } {
 	if (typeof input !== "object" || input === null || Array.isArray(input)) return { error: `Send one JSON object with "name", "prompt", and "repeat".` };
 	const { name, prompt, repeat, timezone, projectId = null, model = "opus", effort = "high", on = true } = input as Record<string, unknown>;
 	const title = typeof name === "string" ? name.trim().replace(/\s+/g, " ") : "";
@@ -76,7 +81,7 @@ export function parseSchedule(input: unknown): ScheduleSettings | { error: strin
 	if (!validTimezone(timezone)) return { error: `"timezone" is an IANA timezone, such as "America/Argentina/Cordoba".` };
 	if (projectId !== null && (typeof projectId !== "string" || !projectId)) return { error: "No such project." };
 	const choice = { model, effort };
-	if (!preferences(choice)) return { error: `"model" is opus, fable, or sonnet, and "effort" is low, medium, high, xhigh, or max.` };
+	if (!preferences(choice, plans)) return { error: choiceHelp(plans) };
 	if (typeof on !== "boolean") return { error: `"on" is true or false.` };
 	return { projectId: projectId as string | null, name: title, prompt: prompt.trim(), repeat: rule, timezone, ...choice, on };
 }

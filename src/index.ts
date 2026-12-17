@@ -395,7 +395,7 @@ export default {
 				return json(await registry.calendar(from, to));
 			}
 			if ((!id && method === "POST") || (id && !action && method === "PUT")) {
-				const settings = parseSchedule(body);
+				const settings = parseSchedule(body, plans);
 				if ("error" in settings) return json(settings, 400);
 				const saved = await registry.scheduleSave(user, id ?? null, settings);
 				return json(saved, "error" in saved ? 409 : id ? 200 : 201);
@@ -443,7 +443,7 @@ export default {
 				const created = await registry.create(options);
 				if (!created) return json({ error: "This project is no longer available." }, 404);
 				const { session, setup } = created;
-				await env.SESSION.getByName(session.id).setOwner(user, setup, options.off, runnerFor(options.model));
+				await env.SESSION.getByName(session.id).setOwner(user, setup, options.off, { provider: runnerFor(options.model) });
 				return json({ ...session, setup }, 201);
 			}
 			return json({ error: "Method not allowed" }, 405);

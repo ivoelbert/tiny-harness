@@ -92,6 +92,41 @@ final class AppTests: XCTestCase {
 		XCTAssertNil(app.projectHere)
 	}
 
+	func testSchedulesKeepTheChosenModelAndLimitNeonEffortLikeTheComposer() async throws {
+		let app = await TestApp.make(["gemini", "codex"])
+		app.choose(model: "gpt-6.2-sol", effort: "max")
+		var form = ScheduleForm(schedule: nil, project: nil, model: app.model, effort: app.effort)
+		form.name = "Daily digest"
+		form.prompt = "Summarize new issues."
+		let saved = try await app.schedules.save(nil, form.body())
+		XCTAssertEqual(saved.settings?.model, "gpt-6.2-sol")
+		XCTAssertEqual(saved.settings?.effort, "max")
+
+		var edit = ScheduleForm(schedule: saved, project: nil, model: "opus", effort: "low")
+		XCTAssertEqual(edit.model, "gpt-6.2-sol")
+		edit.model = "neon"
+		XCTAssertEqual(edit.effort, "xhigh")
+		XCTAssertEqual(Plan.gemini.efforts.map(\.value), ["low", "medium", "high", "xhigh"])
+		let updated = try await app.schedules.save(saved.id, edit.body())
+		XCTAssertEqual(updated.settings?.model, "neon")
+		XCTAssertEqual(updated.settings?.effort, "xhigh")
+	}
+
+	func testScheduleProposalsShowTheProposedModelWhenRecorded() async {
+		let app = await TestApp.make(["gemini"])
+		XCTAssertEqual(app.schedules.byId("sch-proposed")?.info?.meta, "Opus · High effort")
+		let session = SessionModel(id: "replay", projectId: nil, model: "opus", effort: "low", app: app)
+		var event = ["type": "harness.schedule", "schedule": "daily", "proposal": "first"]
+		session.apply(event)
+		XCTAssertEqual(session.items.last?.proposal?.meta, "")
+		event["model"] = "neon"
+		session.apply(event)
+		XCTAssertEqual(session.items.last?.proposal?.meta, "Gemini 4 Neon")
+		event["effort"] = "xhigh"
+		session.apply(event)
+		XCTAssertEqual(session.items.last?.proposal?.meta, "Gemini 4 Neon · Extra high effort")
+	}
+
 	// ---- A turn ----
 
 	private func opened(_ id: String, in app: AppModel) async -> SessionModel {
@@ -422,7 +457,7 @@ final class AppTests: XCTestCase {
 		await PlanConnect(app: phone, plan: .codex).signInCodex()
 		XCTAssertEqual(signIns, 1)
 		phone.choose(model: "gpt-6.3-astra", effort: "max")
-		XCTAssertEqual(ScheduleForm(schedule: nil, project: nil, model: phone.model, effort: phone.effort).model, "opus")
+		XCTAssertEqual(ScheduleForm(schedule: nil, project: nil, model: phone.model, effort: phone.effort).model, "gpt-6.3-astra")
 		phone.current.draft = "slow task"
 		await phone.current.send()
 		let id = try XCTUnwrap(phone.current.id)
@@ -525,7 +560,7 @@ final class AppTests: XCTestCase {
 		other.fresh(nil, carry: false)
 		let b = other.current!
 		XCTAssertEqual(b.model, "neon")
-		XCTAssertEqual(ScheduleForm(schedule: nil, project: nil, model: other.model, effort: other.effort).model, "opus")
+		XCTAssertEqual(ScheduleForm(schedule: nil, project: nil, model: other.model, effort: other.effort).model, "neon")
 		b.draft = "another task"
 		await b.send()
 		await reopened.stop()

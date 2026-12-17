@@ -1,7 +1,7 @@
 // The open session's transcript: how each stored event is drawn, the status of the turn that runs, the button that
 // sends or stops, scrolling with the newest output, and the plan's usage the events report.
 import { render } from "./markdown.js";
-import { state, MODELS, NEON, CODEX, EFFORTS } from "./state.js";
+import { state, modelText } from "./state.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { sessionServers, titleOf, MARKS } from "./connections.js";
 import { showProposal, settleProposal } from "./schedules.js";
@@ -22,8 +22,6 @@ export function blankSession(id) {
 	return { id, lastSeq: 0, stream: null, running: false, connections: { off: [] }, loadingSetup: !!id, log, pending: new Map(), queued: new Map(), startedAt: 0, ready: !id, usage: null, sent: null };
 }
 
-const MODEL_NAMES = Object.fromEntries([...MODELS, NEON, ...CODEX].map((option) => [option.value, option.label]));
-const EFFORT_NAMES = Object.fromEntries(EFFORTS.map((option) => [option.value, option.name]));
 let timer;
 
 // ---- Running, and the button that sends or stops ----
@@ -274,7 +272,7 @@ export function showUserMessage({ text, model, effort, scheduled, agent, fromThr
 		const thread = state.sessions.find((session) => session.id === state.current.id)?.parentId;
 		sender = thread ? "Sent by its session’s agent" : "Resumed after waiting for threads";
 	}
-	const choice = model ? `${MODEL_NAMES[model] ?? model} · ${EFFORT_NAMES[effort] ?? effort} effort` : "";
+	const choice = modelText({ model, effort });
 	if (sender || choice) turn.append(el("div", "turn-meta", [sender, choice].filter(Boolean).join(" · ")));
 	append(state.current.log, turn);
 	if (state.current.ready && !agent && !queuedId) toBottom();

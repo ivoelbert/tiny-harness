@@ -470,7 +470,7 @@ final class AppModel {
 
 	func choose(model: String, effort: String) {
 		guard current.models.contains(where: { $0.value == model }), !(current.sending && current.id == nil) else { return }
-		let effort = model == NEON.value && effort == "max" ? "xhigh" : effort
+		let effort = Plan(model: model).adjustedEffort(effort)
 		current.model = model
 		current.effort = effort
 		if let id = current.id {

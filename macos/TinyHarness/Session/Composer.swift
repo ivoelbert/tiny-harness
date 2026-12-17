@@ -407,7 +407,7 @@ private struct ModelMenu: View {
 
 	var body: some View {
 		let models = session.models
-		let efforts = session.plan == .gemini ? EFFORTS.filter { $0.value != "max" } : EFFORTS
+		let efforts = session.plan.efforts
 		let level = efforts.firstIndex { $0.value == session.effort } ?? 2
 		VStack(alignment: .leading, spacing: 0) {
 			if models.count > 1 {

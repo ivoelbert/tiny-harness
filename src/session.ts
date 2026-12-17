@@ -291,7 +291,7 @@ export class Session extends DurableObject<Env> {
 			if (turn.neon) {
 				const installed = await this.run(INSTALL_JOB, []);
 				if (installed.exitCode !== 0) throw new Error("Couldn’t install the job command.");
-				const error = await this.runner().launch({ session: id, key: turn.neon, user: this.owner()! }, { model: message.model, effort: message.effort }, stdin);
+				const error = await this.runner().launch({ session: id, key: turn.neon, user: this.owner()! }, { model: message.model, effort: message.effort }, stdin, scheduled);
 				if (error) {
 					await this.finish(turn, 1, error);
 					return { accepted: true, turn: n, failed: true };
@@ -422,7 +422,7 @@ export class Session extends DurableObject<Env> {
 
 	// Called by the schedules gateway when the agent proposes a schedule or a change to one, so the conversation
 	// shows a card where the person starts or dismisses it.
-	async recordSchedule(proposal: { schedule: string; proposal: string; change: boolean; name: string; when: string; prompt: string }): Promise<void> {
+	async recordSchedule(proposal: Preferences & { schedule: string; proposal: string; change: boolean; name: string; when: string; prompt: string }): Promise<void> {
 		this.append({ type: "harness.schedule", ...proposal });
 	}
 
@@ -493,9 +493,9 @@ export class Session extends DurableObject<Env> {
 	}
 
 	// `origin` marks a session a schedule or another session's agent starts, whose first message the harness sends.
-	setOwner(user: string, setup?: Setup, off?: string[], origin?: Origin | "gemini" | "codex"): void {
+	setOwner(user: string, setup?: Setup, off?: string[], { origin, provider }: { origin?: Origin; provider?: "gemini" | "codex" } = {}): void {
 		this.kv.put("owner", user);
-		if (origin === "gemini" || origin === "codex") this.kv.put("provider", origin);
+		if (provider) this.kv.put("provider", provider);
 		this.kv.put("defaultMachine", DEFAULT_MACHINE);
 		if (origin === "schedule") this.kv.put("scheduled", true);
 		if (origin === "thread") this.kv.put("thread", true);
@@ -1004,7 +1004,7 @@ export class Session extends DurableObject<Env> {
 		const claude = this.provider() ? undefined : user;
 		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user: claude } }));
 		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props: { session: this.ctx.id.toString(), user } }));
-		await this.container.interceptOutboundHttp(SCHEDULES_HOST, this.ctx.exports.SchedulesEgress({ props: { session: this.ctx.id.toString(), user: claude } }));
+		await this.container.interceptOutboundHttp(SCHEDULES_HOST, this.ctx.exports.SchedulesEgress({ props: { session: this.ctx.id.toString(), user } }));
 		await this.container.interceptOutboundHttp(THREADS_HOST, this.ctx.exports.ThreadsEgress({ props: { session: this.ctx.id.toString(), user: claude } }));
 		const github = this.ctx.exports.GitHubEgress({ props: { session: this.ctx.id.toString(), user } });
 		for (const host of GITHUB_HOSTS) await this.container.interceptOutboundHttps(host, github);

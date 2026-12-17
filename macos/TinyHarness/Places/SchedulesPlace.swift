@@ -361,7 +361,8 @@ struct ProposalCard: View {
 			VStack(alignment: .leading, spacing: 2) {
 				Text(info.change ? "change proposed" : "schedule proposed").font(.jost(12.5, 600)).foregroundStyle(Th.ink2)
 				Text(info.name).font(.geist(16, 600)).fixedSize(horizontal: false, vertical: true)
-				Text(info.when).font(.jost(13.5)).foregroundStyle(Th.ink2)
+				Text([info.when, info.meta].filter { !$0.isEmpty }.joined(separator: " · "))
+					.font(.jost(13.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
 				prompt
 					.padding(.leading, 12).padding(.vertical, 2)
 					.overlay(alignment: .leading) { Th.line.frame(width: 2) }

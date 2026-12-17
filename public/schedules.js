@@ -2,7 +2,7 @@
 // runs, the form that makes or changes one, and the card that asks the person about a schedule the agent proposed.
 // The Worker works out when runs happen (src/schedules.ts), so the page only draws what it is told.
 import { api } from "./api.js";
-import { state, MODELS, EFFORTS } from "./state.js";
+import { state, newSessionModels, effortsFor, modelText } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, duration } from "./ui.js";
 
 // What the rest of the page does for schedules; app.js sets it.
@@ -97,7 +97,7 @@ function proposalCard(info) {
 	card.append(
 		el("p", "proposal-kind", info.change ? "Change proposed" : "Schedule proposed"),
 		el("p", "proposal-name", info.name),
-		el("p", "proposal-when", info.when),
+		el("p", "proposal-when", [info.when, modelText(info)].filter(Boolean).join(" · ")),
 		prompt,
 		el("div", "proposal-foot"),
 	);
@@ -152,7 +152,7 @@ export function showProposal(event, live) {
 		fresh.add(event.proposal);
 		void loadSchedules().catch(() => {});
 	}
-	const card = proposalCard({ schedule: event.schedule, proposal: event.proposal, change: event.change, name: event.name, when: event.when, prompt: event.prompt });
+	const card = proposalCard(event);
 	cards.set(event.proposal, [...(cards.get(event.proposal) ?? []), card]);
 	return card;
 }
@@ -166,7 +166,7 @@ export function settleProposal(proposal, started, live) {
 	if (live) void loadSchedules().catch(() => {});
 }
 
-const infoOf = (schedule) => ({ schedule: schedule.id, proposal: schedule.proposal.id, change: !!schedule.settings, name: schedule.proposal.settings.name, when: schedule.proposal.settings.when, prompt: schedule.proposal.settings.prompt });
+const infoOf = (schedule) => ({ schedule: schedule.id, proposal: schedule.proposal.id, change: !!schedule.settings, ...schedule.proposal.settings });
 
 // ---- The calendar ----
 
@@ -470,10 +470,8 @@ function paintSchedule() {
 	if (!schedule?.settings) return $("schedule").close();
 	const { settings } = schedule;
 	$("schedule-title").textContent = settings.name;
-	const model = MODELS.find((option) => option.value === settings.model)?.label ?? settings.model;
-	const effort = EFFORTS.find((option) => option.value === settings.effort)?.name ?? settings.effort;
 	// The timezone is named only when the schedule keeps another one than the person is in.
-	const facts = [settings.when, elsewhere(settings.timezone) && zoneName(settings.timezone), projectName(settings.projectId), model, effort];
+	const facts = [settings.when, elsewhere(settings.timezone) && zoneName(settings.timezone), projectName(settings.projectId), modelText(settings)];
 	$("schedule-when").textContent = facts.filter(Boolean).join(" · ");
 	$("schedule-switch").setAttribute("aria-checked", String(settings.on));
 	$("schedule-state").textContent = settings.on && schedule.next ? `Next run ${whenText(schedule.next)}` : nextText(schedule);
@@ -586,8 +584,12 @@ const option = (value, label) => {
 	return node;
 };
 fields.hours.replaceChildren(...HOUR_STEPS.map((hours) => option(String(hours), hours === 1 ? "Hour" : `${hours} hours`)));
-fields.model.replaceChildren(...MODELS.map((model) => option(model.value, model.label)));
-fields.effort.replaceChildren(...EFFORTS.map((effort) => option(effort.value, effort.name)));
+function paintEffort(value) {
+	const efforts = effortsFor(fields.model.value);
+	fields.effort.replaceChildren(...efforts.map((effort) => option(effort.value, effort.name)));
+	fields.effort.value = efforts.find((effort) => effort.value === value)?.value ?? (value === "max" ? "xhigh" : "high");
+}
+fields.model.addEventListener("change", () => paintEffort(fields.effort.value));
 $("repeat-kind").replaceChildren(
 	...KINDS.map(([value, label]) => {
 		const button = el("button", "", label);
@@ -644,8 +646,15 @@ function edit(schedule) {
 	fields.hours.value = String(repeat.hours ?? 6);
 	fields.monthDay.value = String(repeat.monthDay ?? 1);
 	fields.at.value = repeat.at;
-	fields.model.value = settings?.model ?? MODELS.find((model) => model.value === localStorage.getItem("model"))?.value ?? "opus";
-	fields.effort.value = settings?.effort ?? EFFORTS.find((effort) => effort.value === localStorage.getItem("effort"))?.value ?? "high";
+	const models = newSessionModels();
+	fields.model.replaceChildren(...models.map((model) => option(model.value, model.label)));
+	if (settings && !models.some(({ value }) => value === settings.model)) {
+		const unavailable = option(settings.model, `${modelText({ model: settings.model })} (unavailable)`);
+		unavailable.disabled = true;
+		fields.model.prepend(unavailable);
+	}
+	fields.model.value = settings?.model ?? models.find((model) => model.value === localStorage.getItem("model"))?.value ?? "opus";
+	paintEffort(settings?.effort ?? localStorage.getItem("effort"));
 	$("schedule-zone").textContent = `Times are in ${settings && elsewhere(settings.timezone) ? zoneName(settings.timezone) : "your timezone"}. A schedule runs once an hour at most.`;
 	paintRepeat();
 	form.scrollTop = 0;

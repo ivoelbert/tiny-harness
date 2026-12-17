@@ -15,7 +15,7 @@ const hooks = registerHooks({
 });
 const { Session } = await import("../src/session.ts");
 const { Registry } = await import("../src/registry.ts");
-const { ThreadsEgress } = await import("../src/egress.ts");
+const { SchedulesEgress, ThreadsEgress } = await import("../src/egress.ts");
 const { default: worker, Codex, Gemini, WorkspaceEgress } = await import("../src/index.ts");
 hooks.deregister();
 
@@ -75,7 +75,9 @@ class Machine {
 	start(options) { this.running = true; this.options = options; }
 	destroy() { this.running = false; }
 	setInactivityTimeout() {}
-	interceptOutboundHttp() {}
+	interceptOutboundHttp(host, handler) {
+		if (host === "schedules.internal") this.schedules = handler;
+	}
 	interceptOutboundHttps() {}
 	monitor() { return new Promise(() => {}); }
 	snapshotContainer() { return { id: "disk" }; }
@@ -141,7 +143,8 @@ function family() {
 	const ctx = { storage: storage(), waitUntil: (p) => { void p; } };
 	ctx.storage.kv.put("claude", { expiresAt: Date.now() + 60000 });
 	function get(id) {
-		if (!contexts.has(id)) contexts.set(id, { ...ctx, id, storage: storage(), container: new Machine(), exports: new Proxy({}, { get: () => () => ({}) }), blockConcurrencyWhile: (f) => f() });
+		const exports = new Proxy({}, { get: (_, name) => name === "SchedulesEgress" ? props => new SchedulesEgress(props, env) : () => ({}) });
+		if (!contexts.has(id)) contexts.set(id, { ...ctx, id, storage: storage(), container: new Machine(), exports, blockConcurrencyWhile: (f) => f() });
 		if (!sessions.has(id)) sessions.set(id, new Session(contexts.get(id), env));
 		return sessions.get(id);
 	}
@@ -190,7 +193,9 @@ async function personalRunner(Agent = Gemini) {
 		if (args[2].includes("codex login status")) return { output: () => ({ exitCode: runner.signedIn ? 0 : 1, stdout: Buffer.alloc(0) }) };
 		if (args.includes(Agent === Gemini ? "/opt/neon-turn.mjs" : "/opt/codex-exec.mjs")) {
 			launches.push(args.slice(Agent === Gemini ? -3 : -4));
-			runner.launches.push(JSON.parse(await new Response(options.stdin).text()).text);
+			const { prompt, text } = JSON.parse(await new Response(options.stdin).text());
+			runner.prompt = prompt;
+			runner.launches.push(text);
 			const turn = new Machine();
 			turns.push(turn);
 			directories.set(args[4], turn);
@@ -213,6 +218,94 @@ async function personalRunner(Agent = Gemini) {
 	const call = url => routes.at(-1).fetch(new Request(url, { method: "POST", body: JSON.stringify({ id: 1, method: "tools/call", params: { name: "bash", arguments: { command: "pwd" } } }) }));
 	return { ...familyState, request, connect, runner, gemini: agent, call, launches, turns, restartRunner() { agent = new Agent(context, env); } };
 }
+
+const daily = { name: "Daily review", prompt: "Read the digest.", repeat: { days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], at: "10:00" } };
+
+test("a GPT session proposes a schedule on its own model, and only approval lets the alarm start it", async t => {
+	const { request, runner, registry, machine, events, launches, get, turns } = await personalRunner(Codex);
+	registry.claudeRemove();
+	await request("codex", {});
+	runner.signedIn = true;
+	await request("codex/check", {});
+	const choice = { model: "gpt-6.3-astra", effort: "high" };
+	const { id } = await (await request("sessions", choice)).json();
+	await request(`sessions/${id}/messages`, { text: "Review daily", timezone: "America/Argentina/Cordoba" });
+	assert.match(runner.prompt, /schedules\.internal/);
+	assert.doesNotMatch(runner.prompt, /threads\.internal|scheduled run/);
+	const gateway = machine(id).schedules;
+	const url = "http://schedules.internal/";
+	const help = await (await gateway.fetch(new Request(url))).text();
+	assert.match(help, /gpt-6\.3-astra/);
+	assert.doesNotMatch(help, /neon/);
+	const propose = data => gateway.fetch(new Request(url, { method: "POST", body: JSON.stringify(data) }));
+	assert.equal((await propose({ ...daily, ...neon })).status, 400);
+	assert.equal((await propose(daily)).status, 201);
+	const card = events(id).find(e => e.type === "harness.schedule");
+	assert.deepEqual({ model: card.model, effort: card.effort }, choice);
+	const path = `schedules/${card.schedule}`;
+	assert.equal((await request(`${path}/run`, {})).status, 409);
+	const { schedule } = await (await request(`${path}/start`, { proposal: card.proposal })).json();
+	assert.equal(new Date(schedule.next).getUTCHours(), 13);
+	t.mock.method(Date, "now", () => schedule.next);
+	await registry.alarm();
+	const [run] = registry.runsOf(card.schedule, Infinity, 10);
+	assert.equal(run.state, "running");
+	assert.deepEqual(launches[1].slice(0, 2), [choice.model, choice.effort]);
+	assert.equal(launches[1][3], "");
+	assert.equal(events(run.session)[0].scheduled, true);
+	assert.match(runner.prompt, /This is a scheduled run/);
+	assert.deepEqual(runner.launches, ["Review daily", daily.prompt]);
+	assert.equal((await request(`${path}/run`, {})).status, 409);
+	turns[1].status = "0";
+	turns[1].log = result("Reviewed");
+	await get(run.session).alarm();
+	assert.equal(registry.runsOf(card.schedule, Infinity, 1)[0].state, "done");
+});
+
+test("Run now and automatic runs use the schedule's plan even when Claude is connected", async t => {
+	const { request, connect, registry, runner, machine, events, launches } = await personalRunner();
+	const settings = { ...daily, ...neon, timezone: "UTC" };
+	assert.equal((await request("schedules", { ...settings, effort: "max" })).status, 400);
+	assert.equal((await request("schedules", { ...settings, model: "gpt-6.2-sol" })).status, 400);
+	const { id, next } = await (await request("schedules", settings)).json();
+	const run = () => request(`schedules/${id}/run`, {});
+	assert.match((await (await run()).json()).error, /Connect Gemini/);
+	assert.deepEqual(registry.runsOf(id, Infinity, 10), []);
+	const clock = t.mock.method(Date, "now", () => next);
+	await registry.alarm();
+	const [skipped] = registry.runsOf(id, Infinity, 10);
+	assert.equal(skipped.state, "skipped");
+	assert.match(skipped.reason, /Gemini/);
+	clock.mock.restore();
+	await connect();
+	registry.claudeRemove();
+	const { session } = await (await run()).json();
+	assert.equal(events(session)[0].scheduled, true);
+	assert.deepEqual(machine(session).launches, []);
+	assert.deepEqual(runner.launches, [daily.prompt]);
+	assert.equal(launches[0][0], neon.effort);
+	assert.match(runner.prompt, /schedules\.internal/);
+	assert.match(runner.prompt, /This is a scheduled run/);
+});
+
+test("a Gemini session can propose a Claude run without changing its own model", async () => {
+	const { request, connect, machine, events, runner } = await personalRunner();
+	await connect();
+	const { id } = await (await request("sessions", neon)).json();
+	await request(`sessions/${id}/messages`, { text: "Have Sonnet review the digest daily." });
+	const body = JSON.stringify({ ...daily, model: "sonnet", effort: "medium" });
+	const response = await machine(id).schedules.fetch(new Request("http://schedules.internal/", { method: "POST", body }));
+	assert.equal(response.status, 201);
+	const card = events(id).find(e => e.type === "harness.schedule");
+	assert.equal(card.model, "sonnet");
+	const path = `schedules/${card.schedule}`;
+	await request(`${path}/start`, { proposal: card.proposal });
+	const { session } = await (await request(`${path}/run`, {})).json();
+	assert.equal(events(session)[0].model, "sonnet");
+	assert.equal(events(session)[0].effort, "medium");
+	assert.deepEqual(machine(session).launches, [daily.prompt]);
+	assert.equal(runner.launches.length, 1);
+});
 
 test("only the configured owner can start Codex, and a browser request alone cannot connect the plan", async () => {
 	const { env, request, runner, root } = await personalRunner(Codex);
@@ -530,7 +623,7 @@ test("forking a long reply keeps its steps in order without duplicating a schedu
 	const { get, root, finish, registry, events } = family();
 	const source = get(root);
 	await source.send(message("review the logs"), root);
-	await source.recordSchedule({ schedule: "s", proposal: "p", change: false, name: "Review", when: "Daily", prompt: "Review logs" });
+	await source.recordSchedule({ schedule: "s", proposal: "p", change: false, name: "Review", when: "Daily", prompt: "Review logs", model: "opus", effort: "high" });
 	const steps = Array.from({ length: 120 }, (_, i) => ({ type: "assistant", message: { content: [{ type: "text", text: `Step ${i}` }] } }));
 	await finish(root, steps.map(step => JSON.stringify(step) + "\n").join("") + result("reviewed"));
 	const fork = await registry.fork("owner", root, 1);

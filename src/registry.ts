@@ -5,7 +5,8 @@ import { auth } from "@modelcontextprotocol/client";
 import { CATALOG, catalogEntry, ready, urlFor, urlsOf, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
-import { connectionRegistry, startingPoint, type Project, type NewSession, type Preferences, type Setup } from "./projects";
+import { connectionRegistry, runnerFor, startingPoint, type Project, type NewSession, type Preferences, type Setup } from "./projects";
+import { codexFor, geminiFor } from "./runner";
 import { describe, nextAfter, occurrences, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
 import type { Connections } from "./session";
 import { SESSION_MS, mayJoin, randomToken, sha256, type Identity } from "./signin";
@@ -56,9 +57,6 @@ const LATE_MS = HOUR_MS;
 const KEEP_RUN_SESSIONS = 20;
 const KEEP_RECORDS_MS = 365 * DAY_MS;
 const CALENDAR_MS = 62 * DAY_MS;
-
-const SKIPPED = { busy: "The previous run was still going.", claude: "Claude was not connected.", late: "tiny-harness could not start it on time." };
-const REFUSED = { busy: "The previous run is still going.", claude: "Connect Claude to run this schedule." };
 
 const shown = (settings: ScheduleSettings): Shown => ({ ...settings, when: describe(settings.repeat) });
 
@@ -372,7 +370,7 @@ export class Registry extends DurableObject<Env> {
 		let sending = false;
 		try {
 			const session = this.env.SESSION.getByName(created.id);
-			await session.setOwner(user, setup, undefined, "thread");
+			await session.setOwner(user, setup, undefined, { origin: "thread" });
 			await session.setConnections(connections);
 			sending = true;
 			const result = await session.send({ text: prompt, model, effort, agent: true }, created.id);
@@ -487,9 +485,9 @@ export class Registry extends DurableObject<Env> {
 	async scheduleRun(id: string): Promise<RunInfo | { error: string }> {
 		const row = this.scheduleRow(id);
 		if (!row?.settings) return { error: "No such schedule." };
-		const blocked = this.blocked(id);
-		if (blocked) return { error: REFUSED[blocked] };
-		const run = await this.start(id, JSON.parse(row.settings), Date.now());
+		if (this.running(id)) return { error: "The previous run is still going." };
+		const run = await this.start(id, JSON.parse(row.settings));
+		if (typeof run !== "number") return run;
 		await this.arm();
 		return this.runRows("r.id = ?", run)[0];
 	}
@@ -535,24 +533,28 @@ export class Registry extends DurableObject<Env> {
 			this.sql.exec("UPDATE schedules SET next = ? WHERE id = ?", settings.on ? nextAfter(settings.repeat, settings.timezone, Math.max(now, at)) : null, row.id);
 			// A schedule of an archived project rests without a word, as its project does.
 			if (!settings.on || (settings.projectId && !this.activeProject(settings.projectId))) continue;
-			const blocked = now - at > LATE_MS ? "late" : this.blocked(row.id);
-			if (blocked) this.sql.exec("INSERT INTO runs (schedule_id, at, state, reason, ended_at) VALUES (?, ?, 'skipped', ?, ?)", row.id, at, SKIPPED[blocked], now);
+			const blocked = now - at > LATE_MS ? "tiny-harness could not start it on time." : this.running(row.id) ? "The previous run was still going." : null;
+			if (blocked) this.sql.exec("INSERT INTO runs (schedule_id, at, state, reason, ended_at) VALUES (?, ?, 'skipped', ?, ?)", row.id, at, blocked, now);
 			else starting.push(this.start(row.id, settings, at).then(() => this.prune(row.id)));
 		}
 		await Promise.all(starting);
 	}
 
-	// Why a schedule cannot run now, if it cannot.
-	private blocked(id: string): "busy" | "claude" | undefined {
-		if (this.sql.exec("SELECT 1 FROM runs WHERE schedule_id = ? AND state = 'running' LIMIT 1", id).toArray().length > 0) return "busy";
-		const claude = this.claudeInfo();
-		if (!claude || claude.endedAt || claude.expiresAt <= Date.now()) return "claude";
+	private running(id: string): boolean {
+		return this.sql.exec("SELECT 1 FROM runs WHERE schedule_id = ? AND state = 'running' LIMIT 1", id).toArray().length > 0;
 	}
 
-	// Starts a run as the page starts a session: a new session in the schedule's project with the project's
-	// connections, then the saved prompt as its first message. Answers the run's ID, and never throws.
-	private async start(id: string, settings: ScheduleSettings, at: number): Promise<number> {
-		const run = this.sql.exec<{ id: number }>("INSERT INTO runs (schedule_id, at, state, started_at) VALUES (?, ?, 'running', ?) RETURNING id", id, at, Date.now()).one().id;
+	private async missingPlan(user: string, provider: ReturnType<typeof runnerFor>) {
+		if (provider === "codex") return (await codexFor(this.env, user)?.info())?.state === "connected" ? null : "ChatGPT";
+		if (provider === "gemini") return (await geminiFor(this.env, user)?.info())?.state === "connected" ? null : "Gemini";
+		const claude = this.claudeInfo();
+		return !claude || claude.endedAt || claude.expiresAt <= Date.now() ? "Claude" : null;
+	}
+
+	// Reserve the run before asking a private runner about its connection. Otherwise Run now and the
+	// alarm could both see an idle schedule. Only an automatic run has a due time and can be skipped.
+	private async start(id: string, settings: ScheduleSettings, at?: number): Promise<number | { error: string }> {
+		const run = this.sql.exec<{ id: number }>("INSERT INTO runs (schedule_id, at, state, started_at) VALUES (?, ?, 'running', ?) RETURNING id", id, at ?? Date.now(), Date.now()).one().id;
 		const failed = (reason: string | null, session: string | null) =>
 			this.sql.exec("UPDATE runs SET state = 'failed', reason = ?, session_id = ?, ended_at = ? WHERE id = ? AND state = 'running'", reason, session, Date.now(), run);
 		let sessionId: string | undefined;
@@ -560,14 +562,25 @@ export class Registry extends DurableObject<Env> {
 			const user = this.ctx.storage.kv.get<string>("user");
 			if (!user) throw new Error("The registry does not know its account.");
 			const { projectId, model, effort } = settings;
+			const provider = runnerFor(model);
+			const missing = await this.missingPlan(user, provider);
+			if (missing) {
+				if (at === undefined) {
+					this.sql.exec("DELETE FROM runs WHERE id = ?", run);
+					return { error: `Connect ${missing} to run this schedule.` };
+				}
+				this.sql.exec("UPDATE runs SET state = 'skipped', started_at = NULL, reason = ?, ended_at = ? WHERE id = ?", `${missing} was not connected.`, Date.now(), run);
+				return run;
+			}
 			// Which connections are usable does not depend on the deployment's OAuth apps, so none are passed.
 			const connections = projectId ? await this.env.REGISTRY.getByName(connectionRegistry(user, projectId)).mcpUsable({}) : undefined;
+			if (!this.scheduleRow(id)) return { error: "No such schedule." };
 			const created = this.create({ projectId, model, effort, connections }, { schedule: id, title: settings.name });
 			if (!created) throw new Error("The project is gone.");
 			sessionId = created.session.id;
 			this.sql.exec("UPDATE runs SET session_id = ? WHERE id = ?", sessionId, run);
 			const session = this.env.SESSION.getByName(sessionId);
-			await session.setOwner(user, created.setup, projectId ? undefined : [], "schedule");
+			await session.setOwner(user, created.setup, projectId ? undefined : [], { origin: "schedule", provider });
 			const result = await session.send({ text: settings.prompt, model, effort }, sessionId);
 			if (!result.accepted) {
 				// Nothing was written to the session, as when the repository could not be checked out.

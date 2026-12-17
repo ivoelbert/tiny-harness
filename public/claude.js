@@ -35,9 +35,9 @@ function showState(connected) {
 	if (!connected) return;
 	const gemini = provider === "gemini";
 	$("plan-connected").textContent = codex ? "ChatGPT is connected" : gemini ? "gemini is connected" : "claude is connected";
-	$("plan-summary").textContent = codex ? "Choose a GPT model in a new session. Codex uses your ChatGPT allowance and runs one turn at a time."
+	$("plan-summary").textContent = codex ? "Choose a GPT model for a new session or a schedule. Codex uses your ChatGPT allowance and runs one turn at a time."
 		: gemini
-		? "Choose Gemini 4 Neon in a new session. Antigravity uses your plan’s allowance and won’t spend extra credits."
+		? "Choose Gemini 4 Neon for a new session or a schedule. Antigravity uses your plan’s allowance and won’t spend extra credits."
 		: "Claude sessions count toward your plan's limits, as Claude Code on your computer would.";
 	$("plan-name").textContent = codex ? "Your ChatGPT plan" : gemini ? "Google AI Pro or Ultra" : "Your Claude plan";
 	$("claude-when").textContent = longDate(state.me[provider].connectedAt);

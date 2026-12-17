@@ -20,8 +20,13 @@ export function runnerFor(model?: string) {
 	if (CODEX_MODELS.some(name => name === model)) return "codex";
 }
 
-// Threads and schedules still run on Claude. Only a person's own sessions can opt into other plans.
-type Plans = { gemini?: boolean; codex?: boolean };
+// Sessions and schedules can use the account's private runners. Threads still use Claude.
+export type Plans = { gemini?: boolean; codex?: boolean };
+export function plansFor(env: Env, user: string) {
+	const owners = env as { GEMINI_USER_ID?: string; CODEX_USER_ID?: string };
+	return { gemini: user === owners.GEMINI_USER_ID, codex: user === owners.CODEX_USER_ID };
+}
+
 export function preferences(input: unknown, plans: Plans = {}): input is Preferences {
 	const choice = input as Preferences | null;
 	if (!choice || !EFFORTS.includes(choice.effort)) return false;

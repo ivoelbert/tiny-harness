@@ -40,10 +40,9 @@ struct ScheduleSheet: View {
 
 	private func page(_ schedule: Schedule, _ settings: ScheduleSettings) -> some View {
 		let schedules = app.schedules!
-		let model = MODELS.first { $0.value == settings.model }?.label ?? settings.model
-		let effort = EFFORTS.first { $0.value == settings.effort }?.name ?? settings.effort
+		let meta = SessionModel.meta(settings.model, settings.effort)
 		// The timezone is named only when the schedule keeps another one than the person is in.
-		let facts = [settings.when, Times.elsewhere(settings.timezone) ? Times.zoneName(settings.timezone) : nil, app.projectName(settings.projectId), model, effort]
+		let facts = [settings.when, Times.elsewhere(settings.timezone) ? Times.zoneName(settings.timezone) : nil, app.projectName(settings.projectId), meta]
 		return SheetPage(title: settings.name, lede: facts.compactMap { $0 }.joined(separator: " · "), width: 520) {
 			Section {
 				Toggle("Run on its schedule", isOn: Binding { settings.on } set: { on in Task { await schedules.setOn(id, on) } })
@@ -63,6 +62,7 @@ struct ScheduleSheet: View {
 			if let info = schedule.info, schedules.status(of: info) == .waiting {
 				Section(info.change ? "Change Proposed" : "Schedule Proposed") {
 					LabeledContent("When", value: info.when)
+					LabeledContent("Model", value: info.meta)
 					Text(info.prompt).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
 					LabeledContent("") {
 						HStack {
@@ -217,8 +217,16 @@ private struct ScheduleEditor: View {
 				SheetNote(text: "Times are on a 24-hour clock in \(Times.elsewhere(form.timezone) ? Times.zoneName(form.timezone) : "your timezone"). A schedule runs once an hour at most.")
 			}
 			Section {
-				Picker("Model", selection: $form.model) { ForEach(MODELS, id: \.value) { Text($0.label).tag($0.value) } }
-				Picker("Effort", selection: $form.effort) { ForEach(EFFORTS, id: \.value) { Text($0.name).tag($0.value) } }
+				let models = app.newSessionModels
+				Picker("Model", selection: $form.model) {
+					if !models.contains(where: { $0.value == form.model }) {
+						Text("\(SessionModel.meta(form.model, nil)) (unavailable)").tag(form.model).disabled(true)
+					}
+					ForEach(models, id: \.value) { Text($0.label).tag($0.value) }
+				}
+				Picker("Effort", selection: $form.effort) {
+					ForEach(Plan(model: form.model).efforts, id: \.value) { Text($0.name).tag($0.value) }
+				}
 			}
 			if let error { Section { SheetError(text: error) } }
 		}

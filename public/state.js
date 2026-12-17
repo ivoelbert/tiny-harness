@@ -4,8 +4,7 @@
 // is filed with its schedule, not in the lists of sessions.
 export const state = { me: null, projects: [], project: null, sessions: [], servers: [], schedules: [], current: null, view: "session" };
 
-// Claude models are also available to schedules. Neon is only offered in the composer.
-export const MODELS = [
+const CLAUDE = [
 	{ value: "opus", label: "Opus", hint: "Strong all-rounder for long tasks" },
 	{ value: "fable", label: "Fable", hint: "Deepest reasoning, slower" },
 	{ value: "sonnet", label: "Sonnet", hint: "Faster, for everyday work" },
@@ -16,10 +15,27 @@ export const CODEX = [
 	{ value: "gpt-6.2-astra", label: "GPT-6.2 Astra", hint: "ChatGPT · Deep reasoning" },
 	{ value: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "ChatGPT · Faster everyday coding" },
 ];
-export const EFFORTS = [
+const EFFORTS = [
 	{ value: "low", label: "Low", name: "Low", hint: "Quick answers with little thinking." },
 	{ value: "medium", label: "Med", name: "Medium", hint: "Some thinking before each step." },
 	{ value: "high", label: "High", name: "High", hint: "Thorough. A good default." },
 	{ value: "xhigh", label: "XHigh", name: "Extra high", hint: "More thinking for hard problems." },
 	{ value: "max", label: "Max", name: "Max", hint: "As much thinking as it needs. Slowest." },
 ];
+
+const models = [...CLAUDE, NEON, ...CODEX];
+export function planFor(model) {
+	if (model === NEON.value) return "gemini";
+	return CODEX.some(option => option.value === model) ? "codex" : "claude";
+}
+
+export const newSessionModels = () => models.filter(({ value }) => state.me[planFor(value)] !== undefined);
+export const effortsFor = (model) => model === NEON.value ? EFFORTS.filter((option) => option.value !== "max") : EFFORTS;
+
+const MODEL_NAMES = Object.fromEntries(models.map((option) => [option.value, option.label]));
+const EFFORT_NAMES = Object.fromEntries(EFFORTS.map((option) => [option.value, option.name]));
+export function modelText({ model, effort }) {
+	if (!model) return "";
+	const name = MODEL_NAMES[model] ?? model;
+	return effort ? `${name} · ${EFFORT_NAMES[effort] ?? effort} effort` : name;
+}

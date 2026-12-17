@@ -12,11 +12,18 @@ struct ProposalInfo: Equatable {
 	let name: String
 	let when: String
 	let prompt: String
+	// Older conversations recorded neither the model nor the effort.
+	let model: String?
+	let effort: String?
+	@MainActor var meta: String { SessionModel.meta(model, effort) }
 }
 
 extension Schedule {
 	var info: ProposalInfo? {
-		proposal.map { ProposalInfo(schedule: id, proposal: $0.id, change: settings != nil, name: $0.settings.name, when: $0.settings.when, prompt: $0.settings.prompt) }
+		guard let proposal else { return nil }
+		let proposed = proposal.settings
+		return ProposalInfo(schedule: id, proposal: proposal.id, change: settings != nil, name: proposed.name,
+			when: proposed.when, prompt: proposed.prompt, model: proposed.model, effort: proposed.effort)
 	}
 }
 
@@ -435,7 +442,7 @@ struct ScheduleForm {
 	var hours: Int
 	var monthDay: String
 	var at: String
-	var model: String
+	var model: String { didSet { effort = Plan(model: model).adjustedEffort(effort) } }
 	var effort: String
 	// A schedule keeps the timezone it was made in, and whether it is on.
 	let timezone: String
@@ -453,8 +460,8 @@ struct ScheduleForm {
 		hours = rule?.hours ?? 6
 		monthDay = String(rule?.monthDay ?? 1)
 		at = rule?.at ?? "09:00"
-		self.model = settings?.model ?? (Plan(model: model) == .claude ? model : "opus")
-		self.effort = settings?.effort ?? effort
+		self.model = settings?.model ?? model
+		self.effort = Plan(model: self.model).adjustedEffort(settings?.effort ?? effort)
 		timezone = settings?.timezone ?? Times.zone
 		on = settings?.on ?? true
 	}

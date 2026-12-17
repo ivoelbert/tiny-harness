@@ -210,8 +210,8 @@ private struct ConnectedPlan: View {
 	var body: some View {
 		let lede = switch plan {
 		case .claude: "Claude sessions count toward your plan’s limits, just as they do in Claude Code on your computer."
-		case .gemini: "Choose Gemini 4 Neon in a new session. Antigravity uses your plan’s allowance and won’t spend extra credits."
-		case .codex: "Choose a GPT model in a new session. Codex uses your ChatGPT allowance and runs one turn at a time."
+		case .gemini: "Choose Gemini 4 Neon for a new session or a schedule. Antigravity uses your plan’s allowance and won’t spend extra credits."
+		case .codex: "Choose a GPT model for a new session or a schedule. Codex uses your ChatGPT allowance and runs one turn at a time."
 		}
 		SheetPage(title: "\(plan.name) Is Connected", lede: lede) {
 			if plan == .claude && !app.usage.isEmpty {

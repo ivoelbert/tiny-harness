@@ -3,7 +3,7 @@
 // The parts live in their own modules: ui.js (small shared pieces), api.js, state.js, claude.js, connections.js, and
 // transcript.js (drawing one session). This one ties them together.
 import { api, onSignedOut } from "./api.js";
-import { state, MODELS, NEON, CODEX, EFFORTS } from "./state.js";
+import { state, NEON, CODEX, planFor, newSessionModels, effortsFor } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
 import { openPlan, planHooks } from "./claude.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
@@ -196,10 +196,6 @@ function renderAccount() {
 planHooks.changed = renderAccount;
 
 // The welcome and sidebar follow the selected model, not whichever plan was connected last.
-function planFor(model) {
-	if (model === NEON.value) return "gemini";
-	return CODEX.some(option => option.value === model) ? "codex" : "claude";
-}
 function activePlan() {
 	return state.view === "session" ? planFor(state.current.model) : "claude";
 }
@@ -865,12 +861,8 @@ input.addEventListener("keydown", (event) => {
 // A session keeps its provider. Losing access makes its history read-only.
 function availableModels() {
 	const provider = state.current.id && planFor(listed(state.current.id)?.model ?? state.current.model);
-	return [...MODELS, NEON, ...CODEX].filter(({ value }) => {
-		const plan = planFor(value);
-		return (!provider || provider === plan) && state.me[plan] !== undefined;
-	});
+	return newSessionModels().filter(({ value }) => !provider || provider === planFor(value));
 }
-const effortsFor = (model) => model === NEON.value ? EFFORTS.filter((option) => option.value !== "max") : EFFORTS;
 function choose(model, effort) {
 	const { current } = state;
 	if (current.sending && !current.id) return;

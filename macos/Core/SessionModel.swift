@@ -84,6 +84,7 @@ struct QueuedMessage: Identifiable {
 }
 
 typealias ModelOption = (value: String, label: String, hint: String)
+typealias EffortOption = (value: String, label: String, name: String, hint: String)
 let NEON: ModelOption = ("neon", "Gemini 4 Neon", "Google AI Pro or Ultra · Antigravity")
 let CODEX: [ModelOption] = [
 	("gpt-6.3-astra", "GPT-6.3 Astra", "ChatGPT · Complex, long-running work"),
@@ -105,6 +106,10 @@ extension Plan {
 		case .codex: CODEX
 		}
 	}
+
+	// Switching to Neon takes Max down one step, in both the composer and the schedule editor.
+	func adjustedEffort(_ effort: String) -> String { self == .gemini && effort == "max" ? "xhigh" : effort }
+	var efforts: [EffortOption] { EFFORTS.filter { adjustedEffort($0.value) == $0.value } }
 }
 
 let MODELS: [ModelOption] = [
@@ -112,7 +117,7 @@ let MODELS: [ModelOption] = [
 	("fable", "Fable", "Deepest reasoning, slower"),
 	("sonnet", "Sonnet", "Faster, for everyday work"),
 ]
-let EFFORTS: [(value: String, label: String, name: String, hint: String)] = [
+let EFFORTS: [EffortOption] = [
 	("low", "Low", "Low", "Quick answers with little thinking."),
 	("medium", "Med", "Medium", "Some thinking before each step."),
 	("high", "High", "High", "Thorough. A good default."),
@@ -412,7 +417,11 @@ final class SessionModel {
 		case "harness.schedule":
 			guard let schedule = event["schedule"] as? String, let proposal = event["proposal"] as? String else { break }
 			var item = make(.proposal)
-			item.proposal = ProposalInfo(schedule: schedule, proposal: proposal, change: event["change"] as? Bool ?? false, name: event["name"] as? String ?? "", when: event["when"] as? String ?? "", prompt: event["prompt"] as? String ?? "")
+			item.proposal = ProposalInfo(
+				schedule: schedule, proposal: proposal, change: event["change"] as? Bool ?? false,
+				name: event["name"] as? String ?? "", when: event["when"] as? String ?? "", prompt: event["prompt"] as? String ?? "",
+				model: event["model"] as? String, effort: event["effort"] as? String
+			)
 			items.append(item)
 			app?.schedules.proposed(proposal, live: ready)
 		case "harness.schedule_answer":
@@ -458,7 +467,8 @@ final class SessionModel {
 
 	static func meta(_ model: String?, _ effort: String?) -> String {
 		guard let model else { return "" }
-		let level = EFFORTS.first { $0.value == effort }?.name ?? effort ?? ""
+		guard let effort else { return modelName(model) }
+		let level = EFFORTS.first { $0.value == effort }?.name ?? effort
 		return "\(modelName(model)) · \(level) effort"
 	}
 

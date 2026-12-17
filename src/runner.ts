@@ -1,6 +1,6 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { CODEX_PROMPT, NEON_PROMPT } from "./prompt";
-import { runnerFor, type Preferences } from "./projects";
+import { CODEX_PROMPT, NEON_PROMPT, SCHEDULED_RUN } from "./prompt";
+import { plansFor, runnerFor, type Preferences } from "./projects";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP } from "./session";
 import { seal, unseal } from "./vault";
 
@@ -13,12 +13,8 @@ const DIR = (key: string) => `${TURNS}/${key}`;
 const REFUSED = { step: "refused", reason: "failed" };
 const CODEX_STATUS = 'codex login status 2>&1 | grep -q "Logged in using ChatGPT"';
 type Provider = "gemini" | "codex";
-function enabled(env: Env, user: string, provider: Provider) {
-	const owners = env as { GEMINI_USER_ID?: string; CODEX_USER_ID?: string };
-	return user === (provider === "codex" ? owners.CODEX_USER_ID : owners.GEMINI_USER_ID);
-}
-export const geminiFor = (env: Env, user: string) => enabled(env, user, "gemini") ? env.GEMINI.getByName(user) : undefined;
-export const codexFor = (env: Env, user: string) => enabled(env, user, "codex") ? env.CODEX.getByName(user) : undefined;
+export const geminiFor = (env: Env, user: string) => plansFor(env, user).gemini ? env.GEMINI.getByName(user) : undefined;
+export const codexFor = (env: Env, user: string) => plansFor(env, user).codex ? env.CODEX.getByName(user) : undefined;
 
 // Give the unmodified CLI Linux's Secret Service. Only the keyring password crosses this boundary.
 const UNLOCK = `
@@ -206,9 +202,9 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	}
 
 	// Serialize changes to the shared home, not the lifetime of the detached CLI processes.
-	launch(run: Run, { model, effort }: Preferences, text: string) {
+	launch(run: Run, { model, effort }: Preferences, text: string, scheduled: boolean) {
 		return this.exclusive(async () => {
-			if (runnerFor(model) !== this.provider || !enabled(this.env, run.user, this.provider) || this.info()?.state !== "connected") return this.reconnect;
+			if (runnerFor(model) !== this.provider || !plansFor(this.env, run.user)[this.provider] || this.info()?.state !== "connected") return this.reconnect;
 			if (!this.machine.running) await this.start(this.snapshotId());
 			else await this.keepAlive();
 			this.kv.put(`run:${run.key}`, run);
@@ -218,7 +214,8 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const codex = this.provider === "codex";
 			const command = codex ? ["flock", "-F", "/run/agent/turn.lock", "node", "/opt/codex-exec.mjs", model] : ["node", "/opt/neon-turn.mjs", dir];
 			const args = [dir, "", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
-			const launched = await this.run(DETACH, args, JSON.stringify({ prompt: codex ? CODEX_PROMPT : NEON_PROMPT, text }), 120_000);
+			const prompt = (codex ? CODEX_PROMPT : NEON_PROMPT) + (scheduled ? SCHEDULED_RUN : "");
+			const launched = await this.run(DETACH, args, JSON.stringify({ prompt, text }), 120_000);
 			if (launched.exitCode) throw new Error("The agent did not start.");
 		});
 	}
@@ -331,7 +328,7 @@ export class WorkspaceEgress extends WorkerEntrypoint<Env, { runner: string; pro
 		const binding = this.ctx.props.provider === "codex" ? this.env.CODEX : this.env.GEMINI;
 		const runner = binding.get(binding.idFromString(this.ctx.props.runner));
 		const run = await runner.workspace(url.pathname.slice(1));
-		if (!run || !enabled(this.env, run.user, this.ctx.props.provider)) return new Response(null, { status: 404 });
+		if (!run || !plansFor(this.env, run.user)[this.ctx.props.provider]) return new Response(null, { status: 404 });
 		const { method, id, params } = await request.json<{ method: string; id?: number | string; params?: { name?: string; arguments?: { command?: unknown } } }>();
 		if (id === undefined) return new Response(null, { status: 202 });
 		const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });

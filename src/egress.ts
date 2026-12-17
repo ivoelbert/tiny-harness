@@ -6,10 +6,10 @@ import { appsOf, catalogEntry } from "./catalog";
 import { githubToken } from "./checkout";
 import { authorize, claudeFor } from "./claude";
 import { MCP_HOST, parseRoute, redact, summary, toKey } from "./mcp";
-import { connectionRegistry } from "./projects";
+import { connectionRegistry, plansFor } from "./projects";
 import { checkModelRequest } from "./policy";
 import type { ScheduleInfo } from "./registry";
-import { HOUR_STEPS, MAX_PROMPT_CHARS, WEEKDAYS, localLabel, nextAfter, parseSchedule } from "./schedules";
+import { HOUR_STEPS, MAX_PROMPT_CHARS, WEEKDAYS, choiceHelp, localLabel, nextAfter, parseSchedule } from "./schedules";
 import { MAX_THREAD_PROMPT_CHARS, MAX_WAIT_SECONDS, parseThread, parseThreadMessage, waitSeconds, type NewThread } from "./threads";
 
 export const ANTHROPIC_HOST = "anthropic.internal";
@@ -230,6 +230,7 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 		const session = this.env.SESSION.get(this.env.SESSION.idFromString(sessionId));
 		const registry = this.env.REGISTRY.getByName(user);
 		const [defaults, all, projects, known] = await Promise.all([session.scheduleDefaults(), registry.schedules(), registry.projects(), registry.timezone()]);
+		const plans = plansFor(this.env, user);
 		// A session reads and proposes only its own project's schedules, or the ones without a project.
 		const projectId = defaults.scope ?? null;
 		const timezone = known ?? "UTC";
@@ -262,7 +263,7 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 						? `Times are 24-hour and in the user's timezone, ${timezone}. Send "timezone" with an IANA name only when the user names another one.`
 						: `The user's timezone is not known yet, so times are read as UTC. Ask the user where they are and send "timezone" with the IANA name, such as "Europe/Berlin".`,
 					`"prompt" is the whole first message of every run. Write it for an agent that has not seen this conversation: what to do, in which repository or service, and what to reply with.`,
-					`Optional: "model" (opus, fable, or sonnet) and "effort" (low, medium, high, xhigh, or max). Without them a run uses this session's.`,
+					`Optional: ${choiceHelp(plans)} New schedules default to this session's model and effort.`,
 					"A proposal runs nothing. The user sees it as a card in this conversation, with its prompt, and starts or dismisses it there. Tell them that you proposed it and that it waits for them.",
 					`POST ${SCHEDULES}/<id> proposes a change to a schedule: send only the fields that change. GET ${SCHEDULES}/<id> shows one schedule with its prompt and latest runs.`,
 					"Only the user can start, pause, run, or delete a schedule, in Schedules in the harness.",
@@ -283,19 +284,20 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 		if (unknown.length > 0) return reply(400, { error: `A schedule has no ${unknown.map((key) => JSON.stringify(key)).join(", ")}. Its fields are ${SCHEDULE_FIELDS.join(", ")}.` });
 
 		const { when: _when, ...base } = existing?.settings ?? existing?.proposal?.settings ?? { when: "", timezone, model: defaults.model, effort: defaults.effort };
-		const settings = parseSchedule({ ...base, ...body, projectId, on: existing?.settings?.on ?? true });
+		const settings = parseSchedule({ ...base, ...body, projectId, on: existing?.settings?.on ?? true }, plans);
 		if ("error" in settings) return reply(400, settings);
 		const proposed = await registry.schedulePropose(user, existing?.id ?? null, settings, sessionId);
 		if ("error" in proposed) return reply(409, proposed);
 		const proposal = proposed.schedule.proposal!;
 		const change = Boolean(existing?.settings);
-		await session.recordSchedule({ schedule: proposed.schedule.id, proposal: proposal.id, change, name: settings.name, when: proposal.settings.when, prompt: settings.prompt });
+		const { name, model, effort, prompt } = settings;
+		await session.recordSchedule({ schedule: proposed.schedule.id, proposal: proposal.id, change, name, when: proposal.settings.when, prompt, model, effort });
 		const runs: number[] = [];
 		for (let after = Date.now(); runs.length < 3; after = runs[runs.length - 1]) runs.push(nextAfter(settings.repeat, settings.timezone, after));
 		return reply(existing ? 200 : 201, {
 			id: proposed.schedule.id,
 			state: change ? "waiting for the user to apply the change" : "waiting for the user to start it",
-			name: settings.name,
+			name, model, effort,
 			when: proposal.settings.when,
 			timezone: settings.timezone,
 			"first runs once started": runs.map((run) => localLabel(run, settings.timezone)),
