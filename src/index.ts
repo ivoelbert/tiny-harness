@@ -471,6 +471,9 @@ export default {
 		if (!action && method === "GET") return json(await session.view());
 		if (!action && method === "PATCH") {
 			const data = (await request.json().catch(() => null)) ?? {};
+			if ((data as { keep?: unknown }).keep === true) {
+				return await registry.keep(id) ? json({ kept: true }) : json({ error: "This session can’t be kept." }, 409);
+			}
 			const { archived } = data as { archived?: unknown };
 			if (typeof archived === "boolean") {
 				const result = await registry.archive(id, archived);

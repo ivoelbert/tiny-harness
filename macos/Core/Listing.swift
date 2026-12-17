@@ -19,10 +19,11 @@ struct SessionGroup: Identifiable {
 
 extension AppModel {
 	// Projects in the order of their newest session. A session of an archived project, and a schedule's run, stay
-	// out unless it or a thread of it is on show. Archived families always go together at the end, newest first.
-	var listing: (groups: [SessionGroup], archived: [Family]) {
+	// out unless it or a thread of it is on show. Ephemeral and archived families each have their own group.
+	var listing: (groups: [SessionGroup], ephemeral: [Family], archived: [Family]) {
 		var order: [String] = []
 		var families: [String: [Family]] = [:]
+		var ephemeral: [Family] = []
 		var archived: [Family] = []
 		let listed = Set(sessions.map(\.id))
 		var threads: [String: [SessionRow]] = [:]
@@ -32,6 +33,7 @@ extension AppModel {
 			let under = (threads[session.id] ?? []).sorted { $0.createdAt < $1.createdAt }
 			let family = Family(session: session, threads: under)
 			if session.deleteAt != nil { archived.append(family); continue }
+			if session.ephemeralUntil != nil { ephemeral.append(family); continue }
 			let project = projects.first { $0.id == session.projectId }
 			if (project?.archived == true || session.run) && session.id != shown && !under.contains(where: { $0.id == shown }) { continue }
 			let key = project?.id ?? ""
@@ -39,11 +41,11 @@ extension AppModel {
 			families[key, default: []].append(family)
 		}
 		let groups = order.map { key in SessionGroup(project: projects.first { $0.id == key }, families: families[key]!) }
-		return (groups, archived.sorted { $0.session.deleteAt! > $1.session.deleteAt! })
+		return (groups, ephemeral, archived.sorted { $0.session.deleteAt! > $1.session.deleteAt! })
 	}
 
 	func sessions(in project: Project) -> [SessionRow] {
-		sessions.filter { $0.projectId == project.id && $0.isActiveSession }
+		sessions.filter { $0.projectId == project.id && $0.isActiveSession && $0.ephemeralUntil == nil }
 	}
 
 	// Whether a session's threads are folded away. The thread on show always shows.

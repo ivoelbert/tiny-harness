@@ -145,6 +145,7 @@
 			</button>
 			<button type="button" class="menu-item" data-action="setup"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Session settings</button>
 			<button type="button" class="menu-item" data-action="move"><svg class="icon" aria-hidden="true"><use href="#i-move"/></svg>Move to project</button>
+			<button type="button" class="menu-item" data-action="keep"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Keep session</button>
 			<button type="button" class="menu-item" data-action="archive">
 				<svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg>
 				<span class="option-text"><span>Archive session</span><small>Deleted after 7 days</small></span>
@@ -221,8 +222,16 @@
 				<svg class="icon" aria-hidden="true"><use href="#i-arrow-down"/></svg>
 			</button>
 			<ol id="queue" aria-label="Queued messages" aria-live="polite"></ol>
-			<div id="archive-notice" hidden>
-				<span class="grow">Scheduled for deletion: <span class="nowrap" id="archive-date"></span></span>
+			<div id="session-notice" hidden>
+				<div class="origin">
+					<a id="slack-thread" target="_blank" rel="noreferrer">
+						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-slack"/></svg>Slack thread<svg class="icon icon-sm" aria-hidden="true"><use href="#i-external"/></svg>
+					</a>
+					<span id="ephemeral-expiry">Expires after 7 idle days</span>
+					<span id="archive-expiry">Scheduled for deletion: <span class="nowrap" id="archive-date"></span></span>
+				</div>
+				<span id="slack-help">Replies here stay private. Ask “report this to Slack” to post an update.</span>
+				<button class="btn btn-secondary" id="keep-session">Keep session</button>
 				<button class="btn btn-secondary" id="restore-session">Restore session</button>
 			</div>
 			<form id="composer">
@@ -294,8 +303,9 @@
 		<div id="channels-content"></div>
 		<div id="channels-guide" hidden>
 			<p class="sheet-lede">Mention <strong>@Tiny</strong> in a connected Slack channel. In a DM, you can choose any active project.</p>
-			<p class="sheet-lede">Only the person who connected Slack can ask questions or start work. Everyone in the channel sees Tiny’s replies.</p>
-			<p class="sheet-lede">Questions stay in Slack. Tiny uses this project’s default model and connections for questions and new sessions.</p>
+			<p class="sheet-lede">Only the person who connected Slack can ask Tiny to work. Tiny uses the project’s default model and connections. Everyone in the channel can see its replies.</p>
+			<p class="sheet-lede">Find Slack questions under <strong>ephemeral</strong>. They expire after 7 days of inactivity unless you choose <strong>Keep session</strong> or ask Tiny to make changes.</p>
+			<p class="sheet-lede">Replies here stay private. Ask “report this to Slack” to post an update to the thread.</p>
 		</div>
 	</div>
 </dialog>

@@ -66,8 +66,8 @@ struct ChannelsSheet: View {
 		} footer: {
 			VStack(alignment: .leading, spacing: 8) {
 				Text("Mention @Tiny in a connected channel, or DM Tiny to choose an active project.")
-				Text("Only you can ask Tiny to work. Everyone in the channel can read the replies.")
-				Text("Questions stay in Slack. Tiny uses this project’s default model and connections for questions and new sessions.")
+				Text("Only you can ask Tiny to work. Everyone in the channel can read its Slack replies. Tiny uses this project’s default model and connections.")
+				Text("Find questions under Ephemeral. They expire after 7 days of inactivity unless you keep the session or ask Tiny to make changes.")
 			}
 			.font(.callout).fixedSize(horizontal: false, vertical: true)
 		}

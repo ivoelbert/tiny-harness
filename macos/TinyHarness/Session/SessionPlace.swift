@@ -11,10 +11,11 @@ struct SessionPlace: View {
 	private var project: Project? { app.projects.first { $0.id == session.projectId } }
 
 	var body: some View {
+		let parent = app.parent(of: session.id)
 		VStack(spacing: 0) {
 			TranscriptView(session: session)
 			if let archive = app.archive(for: session.id) {
-				let restoring = app.archiving.contains(archive.id)
+				let restoring = app.filing.contains(archive.id)
 				HStack(spacing: 12) {
 					VStack(alignment: .leading, spacing: 2) {
 						Text("Archived").font(.jost(15, 600))
@@ -27,6 +28,9 @@ struct SessionPlace: View {
 				.padding(.vertical, 16).overlay(alignment: .top) { Th.line.frame(height: 1) }
 				.frame(maxWidth: Th.column).padding(.horizontal, Th.gutter)
 			} else {
+				if let root = parent ?? row, root.ephemeralUntil != nil || row?.slackThread != nil {
+					SlackContext(root: root, link: row?.slackThread)
+				}
 				if let error = session.checkoutError { CheckoutError(session: session, text: error) }
 				if session.ready && !session.queueRows.isEmpty { QueuedMessages(session: session) }
 				if session.models.isEmpty {
@@ -39,7 +43,7 @@ struct SessionPlace: View {
 		.paperBar()
 		.navigationTitle(session.id == nil ? "New Session" : Words.title(row?.title))
 		// A thread is read under its session, and a session under its project.
-		.navigationSubtitle(app.parent(of: session.id).map { Words.title($0.title) } ?? project?.name ?? "")
+		.navigationSubtitle(parent.map { Words.title($0.title) } ?? project?.name ?? "")
 		.toolbar {
 			ToolbarItem(placement: .primaryAction) {
 				if let row {
@@ -65,6 +69,38 @@ struct SessionPlace: View {
 				}
 			}
 		}
+	}
+}
+
+// A thread can keep the family too. Only the linked session can send an update back to Slack.
+private struct SlackContext: View {
+	@Environment(AppModel.self) private var app
+	let root: SessionRow
+	let link: URL?
+
+	var body: some View {
+		let hint = Text("Your messages here are private. Say “report this to Slack” to share an update.")
+		VStack(alignment: .leading, spacing: 2) {
+			HStack(spacing: 10) {
+				if let link {
+					Button { Platform.open(link) } label: {
+						Text("Slack thread").font(.jost(14, 600)).frame(height: Th.chip)
+					}
+					.buttonStyle(.paperLink).fixedSize()
+				}
+				if let until = root.ephemeralUntil {
+					Text("Expires after 7 idle days").help("Expires \(Times.when(until)) without further activity")
+					Spacer(minLength: 0)
+					Button("Keep session") { Task { await app.keep(root.id) } }
+						.buttonStyle(.paper(.plain, height: Th.chip)).fixedSize().disabled(app.filing.contains(root.id))
+				} else { hint }
+			}
+			if root.ephemeralUntil != nil && link != nil { hint }
+		}
+		.font(.jost(14)).foregroundStyle(Th.ink2)
+		.frame(maxWidth: Th.column, alignment: .leading)
+		.padding(.vertical, 8).overlay(alignment: .top) { Th.line.frame(height: 1) }
+		.padding(.horizontal, Th.gutter)
 	}
 }
 

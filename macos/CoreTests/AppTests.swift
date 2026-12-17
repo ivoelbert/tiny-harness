@@ -615,6 +615,65 @@ final class AppTests: XCTestCase {
 		XCTAssertNil(app.renaming)
 	}
 
+	func testKeepingAnEphemeralFamilyPreservesTheOpenThreadAndSlackLink() async throws {
+		let app = await TestApp.make(["ephemeral", "archived"])
+		let project = try XCTUnwrap(app.projects.first { $0.id == "p-harness" })
+		XCTAssertFalse(app.ephemeralExpanded)
+		XCTAssertEqual(app.listing.ephemeral.map(\.id), ["s-flaky", "s-changelog"])
+		XCTAssertEqual(app.listing.archived.map(\.id), ["s-hello"])
+		XCTAssertEqual(app.sessions(in: project).map(\.id), ["s-nightly"])
+		XCTAssertEqual(app.find("flaky").sessions.map(\.id), ["s-flaky"])
+		XCTAssertEqual(app.find("retry").sessions.map(\.id), ["t-audit", "t-docs"])
+		app.fold("s-flaky", true)
+		let thread = await opened("t-audit", in: app)
+		thread.draft = "Which call sites?"
+		let family = try XCTUnwrap(app.listing.ephemeral.first)
+		XCTAssertTrue(app.ephemeralExpanded)
+		XCTAssertFalse(app.isFolded(family))
+		XCTAssertTrue(family.busy)
+		XCTAssertFalse(app.listing.groups.flatMap(\.families).contains { $0.id == family.id })
+		let link = try XCTUnwrap(family.session.slackThread)
+		await app.keep(family.id)
+		XCTAssertEqual(app.listing.ephemeral.map(\.id), ["s-changelog"])
+		XCTAssertEqual(app.parent(of: thread.id)?.slackThread, link)
+		await app.refresh()
+		XCTAssertEqual(app.sessions(in: project).map(\.id), ["s-flaky", "s-nightly"])
+		XCTAssertEqual(app.listing.groups.first?.families.first?.threads.map(\.id), ["t-audit", "t-docs"])
+		XCTAssertEqual(app.parent(of: thread.id)?.slackThread, link)
+		XCTAssertTrue(app.current === thread)
+		XCTAssertEqual(thread.draft, "Which call sites?")
+	}
+
+	func testPrivateFollowUpStaysEphemeralUntilTheAgentKeepsTheSession() async throws {
+		let app = await TestApp.make(["ephemeral"])
+		let session = await opened("s-changelog", in: app)
+		let link = try XCTUnwrap(app.sessions.first { $0.id == session.id }?.slackThread)
+		session.draft = "What changed in 2.1?"
+		await session.send()
+		await TestApp.wait("the private reply") { !session.running }
+		XCTAssertTrue(session.items.contains { $0.kind == .user && $0.text == "What changed in 2.1?" })
+		XCTAssertTrue(app.listing.ephemeral.contains { $0.id == session.id })
+		session.draft = "Please make changes"
+		await session.send()
+		await TestApp.wait("the agent to keep the session") { !session.running && !app.listing.ephemeral.contains { $0.id == session.id } }
+		let kept = app.listing.groups.flatMap(\.families).first { $0.id == session.id }
+		XCTAssertEqual(kept?.session.slackThread, link)
+		XCTAssertTrue(app.current === session)
+		XCTAssertTrue(reported.isEmpty)
+	}
+
+	func testArchivingAnEphemeralSessionClearsItsExpiryEvenAfterRestore() async throws {
+		let app = await TestApp.make(["ephemeral"])
+		await app.setArchived("s-changelog", true)
+		let archived = try XCTUnwrap(app.listing.archived.first?.session)
+		XCTAssertEqual(archived.id, "s-changelog")
+		XCTAssertNil(archived.ephemeralUntil)
+		await app.setArchived(archived.id, false)
+		await app.refresh()
+		XCTAssertEqual(app.listing.ephemeral.map(\.id), ["s-flaky"])
+		XCTAssertEqual(app.find("changelog").sessions.map(\.id), [archived.id])
+	}
+
 	func testArchivingWaitsForThreadsAndRestoresTheFamilyFromAThread() async throws {
 		let app = await TestApp.make()
 		let project = try XCTUnwrap(app.projects.first { $0.id == "p-harness" })

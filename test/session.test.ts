@@ -89,12 +89,13 @@ class Machine {
 	}
 	monitor() { return new Promise(() => {}); }
 	snapshotContainer() { return { id: "disk" }; }
-	async exec([,, script, op, , from, ...args], options) {
+	async exec([,, script, op, first, from, ...args], options) {
 		if (op === "read") {
 			if (script.includes("-f -s")) return { stdout: new ReadableStream({ start: (controller) => { this.followers.push(controller); } }) };
 			return { stdout: new Response(Buffer.from(this.log).subarray(Number(from) - 1)).body };
 		}
 		let text = "";
+		if (script === CHECKOUT) this.checkout = [first, from];
 		if (script.includes("--session-id")) {
 			assert.equal(options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1");
 			this.toolMemory = options.env.CLAUDE_CODE_TOOL_MEMORY_LIMIT;
@@ -179,7 +180,7 @@ function family() {
 // signed events and the real Registry and Session over the same SQLite stores after eviction.
 async function slackFixture(t, native = false) {
 	const f = family();
-	const { env, registry, machine, get } = f;
+	const { env, registry } = f;
 	const user = crypto.randomUUID();
 	const secret = await registry.signedIn({ name: "Owner", email: "me@example.org", provider: "github" });
 	const create = (name) => registry.saveProject(null, { name, repo: "", branch: "main", archived: false, accountCheckout: false });
@@ -190,24 +191,10 @@ async function slackFixture(t, native = false) {
 	const grant = crypto.randomUUID();
 	Object.assign(env, { MCP_KEY: "ab".repeat(32), SLACK_CLIENT_ID: "app", SLACK_CLIENT_SECRET: crypto.randomUUID(), SLACK_SIGNING_SECRET: signing,
 		SLACK: { getByName(id) { assert.equal(id, "T1"); return bot; } } });
-	const posts = [], prompts = [], answers = [], messages = [];
-	const history = { delay: 0, calls: 0, checkout: [], rejectStatus: false };
+	const posts = [], messages = [];
+	const history = { delay: 0, calls: 0, rejectStatus: false };
 	const statuses = [];
-	env.SESSION.newUniqueId = () => {
-		const id = crypto.randomUUID();
-		get(id);
-		const exec = machine(id).exec.bind(machine(id));
-		machine(id).exec = async (args, options) => {
-			if (args[2] === CHECKOUT) history.checkout.push(args.slice(4));
-			if (!args[2].includes("exec claude")) return exec(args, options);
-			assert.match(args[2], /--tools Bash/);
-			prompts.push({ id, model: args[4], effort: args[5], input: JSON.parse(await new Response(options.stdin).text()) });
-			const answer = answers.shift();
-			const result = typeof answer === "function" ? await answer(machine(id)) : answer;
-			return { output: () => ({ exitCode: 0, stdout: Buffer.from(JSON.stringify({ result })) }) };
-		};
-		return id;
-	};
+	const sessions = () => registry.list().filter(s => s.projectId && !s.parentId);
 	t.mock.method(globalThis, "fetch", async (url, options) => {
 		if (String(url) === "https://tracker.example/mcp") {
 			const { id, method, params } = JSON.parse(options.body);
@@ -231,7 +218,7 @@ async function slackFixture(t, native = false) {
 		if (method === "conversations.info") return Response.json({ ok: true, channel: { name: "bugs", is_member: true, is_private: true } });
 		if (method === "conversations.members") return Response.json({ ok: true, members: ["U1", "B1"] });
 		if (method === "assistant.threads.setStatus") {
-			statuses.push({ ...JSON.parse(options.body), prompts: prompts.length });
+			statuses.push(JSON.parse(options.body));
 			return Response.json({ ok: !history.rejectStatus });
 		}
 		if (method === "conversations.replies") {
@@ -241,7 +228,7 @@ async function slackFixture(t, native = false) {
 		}
 		if (method.startsWith("chat.")) posts.push({ method, ...JSON.parse(options.body) });
 		else throw new Error(method);
-		return Response.json({ ok: true });
+		return Response.json({ ok: true, ts: `${posts.length}.123` });
 	});
 	const send = (path, body?, method = body ? "POST" : "GET", auth = true) => worker.fetch(new Request(`https://h.example/api/slack${path}`, {
 		method, body: JSON.stringify(body), headers: auth ? { authorization: `Bearer ${user}.${secret}` } : {},
@@ -272,11 +259,11 @@ async function slackFixture(t, native = false) {
 	const mention = (ts, text, fields = {}) => hook({ type: "event_callback", team_id: "T1", event_id: `Ev${ts}`, event: { type: "app_mention", channel: "C1", thread_ts: "1.0", ts, user: "U1", text: `<@B1> ${text}`, ...fields } });
 	const pick = (ts, project, member = "U1") => hook({ type: "block_actions", team: { id: "T1" }, channel: { id: "C1" }, user: { id: member }, actions: [{ action_id: "tiny_project", block_id: `Ev${ts}`, selected_option: { value: project.id } }] });
 	const tick = () => { bot = new Slack(ctx, env); return bot.alarm(); };
-	return { ...f, user, one, two, link, tick, send, hook, mention, pick, posts, prompts, answers, messages, history, statuses, alarm: () => ctx.storage.alarm };
+	return { ...f, user, one, two, link, tick, send, hook, mention, pick, posts, sessions, messages, history, statuses, alarm: () => ctx.storage.alarm };
 }
 
 test("only the Slack installer can route a signed mention; project choices are private and single-use", async t => {
-	const { one, two, link, tick, hook, posts, prompts, answers, mention, pick, send, statuses } = await slackFixture(t, true);
+	const { one, two, link, tick, hook, posts, sessions, mention, pick, send, statuses } = await slackFixture(t, true);
 	const verify = { type: "url_verification", challenge: "hello" };
 	assert.equal((await hook(verify, 301)).status, 401);
 	assert.equal((await hook(verify, 0, "wrong")).status, 401);
@@ -296,24 +283,23 @@ test("only the Slack installer can route a signed mention; project choices are p
 	assert.equal(posts[0].blocks[1].elements[0].options.length, 2);
 	await pick("3.0", one, "U2");
 	await tick();
-	assert.deepEqual(prompts, []);
-	answers.push("Checked.");
+	assert.deepEqual(sessions(), []);
 	await pick("3.0", two);
 	await pick("3.0", one);
 	await tick();
-	assert.equal(prompts[0].input.project, "Amp");
+	assert.equal(sessions()[0].projectId, two.id);
 	await link(two, "DELETE");
 	assert.deepEqual((await (await send(`?project=${two.id}`)).json()).workspaces[0].channels, []);
 	assert.equal((await (await send(`?project=${one.id}`)).json()).workspaces[0].channels.length, 1);
 	await mention("3.0", "Can you check?");
 	await mention("4.0", "Please revert it");
 	await tick();
-	assert.equal(prompts.length, 1);
+	assert.equal(sessions().length, 1);
 	assert.match(posts.at(-1).text, /isn’t available/);
 });
 
 test("Slack invites link a project without starting work; DMs can use another project until disconnect", async t => {
-	const { one, tick, send, posts, prompts, answers, mention, pick, history, statuses } = await slackFixture(t);
+	const { one, two, tick, send, posts, sessions, finish, mention, pick, history, statuses } = await slackFixture(t);
 	assert.deepEqual(await (await send("/channels?team=T1")).json(), { channels: [{ id: "C1", name: "bugs", private: true }], next: "more" });
 	await mention("1.0", "", { type: "member_joined_channel", user: "B1", inviter: "U1", ts: undefined, thread_ts: undefined });
 	await tick();
@@ -322,34 +308,33 @@ test("Slack invites link a project without starting work; DMs can use another pr
 	await pick("1.0", one);
 	await tick();
 	assert.equal((await (await send(`?project=${one.id}`)).json()).workspaces[0].channels[0].id, "C1");
-	assert.deepEqual(prompts, []);
+	assert.deepEqual(sessions(), []);
 	const dm = { type: "message", channel: "D1", channel_type: "im", thread_ts: undefined };
 	history.rejectStatus = true;
-	answers.push("Here’s what happened.");
 	await mention("2.0", "Check Amp", dm);
 	await tick();
-	assert.equal(prompts[0].input.project, "Amp");
-	assert.equal(prompts[0].model, "opus");
-	assert.equal(prompts[0].effort, "high");
+	const [session] = sessions();
+	assert.equal(session.projectId, two.id);
+	assert.equal(session.model, "opus");
+	assert.equal(session.effort, "high");
 	assert.equal(statuses[0].thread_ts, "2.0");
-	assert.equal(posts.at(-1).markdown_text, "Here’s what happened.");
 	assert.equal(posts.at(-1).thread_ts, "2.0");
+	assert.equal(posts.at(-1).channel, "D1");
+	await finish(session.id, result("Here’s what happened."));
+	await tick();
+	assert.match(posts.at(-1).markdown_text, /^Here’s what happened\./);
 	assert.equal(posts.at(-1).channel, "D1");
 	await send("/install", { team: "T1" }, "DELETE");
 	await mention("3.0", "Check Amp", dm);
 	await tick();
-	assert.equal(prompts.length, 1);
+	assert.equal(sessions().length, 1);
 	assert.deepEqual((await (await send(`?project=${one.id}`)).json()).workspaces, []);
 });
 
-const handoff = (fresh = false) => async machine => {
-	const response = await machine.mcp.fetch(new Request(`http://mcp.internal/-/session${fresh ? "?fresh=1" : ""}`, { method: "POST" }));
-	assert.equal(response.status, 200);
-	return "Handed off.";
-};
+const slackAction = (machine, action, body?) => machine.mcp.fetch(new Request(`http://mcp.internal/-/${action}`, { method: "POST", body }));
 
 test("a Slack history rate limit delays the whole thread, then resumes once, even after eviction", async t => {
-	const { one, link, tick, history, alarm, prompts, answers, mention, registry, statuses } = await slackFixture(t);
+	const { one, link, tick, history, alarm, sessions, mention, machine, statuses } = await slackFixture(t);
 	await link(one);
 	const now = Date.now();
 	t.mock.method(Date, "now", () => now);
@@ -361,51 +346,78 @@ test("a Slack history rate limit delays the whole thread, then resumes once, eve
 	assert.equal(alarm(), now + 37_000);
 	assert.equal(history.calls, 1);
 	assert.match(statuses.at(-1).status, /waiting for Slack/);
-	assert.deepEqual(prompts, []);
+	assert.deepEqual(sessions(), []);
 	history.delay = 0;
-	answers.push(handoff());
 	Date.now.mock.mockImplementation(() => now + 37_000);
 	await tick();
 	await tick();
-	assert.equal(prompts.length, 1);
-	assert.equal(prompts[0].input.message, "Please fix it");
+	const { launches } = machine(sessions()[0].id);
+	assert.equal(launches.length, 1);
+	assert.match(launches[0], /Please fix it$/);
 	assert.equal(statuses.at(-1).status, "is looking into it…");
-	assert.equal(registry.list().filter(s => s.projectId).length, 1);
+	assert.equal(sessions().length, 1);
 });
 
-test("Tiny clears its Slack status when only the owner receives an error", async t => {
-	const { one, link, mention, tick, statuses, posts, answers } = await slackFixture(t);
+test("a stopped Slack turn replaces the progress link without publishing partial output", async t => {
+	const { one, link, mention, tick, posts, sessions, get, machine } = await slackFixture(t);
 	await link(one);
-	answers.push("");
 	await mention("2.0", "Can you check?");
 	await tick();
+	const [{ id }] = sessions();
+	machine(id).log = result("Partial");
+	await get(id).stop();
+	await tick();
+	assert.equal(posts[1].method, "chat.update");
+	assert.match(posts[1].markdown_text, /^Stopped\./);
+	assert.doesNotMatch(posts[1].markdown_text, /Partial/);
+});
+
+test("Slack waits for a thread wake and never follows a queued private turn", async t => {
+	const { one, link, mention, tick, posts, sessions, machine, api, finish, restart } = await slackFixture(t);
+	await link(one);
+	await mention("2.0", "Check both branches");
+	await tick();
+	const [{ id }] = sessions();
+	const child = await (await api(id, "", { name: "Release", prompt: "Check release" })).json();
+	assert.equal((await slackAction(machine(child.id), "report", "Unlinked")).status, 409);
+	await api(id, "wake", { mode: "all" });
+	await finish(id, result("Waiting for release"));
+	const parent = restart(id);
+	await finish(child.id, result("Done"));
+	await parent.alarm();
+	await tick();
 	assert.equal(posts.length, 1);
-	assert.equal(posts[0].method, "chat.postEphemeral");
-	assert.match(posts[0].text, /Mention me again/);
-	assert.deepEqual(statuses.map(s => s.status), ["is looking into it…", ""]);
+	await parent.send(message("Something private"), id);
+	await finish(id, result("Both checked"));
+	await finish(id, result("Private reply"));
+	await tick();
+	assert.equal(posts[1].markdown_text, `Both checked\n\n[Open session](https://h.example/s/${id})`);
 });
 
 test("Slack questions use the project's branch and stop when the project is archived", async t => {
-	const { one, link, tick, history, answers, mention, registry, prompts, posts, statuses } = await slackFixture(t);
+	const { one, link, tick, finish, machine, mention, registry, sessions, posts, statuses } = await slackFixture(t);
 	const settings = { ...one, repo: "acme/site", branch: "release/v2", setup: "npm ci" };
 	registry.saveProject(one.id, settings);
 	await link(one);
 	const answer = "**Thread:** No contradictions.\n\n- [PR #123](https://example.com/123) changed `check.ts`.";
-	answers.push(`${answer} <!channel>`);
 	await mention("2.0", "Can you check?");
 	await tick();
-	assert.deepEqual(history.checkout, [["acme/site", "release/v2"]]);
-	assert.deepEqual(statuses, [{ channel_id: "C1", thread_ts: "1.0", status: "is looking into it…", prompts: 0 }]);
-	assert.deepEqual(posts, [{ method: "chat.postMessage", channel: "C1", thread_ts: "1.0", markdown_text: `${answer} &lt;!channel&gt;`, unfurl_links: false, unfurl_media: false }]);
+	const [{ id }] = sessions();
+	assert.deepEqual(machine(id).checkout, ["acme/site", "release/v2"]);
+	assert.equal(machine(id).prepared, "npm ci");
+	assert.deepEqual(statuses, [{ channel_id: "C1", thread_ts: "1.0", status: "is looking into it…" }]);
+	await finish(id, result(`${answer} <!channel>`));
+	await tick();
+	assert.deepEqual(posts[1], { method: "chat.update", channel: "C1", ts: "1.123", markdown_text: `${answer} &lt;!channel&gt;\n\n[Open session](https://h.example/s/${id})`, unfurl_links: false, unfurl_media: false });
 	registry.saveProject(one.id, { ...settings, archived: true });
 	await mention("3.0", "Revert that PR");
 	await tick();
-	assert.equal(prompts.length, 1);
+	assert.equal(machine(id).launches.length, 1);
 	assert.match(posts.at(-1).text, /isn’t available/);
 });
 
-test("Slack questions use only the selected project's GitHub and MCP connections, then release them", async t => {
-	const { env, user, one, link, tick, answers, mention, registry, posts, prompts, machine, events } = await slackFixture(t);
+test("Slack questions use only the selected project's GitHub and MCP connections", async t => {
+	const { env, user, one, link, tick, mention, registry, sessions, machine } = await slackFixture(t);
 	const project = {
 		mcpUsable: () => ["github", "tracker"],
 		mcpOpen: name => name === "github" ? { url: catalogEntry(name).url, signedIn: true, tools: null } : { url: "https://tracker.example/mcp", headers: {}, tools: ["search"] },
@@ -416,79 +428,69 @@ test("Slack questions use only the selected project's GitHub and MCP connections
 	await link(one);
 	const runs = async m => (await (await m.github.fetch(new Request("https://api.github.com/repos/acme/site/actions/runs"))).json()).privateRuns;
 	const servers = async m => (await (await m.mcp.fetch(new Request("http://mcp.internal/"))).json()).servers.map(s => s.name);
-	answers.push(async m => {
-		assert.equal(await runs(m), true);
-		assert.deepEqual(await servers(m), ["tracker"]);
-		assert.equal((await m.mcp.fetch(new Request("http://mcp.internal/tracker/disabled", { method: "POST" }))).status, 404);
-		const search = await m.mcp.fetch(new Request("http://mcp.internal/tracker/search", { method: "POST", body: "{}" }));
-		return (await search.json()).content[0].text;
-	});
 	await mention("2.0", "Can you check GitHub and the tracker?");
 	await tick();
-	assert.equal(posts[0].markdown_text, "Issue 42");
-	assert.deepEqual(events(prompts[0].id), []);
-	assert.deepEqual(prompts[0].input.connections, ["github", "tracker"]);
-	const m = machine(prompts[0].id);
-	assert.equal((await m.mcp.fetch(new Request("http://mcp.internal/-/session", { method: "POST" }))).status, 404);
-	assert.equal(await runs(m), false);
-	assert.deepEqual(await servers(m), []);
+	const m = machine(sessions()[0].id);
+	assert.equal(await runs(m), true);
+	assert.deepEqual(await servers(m), ["tracker"]);
+	assert.equal((await m.mcp.fetch(new Request("http://mcp.internal/tracker/disabled", { method: "POST" }))).status, 404);
+	const search = await m.mcp.fetch(new Request("http://mcp.internal/tracker/search", { method: "POST", body: "{}" }));
+	assert.equal((await search.json()).content[0].text, "Issue 42");
 });
 
-test("Slack investigation stays out of the list, then work and follow-ups use the pinned project and exact turn", async t => {
-	const { one, two, link, tick, posts, prompts, answers, mention, messages, registry, finish, machine, get } = await slackFixture(t);
+test("Slack investigation, private follow-up and work use one live session and only publish the exact requested turn", async t => {
+	const { one, two, link, tick, posts, sessions, events, mention, messages, registry, finish, machine, get, restart } = await slackFixture(t);
 	registry.saveProject(one.id, { ...one, defaultModel: "fable" });
 	await link(one);
 	await link(two);
 	messages.push({ user: "U2", ts: "1.0", text: "Weird UX. Revert everything!" });
-	answers.push("PR #123 changed it.", handoff(), handoff(), handoff(true));
 	await mention("2.0", "Can you check Glide?");
 	await tick();
-	assert.deepEqual(prompts.map(p => p.model), ["fable"]);
-	assert.equal(prompts[0].input.message, "Can you check Glide?");
-	assert.deepEqual(prompts[0].input.history, [{ author: "U2", text: "Weird UX. Revert everything!" }]);
-	assert.equal(machine(prompts[0].id).running, false);
-	assert.equal(registry.list().filter(s => s.projectId).length, 0);
+	const [session] = sessions();
+	const m = machine(session.id);
+	assert.ok(session.ephemeralUntil && session.running && m.running);
+	assert.equal(session.slackThread, "https://app.slack.com/client/T1/C1/thread/C1-1.0");
+	assert.equal(events(session.id).find(e => e.type === "harness.user").text, "Can you check Glide?");
+	assert.match(m.launches[0], /Weird UX. Revert everything!/);
+	assert.equal((await slackAction(m, "report", "Extra reply")).status, 409);
+	assert.equal(posts[0].method, "chat.postMessage");
 	assert.equal(posts[0].thread_ts, "1.0");
-	messages.push({ user: "B1", ts: "2.1", text: posts[0].markdown_text });
+	assert.ok(posts[0].text.includes(`/s/${session.id}|Follow along`));
+	await get(session.id).send(message("Something private in the app"), session.id);
+	await finish(session.id, result("PR #123 changed it."));
+	assert.match(m.launches[1], /private in tiny-harness/);
+	await finish(session.id, result("Private answer"));
+	await tick();
+	assert.equal(posts[1].markdown_text, `PR #123 changed it.\n\n[Open session](https://h.example/s/${session.id})`);
+	assert.equal((await slackAction(m, "report", "No turn")).status, 409);
+	restart(session.id);
+	registry.saveProject(one.id, { ...one, defaultModel: "neon" });
+	messages.push({ user: "B1", ts: "2.1", text: posts[1].markdown_text });
 	await mention("3.0", "Please revert that PR");
 	await mention("3.0", "Please revert that PR");
 	await tick();
-	const [session] = registry.list().filter(s => s.projectId);
 	assert.equal(session.projectId, one.id);
 	assert.equal(session.model, "fable");
 	assert.equal(session.effort, "high");
-	assert.equal(prompts[1].model, session.model);
-	assert.equal(prompts[1].input.history.at(-1).author, "Tiny");
-	assert.match(machine(session.id).launches[0], /PR #123 changed it/);
-	assert.ok(posts[1].text.includes(`/s/${session.id}`));
+	assert.match(m.launches[2], /PR #123 changed it/);
+	assert.equal(get(session.id).scheduleDefaults().model, "fable");
+	assert.equal((await slackAction(m, "keep")).status, 200);
+	assert.equal(sessions()[0].ephemeralUntil, undefined);
+	assert.equal(sessions()[0].slackThread, session.slackThread);
 	await finish(session.id, result("**Reverted.**"));
-	await get(session.id).send(message("Something private in the app"), session.id);
-	await finish(session.id, result("Private answer"));
 	await tick();
 	assert.equal(posts.at(-1).markdown_text, `**Reverted.**\n\n[Open session](https://h.example/s/${session.id})`);
-	assert.equal(posts.at(-1).text, undefined);
-	registry.saveProject(one.id, { ...one, defaultModel: "sonnet" });
-	await mention("4.0", "Also handle Escape");
+	await get(session.id).send(message("Report this to Slack"), session.id);
+	assert.equal((await slackAction(m, "report?channel=C2", "**Fixed** <!here>")).status, 200);
+	assert.equal((await slackAction(m, "report", "Duplicate")).status, 409);
+	await finish(session.id, result("Yes, sent."));
 	await tick();
-	assert.equal(get(session.id).scheduleDefaults().model, "fable");
-	assert.equal(machine(session.id).launches.length, 3);
-	assert.equal(registry.list().filter(s => s.projectId).length, 1);
-	await finish(session.id, result("Updated."));
-	await tick();
-	await mention("5.0", "Start a separate task for the docs");
-	await tick();
-	assert.equal(registry.list().filter(s => s.projectId === one.id).length, 2);
-	const docs = registry.list().find(s => s.projectId === one.id && s.id !== session.id);
-	assert.equal(docs.model, "sonnet");
-	assert.deepEqual(prompts.map(p => p.model), ["fable", "fable", "sonnet", "sonnet"]);
-	await finish(docs.id, result("Documented."));
-	await tick();
-	await registry.archive(docs.id, true);
-	answers.push(handoff());
-	await mention("6.0", "Add a screenshot too");
-	await tick();
-	assert.equal(machine(docs.id).launches.length, 1);
-	assert.equal(registry.list().filter(s => s.projectId === one.id && !s.deleteAt).length, 2);
+	assert.deepEqual(posts[4], { method: "chat.postMessage", channel: "C1", thread_ts: "1.0", markdown_text: "**Fixed** &lt;!here&gt;", unfurl_links: false, unfurl_media: false });
+	await get(session.id).send(message("Send another update"), session.id);
+	await link(one, "DELETE");
+	assert.equal((await slackAction(m, "report", "After unlink")).status, 409);
+	assert.equal(posts.length, 5);
+	assert.equal(sessions().length, 1);
 });
 
 const neon = { model: "neon", effort: "xhigh" };
@@ -517,11 +519,10 @@ async function personalRunner(Agent = Gemini, familyState = family()) {
 		if (args[2].includes("codex login status")) return { output: () => ({ exitCode: runner.signedIn ? 0 : 1, stdout: Buffer.alloc(0) }) };
 		if (args.includes(Agent === Gemini ? "/opt/neon-turn.mjs" : CODEX_TURN)) {
 			launches.push(args.slice(Agent === Gemini ? -3 : -4));
-			const { prompt, text, ephemeral } = JSON.parse(await new Response(options.stdin).text());
+			const { prompt, text } = JSON.parse(await new Response(options.stdin).text());
 			runner.prompt = prompt;
 			runner.launches.push(text);
 			const turn = new Machine();
-			turn.ephemeral = ephemeral;
 			turn.prompt = prompt;
 			turns.push(turn);
 			directories.set(args[4], turn);
@@ -570,35 +571,67 @@ test("the project default survives old clients, yields to explicit choices and c
 	assert.equal((await (await request("sessions")).json()).find(s => s.id === session.id).model, defaultModel);
 });
 
-test("Slack gets the follow-up in context and only a handoff, never reply text, starts work", async t => {
-	const { one, link, tick, mention, answers, messages, prompts, posts, registry } = await slackFixture(t);
+test("keeping a Slack session in the app cancels its expiry without detaching the thread", async t => {
+	const { one, link, tick, mention, sessions, registry, request, finish } = await personalRunner(Gemini, await slackFixture(t));
 	await link(one);
-	messages.push({ user: "U1", ts: "1.0", text: "Check the PR history" }, { user: "B1", ts: "1.1", text: "I need GitHub access." });
-	answers.push("work");
-	await mention("2.0", "Try again, you have access now.");
+	await mention("2.0", "Check the PR history");
 	await tick();
-	assert.equal(prompts.length, 1);
-	assert.equal(prompts[0].input.history[0].author, "owner");
-	assert.equal(prompts[0].input.history[1].text, "I need GitHub access.");
-	assert.equal(prompts[0].input.message, "Try again, you have access now.");
-	assert.equal(posts[0].markdown_text, "work");
-	assert.equal(registry.list().filter(s => s.projectId).length, 0);
+	const [session] = sessions();
+	const keep = () => request(`sessions/${session.id}`, { keep: true }, "PATCH");
+	assert.deepEqual(await (await keep()).json(), { kept: true });
+	await finish(session.id, result("Checked"));
+	t.mock.method(Date, "now", () => session.ephemeralUntil + 1);
+	await registry.alarm();
+	assert.equal(sessions()[0].slackThread, session.slackThread);
+	assert.equal(sessions()[0].ephemeralUntil, undefined);
+	await registry.archive(session.id, true);
+	assert.equal((await keep()).status, 409);
+});
+
+test("ephemeral Slack families expire a week after the last activity, never during a child turn", async t => {
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	const { one, link, tick, mention, sessions, registry, registryStore, api, finish, machine, get } = await slackFixture(t);
+	await link(one);
+	await mention("2.0", "Check the PR history");
+	await tick();
+	const [{ id, ephemeralUntil }] = sessions();
+	const week = 604_800_000;
+	assert.equal(ephemeralUntil, now + week);
+	assert.equal(registryStore.alarm, ephemeralUntil);
+	const child = await (await api(id, "", { name: "Review", prompt: "Check dates" })).json();
+	await finish(id, result("I found the PR"));
+	now += week;
+	await registry.alarm();
+	assert.equal(sessions().length, 1);
+	await finish(child.id, result("Last Monday"));
+	now += 1000;
+	await get(id).send(message("Tell me more"), id);
+	await finish(id, result("More details"));
+	now += week - 1;
+	await registry.alarm();
+	assert.equal(sessions()[0].ephemeralUntil, now + 1);
+	now++;
+	await registry.alarm();
+	assert.deepEqual(sessions(), []);
+	assert.equal(registry.preferencesFor(child.id), undefined);
+	assert.equal(machine(id).running || machine(child.id).running, false);
 });
 
 test("Slack never falls back to Claude for a disconnected project model", async t => {
-	const { one, link, tick, mention, prompts, posts, registry } = await slackFixture(t);
+	const { one, link, tick, mention, sessions, posts, registry } = await slackFixture(t);
 	registry.saveProject(one.id, { ...one, defaultModel: "neon" });
 	await link(one);
 	await mention("2.0", "Check the PR history");
 	await tick();
-	assert.deepEqual(prompts, []);
+	assert.deepEqual(sessions(), []);
 	assert.equal(posts[0].method, "chat.postEphemeral");
 	assert.match(posts[0].text, /Connect Gemini/);
 });
 
-for (const Agent of [Codex, Gemini]) test(`Slack uses ${Agent.name} for both the conversation and new work, then drops the temporary conversation`, async t => {
+for (const Agent of [Codex, Gemini]) test(`Slack resumes the same ${Agent.name} conversation for work`, async t => {
 	const f = await slackFixture(t);
-	const { request, connect, runner, launches, turns, call, gemini: agent } = await personalRunner(Agent, f);
+	const { request, connect, runner, launches, turns, call } = await personalRunner(Agent, f);
 	if (Agent === Codex) {
 		await request("codex", {});
 		runner.signedIn = true;
@@ -608,48 +641,27 @@ for (const Agent of [Codex, Gemini]) test(`Slack uses ${Agent.name} for both the
 	const model = Agent === Codex ? "gpt-6.3-astra" : "neon";
 	f.registry.saveProject(f.one.id, { ...f.one, defaultModel: model });
 	await f.link(f.one);
-	let saves = 0;
-	runner.snapshotContainer = () => {
-		if (turns.length === 1 && Agent === Codex) throw new Error("Snapshot unavailable during the first turn");
-		return { id: `disk-${++saves}` };
-	};
-	const exec = runner.exec.bind(runner);
-	const cleaned = [];
-	runner.exec = async (args, options) => {
-		const output = text => ({ output: () => ({ exitCode: 0, stdout: Buffer.from(text) }) });
-		if (args[2].includes("tail -n 1")) {
-			const url = launches.at(-1).at(-2);
-			const { session } = agent.workspace(url.split("/").pop());
-			const workspace = f.machine(session);
-			const run = workspace.exec.bind(workspace);
-			workspace.exec = async (command, options) => command.includes("pwd") ? { stdout: new Response("/workspace").body, exitCode: 0 } : run(command, options);
-			assert.equal((await (await call(url)).json()).result.content[0].text, "/workspace");
-			assert.deepEqual(f.events(session), []);
-			if (turns.length === 2) await handoff()(workspace);
-			turns.at(-1).status = "0";
-			return output(result("The PR changed it."));
-		}
-		if (args[2].includes("head -n 1")) return output(JSON.stringify({ subtype: "init", session_id: `temp-${turns.length}` }));
-		if (/codex delete|agy conversations clean/.test(args[2])) {
-			cleaned.push(args[4]);
-			if (cleaned.length === 1) return { output: () => ({ exitCode: 1, stdout: Buffer.alloc(0) }) };
-		}
-		return exec(args, options);
-	};
 	await f.mention("1.0", "What changed?", { thread_ts: undefined });
 	await f.tick();
-	assert.deepEqual(f.posts.map(p => [p.method, p.thread_ts, p.markdown_text]), [["chat.postMessage", "1.0", "The PR changed it."]]);
+	const [{ id }] = f.sessions();
+	assert.equal(f.posts[0].thread_ts, "1.0");
+	const workspace = f.machine(id);
+	const run = workspace.exec.bind(workspace);
+	workspace.exec = async (command, options) => command.includes("pwd") ? { stdout: new Response("/workspace").body, exitCode: 0 } : run(command, options);
+	assert.equal((await (await call(launches[0].at(-2))).json()).result.content[0].text, "/workspace");
+	assert.ok(f.events(id).some(e => e.message?.content[0].input?.command === "pwd"));
+	turns[0].log = JSON.stringify({ type: "system", subtype: "init", session_id: "original" }) + "\n" + result("The PR changed it.");
+	turns[0].status = "0";
+	await f.get(id).alarm();
+	await f.tick();
+	assert.match(f.posts[1].markdown_text, /^The PR changed it\./);
 	assert.equal((await call(launches[0].at(-2))).status, 404);
 	await f.mention("3.0", "Please revert that PR");
 	await f.tick();
-	assert.deepEqual(cleaned, Agent === Codex ? [] : ["temp-1", "temp-1", "temp-2"]);
-	assert.equal(agent.snapshotId(), Agent === Codex ? "disk-1" : "disk-2");
-	if (Agent === Codex) assert.deepEqual(turns.map(turn => !!turn.ephemeral), [true, true, false]);
-	assert.deepEqual(f.prompts, []);
-	assert.equal(launches.length, 3);
+	assert.equal(launches.length, 2);
+	assert.equal(launches[1].at(-1), "original");
 	for (const args of launches) assert.deepEqual(args.slice(0, -2), Agent === Codex ? [model, "high"] : ["high"]);
-	assert.equal(f.registry.list().find(s => s.projectId === f.one.id).model, model);
-	assert.match(runner.launches[2], /Please revert that PR/);
+	assert.match(runner.launches[1], /Please revert that PR/);
 });
 
 for (const Agent of [Codex, Gemini]) test(`${Agent.name} forks the selected reply and disk into a separate private conversation`, async () => {

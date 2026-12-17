@@ -79,6 +79,9 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 	var parentId: String?
 	// Only an archived parent carries the deletion time, in milliseconds, for its whole family.
 	var deleteAt: Double?
+	// A Slack question expires after seven idle days. Keeping it leaves the thread linked.
+	var ephemeralUntil: Double?
+	let slackThread: URL?
 	var isActiveSession: Bool { parentId == nil && !run && deleteAt == nil }
 
 	init(from decoder: Decoder) throws {
@@ -95,9 +98,16 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 		run = try c.decodeIfPresent(Bool.self, forKey: .run) ?? false
 		parentId = try c.decodeIfPresent(String.self, forKey: .parentId)
 		deleteAt = try c.decodeIfPresent(Double.self, forKey: .deleteAt)
+		ephemeralUntil = try c.decodeIfPresent(Double.self, forKey: .ephemeralUntil)
+		if let link = try c.decodeIfPresent(String.self, forKey: .slackThread), let url = URL(string: link),
+			url.scheme == "https", let host = url.host, host == "slack.com" || host.hasSuffix(".slack.com") {
+			slackThread = url
+		} else { slackThread = nil }
 	}
 
-	private enum CodingKeys: String, CodingKey { case id, title, createdAt, updatedAt, projectId, running, model, effort, scheduleId, run, parentId, deleteAt }
+	private enum CodingKeys: String, CodingKey {
+		case id, title, createdAt, updatedAt, projectId, running, model, effort, scheduleId, run, parentId, deleteAt, ephemeralUntil, slackThread
+	}
 }
 // A schedule's recurrence, one of three shapes (src/schedules.ts): on weekdays, every few hours, or on a day of the
 // month. `at` is a 24-hour HH:MM in the schedule's timezone.

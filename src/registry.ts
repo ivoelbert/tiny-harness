@@ -17,14 +17,15 @@ import { seal, unseal } from "./vault";
 // `scheduleId` names the schedule that started a session. `run` is true until the person writes in it: until then
 // it is filed with its schedule instead of with the project's sessions, and only the newest runs are kept.
 // `parentId` names the session whose agent started this one as a thread. A thread is filed under that session.
-export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean; parentId: string | null; deleteAt?: number };
+// Slack sessions stay writable while ephemeral. Keeping one removes its deadline, not its thread link.
+export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean; parentId: string | null; deleteAt?: number; ephemeralUntil?: number; slackThread?: string };
 export type Profile = { name: string; email: string; provider: Identity["provider"]; avatar: string | null };
 // The account's Claude connection, as the page may see it. `endedAt` is set once Anthropic refused the token,
 // such as after the person revoked it, so the page asks them to connect again.
 export type ClaudeInfo = { connectedAt: number; expiresAt: number; endedAt?: number };
 type StoredClaude = ClaudeInfo & { sealed: string };
 
-type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number; parent_id: string | null; delete_at: number | null };
+type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number; parent_id: string | null; delete_at: number | null; ephemeral_until: number | null; slack_thread: string | null };
 type McpRow = { name: string; title: string | null; url: string; header_names: string; tools: string | null };
 // `app` and `scope` are set for a built-in server. Every method that may use the deployment's OAuth apps
 // takes them from its caller as `apps`; see appsOf() for why the Registry does not read them itself.
@@ -45,7 +46,7 @@ type RunRow = { id: number; schedule_id: string; at: number; state: RunState; se
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
-const ARCHIVE_MS = 7 * DAY_MS;
+const RETENTION_MS = 7 * DAY_MS;
 const MAX_SCHEDULES = 50;
 // Proposals the person has not answered. More would be an agent filling the calendar's waiting list.
 const MAX_WAITING = 10;
@@ -64,6 +65,7 @@ const shown = (settings: ScheduleSettings): Shown => ({ ...settings, when: descr
 const info = (row: Row): SessionInfo => ({
 	id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at, projectId: row.project_id, running: Boolean(row.running),
 	deleteAt: row.delete_at ?? undefined,
+	ephemeralUntil: row.ephemeral_until ?? undefined, slackThread: row.slack_thread ?? undefined,
 	scheduleId: row.schedule_id, run: Boolean(row.run), parentId: row.parent_id, ...(row.preferences && JSON.parse(row.preferences)),
 });
 
@@ -92,6 +94,9 @@ export class Registry extends DurableObject<Env> {
 		if (!columns.includes("run")) this.sql.exec("ALTER TABLE sessions ADD COLUMN run INTEGER NOT NULL DEFAULT 0");
 		if (!columns.includes("parent_id")) this.sql.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
 		if (!columns.includes("delete_at")) this.sql.exec("ALTER TABLE sessions ADD COLUMN delete_at INTEGER");
+		if (!columns.includes("ephemeral_until")) this.sql.exec("ALTER TABLE sessions ADD COLUMN ephemeral_until INTEGER");
+		if (!columns.includes("slack_thread")) this.sql.exec("ALTER TABLE sessions ADD COLUMN slack_thread TEXT");
+		this.sql.exec("CREATE INDEX IF NOT EXISTS ephemeral_expiry ON sessions (ephemeral_until) WHERE ephemeral_until IS NOT NULL");
 		this.sql.exec("CREATE INDEX IF NOT EXISTS archive_expiry ON sessions (delete_at) WHERE delete_at IS NOT NULL");
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS handoffs (
 			thread TEXT REFERENCES sessions(id) ON DELETE CASCADE, to_parent INTEGER, data BLOB NOT NULL, PRIMARY KEY(thread, to_parent)
@@ -263,15 +268,25 @@ export class Registry extends DurableObject<Env> {
 		return this.sql.exec<Row>("SELECT * FROM sessions ORDER BY updated_at DESC").toArray().map(info);
 	}
 
-	// `run` is set for a session a schedule starts, which is named after its schedule.
-	create(options: NewSession, run?: { schedule: string; title: string }) {
+	create(options: NewSession, source?: { schedule: string; title: string } | { slackThread: string; title: string }) {
 		const { projectId } = options;
 		const project = projectId ? this.activeProject(projectId) : undefined;
 		if (projectId && !project) return;
 		const model = options.model ?? project?.defaultModel ?? undefined;
 		const effort = options.effort ?? (model && "high");
-		const session = this.insert({ title: run?.title ?? "", projectId, scheduleId: run?.schedule ?? null, run: Boolean(run), parentId: null, model, effort });
+		const scheduleId = source && "schedule" in source ? source.schedule : null;
+		const session = this.insert({ title: source?.title ?? "", projectId, scheduleId, run: !!scheduleId, parentId: null, model, effort });
+		if (source && "slackThread" in source) {
+			session.slackThread = source.slackThread;
+			session.ephemeralUntil = session.createdAt + RETENTION_MS;
+			this.sql.exec("UPDATE sessions SET slack_thread = ?, ephemeral_until = ? WHERE id = ?", session.slackThread, session.ephemeralUntil, session.id);
+			this.ctx.waitUntil(this.arm());
+		}
 		return { session, setup: project && startingPoint(project, options) };
+	}
+
+	keep(id: string) {
+		return this.sql.exec("UPDATE sessions SET ephemeral_until = NULL WHERE id = ? AND slack_thread IS NOT NULL AND delete_at IS NULL", id).rowsWritten > 0;
 	}
 
 	async fork(user: string, source: string, turn: number) {
@@ -318,6 +333,8 @@ export class Registry extends DurableObject<Env> {
 	setRunning(id: string, running: boolean, outcome?: { ok: boolean; stopped: boolean }): void {
 		const [row] = this.sql.exec<{ parent_id: string | null }>("UPDATE sessions SET running = ? WHERE id = ? RETURNING parent_id", Number(running), id).toArray();
 		if (running) return;
+		// A long turn, including work in a child thread, gets a full week once the family goes idle.
+		this.sql.exec("UPDATE sessions SET ephemeral_until = ? WHERE id = ? AND ephemeral_until IS NOT NULL", Date.now() + RETENTION_MS, row?.parent_id ?? id);
 		if (row?.parent_id) this.ctx.waitUntil(this.env.SESSION.getByName(row.parent_id).threadChanged(id));
 		const state: RunState = outcome?.stopped ? "stopped" : outcome?.ok ? "done" : "failed";
 		this.sql.exec("UPDATE runs SET state = ?, ended_at = ? WHERE session_id = ? AND state = 'running'", state, Date.now(), id);
@@ -333,9 +350,11 @@ export class Registry extends DurableObject<Env> {
 
 	// Records a message the person sent, and says whether the session still needs a name. A run the person writes
 	// in becomes one of the project's sessions. `timezone` is where they are, for schedules the agent proposes.
-	touch(id: string, timezone?: string): boolean {
+	touch(id: string, timezone?: string, slackThread?: string): boolean {
 		if (validTimezone(timezone)) this.ctx.storage.kv.put("timezone", timezone);
-		const [row] = this.sql.exec<{ title: string }>("UPDATE sessions SET updated_at = ?, run = 0 WHERE id = ? RETURNING title", Date.now(), id).toArray();
+		const [row] = this.sql.exec<{ title: string }>(`UPDATE sessions SET updated_at = ?, run = 0,
+			slack_thread = COALESCE(slack_thread, ?), ephemeral_until = CASE WHEN ephemeral_until IS NOT NULL THEN ? END
+			WHERE id = ? RETURNING title`, Date.now(), slackThread ?? null, Date.now() + RETENTION_MS, id).toArray();
 		return row?.title === "";
 	}
 
@@ -364,8 +383,8 @@ export class Registry extends DurableObject<Env> {
 		if (archived && (row.running || threads.some((thread) => thread.running))) {
 			return { error: "Wait for the session and its threads to finish, or stop them before archiving." };
 		}
-		const deleteAt = archived ? Date.now() + ARCHIVE_MS : null;
-		this.sql.exec("UPDATE sessions SET delete_at = ? WHERE id = ?", deleteAt, id);
+		const deleteAt = archived ? Date.now() + RETENTION_MS : null;
+		this.sql.exec("UPDATE sessions SET delete_at = ?, ephemeral_until = NULL WHERE id = ?", deleteAt, id);
 		await this.arm();
 		if (archived) {
 			for (const session of [row, ...threads]) {
@@ -573,6 +592,10 @@ export class Registry extends DurableObject<Env> {
 		} catch (error) {
 			console.error(JSON.stringify({ schedules: "alarm failed", error: String(error) }));
 		}
+		// Claim expired families before awaiting deletion. A retry uses the same read-only tombstone as an archive.
+		this.sql.exec(`UPDATE sessions SET delete_at = ephemeral_until, ephemeral_until = NULL
+			WHERE ephemeral_until <= ? AND running = 0 AND NOT EXISTS
+			(SELECT 1 FROM sessions child WHERE child.parent_id = sessions.id AND child.running = 1)`, Date.now());
 		for (const { id } of this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE delete_at <= ? ORDER BY delete_at LIMIT 20", Date.now()).toArray()) {
 			await this.erase(id).catch((error: unknown) => console.error(JSON.stringify({ archive: "erase failed", session: id, error: String(error) })));
 		}
@@ -662,11 +685,13 @@ export class Registry extends DurableObject<Env> {
 		for (const { id } of old) await this.erase(id).catch((error: unknown) => console.error(JSON.stringify({ schedules: "erase failed", session: id, error: String(error) })));
 	}
 
-	// Runs and archived sessions share the account's one alarm. Retry overdue deletions in a minute.
+	// Runs and expiring sessions share the account's one alarm. Retry overdue deletions in a minute.
 	private async arm(): Promise<void> {
 		const { next } = this.sql.exec<{ next: number | null }>("SELECT MIN(next) AS next FROM schedules WHERE settings IS NOT NULL").one();
 		const { started } = this.sql.exec<{ started: number | null }>("SELECT MIN(started_at) AS started FROM runs WHERE state = 'running'").one();
-		const { expiry } = this.sql.exec<{ expiry: number | null }>("SELECT MIN(delete_at) AS expiry FROM sessions WHERE delete_at IS NOT NULL").one();
+		const { expiry } = this.sql.exec<{ expiry: number | null }>(`SELECT MIN(deadline) AS expiry FROM (
+			SELECT MIN(delete_at) AS deadline FROM sessions WHERE delete_at IS NOT NULL UNION ALL
+			SELECT MIN(ephemeral_until) FROM sessions WHERE ephemeral_until IS NOT NULL)`).one();
 		const times = [next, started === null ? null : started + RUN_LIMIT_MS].filter((time) => time !== null);
 		if (expiry !== null) times.push(expiry <= Date.now() ? Date.now() + 60_000 : expiry);
 		if (times.length === 0) await this.ctx.storage.deleteAlarm();

@@ -81,6 +81,7 @@ struct Sidebar: View {
 	}
 
 	@ViewBuilder private var places: some View {
+		@Bindable var app = app
 		let waiting = app.schedules.waitingCount
 		Section {
 			Label("Projects", systemImage: "folder").tag(SideItem.projects)
@@ -90,7 +91,7 @@ struct Sidebar: View {
 				.help(waiting == 0 ? "Schedules" : waiting == 1 ? "1 proposed schedule waits for you" : "\(waiting) proposed schedules wait for you")
 				.tag(SideItem.schedules)
 		}
-		let (groups, archived) = app.listing
+		let (groups, ephemeral, archived) = app.listing
 		ForEach(groups) { group in
 			Section {
 				rows(group.families)
@@ -98,9 +99,12 @@ struct Sidebar: View {
 				GroupHeader(project: group.project)
 			}
 		}
+		if !ephemeral.isEmpty {
+			Section("Ephemeral (\(ephemeral.count))", isExpanded: $app.ephemeralExpanded) { rows(ephemeral) }
+		}
 		if !archived.isEmpty {
 			Section("Archived", isExpanded: $archiveExpanded) { rows(archived) }
-		} else if groups.isEmpty {
+		} else if groups.isEmpty && ephemeral.isEmpty {
 			Section {
 				Text("Your sessions appear here.").foregroundStyle(.secondary).selectionDisabled()
 			}

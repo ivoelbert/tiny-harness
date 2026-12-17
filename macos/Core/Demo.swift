@@ -57,6 +57,13 @@ actor Demo: Transport {
 		if state.contains("archived"), let index = sessions.firstIndex(where: { $0["id"] as? String == "s-hello" }) {
 			sessions[index]["deleteAt"] = Date().timeIntervalSince1970 * 1000 + Self.week
 		}
+		if state.contains("ephemeral") {
+			for (id, thread) in [("s-flaky", "1797333600.000000"), ("s-changelog", "1797160800.000000")] {
+				guard let index = sessions.firstIndex(where: { $0["id"] as? String == id }) else { continue }
+				sessions[index]["ephemeralUntil"] = Date().timeIntervalSince1970 * 1000 + Self.week
+				sessions[index]["slackThread"] = "https://app.slack.com/client/T1/C2/thread/C2-\(thread)"
+			}
+		}
 		projects = empty ? [] : read("projects.json") as? [[String: Any]] ?? []
 		servers = read("mcp.json") as? [[String: Any]] ?? []
 		channels = read("channels.json") as? [[String: Any]] ?? []
@@ -140,13 +147,17 @@ actor Demo: Transport {
 
 		case ("GET", "sessions", 1):
 			for row in sessions {
-				if let deadline = row["deleteAt"] as? Double, deadline <= now(), let id = row["id"] as? String { erase(id) }
+				if let deadline = (row["deleteAt"] ?? row["ephemeralUntil"]) as? Double, deadline <= now(), let id = row["id"] as? String { erase(id) }
 			}
 			return sessions.filter { query["runs"] == "1" || $0["run"] as? Bool != true }
 		case ("POST", "sessions", 1): return create(body)
 		case ("GET", "sessions", 2): return try view(of: at(1)!)
 		case ("PATCH", "sessions", 2):
 			let index = try session(at(1)!)
+			if body["keep"] as? Bool == true {
+				sessions[index]["ephemeralUntil"] = nil
+				return ["kept": true]
+			}
 			if let archived = body["archived"] as? Bool {
 				let row = sessions[index]
 				if row["parentId"] is String { throw Refusal(message: "Archive the session to include its threads.", status: 409) }
@@ -154,6 +165,7 @@ actor Demo: Transport {
 				if archived, row["running"] as? Bool == true || sessions.contains(where: { $0["parentId"] as? String == at(1) && $0["running"] as? Bool == true }) {
 					throw Refusal(message: "Wait for the session and its threads to finish, or stop them before archiving.", status: 409)
 				}
+				if archived { sessions[index]["ephemeralUntil"] = nil }
 				sessions[index]["deleteAt"] = archived ? (row["deleteAt"] ?? now() + Self.week) : nil
 				return ["deleteAt": sessions[index]["deleteAt"] ?? NSNull()]
 			}
@@ -404,6 +416,7 @@ actor Demo: Transport {
 		if busy, body["queue"] as? Bool != true { return ["accepted": false, "reason": "A turn is already running."] }
 		sessions[index]["updatedAt"] = now()
 		sessions[index]["run"] = false
+		if sessions[root]["ephemeralUntil"] != nil { sessions[root]["ephemeralUntil"] = now() + Self.week }
 		var message: [String: Any] = ["text": text, "model": body["model"] ?? "opus", "effort": body["effort"] ?? "high"]
 		if busy {
 			message["type"] = "harness.queued"
@@ -445,6 +458,7 @@ actor Demo: Transport {
 		}
 		if !stopped {
 			emit(id, ["type": "user", "timestamp": stamp(), "message": ["content": [["type": "tool_result", "tool_use_id": tool, "content": "README.md\nsrc\ntest"]]]])
+			if text.contains("make changes"), let index = try? session(id) { sessions[index]["ephemeralUntil"] = nil }
 			if text.contains("delete thread") {
 				// The Worker lets an agent delete only its own threads, and never one whose turn is running.
 				for thread in sessions.filter({ $0["parentId"] as? String == id && $0["running"] as? Bool != true }) {

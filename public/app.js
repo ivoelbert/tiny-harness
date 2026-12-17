@@ -241,7 +241,6 @@ hooks.turnFailed = refreshPlans;
 document.addEventListener("visibilitychange", () => {
 	if (document.hidden || (state.me?.gemini === undefined && state.me?.codex === undefined) || $("claude").open) return;
 	refreshPlans();
-	void refreshSessions().catch(() => {});
 });
 
 // Light and dark, from the account menu: Auto follows the device. The menu stays open, so the person sees the change.
@@ -441,12 +440,17 @@ function renderSessions() {
 	for (const list of threads.values()) list.sort((a, b) => a.createdAt - b.createdAt);
 	// Sessions arrive newest first, so the first row for each project also orders the groups.
 	const groups = new Map();
+	const ephemeral = [];
 	const archived = [];
 	const entry = (session) => threads.has(session.id) ? family(session, threads.get(session.id), open) : sessionLink(session, open);
 	for (const session of state.sessions) {
 		if (listed(session.parentId)) continue;
 		if (session.deleteAt) {
 			archived.push(session);
+			continue;
+		}
+		if (session.ephemeralUntil) {
+			ephemeral.push(session);
 			continue;
 		}
 		const project = projectOf(session.projectId);
@@ -465,13 +469,18 @@ function renderSessions() {
 		groups.get(project).append(entry(session));
 	}
 	const sections = [...groups.values()];
-	if (archived.length) {
-		const archive = el("details", "archive");
-		archive.open = !!$("sessions").querySelector(".archive[open]");
+	archived.sort((a, b) => b.deleteAt - a.deleteAt);
+	for (const [label, rows] of [["ephemeral", ephemeral], ["archived", archived]]) {
+		if (!rows.length) continue;
+		const group = el("details", "session-group");
+		group.id = `group-${label}`;
+		group.open = $(group.id)?.open || rows.includes(familyRoot(listed(open)));
 		const heading = el("summary", "group-label");
-		heading.append("archived", el("span", "", String(archived.length)), icon("chevron-right", "icon-sm"));
-		archive.append(heading, ...archived.sort((a, b) => b.deleteAt - a.deleteAt).map(entry));
-		sections.push(archive);
+		group.append(heading, ...rows.map(entry));
+		heading.append(label);
+		if (group.querySelector(".morph")) heading.append(el("span", "morph small"));
+		heading.append(el("span", "count", String(rows.length)), icon("chevron-right", "icon-sm"));
+		sections.push(group);
 	}
 	if (!sections.length) sections.push(el("p", "sessions-empty", "Your sessions appear here."));
 	$("sessions").replaceChildren(...sections);
@@ -479,6 +488,8 @@ function renderSessions() {
 }
 hooks.runningChanged = () => {
 	const row = listed(state.current.id);
+	// A short turn can keep a Slack session before the next index refresh.
+	if (row?.ephemeralUntil && row.running && !state.current.running) void refreshSessions().catch(() => {});
 	if (row) row.running = state.current.running;
 	renderSessions();
 };
@@ -542,12 +553,25 @@ function renderWorkspace() {
 	renderModelMenu();
 	renderSessionMcp();
 	renderSessions();
-	const root = familyRoot(listed(state.current.id));
-	const notice = $("archive-notice");
-	notice.hidden = !root?.deleteAt;
+	const row = listed(state.current.id);
+	const root = familyRoot(row);
+	// Keeping applies to the family. Only the linked session can report back to Slack.
+	const slack = row?.slackThread?.startsWith("https://") ? row.slackThread : null;
+	$("session-notice").hidden = !root?.deleteAt && !root?.ephemeralUntil && !slack;
+	$("slack-thread").hidden = !slack;
+	if (slack) $("slack-thread").href = slack;
+	$("slack-help").hidden = !slack || !!root?.deleteAt;
+	$("ephemeral-expiry").hidden = $("keep-session").hidden = !root?.ephemeralUntil;
+	if (root?.ephemeralUntil) {
+		$("ephemeral-expiry").title = `Expires ${new Date(root.ephemeralUntil).toLocaleString()} without further activity`;
+		$("keep-session").disabled = !!root.filing;
+		$("keep-session").onclick = () => updateRetention(root, { keep: true });
+	}
+	$("archive-expiry").hidden = $("restore-session").hidden = !root?.deleteAt;
 	if (root?.deleteAt) {
 		$("archive-date").textContent = new Date(root.deleteAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
-		$("restore-session").onclick = () => archiveSession(root.id, false);
+		$("restore-session").disabled = !!root.filing;
+		$("restore-session").onclick = () => updateRetention(root, { archived: false });
 		$("checkout-error").hidden = true;
 	}
 	const hidden = !!root?.deleteAt || !availableModels().length || (!!state.project?.archived && !state.current.id);
@@ -607,7 +631,6 @@ function openSession(id, { history: how = "replace", projectId = null, carryDraf
 	resizeInput();
 	paintRunning();
 	renderWorkspace();
-	if (familyRoot(row)?.deleteAt) $("sessions").querySelector(".archive").open = true;
 	mount(session.ready ? session.log : loader);
 	loadSessionServers();
 	if (matchMedia("(hover: hover)").matches) input.focus({ preventScroll: true });
@@ -641,7 +664,7 @@ async function loadSetup(session) {
 }
 
 // Reads the list of sessions again: the ones that are new, such as a thread the agent just started, the names
-// and states of the others, expired archives and threads an agent deleted. Keep other sessions because a
+// and states of the others, expired sessions and threads an agent deleted. Keep other sessions because a
 // session the page just made can be missing from a list the Worker read a moment earlier. A list that a later
 // request replaced is ignored, so a thread a newer list added does not leave again.
 let refreshes = 0;
@@ -650,19 +673,23 @@ async function refreshSessions() {
 	const fresh = await api("GET", SESSIONS);
 	if (asked !== refreshes) return;
 	const ids = new Set(fresh.map((item) => item.id));
-	const gone = new Set(state.sessions.filter((session) => (session.parentId || session.deleteAt) && !ids.has(session.id)).map((session) => session.id));
+	const gone = new Set(state.sessions.filter((session) => (session.parentId || session.deleteAt || session.ephemeralUntil) && !ids.has(session.id)).map((session) => session.id));
 	if (gone.size) forget(gone);
 	let changed = false;
 	for (const item of fresh) {
 		const row = listed(item.id);
-		if (row && row.deleteAt !== item.deleteAt) {
-			row.deleteAt = item.deleteAt;
-			changed = true;
-		}
 		if (!row) {
 			state.sessions.push(item);
 			changed = true;
-		} else if (item.id !== state.current.id && !opened.get(item.id)?.sending && (row.running !== item.running || row.title !== item.title)) {
+			continue;
+		}
+		for (const key of ["deleteAt", "ephemeralUntil", "slackThread"]) {
+			if (row[key] === item[key]) continue;
+			row[key] = item[key];
+			row.updatedAt = item.updatedAt;
+			changed = true;
+		}
+		if (item.id !== state.current.id && !opened.get(item.id)?.sending && (row.running !== item.running || row.title !== item.title)) {
 			row.running = item.running;
 			row.title = item.title;
 			changed = true;
@@ -673,23 +700,21 @@ async function refreshSessions() {
 	renderWorkspace();
 }
 
-// Refresh when returning from another device, even when no session is running.
-document.addEventListener("visibilitychange", () => {
-	if (state.me && !document.hidden) void refreshSessions().catch(() => {});
-});
-
-// Only the open session needs a live stream. Refresh the small index while another one is working.
+// An open session has a live stream, but only the index tells us if its agent kept it.
 setInterval(() => {
-	if (!state.me || document.hidden || !state.sessions.some((s) => s.running && s.id !== state.current.id)) return;
+	if (!state.me || document.hidden || !state.sessions.some((s) => s.running && (s.id !== state.current.id || s.ephemeralUntil))) return;
 	void refreshSessions().catch(() => {});
 }, 4000);
 
-// The agent started a thread or wrote to one. Several in a row are read with one request.
-let threadsTimer;
-hooks.threads = () => {
-	clearTimeout(threadsTimer);
-	threadsTimer = setTimeout(() => void refreshSessions().catch(() => {}), 300);
-};
+// Catch work started in Slack, on another device, or by an agent. Coalesce events that arrive together.
+let refreshTimer;
+function refreshSoon() {
+	clearTimeout(refreshTimer);
+	if (state.me && !document.hidden) refreshTimer = setTimeout(() => void refreshSessions().catch(() => {}), 300);
+}
+document.addEventListener("visibilitychange", refreshSoon);
+window.addEventListener("focus", refreshSoon);
+hooks.threads = refreshSoon;
 hooks.fork = async (source, turn) => {
 	try {
 		const fork = await api("POST", `/sessions/${source.id}/fork`, { turn });
@@ -765,10 +790,12 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		if (event.newState !== "open") return;
 		const row = listed(target());
 		const thread = !!row.parentId;
-		const archived = !!familyRoot(row)?.deleteAt;
+		const root = familyRoot(row);
+		const archived = !!root?.deleteAt;
 		menu.querySelector('[data-action="rename"]').hidden = archived;
 		if (!inList) menu.querySelector('[data-action="setup"]').hidden = archived;
 		menu.querySelector('[data-action="move"]').hidden = thread || archived;
+		menu.querySelector('[data-action="keep"]').hidden = !root?.ephemeralUntil;
 		menu.querySelector('[data-action="archive"]').hidden = thread || row.run || archived;
 		menu.querySelector('[data-action="restore"]').hidden = !archived;
 		const remove = menu.querySelector('[data-action="delete"]');
@@ -780,12 +807,14 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		if (!item) return;
 		menu.hidePopover();
 		const id = target();
-		if (!listed(id)) return;
+		const row = listed(id);
+		if (!row) return;
 		if (item.dataset.action === "rename") renameSession(id, inList);
-		else if (item.dataset.action === "move") find("projects", listed(id));
+		else if (item.dataset.action === "move") find("projects", row);
 		else if (item.dataset.action === "setup") showSetup();
-		else if (item.dataset.action === "archive") void archiveSession(id, true);
-		else if (item.dataset.action === "restore") void archiveSession(familyRoot(listed(id)).id, false);
+		else if (item.dataset.action === "keep") void updateRetention(familyRoot(row), { keep: true });
+		else if (item.dataset.action === "archive") void updateRetention(row, { archived: true });
+		else if (item.dataset.action === "restore") void updateRetention(familyRoot(row), { archived: false });
 		else if (item.dataset.action === "delete") void deleteSession(id);
 	});
 }
@@ -810,18 +839,24 @@ function openContextMenu(event, entry, id) {
 	});
 }
 
-async function archiveSession(id, archived) {
-	const row = listed(id);
+async function updateRetention(row, change) {
+	if (row.filing) return;
+	row.filing = true;
+	if (familyRoot(listed(state.current.id)) === row) $("keep-session").disabled = $("restore-session").disabled = true;
 	try {
-		const { deleteAt } = await api("PATCH", `/sessions/${id}`, { archived });
+		const { deleteAt } = await api("PATCH", `/sessions/${row.id}`, change);
 		refreshes++;
-		row.deleteAt = deleteAt ?? undefined;
-		renderWorkspace();
-		if (familyRoot(listed(state.current.id)) !== row || state.view !== "session") {
-			toast(archived ? "Archived for 7 days" : "Session restored");
+		delete row.ephemeralUntil;
+		if (!change.keep) row.deleteAt = deleteAt ?? undefined;
+		if (change.keep) toast("Session kept");
+		else if (familyRoot(listed(state.current.id)) !== row || state.view !== "session") {
+			toast(change.archived ? "Archived for 7 days" : "Session restored");
 		}
 	} catch (error) {
 		toast(error.message, "alert");
+	} finally {
+		row.filing = false;
+		if (state.me) renderWorkspace();
 	}
 }
 

@@ -14,7 +14,7 @@ Choose **New session** to pick a project or work without one. The sidebar groups
 
 Choose **Archive session** when the session and its threads have finished. They move together to **Archived** at the bottom of the list. You can read them there, restore the session to continue, or delete it immediately. After seven days the harness deletes the session and its threads automatically, even if you never reopen the app. Archiving a project only hides it and does not start this timer.
 
-Choose **Channels** to [connect Tiny to Slack](docs/slack.md). Install one bot per workspace, then choose channels for each project. Ask questions in Slack and start a linked session when you ask Tiny to make a change.
+Choose **Channels** to [connect Tiny to Slack](docs/slack.md). Install one bot per workspace, then choose channels for each project. Open **Ephemeral** to follow a Slack conversation, continue privately, or keep the session in its project. Ephemeral sessions expire after seven days of inactivity.
 
 Give the project a name and optionally pick a repository. Search public repositories or browse your own using the account GitHub connection. The Worker supplies the credential only to GitHub, never to Git in the machine. Picking a repository does not enable GitHub tools. Choose model and effort in the composer.
 

@@ -27,6 +27,7 @@ struct Home: View {
 	}
 
 	@ViewBuilder private var places: some View {
+		@Bindable var app = app
 		let waiting = app.schedules.waitingCount
 		let ended = app.me?.claude?.state == "ended"
 		// Sessions run on the person's plan, so the list says first when none is connected.
@@ -54,7 +55,7 @@ struct Home: View {
 				}
 			}
 		}
-		let (groups, archived) = app.listing
+		let (groups, ephemeral, archived) = app.listing
 		ForEach(groups) { group in
 			let name = group.project?.name ?? "No Project"
 			Section {
@@ -68,6 +69,15 @@ struct Home: View {
 				}
 			}
 		}
+		if !ephemeral.isEmpty {
+			Section {
+				DisclosureGroup(isExpanded: $app.ephemeralExpanded) {
+					rows(ephemeral)
+				} label: {
+					Label("Ephemeral", systemImage: "hourglass").badge(ephemeral.count)
+				}
+			}
+		}
 		if !archived.isEmpty {
 			Section {
 				DisclosureGroup {
@@ -76,7 +86,7 @@ struct Home: View {
 					Label("Archived", systemImage: "archivebox").badge(archived.count)
 				}
 			}
-		} else if groups.isEmpty {
+		} else if groups.isEmpty && ephemeral.isEmpty {
 			Section {
 				Text("Your sessions appear here.").foregroundStyle(.secondary)
 			}
@@ -181,6 +191,9 @@ private struct SessionLine: View {
 		.swipeActions(edge: .trailing, allowsFullSwipe: false) {
 			if row.isActiveSession {
 				Button("Archive", systemImage: "archivebox") { Task { await app.setArchived(row.id, true) } }
+				if row.ephemeralUntil != nil {
+					Button("Keep", systemImage: "bookmark") { Task { await app.keep(row.id) } }
+				}
 			} else {
 				Button { Task { await app.delete(row.id) } } label: { Label("Delete", systemImage: "trash") }.tint(.red)
 				if row.deleteAt != nil {

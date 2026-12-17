@@ -49,8 +49,9 @@ final class AppModel {
 	var usage: [(name: String, percent: Int)] = []
 	// The session whose name is being edited in the list.
 	var renaming: String?
-	// Parent sessions waiting for the Worker to archive or restore them.
-	private(set) var archiving: Set<String> = []
+	var ephemeralExpanded = false
+	// Parent sessions waiting for the Worker to keep, archive or restore them.
+	private(set) var filing: Set<String> = []
 
 	@ObservationIgnored let api: API
 	// Opens a sign-in page and answers where it ended (WebSheet in API.swift).
@@ -254,6 +255,7 @@ final class AppModel {
 		usage = []
 		sheet = nil
 		renaming = nil
+		ephemeralExpanded = false
 		mcp.reset()
 		schedules.reset()
 		place = .session
@@ -299,6 +301,12 @@ final class AppModel {
 		current?.unfollow()
 		renaming = nil
 		if let id, let row = sessions.first(where: { $0.id == id }) {
+			// Find, Back and a restored window can open a session or thread inside the collapsed group.
+			if (parent(of: id) ?? row).ephemeralUntil != nil {
+				ephemeralExpanded = true
+				// The agent might already have kept it: a turn that ended before the stream opened replays as history.
+				if row.running { Task { await refreshActivity() } }
+			}
 			let session = opened[id] ?? {
 				let made = SessionModel(id: id, projectId: row.projectId, model: row.model ?? "opus", effort: row.effort ?? effort, app: self)
 				made.started = true
@@ -453,9 +461,9 @@ final class AppModel {
 		if let newProjects, newProjects.map(\.id) != self.projects.map(\.id) || newProjects != self.projects { self.projects = newProjects }
 		if let newServers, newServers != self.servers { self.servers = newServers }
 		if let newSessions {
-			// The Worker may have deleted an archived family while it was open on this device.
+			// An archived or ephemeral family may have expired while it was open on this device.
 			let listed = Set(newSessions.map(\.id))
-			let gone = Set(self.sessions.filter { $0.deleteAt != nil && !listed.contains($0.id) }.map(\.id))
+			let gone = Set(self.sessions.filter { ($0.deleteAt != nil || $0.ephemeralUntil != nil) && !listed.contains($0.id) }.map(\.id))
 			if !gone.isEmpty { forget(Set(self.sessions.filter { gone.contains($0.parentId ?? $0.id) }.map(\.id))) }
 			// The open session keeps the running state its own stream reports.
 			let merged = newSessions.map { row in
@@ -536,12 +544,25 @@ final class AppModel {
 		return (root.id, deleteAt)
 	}
 
+	func keep(_ id: String) async {
+		guard sessions.contains(where: { $0.id == id && $0.ephemeralUntil != nil }), filing.insert(id).inserted else { return }
+		defer { filing.remove(id) }
+		do {
+			let answer = try await api.object("PATCH", "/sessions/\(id)", ["keep": true])
+			guard answer["kept"] as? Bool == true else { return report("The session couldn’t be kept. Try again.") }
+			if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index].ephemeralUntil = nil }
+		} catch { report(error) }
+	}
+
 	func setArchived(_ id: String, _ archived: Bool) async {
-		guard archiving.insert(id).inserted else { return }
-		defer { archiving.remove(id) }
+		guard filing.insert(id).inserted else { return }
+		defer { filing.remove(id) }
 		do {
 			let answer = try await api.object("PATCH", "/sessions/\(id)", ["archived": archived])
-			if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index].deleteAt = answer["deleteAt"] as? Double }
+			if let index = sessions.firstIndex(where: { $0.id == id }) {
+				sessions[index].deleteAt = answer["deleteAt"] as? Double
+				if archived { sessions[index].ephemeralUntil = nil }
+			}
 		} catch { report(error) }
 	}
 
@@ -579,25 +600,35 @@ final class AppModel {
 		place = was
 	}
 
-	// Only the open session has a live stream. The list refreshes while another session is working.
+	// Only the open session has a live stream. Even there, the list tells us when the agent keeps a session.
 	private func pollOthers() {
 		poller?.cancel()
 		poller = Task { [weak self] in
 			while !Task.isCancelled {
 				try? await Task.sleep(for: .seconds(4))
-				guard let self, self.sessions.contains(where: { $0.running && $0.id != self.current.id }) else { continue }
-				guard let fresh = try? await self.api.get(Self.sessionsPath, as: [SessionRow].self) else { continue }
-				for item in fresh where item.id != self.current.id {
-					guard let index = self.sessions.firstIndex(where: { $0.id == item.id }) else { continue }
-					let was = self.sessions[index].running
-					if was != item.running || self.sessions[index].title != item.title {
-						self.sessions[index].running = item.running
-						self.sessions[index].title = item.title
-					}
-					// A thread's end is its session's agent's to read. The person hears when that session finishes.
-					if was && !item.running && item.parentId == nil { self.notify(item.id, title: item.title, body: "The agent finished.") }
-				}
+				guard let self, self.sessions.contains(where: { $0.running && ($0.id != self.current.id || $0.ephemeralUntil != nil) }) else { continue }
+				await self.refreshActivity()
 			}
+		}
+	}
+
+	private func refreshActivity() async {
+		guard let fresh = try? await api.get(Self.sessionsPath, as: [SessionRow].self) else { return }
+		for item in fresh {
+			guard let index = sessions.firstIndex(where: { $0.id == item.id }) else { continue }
+			// A Keep that finished during this request must not be undone by an older deadline.
+			if let until = sessions[index].ephemeralUntil, until != item.ephemeralUntil {
+				sessions[index].ephemeralUntil = item.ephemeralUntil
+				sessions[index].deleteAt = item.deleteAt
+			}
+			guard item.id != current.id else { continue }
+			let was = sessions[index].running
+			if was != item.running || sessions[index].title != item.title {
+				sessions[index].running = item.running
+				sessions[index].title = item.title
+			}
+			// A thread's end is its session's agent's to read. The person hears when that session finishes.
+			if was && !item.running && item.parentId == nil { notify(item.id, title: item.title, body: "The agent finished.") }
 		}
 	}
 
@@ -687,9 +718,10 @@ final class AppModel {
 	}
 
 	func turnEnded(_ id: String, stopped: Bool, failed: Bool) {
+		let row = sessions.first { $0.id == id }
+		if (parent(of: id) ?? row)?.ephemeralUntil != nil { Task { await refreshActivity() } }
 		guard !stopped else { return }
-		let title = sessions.first { $0.id == id }?.title
-		notify(id, title: title, body: failed ? "The turn failed." : "The agent finished.")
+		notify(id, title: row?.title, body: failed ? "The turn failed." : "The agent finished.")
 	}
 
 	private func notify(_ id: String, title: String?, body: String) {

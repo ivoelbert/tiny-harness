@@ -10,11 +10,17 @@ struct SessionActions: View {
 
 	var body: some View {
 		let thread = row.parentId != nil
+		let parent = app.parent(of: row.id)
+		let root = parent ?? row
 		let archive = app.archive(for: row.id)
 		if let archive {
 			Button("Restore Session") { Task { await app.setArchived(archive.id, false) } }
-				.disabled(app.archiving.contains(archive.id))
+				.disabled(app.filing.contains(archive.id))
 		} else {
+			if root.ephemeralUntil != nil {
+				Button("Keep Session") { Task { await app.keep(root.id) } }
+					.disabled(app.filing.contains(root.id))
+			}
 			Button("Rename") { app.renaming = row.id }
 			if app.shown == row.id { Button("Session Settings…") { app.sheet = .settings } }
 		}
@@ -30,14 +36,15 @@ struct SessionActions: View {
 				}
 			}
 		}
-		if let above = app.parent(of: row.id) { Button("Open “\(Words.title(above.title))”") { app.open(above.id) } }
+		if let above = parent { Button("Open “\(Words.title(above.title))”") { app.open(above.id) } }
 		else if let project = row.projectId, app.projects.contains(where: { $0.id == project }) { Button("Show Project") { app.show(.project(project)) } }
+		if let link = root.slackThread { Button("Open Slack Thread") { Platform.open(link) } }
 		Button("Open in Browser") { Platform.open(URL(string: "/s/\(row.id)", relativeTo: app.api.base)!.absoluteURL) }
 			.keyboardShortcut(app.shown == row.id ? KeyboardShortcut("o", modifiers: [.command, .shift]) : nil)
 		Divider()
 		if row.isActiveSession {
 			Button("Archive Session") { Task { await app.setArchived(row.id, true) } }
-				.disabled(app.archiving.contains(row.id))
+				.disabled(app.filing.contains(row.id))
 		} else {
 			Button(thread ? "Delete Thread…" : "Delete Session…", role: .destructive) { Task { await app.delete(row.id) } }
 		}

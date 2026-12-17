@@ -3,7 +3,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { appsOf } from "./catalog";
 import { connectionRegistry, runnerFor, type Preferences, type Project } from "./projects";
-import { slackWork } from "./prompt";
 import type { SessionInfo } from "./registry";
 import { codexFor, geminiFor } from "./runner";
 import { mayJoin } from "./signin";
@@ -18,7 +17,7 @@ type SlackMessage = { ts: string; thread_ts?: string; text?: string; user: strin
 type Event = SlackMessage & { type: string; subtype?: string; channel: string; channel_type?: string; inviter?: string };
 type Request = { channel: string; root: string; ts: string; text: string; invite?: boolean; choice?: string; connect?: boolean };
 type Pin = { project: string; session?: string };
-type Delivery = { project: string; session: string; turn: number };
+type Delivery = { project: string; session: string; progress?: string; turn?: number };
 type Job = { id: string; thread: string; data: string; state: string; created: number };
 const DAY = 86_400_000;
 const HEADS = "SELECT min(rowid) FROM inbox WHERE state NOT IN ('done','pick') GROUP BY thread";
@@ -182,6 +181,20 @@ export class Slack extends DurableObject<Env> {
 		return this.sql.exec<Pin>("SELECT project, session FROM pins WHERE thread = ?", thread).toArray()[0];
 	}
 
+	// An in-app report must still belong to this installation, project and exact thread.
+	async report(user: string, thread: string, session: string, text: string) {
+		const current = this.installation();
+		const pin = this.pin(thread);
+		if (!current || current.user !== user || pin?.session !== session) return false;
+		const [channel, root] = thread.split(":");
+		const row = await this.env.REGISTRY.getByName(user).projectSession(pin.project, session);
+		if (!row || row.deleteAt) return false;
+		const token = await this.token(current);
+		if (current.version !== this.installation()?.version || this.pin(thread)?.session !== session) return false;
+		await slack(token, "chat.postMessage", { channel, thread_ts: root, markdown_text: escape(text), unfurl_links: false, unfurl_media: false });
+		return true;
+	}
+
 	private async process(job: Job, current: Installed, token: string) {
 		const { id, thread } = job;
 		const { user, member, origin } = current;
@@ -194,11 +207,17 @@ export class Slack extends DurableObject<Env> {
 		const post = async (message: string | { markdown_text: string }, privateReply = false, blocks?: unknown[]) => {
 			if (!active()) return;
 			const ephemeral = privateReply && !dm;
-			await slack(token, ephemeral ? "chat.postEphemeral" : "chat.postMessage", {
+			const response = await slack<{ ts?: string }>(token, ephemeral ? "chat.postEphemeral" : "chat.postMessage", {
 				channel, user: ephemeral ? member : undefined, thread_ts: root === id ? undefined : root,
 				...(typeof message === "string" ? { text: message, blocks } : message), unfurl_links: false, unfurl_media: false,
 			});
 			if (!ephemeral) clearStatus = false; // Slack clears it on a reply.
+			return response.ts;
+		};
+		const complete = async (progress: string | undefined, markdown_text: string) => {
+			if (!active()) return;
+			if (!progress) return post({ markdown_text });
+			await slack(token, "chat.update", { channel, ts: progress, markdown_text, unfurl_links: false, unfurl_media: false });
 		};
 		const done = () => this.sql.exec("UPDATE inbox SET state = 'done', data = '' WHERE id = ?", id);
 		try {
@@ -206,12 +225,21 @@ export class Slack extends DurableObject<Env> {
 			if (!email || !mayJoin(email, (this.env as { ALLOWED_EMAILS?: string }).ALLOWED_EMAILS)) return done();
 			if (job.state === "sent") {
 				// Read only the Slack-requested turn. Later messages sent in the app stay private.
-				const { project, session, turn }: Delivery = JSON.parse(job.data);
-				if (!await registry.projectSession(project, session)) return done();
-				const result = await this.env.SESSION.getByName(session).reply(turn);
+				const { project, session, turn, progress }: Delivery = JSON.parse(job.data);
+				if (!await registry.projectSession(project, session)) {
+					if (progress) await complete(progress, "This session is no longer available.");
+					return done();
+				}
+				const target = this.env.SESSION.getByName(session);
+				// Older in-flight deliveries stored the turn directly, before sessions recorded Slack events.
+				const result = turn ? await target.reply(turn) : await target.slackResult(id);
+				if (!result) {
+					await complete(progress, `${INTERRUPTED_START} [Open session](${origin}/s/${session})`);
+					return done();
+				}
 				if (result.state === "running") return;
 				const text = result.state === "done" ? escape(result.reply?.slice(0, 3200) || "Finished.") : result.state === "stopped" ? "Stopped." : "I couldn’t finish this task.";
-				await post({ markdown_text: `${text}\n\n[Open session](${origin}/s/${session})` });
+				await complete(progress, `${text}\n\n[Open session](${origin}/s/${session})`);
 				return done();
 			}
 			if (job.state === "starting") {
@@ -252,7 +280,15 @@ export class Slack extends DurableObject<Env> {
 				return done();
 			}
 			this.sql.exec("INSERT OR IGNORE INTO pins VALUES (?, ?, NULL)", thread, project.id);
-			const choice: Preferences = { model: project.defaultModel ?? "opus", effort: "high" };
+			let session: SessionInfo | undefined = pin?.session ? await registry.projectSession(project.id, pin.session) : undefined;
+			if (session?.deleteAt) session = undefined;
+			if (session?.running) {
+				// Wait behind a private turn without ever mistaking its answer for a Slack reply.
+				this.sql.exec("UPDATE inbox SET retry = ? WHERE id = ?", Date.now() + 5000, id);
+				await setStatus("is finishing the previous request…");
+				return;
+			}
+			const choice: Preferences = { model: session?.model ?? project.defaultModel ?? "opus", effort: session?.effort ?? "high" };
 			const provider = runnerFor(choice.model);
 			const plan = provider ? undefined : await registry.claudeInfo();
 			const connected = provider === "codex" ? (await codexFor(this.env, user)?.info())?.state === "connected"
@@ -260,7 +296,7 @@ export class Slack extends DurableObject<Env> {
 				: plan && !plan.endedAt && plan.expiresAt > Date.now();
 			if (!connected) {
 				const name = provider === "codex" ? "ChatGPT" : provider === "gemini" ? "Gemini" : "Claude";
-				await post(`Connect ${name} in <${origin}|tiny-harness> or change the project’s default model, then ask me again.`, true);
+				await post(`Connect ${name} in <${origin}|tiny-harness>${session ? "" : " or change the project’s default model"}, then ask me again.`, true);
 				return done();
 			}
 			if (!active()) return;
@@ -268,39 +304,29 @@ export class Slack extends DurableObject<Env> {
 			if (!active()) return;
 			const history = await this.history(token, current, request);
 			if (!active()) return;
-			const machine = this.env.SESSION.get(this.env.SESSION.newUniqueId());
-			const answer = await machine.slackConversation(user, project, request.text, history, choice);
-			if (!(await registry.projects()).some(p => p.id === project.id && !p.archived) || !active()) return done();
-			if (answer.reply !== undefined) {
-				await post({ markdown_text: escape(answer.reply.slice(0, 3600)) });
-				return done();
-			}
-			// Once dispatch begins an interrupted alarm must not send the same request a second time.
-			this.sql.exec("UPDATE inbox SET state = 'starting' WHERE id = ?", id);
-			let session: SessionInfo | undefined = pin?.session && !answer.fresh ? await registry.projectSession(project.id, pin.session) : undefined;
-			if (session?.deleteAt) session = undefined;
-			const continuing = !!session;
+			const slackThread = `https://app.slack.com/client/${current.id}/${channel}/thread/${channel}-${root}`;
 			if (!session) {
 				const connections = await this.env.REGISTRY.getByName(connectionRegistry(user, project.id)).mcpUsable(appsOf(this.env));
 				if (!active()) return;
-				const created = await registry.create({ projectId: project.id, connections, ...choice });
+				const created = await registry.create({ projectId: project.id, connections, ...choice }, { slackThread, title: fallbackTitle(request.text) });
 				if (!created) return done();
 				session = created.session;
 				await this.env.SESSION.getByName(session.id).setOwner(user, created.setup, undefined, { provider });
-				await registry.setTitle(session.id, fallbackTitle(request.text));
-			}
-			if (!active()) return;
-			const link = `<${origin}/s/${session.id}|Open session>`;
-			const result = await this.env.SESSION.getByName(session.id).send({ text: request.text, context: slackWork(history), model: session.model ?? "opus", effort: session.effort ?? "high" }, session.id);
-			if (!result.accepted || !result.turn) {
-				await post(`I couldn’t send this request. Check whether the session is busy or needs setup. ${link}`, true);
-				return done();
 			}
 			if (!active()) return;
 			this.sql.exec("UPDATE pins SET session = ? WHERE thread = ?", session.id, thread);
-			this.sql.exec("UPDATE inbox SET state = 'sent', data = ? WHERE id = ?", JSON.stringify({ project: project.id, session: session.id, turn: result.turn }), id);
-			await registry.touch(session.id);
-			await post(`${continuing ? "I’m continuing in the same session." : "I started a session for this."} ${link}`);
+			// Publish the link before checkout. Once dispatch begins never replay the request after eviction.
+			const link = `${origin}/s/${session.id}`;
+			const progress = await post(`I’m looking into it. <${link}|Follow along ↗>`);
+			if (!active()) return;
+			this.sql.exec("UPDATE inbox SET state = 'sent', data = ? WHERE id = ?", JSON.stringify({ project: project.id, session: session.id, progress }), id);
+			const result = await this.env.SESSION.getByName(session.id).send({ text: request.text, slack: { team: current.id, thread, event: id, history }, ...choice }, session.id);
+			if (!active()) return;
+			if (!result.accepted || !result.turn) {
+				await complete(progress, `I couldn’t start this request. [Check the session](${link}) and try again.`);
+				return done();
+			}
+			await registry.touch(session.id, undefined, slackThread);
 		} catch (error) {
 			// Outside its home workspace Slack may allow just one history read per minute. Wait rather
 			// than acting on “revert that” without the thread. No session has been started yet.
@@ -311,8 +337,11 @@ export class Slack extends DurableObject<Env> {
 			}
 			console.error("Slack request failed", id, String(error));
 			const state = this.sql.exec<{ state: string }>("SELECT state FROM inbox WHERE id = ?", id).toArray()[0]?.state;
-			if (state === "sent" || !state) return;
-			await post(state === "starting" ? INTERRUPTED_START : "I couldn’t finish this request. Mention me again in this thread to retry.", true).catch(() => {});
+			if (state === "sent" || state === "starting" || !state) {
+				this.sql.exec("UPDATE inbox SET retry = ? WHERE id = ?", Date.now() + 15_000, id);
+				return;
+			}
+			await post("I couldn’t finish this request. Mention me again in this thread to retry.", true).catch(() => {});
 			done();
 		} finally {
 			if (clearStatus && current.version === this.installation()?.version) await setStatus("");
@@ -341,7 +370,7 @@ export class Slack extends DurableObject<Env> {
 			const token = await this.token(current);
 			await Promise.all(jobs.map(job => this.process(job, current, token)));
 		}
-		const [next] = this.sql.exec<{ due: number }>(`SELECT min(CASE state WHEN 'done' THEN created + ? WHEN 'pick' THEN created + 600000 WHEN 'sent' THEN ? ELSE max(retry, ?) END) AS due
+		const [next] = this.sql.exec<{ due: number }>(`SELECT min(CASE state WHEN 'done' THEN created + ? WHEN 'pick' THEN created + 600000 WHEN 'sent' THEN max(retry, ?) ELSE max(retry, ?) END) AS due
 			FROM inbox WHERE state IN ('done','pick') OR rowid IN (${HEADS})`, DAY, Date.now() + 5000, Date.now()).toArray();
 		if (next?.due) await this.ctx.storage.setAlarm(next.due);
 	}

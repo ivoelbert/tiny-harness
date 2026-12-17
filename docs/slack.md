@@ -8,9 +8,11 @@ Choose **Project settings → Default model** on the web, Mac or iPhone. Tiny us
 
 ## Try it in a thread
 
-1. Reply to a report with “@Tiny, can you check what changed?” Tiny can inspect the project's branch and use its connections to check pull requests, GitHub Actions runs and other sources. Questions stay in Slack without adding a session to your list.
-2. Reply “@Tiny, please revert that PR.” Tiny starts a project session, links it in the thread and posts the result. To read private PR descriptions, push or open a PR, connect GitHub in the project's **Connections**. Access to clone a repository alone doesn't grant those permissions.
-3. Mention Tiny in the same thread for follow-ups. Ask for a separate session to start fresh. You can also open the session in any client. Replies to messages you send in the app aren’t automatically posted to Slack.
+1. Reply to a report with “@Tiny, can you check what changed?” Tiny replies in the thread with a **Follow along** link, then replaces that note with the answer. Open the link or look under **Ephemeral** on the web, Mac or iPhone to watch the commands, stop the work or ask a follow-up.
+2. Continue in tiny-harness. The app doesn’t forward those turns to Slack. Say “report this to Slack” to have Tiny post an update to the original thread. Use **Slack thread** to go back. The same agent sees both sides of the conversation, so start a separate session for anything it should never use in Slack.
+3. Reply “@Tiny, please revert that PR.” Tiny can keep the same session in the project and do the work there, with the same history, files and connections. To read private PR descriptions, push or open a PR, connect GitHub in the project's **Connections**. Access to clone a repository alone doesn't grant those permissions.
+
+Choose **Keep session** at any time to keep an investigation yourself. After seven days of inactivity, tiny-harness deletes an unkept session and its child threads. Reading the session doesn’t reset the timer. Mention Tiny again in the same Slack thread to continue, or to start a new session if the old one expired, was archived or was deleted.
 
 If a channel has several projects, name one or choose from Tiny’s private menu. The choice sticks to the thread. In a DM with Tiny, you can choose any active project. Start a different thread to change projects.
 
@@ -30,4 +32,4 @@ Turn off a channel to unlink just that project. **Forget workspace** removes the
 4. In **Event Subscriptions**, check that the request URL is verified. Retry after saving the secrets if Slack checked too early. Events and interactivity both use `/slack/events`. The OAuth redirect is `/api/slack/callback`.
 5. To install this same bot outside its home workspace, enable distribution in Slack under **Manage Distribution**. Your workspace may require admin approval. Now use **Add to Slack** in Channels.
 
-For a smoke test, invite Tiny to a test channel, ask a question about a recent change, then request a small edit without publishing. Expect a single linked session only after the edit request. Confirm another member's mention cannot start work.
+For a smoke test, invite Tiny to a test channel and ask a question about a recent change. Check that the link opens an ephemeral session. Ask a private follow-up in the app, then ask Tiny to report back. Only the requested update should appear in Slack. Request a small edit without publishing and check that the same session appears in the project. Confirm another member's mention cannot start work.

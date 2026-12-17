@@ -65,7 +65,7 @@ export function showProjects(project = null) {
 	};
 	const list = $("library-list");
 	list.replaceChildren();
-	const inProject = (id) => state.sessions.filter((s) => s.projectId === id && !s.run && !s.parentId && !s.deleteAt);
+	const inProject = (id) => state.sessions.filter((s) => s.projectId === id && !s.run && !s.parentId && !s.deleteAt && !s.ephemeralUntil);
 	if (project) {
 		const sessions = inProject(project.id);
 		list.append(el("p", "group-label", "Sessions"));
