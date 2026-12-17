@@ -42,7 +42,7 @@ const DEFAULT_MACHINE = "standard-3";
 const recipe = (source: Source) => JSON.stringify([source.machine ?? DEFAULT_MACHINE, source.setup || "", source.setup ? source.branch : ""]);
 
 // The turn in progress. `offset` is how many bytes of its output file are already in the log.
-type Turn = { id: string; n: number; offset: number; stopping: boolean; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true; neon?: string; conversation?: string; neonDone?: { error?: string } };
+type Turn = { id: string; n: number; offset: number; stopping: boolean; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true; neon?: string; conversation?: string; neonDone?: { error?: string; forkable?: boolean } };
 
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number };
 
@@ -347,7 +347,8 @@ export class Session extends DurableObject<Env> {
 		return disks;
 	}
 
-	// The CLI transcript lives on the saved disk. Resume its local ID in a separate machine.
+	// Claude's transcript lives on the saved disk. The other CLIs must branch their own history
+	// before the registry publishes the session, even if the person never sends a follow-up.
 	async copyFork(user: string, turn: number, destination: string) {
 		return this.exclusive(async () => {
 			const points = this.sql.exec<ForkPoint>("SELECT * FROM forks WHERE turn <= ? AND until > ? ORDER BY turn", turn, Date.now()).toArray();
@@ -367,8 +368,10 @@ export class Session extends DurableObject<Env> {
 				await target.importHistory(rows);
 				after = rows.at(-1)!.seq;
 			}
-			await target.restoreFork(user, this.kv.get<Setup>("setup"), this.connections(), this.machine(), this.claudeSession(), points);
-			return true;
+			const provider = this.provider();
+			const history = { provider, id: provider ? destination : this.claudeSession() };
+			await target.restoreFork(user, this.kv.get<Setup>("setup"), this.connections(), this.machine(), history, points);
+			return !provider || await this.runner().fork(user, this.kv.get<string>("name")!, destination, points.map(p => p.turn));
 		});
 	}
 
@@ -382,12 +385,12 @@ export class Session extends DurableObject<Env> {
 		}
 	}
 
-	restoreFork(user: string, setup: Setup | undefined, connections: Connections, machine: keyof typeof MACHINES, conversation: string, points: ForkPoint[]) {
+	restoreFork(user: string, setup: Setup | undefined, connections: Connections, machine: keyof typeof MACHINES, history: { provider?: "gemini" | "codex"; id: string }, points: ForkPoint[]) {
 		const point = points.at(-1)!;
-		this.setOwner(user, setup);
+		this.setOwner(user, setup, undefined, history);
 		this.setConnections(connections);
 		this.kv.put("defaultMachine", machine);
-		this.kv.put("claudeSession", conversation);
+		this.kv.put(history.provider ? "name" : "claudeSession", history.id);
 		this.kv.put("turns", point.turn);
 		this.kv.put("snapshot", { id: point.disk });
 		for (const p of points) this.sql.exec("INSERT INTO forks VALUES (?, ?, ?, ?)", p.turn, p.seq, p.disk, p.until);
@@ -842,7 +845,8 @@ cp -T --remove-destination /tmp/tiny-history .tiny-history`, [], { cwd: "/worksp
 				this.kv.put("turn", turn);
 				for (const command of this.commands) command.abort();
 			}
-			await this.runner().release(turn.neon, false, turn.conversation);
+			const completed = !turn.stopping && !turn.neonDone.error;
+			turn.neonDone.forkable ??= await this.runner().release(turn.neon, false, turn.conversation, completed ? turn.n : undefined);
 			return this.finish(turn, turn.neonDone.error ? 1 : 0, turn.neonDone.error);
 		}
 
@@ -918,7 +922,7 @@ cp -T --remove-destination /tmp/tiny-history .tiny-history`, [], { cwd: "/worksp
 		}
 		const message: Message | undefined = next ? JSON.parse(next.message) : ok ? resume : undefined;
 		this.append({ type: "harness.turn_end", turn: turn.n, exitCode, stopped: turn.stopping || undefined, lost, error: turn.stopping ? undefined : error, continuing: message ? true : undefined });
-		if (ok && (checkpoint || turn.waiting)) this.recordFork(turn.n);
+		if (ok && (checkpoint || turn.waiting)) this.recordFork(turn);
 		// Dequeue, end and admission have no intervening await. A replay can never consume the message twice.
 		if (message) {
 			if (next) this.sql.exec("DELETE FROM pending WHERE id = ?", next.id);
@@ -935,7 +939,7 @@ cp -T --remove-destination /tmp/tiny-history .tiny-history`, [], { cwd: "/worksp
 		if (!this.container.running || checkpoint || turn.waiting || exitCode === null) return;
 		try {
 			await this.snapshot();
-			if (ok) this.recordFork(turn.n);
+			if (ok) this.recordFork(turn);
 		} catch (error) {
 			this.append({ type: "harness.notice", message: `Saving the container after turn ${turn.n} failed: ${String(error)}` });
 		}
@@ -1078,8 +1082,8 @@ cp -T --remove-destination /tmp/tiny-history .tiny-history`, [], { cwd: "/worksp
 		await this.trustCa();
 	}
 
-	private recordFork(turn: number) {
-		if (this.provider()) return; // A project snapshot alone can't fork the runner's private history.
+	private recordFork({ n: turn, neon, neonDone }: Turn) {
+		if (neon && !neonDone?.forkable) return;
 		const disk = this.snapshotId();
 		const saved = this.kv.get<number>("savedAt");
 		if (!disk || !saved) return;

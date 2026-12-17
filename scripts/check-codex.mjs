@@ -9,6 +9,7 @@ import { json } from "node:stream/consumers";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { classify, toStored } from "../src/events.ts";
+import { PRIVATE_FORK } from "../src/privateFork.ts";
 import { CODEX_PROMPT } from "../src/prompt.ts";
 import { command, fixture } from "./codex-fixture.mjs";
 
@@ -103,15 +104,33 @@ supports_websockets=false
 		});
 		proc.stdin.end(JSON.stringify({ prompt: CODEX_PROMPT, text }));
 	});
+	const history = (...args) => new Promise((resolve, reject) => {
+		const proc = execFile(process.execPath, ["--input-type=module", "-", "codex", ...args], { cwd: home, env, timeout: 10000 }, (error, stdout) => {
+			if (error) reject(error);
+			else resolve(stdout.trim());
+		});
+		proc.stdin.end(PRIVATE_FORK);
+	});
 	const first = await turn("First question");
 	assert.deepEqual(calls, [["bash", command]]);
 	assert.equal(existsSync(join(home, "note.txt")), false);
 	assert.deepEqual(first.map(event => event.type), ["system", "assistant", "result"]);
 	assert.equal(first.at(-1).result, "First reply 🐝");
 	assert.ok(first[0].session_id);
+	const point = await history(first[0].session_id);
 	const second = await turn("Follow-up", first[0].session_id);
 	assert.equal(second[0].session_id, first[0].session_id);
 	assert.equal(second.at(-1).result, "Second reply");
+	const fork = await history(first[0].session_id, point);
+	assert.notEqual(fork, first[0].session_id);
+	assert.equal(await history(fork), point);
+	const tip = await history(first[0].session_id);
+	assert.notEqual(tip, point);
+	const branch = await turn("Different follow-up", fork);
+	assert.equal(branch[0].session_id, fork);
+	const messages = requests[3].input.filter(item => item.role === "assistant" || item.role === "user");
+	assert.deepEqual(messages.slice(-3).map(item => item.content[0].text), ["First question", "First reply 🐝", "Different follow-up"]);
+	assert.equal(await history(first[0].session_id), tip);
 	await assert.rejects(turn("Missing thread", "00000000-0000-0000-0000-000000000000"));
-	assert.equal(requests.length, 3);
+	assert.equal(requests.length, 4);
 });

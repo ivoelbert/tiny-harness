@@ -462,6 +462,74 @@ async function personalRunner(Agent = Gemini) {
 
 const daily = { name: "Daily review", prompt: "Read the digest.", repeat: { days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], at: "10:00" } };
 
+for (const Agent of [Codex, Gemini]) test(`${Agent.name} forks the selected reply and disk into a separate private conversation`, async () => {
+	const { request, runner, launches, turns, get, machine, events, connect, restart, restartRunner, registry } = await personalRunner(Agent);
+	const codex = Agent === Codex;
+	if (codex) {
+		await request("codex", {});
+		runner.signedIn = true;
+		await request("codex/check", {});
+	} else await connect();
+	const choice = codex ? { model: "gpt-6.2-sol", effort: "high" } : neon;
+	const { id } = await (await request("sessions", choice)).json();
+	const send = (session, text) => request(`sessions/${session}/messages`, { text, queue: true });
+	const fork = (session, turn) => request(`sessions/${session}/fork`, { turn });
+	const exec = runner.exec.bind(runner);
+	const copies = [], removed = [];
+	const heads = new Map();
+	let ignorePoint = false;
+	runner.exec = async (args, options) => {
+		if (/codex delete|agy conversations clean/.test(args[2])) removed.push(args[4]);
+		if (!args[2].includes("--input-type=module")) return exec(args, options);
+		const [provider, source, point] = args.slice(4);
+		assert.equal(provider, codex ? "codex" : "gemini");
+		let value = heads.get(source);
+		if (point) {
+			copies.push([source, point]);
+			value = `child-${copies.length}`;
+			heads.set(value, ignorePoint ? heads.get(source) : point);
+		}
+		return { output: () => ({ exitCode: value ? 0 : 1, stdout: Buffer.from(value ?? "") }) };
+	};
+	let disk = 0;
+	machine(id).snapshotContainer = () => ({ id: `project-${++disk}` });
+	await send(id, "one");
+	await send(id, "two");
+	for (const n of [1, 2]) {
+		heads.set("original", `reply-${n}`);
+		turns[n - 1].log = JSON.stringify({ type: "system", subtype: "init", session_id: "original" }) + "\n" + result(`answer ${n}`);
+		turns[n - 1].status = "0";
+		await get(id).alarm();
+	}
+	assert.deepEqual(events(id).filter(e => e.type === "harness.saved").map(e => e.turn), [1, 2]);
+	runner.destroy();
+	restartRunner();
+	const response = await fork(id, 1);
+	assert.equal(response.status, 201);
+	const child = await response.json();
+	assert.equal(child.model, choice.model);
+	assert.deepEqual(events(child.id).filter(e => e.type === "result").map(e => e.result), ["answer 1"]);
+	assert.equal(machine(child.id).running, false);
+	restart(child.id);
+	const nested = await (await fork(child.id, 1)).json();
+	assert.deepEqual(copies, [["original", "reply-1"], ["child-1", "reply-1"]]);
+	await registry.erase(nested.id);
+	assert.deepEqual(removed, ["child-2"]);
+	const count = registry.list().length;
+	ignorePoint = true;
+	assert.equal((await fork(id, 1)).status, 409);
+	assert.deepEqual(removed, ["child-2", "child-3"]);
+	assert.equal(registry.list().length, count);
+	await send(child.id, "branch");
+	await send(id, "continue");
+	assert.equal(machine(child.id).options.containerSnapshot.id, "project-1");
+	assert.deepEqual(launches.map(args => args.at(-1)), ["", "original", "child-1", "original"]);
+	assert.deepEqual(runner.launches, ["one", "two", "branch", "continue"]);
+	await request(codex ? "codex" : "gemini", undefined, "DELETE");
+	assert.equal((await fork(id, 1)).status, 409);
+	assert.equal(registry.list().length, count);
+});
+
 test("archiving keeps the whole conversation until seven days after archive, even across an earlier schedule alarm", async t => {
 	let now = Date.now();
 	t.mock.method(Date, "now", () => now);

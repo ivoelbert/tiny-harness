@@ -466,7 +466,7 @@ export default {
 			const { turn } = (await request.json().catch(() => null) ?? {}) as { turn?: number };
 			if (!turn || !Number.isSafeInteger(turn) || turn < 1) return json({ error: "Choose a completed reply." }, 400);
 			const fork = await registry.fork(user, id, turn);
-			return fork ? json(fork, 201) : json({ error: "The saved workspace for this reply is no longer available." }, 409);
+			return fork ? json(fork, 201) : json({ error: "Couldn’t restore the conversation and files for this reply." }, 409);
 		}
 		if (action === "queue" && extra && method === "DELETE") return json({ removed: await session.unqueue(extra) });
 		if (!action && method === "GET") return json(await session.view());

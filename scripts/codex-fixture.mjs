@@ -20,7 +20,7 @@ export async function fixture(resuming = false, workspace) {
 		if (n === 1 && history.at(-1) !== "First question") return reject();
 		if (n === 2 && (input.at(-1).call_id !== "call_1" || !JSON.stringify(input.at(-1).output)?.includes("from the shell"))) return reject();
 		if (n === 3 && history.slice(-3).join("\n") !== "First question\nFirst reply 🐝\nFollow-up") return reject();
-		if (n > 3) return reject();
+		if (n > 3 && !(workspace && n === 4 && history.at(-1) === "Different follow-up")) return reject();
 		const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
 		res.writeHead(200, { "Content-Type": "text/event-stream" });
 		const response = { id: `resp_${n}`, model };

@@ -1,4 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { PRIVATE_FORK } from "./privateFork";
 import { CODEX_PROMPT, NEON_PROMPT, SCHEDULED_RUN } from "./prompt";
 import { plansFor, runnerFor, type Preferences } from "./projects";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP } from "./session";
@@ -265,18 +266,57 @@ abstract class PrivateRunner extends DurableObject<Env> {
 		await this.run('rm -rf -- "$1"', args);
 	}
 
-	release(key: string, abort: boolean, conversation?: string) {
+	private async history(conversation: string, point?: string) {
+		const args = [this.provider, conversation];
+		if (point) args.push(point);
+		const { exitCode, text } = await this.run('exec timeout 20 node --input-type=module - "$@"', args, PRIVATE_FORK);
+		if (!exitCode && text && text !== conversation) return text;
+	}
+
+	release(key: string, abort: boolean, conversation?: string, completedTurn?: number) {
 		return this.exclusive(async () => {
 			const active = this.workspace(key);
+			let point;
 			if (active) {
 				await this.removeTurn(active, abort);
 				const home = this.kv.get<Home>("home")!;
 				if (!home.ended) {
+					if (conversation && completedTurn) {
+						// A missing fork point must not prevent saving or resuming the original.
+						point = await this.history(conversation).catch(() => undefined);
+						if (!point) console.warn(this.provider, "No fork point for completed turn", active.session, completedTurn);
+					}
 					await this.save(home.connectedAt);
 					if (conversation) this.kv.put(`conversation:${active.session}`, conversation);
+					if (point) this.kv.put(`fork:${active.session}:${completedTurn}`, point);
 				}
 			}
 			this.kv.delete(`run:${key}`);
+			return !!point;
+		});
+	}
+
+	// Fork just this conversation in the current home. Restoring an old home would roll back
+	// every other session on the account, including turns still running there.
+	fork(user: string, source: string, destination: string, turns: number[]) {
+		return this.exclusive(async () => {
+			const conversation = this.kv.get<string>(`conversation:${source}`);
+			const point = this.kv.get<string>(`fork:${source}:${turns.at(-1)}`);
+			const home = this.info();
+			if (!plansFor(this.env, user)[this.provider] || !conversation || !point || home?.state !== "connected") return false;
+			if (!this.machine.running) await this.start(this.snapshotId());
+			else await this.keepAlive();
+			const child = await this.history(conversation, point);
+			if (!child) return false;
+			this.kv.put(`conversation:${destination}`, child);
+			// Reject a CLI that silently copied the latest turn instead of the selected one.
+			if (await this.history(child) !== point) return false;
+			await this.save(home.connectedAt);
+			for (const turn of turns) {
+				const marker = this.kv.get<string>(`fork:${source}:${turn}`);
+				if (marker) this.kv.put(`fork:${destination}:${turn}`, marker);
+			}
+			return true;
 		});
 	}
 
@@ -297,6 +337,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 				if (cleaned.exitCode) throw new Error("Couldn’t remove the private conversation.");
 				await this.save(home.connectedAt);
 			}
+			for (const [key] of this.kv.list({ prefix: `fork:${session}:` })) this.kv.delete(key);
 			this.kv.delete(`conversation:${session}`);
 		});
 	}

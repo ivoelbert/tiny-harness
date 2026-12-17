@@ -276,8 +276,8 @@ export class Registry extends DurableObject<Env> {
 		const id = crypto.randomUUID();
 		// Publish the row only once its entire history and disk are ready to open.
 		try {
-			if (!await this.env.SESSION.getByName(source).copyFork(user, turn, id)) return;
-			const row = this.sessionRow(source);
+			const copied = await this.env.SESSION.getByName(source).copyFork(user, turn, id);
+			const row = copied && this.sessionRow(source);
 			if (row) {
 				const { projectId, title, model, effort } = info(row);
 				const name = `Fork of ${title || "Untitled session"}`.slice(0, TITLE_LENGTH);
