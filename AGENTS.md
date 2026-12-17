@@ -18,18 +18,21 @@ Motion. Motion explains a change and then gets out of the way: short, soft, and 
 
 The details. Text that turns into a field keeps its exact place. Focus rings are whole, never clipped. Truncation is deliberate. Empty, loading, failed, long, and narrow states get the same care as the common one. When you notice something slightly off, that is exactly what this project exists to fix.
 
-Look at what you made, in light and dark and at phone width, next to the best tools you know. If you would not be proud to show it, it is not done.
+Look at the states you changed. Check both themes for color changes and narrow widths for layout changes.
 
-The Mac app in `macos/` draws the same system inside a window that is the Mac's own, and the iPhone app beside it draws it inside the iPhone's own navigation. They share their views. Read `macos/AGENTS.md` and `docs/mac-app.md` before you change either.
+The Mac and iPhone apps share views in `macos/`. See `macos/AGENTS.md` for the native development loop and `docs/mac-app.md` for their design.
+
+# Development
+
+- Exercise the feature while you build it. Use the smallest check that would catch a mistake in the changed behavior. For example, `node --test test/schedules.test.ts` checks scheduling without starting a browser or a Mac.
+- For UI, try the interaction in the app or run the matching UI test. Keep a regression test when it catches something the existing tests miss. Full suites and benchmarks are for investigating broader problems or when requested.
+- Fix failures caused by your change. Report unrelated problems separately rather than turning the task into a second investigation.
 
 # Shipping
 
-Several threads work on this repository at once, each in its own checkout. Production is whatever is on `origin/main`, and nothing else reaches it:
-
-- Never run `wrangler deploy`. A deploy from a checkout replaces production with that checkout, which drops whatever other threads shipped since it last pulled. Pushing to `main` deploys: `.github/workflows/deploy.yml` checks and deploys each push, one at a time.
-- Ship with `git pull --rebase origin main`, then the checks (`npm run check`, `npm test`), then `git push origin HEAD:main`. When the push is refused, another thread shipped first: rebase again, check again, push again. Never force-push `main`.
-- After pushing, watch the Deploy run for your commit (`gh run list --workflow deploy.yml --commit <sha>`). It is shipped when that run passes, not when the push succeeds. When it fails because of your change, fix it.
-- A deploy restarts every session's Durable Object, including those in the middle of a turn. The turn survives and the page reconnects, but ship finished work in one push rather than many small ones.
+- When asked to ship, commit the finished work, `git pull --rebase origin main`, then `git push origin HEAD:main`. If another thread pushed first, rebase and retry. Never force-push `main` or run `wrangler deploy` from a checkout.
+- Reuse checks from development. Recheck only behavior affected by edits or overlapping changes from `main`. Shipping alone needs no new Mac, screenshots or test run.
+- GitHub checks and deploys Worker and web changes, and packages Mac releases independently. Use CI notifications for the pushed commit. Say “pushed” while a release is pending, “live” when its workflow succeeds. Fix failures you caused. Docs and test-only pushes need no release.
 - Worker secrets are separate from code and safe to change from any checkout: `npm run sign-in`, `npm run oauth-app`, `npx wrangler secret put`.
 
 # Inspecting sessions

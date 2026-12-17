@@ -9,4 +9,4 @@ worker-configuration.d.ts
 # The Mac app's per-user Xcode state.
 xcuserdata/
 # The disk image macos/package.sh builds.
-macos/tiny-harness.dmg
+macos/tiny-harness*.dmg

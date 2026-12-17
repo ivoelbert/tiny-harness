@@ -6,7 +6,7 @@ People sign in with Google or GitHub, and each person connects their own Claude 
 
 The web, Mac and iPhone apps also support [personal Gemini 4 Neon sessions](#personal-gemini-4-neon-preview) on Google AI Pro or Ultra through Google's Antigravity CLI and [personal Codex sessions](#personal-codex-sessions) on the Cloudflare owner's ChatGPT plan.
 
-On a Mac, you can also use the native app: **[download tiny-harness for Mac](https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness.dmg)**, open it, and drag tiny-harness to Applications. See [Mac app](#mac-app).
+On a Mac with Apple silicon, **[download tiny-harness for Mac](https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness-arm64.dmg)**, open it, and drag tiny-harness to Applications. See [Mac app](#mac-app).
 
 ## Projects
 
@@ -152,7 +152,7 @@ npm run sign-in github   # callback URL: <your address>/auth/github/callback
 
 Optional: `ALLOWED_EMAILS` limits who may sign in, such as `ana@example.com, @acme.dev`. Empty lets anyone with a verified email in. Store it as a secret, `npx wrangler secret put ALLOWED_EMAILS`, so the list stays out of the repository; putting it again replaces the whole list. Taking someone off ends their sign-ins at once.
 
-Later deploys happen on every push to `main`: `.github/workflows/deploy.yml` type-checks, runs the tests, and deploys, one push at a time. It needs one repository secret, `CLOUDFLARE_API_TOKEN`, and the workflow names the account. Deploying only from `main` means a deploy never drops work someone else already pushed. A deploy does not stop running containers; a session picks up a new image the next time its container starts from the image, which is only for new sessions.
+When a push to `main` changes the web app, Worker or deployment inputs, `.github/workflows/deploy.yml` type-checks, runs the tests, and deploys, one push at a time. Native-only changes skip this workflow. It needs one repository secret, `CLOUDFLARE_API_TOKEN`, and the workflow names the account. Deploying only from `main` means a deploy never drops work someone else already pushed. A deploy does not stop running containers; a session picks up a new image the next time its container starts from the image, which is only for new sessions.
 
 ### GitHub, once per deployment
 
@@ -258,7 +258,9 @@ Whoever runs the harness reads any session under `/ops`, with `Authorization: Be
 
 ## Mac app
 
-**[Download tiny-harness for Mac](https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness.dmg)** (macOS 26 or later). Open the disk image and drag tiny-harness to Applications. The app is not notarized yet, so the first time you open it, macOS stops it: choose **Open Anyway** in System Settings, Privacy & Security. After that, the app keeps itself up to date: when a newer build is out, **Update tiny-harness** appears above your account in the sidebar, and choosing it installs the new build and reopens the app.
+**[Download tiny-harness for Mac](https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness-arm64.dmg)** (Apple silicon, macOS 26 or later). Open the disk image and drag tiny-harness to Applications. The app is not notarized yet, so the first time you open it, macOS stops it: choose **Open Anyway** in System Settings, Privacy & Security. After that, when a newer build is out, **Update tiny-harness** appears above your account in the sidebar, and choosing it installs the new build and reopens the app.
+
+If you installed a universal build, download the Apple silicon version manually once. The disk image has a new name so older copies on Intel Macs won't offer an incompatible update.
 
 `macos/` holds a native SwiftUI client for the same Worker. Every session still runs in the cloud: the app lists them, shows their events as they happen, and sends and stops turns through the same `/api` routes. The window, its sidebar, toolbar, sheets, and menus are the Mac's own, and the conversation, the composer, and the calendar inside are set in the page's design system, with the same tokens, typefaces, and shapes (`docs/mac-app.md`). Everything the page does is in the app: connecting Claude, projects and their repositories, MCP connections for the account and for each project with a switch per server in the composer, and **Schedules**, the page's calendar with a schedule's runs, the form that makes or changes one, and the card of a schedule the agent proposed. It notifies you when a turn finishes while the app is in the background. The app lists sessions with `?runs=1`, so a run opens like any session, and it leaves runs out of its own lists as the page does. `macos/Core` holds everything that is not a view and builds for the iPhone too.
 
@@ -266,7 +268,9 @@ The app signs in through the system's browser sheet with Google or GitHub, as th
 
 Signing in to an MCP server also runs in the browser sheet, which is not signed in to the harness. The app starts it with `POST /api/mcp/<name>/signin` and `{"native": true}`, so the sign-in's OAuth state reads `<server>.app.<random>`. The provider still sends the sheet to `/oauth/callback`, the only address registered with it. That page sees the marked state and passes the provider's answer on to `tinyharness://oauth?<query>` instead of finishing it with a cookie, and the app finishes it itself with `POST /api/oauth/finish` and its bearer token. Finishing is a signed-in request either way, and the Worker accepts the code only for the account whose pending sign-in holds that state, so an answer intercepted on its way to the app is no use to anyone else. The page removes the code from its address before it does anything else.
 
-Every push to `main` that changes the app under `macos/` publishes a release: `.github/workflows/mac.yml` runs `macos/package.sh` on a GitHub Mac, which builds the app for Apple silicon and Intel, signs it ad hoc, and packs `tiny-harness.dmg`. The release is tagged `mac-<build>`, where the build number is the count of commits on `main`. The app checks for updates when it opens, every ten minutes, and when you switch back to it. It skips checks less than two minutes apart (`macos/TinyHarness/Updater.swift`). It downloads the disk image itself, so the new build is not quarantined and opens without asking again. Run `macos/package.sh` on a Mac with Xcode to build the disk image yourself. The app talks to the address in its `server` default, `defaults write dev.tinyharness.mac server https://<your harness>`, which is this repository's deployment unless you set it. Before it packages, the workflow runs `macos/check.sh`, so a failing unit test stops the release.
+When a push to `main` changes the Mac app or its build, `.github/workflows/mac.yml` runs `macos/package.sh` once to build for Apple silicon, sign ad hoc and pack `tiny-harness-arm64.dmg`. The release is tagged `mac-<build>`, where the build number is the count of commits on `main`. The app checks for updates at launch, every 30 seconds and when you switch back to it. It combines checks within five seconds and confirms the disk image is available before offering it.
+
+Run `macos/package.sh` on a Mac with Xcode to build the disk image yourself. The app talks to the address in its `server` default, `defaults write dev.tinyharness.mac server https://<your harness>`, which is this repository's deployment unless you set it.
 
 Debug builds run on a demo that stands in for the Worker, with no sign-in and no network: `TH_DEMO=<path to macos/Fixtures>`. `macos/AGENTS.md` lists what the demo can show, how to look at the app, and how its tests run (`macos/check.sh`, and `macos/check.sh ui` for the tests that click and type in the real app).
 

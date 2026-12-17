@@ -85,7 +85,7 @@ Motion explains a change and stops. Use the curves in the tokens (`--ease`, `--e
 
 ## The rest of the polish
 
-What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. What replaces something takes the same space. Focus rings are whole. Empty, loading, failed, long, and narrow states get the same care as the common one. Look at every change in light and dark and at phone width (390 pixels) before calling it done.
+What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. What replaces something takes the same space. Focus rings are whole. Empty, loading, failed, long, and narrow states get the same care as the common one.
 
 ## Where it lives in the code
 

@@ -12,6 +12,9 @@ for service in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServicePost
 done
 sudo killall tccd 2> /dev/null || true
 
+# A Mac-only change needs no simulator.
+if [[ $1 == mac ]]; then exit 0; fi
+
 # The simulator with the name the tests use (macos/check.sh), on the iOS this Xcode builds for or else the newest,
 # with the clock every screenshot of an iPhone shows.
 name=${TH_PHONE:-iPhone 17 Pro}

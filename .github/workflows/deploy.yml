@@ -1,10 +1,20 @@
-# Production is whatever is on main. Every push to main is checked and deployed from here, and nothing else
-# deploys, so a deploy can never drop work that another checkout already pushed.
+# Only changes to the web app, Worker or its deployment inputs restart production sessions.
 name: Deploy
 
 on:
   push:
     branches: [main]
+    paths:
+      - public/**
+      - src/**
+      - Dockerfile*
+      - scripts/install-agy.sh
+      - scripts/neon-turn.mjs
+      - scripts/codex-*
+      - package*.json
+      - tsconfig.json
+      - wrangler.jsonc
+      - .github/workflows/deploy.yml
   workflow_dispatch:
 
 # One deploy at a time. A push that lands while one runs waits, then deploys; main only grows, so the

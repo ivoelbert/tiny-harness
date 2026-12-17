@@ -4,7 +4,7 @@
 import AppKit
 import Foundation
 
-let LATEST_RELEASE = URL(string: "https://api.github.com/repos/ivoelbert/tiny-harness/releases/latest")!
+private let releases = URL(string: "https://github.com/ivoelbert/tiny-harness/releases")!
 
 @MainActor @Observable
 final class Updater {
@@ -12,13 +12,14 @@ final class Updater {
 
 	private(set) var state = State.current
 	@ObservationIgnored private var lastCheck: ContinuousClock.Instant?
+	@ObservationIgnored private var checking = false
 
 	static let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
 
 	func watch() async {
 		while !Task.isCancelled {
 			await check()
-			try? await Task.sleep(for: .seconds(10 * 60))
+			try? await Task.sleep(for: .seconds(30))
 		}
 	}
 
@@ -27,25 +28,29 @@ final class Updater {
 		case .current, .available: break
 		case .downloading, .installing: return
 		}
-		// Launch, the timer and switching apps can all ask at once. GitHub limits checks per IP address.
-		if let lastCheck, lastCheck.duration(to: .now) < .seconds(2 * 60) { return }
+		// Launch, the timer and switching apps can all ask at once.
+		guard !checking else { return }
+		if let lastCheck, lastCheck.duration(to: .now) < .seconds(5) { return }
 		lastCheck = .now
 		#if DEBUG
-		if ProcessInfo.processInfo.environment["TH_DEMO_UPDATE"] != nil { state = .available(LATEST_RELEASE) }
+		if ProcessInfo.processInfo.environment["TH_DEMO_UPDATE"] != nil { state = .available(releases) }
 		#else
-		struct Release: Decodable {
-			struct Asset: Decodable { let name: String; let browser_download_url: URL }
-			let tag_name: String
-			let assets: [Asset]
-		}
+		// GitHub redirects latest to the published tag. HEAD gets just the headers and avoids the REST API's
+		// 60 requests per hour per IP. Pin the download to that tag even if another release lands before the click.
+		checking = true
+		defer { checking = false }
 		let before = state
-		var request = URLRequest(url: LATEST_RELEASE, cachePolicy: .reloadIgnoringLocalCacheData)
-		request.setValue("application/vnd.github+json", forHTTPHeaderField: "accept")
-		guard let (data, response) = try? await URLSession.shared.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200,
-		      let release = try? JSONDecoder().decode(Release.self, from: data), release.tag_name.hasPrefix("mac-"),
-		      let build = Int(release.tag_name.dropFirst(4)), build > Self.build,
-		      let asset = release.assets.first(where: { $0.name == "tiny-harness.dmg" }), state == before else { return }
-		state = .available(asset.browser_download_url)
+		var request = URLRequest(url: releases.appending(path: "latest"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+		request.httpMethod = "HEAD"
+		guard let (_, response) = try? await URLSession.shared.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200,
+		      let tag = response.url?.lastPathComponent, tag.hasPrefix("mac-"),
+		      let build = Int(tag.dropFirst(4)), build > Self.build, state == before else { return }
+		let download = releases.appending(path: "download/\(tag)/tiny-harness-arm64.dmg")
+		guard before != .available(download) else { return }
+		request.url = download
+		guard let (_, asset) = try? await URLSession.shared.data(for: request), (asset as? HTTPURLResponse)?.statusCode == 200,
+		      state == before else { return }
+		state = .available(download)
 		#endif
 	}
 

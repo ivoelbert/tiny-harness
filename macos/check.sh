@@ -1,6 +1,5 @@
 #!/bin/zsh
-# Checks the Mac app and the iPhone app, on a Mac with Xcode 26: that the iPhone app builds, that the Mac app builds,
-# and that its tests pass. `macos/check.sh` runs the unit tests (CoreTests), which take seconds. `macos/check.sh ui`
+# `macos/check.sh` runs the unit tests (CoreTests) on the Mac. `macos/check.sh ui`
 # also runs the tests that click and type in the real Mac app on the demo's saved answers (UITests), which take a few
 # minutes and need a Mac whose screen can be driven. `macos/check.sh phone` runs the tests that tap and type in the
 # iPhone app (PhoneUITests) in a simulator, TH_PHONE or an iPhone 17 Pro, which take about four minutes.
@@ -73,9 +72,6 @@ if [[ $1 == phone ]]; then
 fi
 only=(-only-testing:CoreTests)
 if [[ $1 == ui ]]; then only=(-skip-testing:UITests/PerfTests); shift; fi
-echo "The iPhone app"
-xcodebuild build $phone -derivedDataPath ${TH_PHONE_BUILD:-/tmp/th-phone} -destination 'generic/platform=iOS Simulator' 2>&1 | show
-[[ ${pipestatus[1]} == 0 ]] || exit 1
 echo "The Mac app and its tests"
 xcodebuild test $mac -derivedDataPath ${TH_BUILD:-/tmp/th-build} $quick $only "$@" 2>&1 | show
 exit ${pipestatus[1]}
