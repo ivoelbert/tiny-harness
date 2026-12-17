@@ -133,6 +133,10 @@ final class SessionTests: AppTestCase {
 		scrollTranscript(by: 500)
 		// Each part of the session checks the history once. The last of those rows is in the last part.
 		let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Check the history"))
+		XCTAssertFalse(rows.firstMatch.exists)
+		let summaries = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "5 commands"))
+		appears(summaries.firstMatch, "The folded steps")
+		summaries.allElementsBoundByIndex.last!.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).click()
 		appears(rows.firstMatch, "A step")
 		rows.allElementsBoundByIndex.last!.click()
 		let command = transcript("git log --oneline -8 -- src/health.ts")

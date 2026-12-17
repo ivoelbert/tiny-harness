@@ -207,7 +207,7 @@ private struct ItemView: View, Equatable {
 		case .thought:
 			ThoughtView(id: item.id, text: item.text, session: session).padding(.bottom, 12).enter(item, session)
 		case .steps:
-			StepsCard(steps: item.steps, session: session, show: show).padding(.bottom, 16).enter(item, session)
+			StepsCard(item: item, session: session, show: show).padding(.bottom, 12).enter(item, session)
 		case .note:
 			HStack(alignment: .top, spacing: 8) {
 				Icon(name: "info").padding(.top, 2)
@@ -292,9 +292,11 @@ private extension View {
 
 // A quiet line that opens what is folded under it: its words darken under the pointer.
 private struct FoldStyle: ButtonStyle {
+	var color = Th.ink3
+
 	func makeBody(configuration: Configuration) -> some View {
 		ControlStyle { label, state in
-			label.foregroundStyle(state.lit || state.down ? Th.ink : Th.ink3).opacity(state.down ? 0.7 : 1)
+			label.foregroundStyle(state.lit || state.down ? Th.ink : color).opacity(state.down ? 0.7 : 1)
 		}
 		.makeBody(configuration: configuration)
 	}
@@ -331,22 +333,44 @@ private struct ThoughtView: View {
 	}
 }
 
-// ---- A run of commands: one card, a row each ----
+// ---- A run of steps, folded to one line ----
 
 private struct StepsCard: View {
-	let steps: [Step]
+	let item: Item
 	let session: SessionModel
 	let show: (Picture) -> Void
 
 	var body: some View {
-		VStack(spacing: 0) {
-			ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
-				if index > 0 { Rectangle().fill(Th.line).frame(height: 1) }
-				StepRowView(step: step, session: session, show: show)
+		let open = session.unfolded.contains(item.id)
+		let activity = item.activity
+		VStack(alignment: .leading, spacing: 0) {
+			Button { withAnimation(Th.ease(0.2)) { session.fold(item.id) } } label: {
+				HStack(spacing: 6) {
+					Icon(name: "chevron-right", size: 14).rotationEffect(.degrees(open ? 90 : 0))
+					if activity.running { Triangle().fill(Th.yellow).frame(width: 10, height: 9) }
+					Text(activity.label).lineLimit(1)
+					if activity.failed > 0 {
+						Rectangle().fill(Th.red).frame(width: 8, height: 8).padding(.leading, 6)
+						Text("\(activity.failed) failed").foregroundStyle(Th.danger).fixedSize()
+					}
+				}
+				.font(.jost(14))
+				.frame(maxWidth: .infinity, minHeight: Th.row, alignment: .leading)
+			}
+			.buttonStyle(FoldStyle(color: Th.ink2))
+			.accessibilityValue(open ? "Expanded" : "Collapsed")
+			if open {
+				VStack(spacing: 0) {
+					ForEach(Array(item.steps.enumerated()), id: \.element.id) { index, step in
+						if index > 0 { Rectangle().fill(Th.line).frame(height: 1) }
+						StepRowView(step: step, session: session, show: show)
+					}
+				}
+				.background(Th.surface)
+				.overlay(Rectangle().strokeBorder(Th.line, lineWidth: 1).allowsHitTesting(false))
+				.transition(.opacity)
 			}
 		}
-		.background(Th.surface)
-		.overlay(Rectangle().strokeBorder(Th.line, lineWidth: 1).allowsHitTesting(false))
 	}
 }
 

@@ -122,6 +122,11 @@ final class PhoneTests: PhoneTestCase {
 	func testAThreadOpensFromTheConversationAndBackReturnsToIt() {
 		launch(open: "s-flaky")
 		appears(bar("Fix the flaky checkout test"), "The session")
+		let summary = button("1 command · 1 GitHub call · 1 thread")
+		appears(summary, "The folded steps")
+		XCTAssertFalse(button("Commit and push the fix").exists)
+		XCTAssertGreaterThanOrEqual(summary.frame.height, 44)
+		summary.tap()
 		// A row a finger acts on is as tall as a finger needs.
 		XCTAssertGreaterThanOrEqual(button("Commit and push the fix").frame.height, 44)
 		app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Threads")).firstMatch.tap()

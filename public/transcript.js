@@ -116,6 +116,7 @@ scroller.addEventListener(
 );
 const keepPosition = new ResizeObserver(() => {
 	if (following) toBottom();
+	else if (nearBottom()) following = true;
 	updateScrollUi();
 });
 keepPosition.observe($("column"));
@@ -212,13 +213,38 @@ export function setLive(kind, text) {
 
 const textOf = (content) => (typeof content === "string" ? content : (content ?? []).map((block) => block.text ?? `[${block.type}]`).join("\n"));
 
-// A run of commands shares one card. A reply or note between them starts a new card.
+// Keep the disclosure in place as new steps arrive. A reply or note starts a new run.
 function stepsCard() {
 	const last = state.current.log.lastElementChild;
-	if (last?.classList.contains("steps")) return last;
+	if (last?.classList.contains("activity")) return last.lastElementChild;
+	const details = el("details", "activity");
+	const summary = el("summary");
+	summary.append(icon("chevron-right", "icon-sm"), el("span", "cut"), el("span", "failures"));
+	// Opening a long list at the bottom should reveal its first step, not scroll past it.
+	summary.addEventListener("click", () => {
+		if (!details.open) following = false;
+	});
 	const steps = el("div", "steps");
-	append(state.current.log, steps);
+	steps.activity = { commands: 0, calls: 0, servers: new Map(), reads: true, threads: new Set(), failed: 0 };
+	details.append(summary, steps);
+	append(state.current.log, details);
 	return steps;
+}
+
+function updateActivity(card) {
+	const { commands, calls, servers, reads, threads, failed } = card.activity;
+	const summary = card.previousElementSibling;
+	const active = [...state.current.pending.values()].findLast((tool) => tool.parentElement === card && tool.classList.contains("running"));
+	const parts = [];
+	if (commands) parts.push(plural(commands, "command"));
+	if (calls) {
+		const word = servers.size === 1 ? `${servers.values().next().value} ${reads ? "read" : "call"}` : "call";
+		parts.push(plural(calls, word));
+	}
+	if (threads.size) parts.push(plural(threads.size, "thread"));
+	summary.classList.toggle("running", !!active);
+	summary.querySelector(".cut").textContent = active ? active.activityLabel : parts.join(" · ");
+	summary.querySelector(".failures").textContent = failed ? `${failed} failed` : "";
 }
 
 // A follow-up waits by the composer, not in the conversation. Until the stream gives it an ID, only the
@@ -301,9 +327,13 @@ function showAssistantBlock(block, at, streamed) {
 		tool.dataset.started = String(at);
 		if (current.running) tool.classList.add("running");
 		tool.querySelector(".tool-body > div").append(el("pre", "cmd", command ?? `${block.name} ${JSON.stringify(block.input)}`));
+		tool.activityLabel = description || "Running a command";
 		current.pending.set(block.id, tool);
-		append(stepsCard(), tool);
-		if (current.running) setStatus(description || "Running a command");
+		const card = stepsCard();
+		append(card, tool);
+		card.activity.commands++;
+		updateActivity(card);
+		if (current.running) setStatus("Working");
 	}
 }
 
@@ -338,6 +368,7 @@ function showMcpCall(event) {
 		const server = sessionServers().find((candidate) => candidate.name === event.server);
 		const name = server ? titleOf(server) : event.server;
 		const mark = MARKS[event.server] ? icon(MARKS[event.server]) : el("span", "letter", name.slice(0, 1).toUpperCase());
+		card.activity.servers.set(event.server, name);
 		group = stepRow(mark, name, "", "mcp-group");
 		group.dataset.server = event.server;
 		group.calls = [];
@@ -355,6 +386,10 @@ function showMcpCall(event) {
 	if (failed > 0) facts.push(`${failed} failed`);
 	group.querySelector(".tool-meta").textContent = facts.join(" · ");
 	group.classList.toggle("failed", failed > 0);
+	card.activity.calls++;
+	card.activity.reads &&= event.tool.startsWith("read_") || event.tool.startsWith(`${event.server}_read_`);
+	if (!event.ok) card.activity.failed++;
+	updateActivity(card);
 
 	const row = el("div", `call${event.ok ? "" : " failed"}`);
 	row.append(icon(event.ok ? "check" : "x", "call-status"), el("span", "call-tool", event.tool));
@@ -377,7 +412,6 @@ function showMcpCall(event) {
 	group.querySelector(".calls").append(row);
 }
 
-// A picture a command returned to the agent. Only the formats Claude Code produces are drawn, as data in the page.
 // Threads the agent started, wrote to again, or deleted. A run of them shares one row of the steps card, which
 // names them and opens to list each one, where a click opens a thread that is still there.
 function showThread(event) {
@@ -390,6 +424,8 @@ function showThread(event) {
 		append(card, group);
 	}
 	group.threads.push(event);
+	card.activity.threads.add(event.thread);
+	updateActivity(card);
 	const again = group.threads.filter((thread) => thread.again).length;
 	const deleted = group.threads.filter((thread) => thread.deleted).length;
 	const started = group.threads.length - again - deleted;
@@ -407,6 +443,7 @@ function showThread(event) {
 	hooks.threads();
 }
 
+// A picture a command returned to the agent. Only the formats Claude Code produces are drawn, as data in the page.
 const PICTURE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const isPicture = (part) =>
 	part?.type === "image" && part.source?.type === "base64" && PICTURE_TYPES.includes(part.source.media_type) && typeof part.source.data === "string" && /^[A-Za-z0-9+/]+=*$/.test(part.source.data);
@@ -432,7 +469,9 @@ function showToolResult(block, at) {
 	if (block.is_error) {
 		tool.classList.add("failed");
 		tool.querySelector(".tool-icon").replaceChildren(icon("x"));
+		tool.parentElement.activity.failed++;
 	}
+	updateActivity(tool.parentElement);
 	if (pictures.length > 0) {
 		const strip = el("div", "pictures");
 		for (const picture of pictures) {
@@ -464,6 +503,7 @@ function settlePending() {
 	for (const tool of state.current.pending.values()) {
 		tool.classList.remove("running");
 		tool.querySelector(".tool-meta").replaceChildren("No result");
+		updateActivity(tool.parentElement);
 	}
 	state.current.pending.clear();
 }

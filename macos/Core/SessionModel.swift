@@ -72,6 +72,28 @@ struct Item: Identifiable, Equatable {
 	var fromAgent = false
 	// Arrived while the person watched, so it animates in. History drawn while the session loads appears whole.
 	var fresh = false
+
+	// Count calls, not their rows: several calls to one server can share a row or straddle a command.
+	var activity: (label: String, running: Bool, failed: Int) {
+		let commands = steps.filter { $0.kind == .command }
+		let servers = steps.filter { $0.kind == .mcp }
+		let calls = servers.flatMap(\.calls)
+		let failed = commands.filter(\.failed).count + calls.filter { !$0.ok }.count
+		if let active = commands.last(where: \.running) {
+			return (active.mono ? "Running a command" : active.title, true, failed)
+		}
+		var parts: [String] = []
+		if !commands.isEmpty { parts.append(Words.plural(commands.count, "command")) }
+		if let first = servers.first {
+			let single = servers.allSatisfy { $0.server == first.server }
+			let reads = calls.allSatisfy { $0.tool.hasPrefix("read_") || $0.tool.hasPrefix("\(first.server)_read_") }
+			let word = single ? first.title + (reads ? " read" : " call") : "call"
+			parts.append(Words.plural(calls.count, word))
+		}
+		let threads = Set(steps.flatMap(\.threads).map(\.thread))
+		if !threads.isEmpty { parts.append(Words.plural(threads.count, "thread")) }
+		return (parts.joined(separator: " · "), false, failed)
+	}
 }
 
 struct QueuedMessage: Identifiable {
@@ -509,7 +531,7 @@ final class SessionModel {
 			let item = stepsCard()
 			items[item].steps.append(step)
 			if let toolID = block["id"] as? String { pending[toolID] = (item, items[item].steps.count - 1) }
-			if running { status = description ?? "Running a command" }
+			if running { status = "Working" }
 		default:
 			break
 		}
