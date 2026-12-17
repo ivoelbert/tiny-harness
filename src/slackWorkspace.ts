@@ -42,11 +42,11 @@ class HistoryLimit extends Error {
 	}
 }
 
-async function slack<T>(token: string, method: string, params: Record<string, unknown>) {
+async function slack<T>(token: string, method: string, params: Record<string, unknown>, timeout = 12_000) {
 	const read = method === "users.conversations" || (method.startsWith("conversations.") && method !== "conversations.join");
 	const endpoint = `https://slack.com/api/${method}`;
 	const response = await fetch(read ? `${endpoint}?${new URLSearchParams(params as Record<string, string>)}` : endpoint, {
-		method: read ? "GET" : "POST", redirect: "manual", signal: AbortSignal.timeout(12_000),
+		method: read ? "GET" : "POST", redirect: "manual", signal: AbortSignal.timeout(timeout),
 		headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" },
 		body: read ? undefined : JSON.stringify(params),
 	});
@@ -187,13 +187,16 @@ export class Slack extends DurableObject<Env> {
 		const [channel, root] = thread.split(":");
 		const dm = direct(channel);
 		const active = () => current.version === this.installation()?.version && this.sql.exec("SELECT 1 FROM inbox WHERE id = ? AND state <> 'done'", id).toArray().length > 0;
-		const post = async (text: string, privateReply = false, blocks?: unknown[]) => {
+		const setStatus = (status: string) => slack(token, "assistant.threads.setStatus", { channel_id: channel, thread_ts: root, status }, 2000).catch(() => null);
+		let clearStatus = false;
+		const post = async (message: string | { markdown_text: string }, privateReply = false, blocks?: unknown[]) => {
 			if (!active()) return;
 			const ephemeral = privateReply && !dm;
 			await slack(token, ephemeral ? "chat.postEphemeral" : "chat.postMessage", {
 				channel, user: ephemeral ? member : undefined, thread_ts: root === id ? undefined : root,
-				text, blocks, unfurl_links: false, unfurl_media: false,
+				...(typeof message === "string" ? { text: message, blocks } : message), unfurl_links: false, unfurl_media: false,
 			});
+			if (!ephemeral) clearStatus = false; // Slack clears it on a reply.
 		};
 		const done = () => this.sql.exec("UPDATE inbox SET state = 'done', data = '' WHERE id = ?", id);
 		try {
@@ -206,7 +209,7 @@ export class Slack extends DurableObject<Env> {
 				const result = await this.env.SESSION.getByName(session).reply(turn);
 				if (result.state === "running") return;
 				const text = result.state === "done" ? escape(result.reply?.slice(0, 3200) || "Finished.") : result.state === "stopped" ? "Stopped." : "I couldn’t finish this task.";
-				await post(`${text}\n<${origin}/s/${session}|Open session>`);
+				await post({ markdown_text: `${text}\n\n[Open session](${origin}/s/${session})` });
 				return done();
 			}
 			if (job.state === "starting") {
@@ -252,13 +255,16 @@ export class Slack extends DurableObject<Env> {
 				await post(`Connect Claude in <${origin}|tiny-harness> first, then ask me again.`, true);
 				return done();
 			}
+			if (!active()) return;
+			clearStatus = !!await setStatus("is looking into it…");
+			if (!active()) return;
 			const history = await this.history(token, current, request);
 			if (!active()) return;
 			const machine = this.env.SESSION.get(this.env.SESSION.newUniqueId());
 			const answer = await machine.slackConversation(user, project, request.text, history);
 			if (!(await registry.projects()).some(p => p.id === project.id && !p.archived) || !active()) return done();
 			if (answer.reply !== undefined) {
-				await post(escape(answer.reply.slice(0, 3600)));
+				await post({ markdown_text: escape(answer.reply.slice(0, 3600)) });
 				return done();
 			}
 			// Once dispatch begins an interrupted alarm must not send the same request a second time.
@@ -292,6 +298,7 @@ export class Slack extends DurableObject<Env> {
 			// than acting on “revert that” without the thread. No session has been started yet.
 			if (error instanceof HistoryLimit && job.created > Date.now() - 600_000) {
 				this.sql.exec("UPDATE inbox SET retry = ? WHERE id = ?", error.until, id);
+				if (active() && await setStatus("is waiting for Slack to load this thread…")) clearStatus = false;
 				return;
 			}
 			console.error("Slack request failed", id, String(error));
@@ -299,6 +306,8 @@ export class Slack extends DurableObject<Env> {
 			if (state === "sent" || !state) return;
 			await post("I couldn’t finish this request. Check the project and Claude connection in tiny-harness.", true).catch(() => {});
 			done();
+		} finally {
+			if (clearStatus && current.version === this.installation()?.version) await setStatus("");
 		}
 	}
 
