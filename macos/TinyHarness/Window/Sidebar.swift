@@ -316,6 +316,7 @@ private struct SidebarFoot: View {
 					Button(app.planTitle(.claude)) { app.sheet = .plan(.claude) }
 					if app.offersGemini { Button(app.planTitle(.gemini)) { app.sheet = .plan(.gemini) } }
 					Button("Connections…") { app.sheet = .connections(nil) }
+					if app.me?.billing == true { Button("Debug…") { app.sheet = .billing } }
 					Picker("Appearance", selection: $shell.appearance) {
 						Text("Auto").tag("auto")
 						Text("Light").tag("light")

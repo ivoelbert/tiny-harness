@@ -22,11 +22,14 @@ typeset -A states=(
 	projects "TH_DEMO_PLACE=projects"
 	project "TH_DEMO_PLACE=project"
 	connections "TH_DEMO_SHEET=connections"
+	billing "TH_DEMO_SHEET=billing"
+	pending "TH_DEMO_SHEET=billing TH_DEMO_STATE=billing-pending"
+	failed "TH_DEMO_SHEET=billing TH_DEMO_STATE=billing-failed"
 	settings "TH_DEMO_OPEN=s-flaky TH_DEMO_SHEET=settings"
 	newschedule "TH_DEMO_SHEET=new-schedule"
 	newproject "TH_DEMO_SHEET=new-project"
 )
-order=(signin claude gemini reconnect connected empty home session long schedules projects project connections settings newschedule newproject)
+order=(signin claude gemini reconnect connected empty home session long schedules projects project connections billing pending failed settings newschedule newproject)
 app=$1
 [[ $app == phone || $app == mac ]] || { echo "usage: macos/shots.sh phone|mac [state ...], where a state is one of: $order"; exit 1; }
 shift

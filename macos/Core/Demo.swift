@@ -7,10 +7,10 @@
 import Foundation
 
 actor Demo: Transport {
-	// What TH_DEMO_STATE asks for, separated by commas: "signed-out", "no-claude", "claude-ended", and "empty" (an
-	// account with no sessions, projects, or schedules).
-	private let state: Set<String>
+	// A failed billing request succeeds the next time, so Try Again works in the demo.
+	private var state: Set<String>
 	private var me: [String: Any]
+	private let bill: [String: Any]
 	private var sessions: [[String: Any]]
 	private var projects: [[String: Any]]
 	private var servers: [[String: Any]]
@@ -38,7 +38,15 @@ actor Demo: Transport {
 		if state.contains("gemini") || state.contains("gemini-ended") {
 			me["gemini"] = ["state": state.contains("gemini-ended") ? "ended" : "connected", "connectedAt": Date().timeIntervalSince1970 * 1000]
 		}
+		if state.contains("no-billing") { me["billing"] = false }
 		self.me = me
+		var bill = read("billing.json") as? [String: Any] ?? [:]
+		if state.contains("billing-pending") {
+			bill["latest"] = NSNull()
+			bill["total"] = NSNull()
+			bill["items"] = (bill["items"] as? [[String: Any]])?.filter { $0["name"] as? String == "Workers plan" }
+		}
+		self.bill = bill
 		sessions = empty ? [] : read("sessions.json") as? [[String: Any]] ?? []
 		projects = empty ? [] : read("projects.json") as? [[String: Any]] ?? []
 		servers = read("mcp.json") as? [[String: Any]] ?? []
@@ -107,6 +115,12 @@ actor Demo: Transport {
 
 		switch (method, at(0), path.count) {
 		case ("GET", "me", 1): return me
+		case ("GET", "billing", 1):
+			guard me["billing"] as? Bool == true else { throw none }
+			if state.remove("billing-failed") != nil {
+				throw Refusal(message: "Couldn’t load Cloudflare charges. Check the billing token or try again later.", status: 502)
+			}
+			return bill
 		case ("GET", "projects", 1): return projects
 		case ("POST", "projects", 1): return try save(project: nil, body)
 		case ("PUT", "projects", 2): return try save(project: at(1), body)

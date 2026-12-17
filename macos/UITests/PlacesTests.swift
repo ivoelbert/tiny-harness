@@ -29,7 +29,7 @@ final class PlacesTests: AppTestCase {
 
 	func testEverySheetClosesOnEscape() {
 		launch()
-		for item in ["Claude Plan…", "Connections…"] {
+		for item in ["Claude Plan…", "Connections…", "Debug…"] {
 			menu("tiny-harness", item)
 			appears(app.sheets.firstMatch, "The sheet of \(item)")
 			app.typeKey(.escape, modifierFlags: [])
@@ -63,6 +63,17 @@ final class PlacesTests: AppTestCase {
 		app.popovers.buttons["Low"].click()
 		app.typeKey(.escape, modifierFlags: [])
 		XCTAssertTrue(chip.label.contains("Low"), chip.label)
+	}
+
+	func testDebugRetriesTheCloudflareReading() {
+		launch(state: "billing-failed")
+		app.descendants(matching: .any)["account"].firstMatch.click()
+		app.menuItems["Debug…"].firstMatch.click()
+		appears(app.sheets.descendants(matching: .any)["sheet-error"], "Why the reading failed")
+		app.sheets.buttons["Try Again"].click()
+		appears(words("$12.75"), "The total after retrying")
+		app.sheets.buttons["Done"].click()
+		goes(app.sheets.firstMatch, "Cloudflare spend")
 	}
 
 	func testConnectingClaudeWithACode() {

@@ -18,6 +18,7 @@ enum Sheet: Hashable, Identifiable {
 	case settings
 	// MCP connections for the account (nil) or one project.
 	case connections(String?)
+	case billing
 	// Creating a project (nil) or one project's settings.
 	case projectEditor(String?)
 	// One schedule with its runs, and the form for a new schedule.

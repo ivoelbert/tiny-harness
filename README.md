@@ -194,11 +194,11 @@ The private machine sleeps after ten idle minutes. Its saved disk expires after 
 
 ### Cloudflare spend, optional
 
-The web account menu offers **Debug** to one tiny-harness account. Opening it reads the current Workers Paid subscription and [daily billable usage](https://developers.cloudflare.com/billing/manage/billable-usage/) from Cloudflare. The total includes the fixed Workers plan and reported Workers, Containers and Durable Objects charges **across the Cloudflare account**. It cannot separate applications sharing those products. It excludes other products, taxes and credits. A cycle with no reported usage shows “Pending” until Cloudflare posts a reading.
+On the web, Mac and iPhone, the account menu offers **Debug** to one tiny-harness account. Opening it reads the current Workers Paid subscription and [daily billable usage](https://developers.cloudflare.com/billing/manage/billable-usage/) from Cloudflare. The total includes the fixed Workers plan and reported Workers, Containers and Durable Objects charges **across the Cloudflare account**. It cannot separate applications sharing those products. It excludes other products, taxes and credits. A cycle with no reported usage shows “Pending” until Cloudflare posts a reading.
 
 1. Find your tiny-harness `account.id` on one of your sessions in `GET /ops/sessions` (operator access required). This is a stable ID, not an email address or session ID.
 2. Create a [custom Cloudflare token](https://dash.cloudflare.com/profile/api-tokens) with only **Account → Billing → Read**, limited to the deployment account.
-3. Run `npm run billing`. Enter the Cloudflare account ID (unless `CLOUDFLARE_ACCOUNT_ID` is set), the tiny-harness account ID and the token. The command checks both billing APIs before storing `BILLING_ACCOUNT_ID`, `BILLING_USER_ID` and `BILLING_API_TOKEN` as Worker secrets. The browser never receives the token.
+3. Run `npm run billing`. Enter the Cloudflare account ID (unless `CLOUDFLARE_ACCOUNT_ID` is set), the tiny-harness account ID and the token. The command checks both billing APIs before storing `BILLING_ACCOUNT_ID`, `BILLING_USER_ID` and `BILLING_API_TOKEN` as Worker secrets. Neither the browser nor the apps receive the token.
 
 Run `npm run billing remove` to remove the secrets and hide Debug.
 

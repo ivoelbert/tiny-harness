@@ -1,0 +1,13 @@
+{
+	"start": "2026-12-08",
+	"end": "2027-01-08",
+	"currency": "USD",
+	"latest": "2026-12-15",
+	"items": [
+		{ "name": "Workers plan", "cost": 5 },
+		{ "name": "Containers", "cost": 7.21 },
+		{ "name": "Durable Objects", "cost": 0.54 },
+		{ "name": "Workers usage", "cost": 0 }
+	],
+	"total": 12.75
+}

@@ -99,6 +99,7 @@ struct TinyHarnessApp: App {
 				if app.offersGemini { Button(app.planTitle(.gemini)) { app.sheet = .plan(.gemini) } }
 				Button("Connections…") { app.sheet = .connections(nil) }
 					.disabled(!signedIn)
+				if app.me?.billing == true { Button("Debug…") { app.sheet = .billing } }
 				Divider()
 				Button("Sign Out") { Task { await app.signOut() } }
 					.disabled(!signedIn)

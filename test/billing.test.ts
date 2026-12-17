@@ -19,6 +19,8 @@ test("the current Workers cycle counts the plan once and sums daily charges befo
 	];
 	t.mock.method(globalThis, "fetch", async (url, options) => {
 		assert.equal(options.headers.authorization, "Bearer test");
+		// Workers rejects "error" before sending, and "follow" could forward the token.
+		assert.equal(options.redirect, "manual");
 		assert.match(url, /^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/ours\//);
 		return Response.json({ success: true, result: url.endsWith("/billable-usage") ? rows : [{ ...plan, rate_plan: { id: "r2_paid" }, price: 23 }, plan] });
 	});

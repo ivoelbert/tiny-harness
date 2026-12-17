@@ -3,6 +3,24 @@
 import XCTest
 
 final class PhoneTests: PhoneTestCase {
+	func testDebugIsHiddenWithoutBillingAccess() {
+		launch(state: "no-billing")
+		app.buttons["account"].firstMatch.tap()
+		appears(button("Connections"), "The account menu")
+		XCTAssertFalse(button("Debug").exists)
+	}
+
+	func testDebugShowsThePlanWhileUsageIsPending() {
+		launch(state: "billing-pending")
+		app.buttons["account"].firstMatch.tap()
+		button("Debug").tap()
+		appears(app.staticTexts["Cloudflare Spend"], "The spend sheet")
+		appears(app.staticTexts["Total, Pending"], "No usage reading yet")
+		appears(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Workers plan,'")).firstMatch, "The fixed charge")
+		button("Done").tap()
+		goes(app.staticTexts["Cloudflare Spend"], "The spend sheet")
+	}
+
 	func testForkOpensTheReplyAndBackReturnsToTheOriginal() {
 		launch(open: "s-hello")
 		let fork = button("Fork")

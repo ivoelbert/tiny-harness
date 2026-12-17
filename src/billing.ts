@@ -40,7 +40,7 @@ export async function readBilling({ accountId, token }: { accountId: string; tok
 	const base = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}`;
 	const signal = AbortSignal.timeout(10_000);
 	async function list<T>(path: string) {
-		const response = await fetch(`${base}/${path}`, { headers: { authorization: `Bearer ${token}` }, redirect: "error", signal });
+		const response = await fetch(`${base}/${path}`, { headers: { authorization: `Bearer ${token}` }, redirect: "manual", signal });
 		if (!response.ok) throw new Error(`Cloudflare refused the billing request (HTTP ${response.status}).`);
 		const body = await response.json() as { success: boolean; result: T[]; result_info?: { total_count: number } };
 		if (!body.success || !Array.isArray(body.result) || (body.result_info && body.result_info.total_count > body.result.length)) {

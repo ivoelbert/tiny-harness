@@ -21,11 +21,13 @@ struct Me: Decodable {
 	var claude: PlanInfo?
 	var gemini: PlanInfo?
 	let offersGemini: Bool
+	let billing: Bool?
 
-	private enum CodingKeys: CodingKey { case profile, claude, gemini }
+	private enum CodingKeys: CodingKey { case profile, claude, gemini, billing }
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)
 		profile = try c.decodeIfPresent(Profile.self, forKey: .profile)
+		billing = try c.decodeIfPresent(Bool.self, forKey: .billing)
 		claude = try c.decodeIfPresent(PlanInfo.self, forKey: .claude)
 		// A missing key hides the personal preview. An explicit null offers sign-in.
 		offersGemini = c.contains(.gemini)
@@ -36,6 +38,15 @@ struct Me: Decodable {
 		get { plan == .gemini ? gemini : claude }
 		set { if plan == .gemini { gemini = newValue } else { claude = newValue } }
 	}
+}
+struct Bill: Decodable {
+	struct Item: Decodable { let name: String; let cost: Double }
+	let start: String
+	let end: String
+	let currency: String
+	let latest: String?
+	let items: [Item]
+	let total: Double?
 }
 struct SessionRow: Decodable, Identifiable, Equatable {
 	let id: String

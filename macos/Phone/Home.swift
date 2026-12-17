@@ -187,6 +187,7 @@ private struct AccountMenu: View {
 					Button(app.planTitle(.gemini), systemImage: "sparkles") { app.sheet = .plan(.gemini) }
 				}
 				Button("Connections…", systemImage: "powerplug") { app.sheet = .connections(nil) }
+				if app.me?.billing == true { Button("Debug…", systemImage: "chart.bar") { app.sheet = .billing } }
 				Picker("Appearance", systemImage: "circle.lefthalf.filled", selection: $shell.appearance) {
 					Text("Auto").tag("auto")
 					Text("Light").tag("light")
