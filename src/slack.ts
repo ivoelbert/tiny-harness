@@ -52,9 +52,9 @@ export async function slackApi(request: Request, url: URL, env: Env, user: strin
 		const code = query.get("code");
 		if (!code) return finish("cancelled", "Slack connection cancelled.");
 		const grant = await fetch("https://slack.com/api/oauth.v2.access", {
-			method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
+			method: "POST", redirect: "manual", signal: AbortSignal.timeout(15_000),
 			body: new URLSearchParams({ client_id: client, client_secret: secret, code, redirect_uri }),
-		}).then(r => r.json<Grant>()).catch(() => null);
+		}).then(r => r.ok ? r.json<Grant>() : null).catch(() => null);
 		if (!grant?.ok || !grant.team?.id || !grant.authed_user?.id || !grant.bot_user_id || !grant.access_token) return finish("error", "Slack couldn’t connect. Try again.");
 		const installed = await env.SLACK.getByName(grant.team.id).install({ ...grant.team, user, member: grant.authed_user.id, bot: grant.bot_user_id, origin: url.origin }, grant.access_token);
 		if (!installed) return finish("taken", "Another account already connected this workspace.");

@@ -197,6 +197,8 @@ async function slackFixture(t, native = false) {
 		return id;
 	};
 	t.mock.method(globalThis, "fetch", async (url, options) => {
+		// Workers at our compatibility date reject "error" before contacting Slack or GitHub.
+		assert.equal(options.redirect, "manual");
 		const method = new URL(url).pathname.split("/").pop();
 		if (method === "pulls") {
 			assert.equal(url.origin + url.pathname, "https://api.github.com/repos/acme/site/pulls");

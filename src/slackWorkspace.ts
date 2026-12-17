@@ -46,7 +46,7 @@ async function slack<T>(token: string, method: string, params: Record<string, un
 	const read = method === "users.conversations" || (method.startsWith("conversations.") && method !== "conversations.join");
 	const endpoint = `https://slack.com/api/${method}`;
 	const response = await fetch(read ? `${endpoint}?${new URLSearchParams(params as Record<string, string>)}` : endpoint, {
-		method: read ? "GET" : "POST", redirect: "error", signal: AbortSignal.timeout(12_000),
+		method: read ? "GET" : "POST", redirect: "manual", signal: AbortSignal.timeout(12_000),
 		headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" },
 		body: read ? undefined : JSON.stringify(params),
 	});

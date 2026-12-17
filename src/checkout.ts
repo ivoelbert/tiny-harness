@@ -26,7 +26,7 @@ export async function recentMerges(env: Env, registryName: string, repo: string,
 	try {
 		const token = await githubToken(env, registryName);
 		if (token) headers.set("authorization", `Bearer ${token}`);
-		const response = await fetch(url, { headers, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(8000) });
+		const response = await fetch(url, { headers, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(8000) });
 		if (!response.ok) return [];
 		const pulls = await response.json<Pull[]>();
 		return pulls.filter(p => p.merged_at).map(p => ({ number: p.number, title: p.title, commit: p.merge_commit_sha, summary: p.body?.slice(0, 800) }));
