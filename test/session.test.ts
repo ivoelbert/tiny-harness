@@ -381,6 +381,7 @@ test("Tiny clears its Slack status when only the owner receives an error", async
 	await tick();
 	assert.equal(posts.length, 1);
 	assert.equal(posts[0].method, "chat.postEphemeral");
+	assert.match(posts[0].text, /Mention me again/);
 	assert.deepEqual(statuses.map(s => s.status), ["is looking into it…", ""]);
 });
 
@@ -516,10 +517,11 @@ async function personalRunner(Agent = Gemini, familyState = family()) {
 		if (args[2].includes("codex login status")) return { output: () => ({ exitCode: runner.signedIn ? 0 : 1, stdout: Buffer.alloc(0) }) };
 		if (args.includes(Agent === Gemini ? "/opt/neon-turn.mjs" : CODEX_TURN)) {
 			launches.push(args.slice(Agent === Gemini ? -3 : -4));
-			const { prompt, text } = JSON.parse(await new Response(options.stdin).text());
+			const { prompt, text, ephemeral } = JSON.parse(await new Response(options.stdin).text());
 			runner.prompt = prompt;
 			runner.launches.push(text);
 			const turn = new Machine();
+			turn.ephemeral = ephemeral;
 			turn.prompt = prompt;
 			turns.push(turn);
 			directories.set(args[4], turn);
@@ -606,6 +608,11 @@ for (const Agent of [Codex, Gemini]) test(`Slack uses ${Agent.name} for both the
 	const model = Agent === Codex ? "gpt-6.3-astra" : "neon";
 	f.registry.saveProject(f.one.id, { ...f.one, defaultModel: model });
 	await f.link(f.one);
+	let saves = 0;
+	runner.snapshotContainer = () => {
+		if (turns.length === 1 && Agent === Codex) throw new Error("Snapshot unavailable during the first turn");
+		return { id: `disk-${++saves}` };
+	};
 	const exec = runner.exec.bind(runner);
 	const cleaned = [];
 	runner.exec = async (args, options) => {
@@ -623,16 +630,21 @@ for (const Agent of [Codex, Gemini]) test(`Slack uses ${Agent.name} for both the
 			return output(result("The PR changed it."));
 		}
 		if (args[2].includes("head -n 1")) return output(JSON.stringify({ subtype: "init", session_id: `temp-${turns.length}` }));
-		if (/codex delete|agy conversations clean/.test(args[2])) cleaned.push(args[4]);
+		if (/codex delete|agy conversations clean/.test(args[2])) {
+			cleaned.push(args[4]);
+			if (cleaned.length === 1) return { output: () => ({ exitCode: 1, stdout: Buffer.alloc(0) }) };
+		}
 		return exec(args, options);
 	};
-	await f.mention("2.0", "What changed?");
+	await f.mention("1.0", "What changed?", { thread_ts: undefined });
 	await f.tick();
-	assert.equal(f.posts[0].markdown_text, "The PR changed it.");
+	assert.deepEqual(f.posts.map(p => [p.method, p.thread_ts, p.markdown_text]), [["chat.postMessage", "1.0", "The PR changed it."]]);
 	assert.equal((await call(launches[0].at(-2))).status, 404);
 	await f.mention("3.0", "Please revert that PR");
 	await f.tick();
-	assert.deepEqual(cleaned, ["temp-1", "temp-2"]);
+	assert.deepEqual(cleaned, Agent === Codex ? [] : ["temp-1", "temp-1", "temp-2"]);
+	assert.equal(agent.snapshotId(), Agent === Codex ? "disk-1" : "disk-2");
+	if (Agent === Codex) assert.deepEqual(turns.map(turn => !!turn.ephemeral), [true, true, false]);
 	assert.deepEqual(f.prompts, []);
 	assert.equal(launches.length, 3);
 	for (const args of launches) assert.deepEqual(args.slice(0, -2), Agent === Codex ? [model, "high"] : ["high"]);

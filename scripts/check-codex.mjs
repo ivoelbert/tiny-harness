@@ -128,7 +128,7 @@ supports_websockets=false
 		});
 		// Existing sessions started before the thread instructions were added.
 		const prompt = text === "First question" ? "Use the remote workspace." : CODEX_PROMPT;
-		proc.stdin.end(JSON.stringify({ prompt, text, update: resume.length ? THREADS_PROMPT : undefined }));
+		proc.stdin.end(JSON.stringify({ prompt, text, ephemeral: text === "Sibling question", update: resume.length ? THREADS_PROMPT : undefined }));
 	});
 	const history = (...args) => new Promise((resolve, reject) => {
 		const proc = execFile(process.execPath, ["--input-type=module", "-", "codex", ...args], { cwd: home, env, timeout: 10000 }, (error, stdout) => {
@@ -145,6 +145,9 @@ supports_websockets=false
 	assert.deepEqual(first.map(event => event.type), ["system", "assistant", "result"]);
 	assert.equal(first.at(-1).result, "First reply 🐝");
 	assert.ok(first[0].session_id);
+	// A Slack turn can use the same tools but must leave no conversation to resume or delete.
+	assert.ok(sibling[0].session_id);
+	await assert.rejects(history(sibling[0].session_id));
 	const point = await history(first[0].session_id);
 	const second = await turn("Follow-up", first[0].session_id);
 	assert.ok(bindings.has("/mcp/resumed"));

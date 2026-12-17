@@ -224,7 +224,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const prompt = run.slack ? slackPrompt(this.provider) : (codex ? CODEX_PROMPT : NEON_PROMPT) + originPrompt(origin);
 			// Codex replays the original developer instructions on resume. Teach older conversations once.
 			const update = codex && conversation && !this.kv.get(`threads:${run.session}`) ? THREADS_PROMPT : undefined;
-			const launched = await this.run(DETACH, args, JSON.stringify({ prompt, text, update }), 120_000);
+			const launched = await this.run(DETACH, args, JSON.stringify({ prompt, text, update, ephemeral: codex && run.slack }), 120_000);
 			if (launched.exitCode) throw new Error("The agent did not start.");
 		});
 	}
@@ -240,7 +240,17 @@ tail -n 1 "$1/out.jsonl"`, [DIR(run.key)], undefined, 300_000);
 			if (state.running || state.error || output.exitCode) throw new Error(state.error ?? "No Slack answer.");
 			return output.text;
 		} finally {
-			await this.forget(run.session);
+			// Save any login refresh. Only Gemini has a conversation on disk to delete.
+			const cleanup = () => this.provider === "codex" ? this.release(run.key, true) : this.forget(run.session);
+			// A cleanup failure must not replace the answer or mask the original turn error.
+			try {
+				await cleanup();
+			} catch {
+				await cleanup().catch(error => {
+					this.kv.delete(`run:${run.key}`);
+					console.error(this.provider, "Slack cleanup failed", String(error));
+				});
+			}
 		}
 	}
 
@@ -279,8 +289,8 @@ tail -n 1 "$1/out.jsonl"`, [DIR(run.key)], undefined, 300_000);
 
 	private async removeTurn(run: Run, abort: boolean) {
 		const args = [DIR(run.key)];
-		if (abort) {
-			if ((await this.run(STATUS, args)).text.startsWith("running")) await this.run(STOP, args);
+		if (abort && (await this.run(STATUS, args)).text.startsWith("running")) await this.run(STOP, args);
+		if (abort && !(run.slack && this.provider === "codex")) {
 			// On a first turn the CLI may have created history before the session read its init event.
 			const { text } = await this.run('head -n 1 "$1/out.jsonl"', args);
 			const init = text && JSON.parse(text);

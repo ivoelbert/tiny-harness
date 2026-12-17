@@ -25,6 +25,7 @@ const HEADS = "SELECT min(rowid) FROM inbox WHERE state NOT IN ('done','pick') G
 const direct = (channel: string) => channel.startsWith("D");
 const show = (c: Channel) => ({ id: c.id, name: c.name, private: !!c.is_private });
 const plain = (text: string) => ({ type: "plain_text", text, emoji: true });
+const INTERRUPTED_START = "I lost contact while starting this request. Check your sessions before trying again.";
 const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 function namedProject(projects: Project[], text: string) {
@@ -214,7 +215,7 @@ export class Slack extends DurableObject<Env> {
 				return done();
 			}
 			if (job.state === "starting") {
-				await post("I lost contact while starting this request. Check your sessions before trying again.", true);
+				await post(INTERRUPTED_START, true);
 				return done();
 			}
 			const request: Request = JSON.parse(job.data);
@@ -311,7 +312,7 @@ export class Slack extends DurableObject<Env> {
 			console.error("Slack request failed", id, String(error));
 			const state = this.sql.exec<{ state: string }>("SELECT state FROM inbox WHERE id = ?", id).toArray()[0]?.state;
 			if (state === "sent" || !state) return;
-			await post("I couldn’t finish this request. Check the project and its model connection in tiny-harness.", true).catch(() => {});
+			await post(state === "starting" ? INTERRUPTED_START : "I couldn’t finish this request. Mention me again in this thread to retry.", true).catch(() => {});
 			done();
 		} finally {
 			if (clearStatus && current.version === this.installation()?.version) await setStatus("");

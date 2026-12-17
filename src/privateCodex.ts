@@ -21,7 +21,7 @@ export const CODEX_TURN = String.raw`
 import { readFileSync } from "node:fs";
 
 const [endpoint, model, effort, url, conversation] = process.argv.slice(1);
-const { prompt, text, update } = JSON.parse(readFileSync(0, "utf8"));
+const { prompt, text, update, ephemeral } = JSON.parse(readFileSync(0, "utf8"));
 const socket = new WebSocket(endpoint);
 const send = (method, params) => socket.send(JSON.stringify({ id: method, method, params }));
 const emit = event => console.log(JSON.stringify(event));
@@ -49,7 +49,7 @@ socket.onmessage = ({ data }) => {
   if (id === "initialize") {
     socket.send(JSON.stringify({ method: "initialized" }));
     return send(conversation ? "thread/resume" : "thread/start", {
-      ...(conversation && { threadId: conversation, excludeTurns: true }),
+      ...(conversation ? { threadId: conversation, excludeTurns: true } : { ephemeral }),
       model, cwd: process.cwd(), approvalPolicy: "never", sandbox: "read-only", developerInstructions: prompt,
       config: { mcp_servers: { tiny: { url, required: true, default_tools_approval_mode: "approve", tool_timeout_sec: 130 } } },
     });
