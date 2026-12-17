@@ -7,8 +7,67 @@ struct PlanSheet: View {
 
 	var body: some View {
 		if app.me?[plan]?.state == "connected" { ConnectedPlan(plan: plan) }
-		else if plan == .codex { CodexSteps(connect: PlanConnect(app: app, plan: plan)) }
-		else { ConnectSteps(connect: PlanConnect(app: app, plan: plan)) }
+		else if plan == .codex {
+			let connect = PlanConnect(app: app, plan: plan)
+			if connect.browserSignIn { CodexBrowser(connect: connect) }
+			else { CodexSteps(connect: connect) }
+		} else { ConnectSteps(connect: PlanConnect(app: app, plan: plan)) }
+	}
+}
+
+private struct CodexBrowser: View {
+	@Environment(AppModel.self) private var app
+	@Environment(\.dismiss) private var dismiss
+	@State var connect: PlanConnect
+	@State private var attempt = 0
+
+	private var action: String {
+		if connect.link != nil { return "Reopen Browser" }
+		if connect.codexIssue == .cloudflare { return "Sign In to Cloudflare" }
+		return connect.error == nil ? "Sign In with ChatGPT" : "Try Again"
+	}
+
+	private var status: String {
+		if connect.link != nil { return "Finish signing in with OpenAI" }
+		if connect.codexIssue == .cloudflare { return "Sign in to Cloudflare first" }
+		if !connect.sending { return "Sign in on OpenAI’s website" }
+		return connect.needsCheck ? "Saving your connection…" : "Preparing sign-in…"
+	}
+
+	var body: some View {
+		let ended = app.me?.codex?.state == "ended"
+		SheetPage(title: ended ? "Reconnect ChatGPT" : "Connect ChatGPT",
+			lede: "Use your ChatGPT plan on Mac, iPhone, and the web. Your sessions keep running even when your Mac is asleep.") {
+			Section {
+				LabeledContent {
+					if connect.sending { ProgressView().controlSize(.small) }
+				} label: {
+					Label(status, systemImage: "safari")
+				}
+				if connect.codexIssue == .cloudflare, let message = connect.error {
+					Text(message).fixedSize(horizontal: false, vertical: true)
+				} else {
+					SheetError(text: connect.error)
+				}
+				if !connect.sending && connect.codexIssue == .node { Link("Get Node.js", destination: URL(string: "https://nodejs.org/en/download")!) }
+			} footer: {
+				SheetNote(text: "Codex keeps your login on your private Cloudflare machine, separate from your projects.", symbol: "lock")
+			}
+		}
+		.toolbar {
+			if ended {
+				ToolbarItem(placement: .sheetAside) { Button("Disconnect…", role: .destructive) { Task { await app.disconnect(.codex) } }.disabled(connect.sending) }
+			}
+			ToolbarItem(placement: .cancellationAction) { Button(connect.sending ? "Cancel" : "Not Now") { dismiss() } }
+			ToolbarItem(placement: .confirmationAction) {
+				Button(action) {
+					if connect.link != nil { connect.open() }
+					else { attempt += 1 }
+				}
+				.disabled(connect.sending && connect.link == nil)
+			}
+		}
+		.task(id: attempt) { if attempt > 0 { await connect.signInCodex() } }
 	}
 }
 

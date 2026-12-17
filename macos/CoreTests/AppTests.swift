@@ -382,15 +382,45 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(app.current.draft, "Keep this draft")
 	}
 
+	func testChatGPTWaitsForBothBrowserApprovalAndCodexConfirmation() async {
+		let app = await TestApp.make(["no-codex", "codex-pending"])
+		let connect = PlanConnect(app: app, plan: .codex)
+		defer { Platform.signInCodex = nil }
+		var attempts = 0
+		Platform.signInCodex = { id, cloudflare, opened in
+			XCTAssertEqual(id.count, 64)
+			attempts += 1
+			if !cloudflare { throw CodexSignInError.cloudflare }
+			opened(URL(string: "https://auth.openai.com/")!)
+			XCTAssertTrue(connect.sending)
+			XCTAssertNotNil(connect.link)
+			await connect.signInCodex()
+		}
+		await connect.signInCodex()
+		XCTAssertEqual(connect.codexIssue, .cloudflare)
+		XCTAssertNil(app.me?.codex)
+		await connect.signInCodex()
+		XCTAssertEqual(attempts, 2)
+		XCTAssertNil(connect.link)
+		XCTAssertFalse(connect.sending)
+		XCTAssertNotNil(connect.error)
+		XCTAssertNil(app.me?.codex)
+	}
+
 	func testChatGPTIsSharedAcrossDevicesAndOnlyGPTModelsCanContinueTheSession() async throws {
 		let app = await TestApp.make(["no-claude", "gemini", "no-codex"])
 		let phone = AppModel(transport: app.api.transport, web: Demo.web, defaults: UserDefaults(suiteName: UUID().uuidString)!, token: .some("demo"))
 		await phone.start()
 		let connect = PlanConnect(app: app, plan: .codex)
-		await connect.prepare()
-		await connect.prepare(check: true)
+		defer { Platform.signInCodex = nil }
+		var signIns = 0
+		Platform.signInCodex = { _, _, _ in signIns += 1 }
+		await connect.signInCodex()
 		await phone.refresh()
 		XCTAssertEqual(phone.me?.codex?.state, "connected")
+		// A stale sheet on another device must not replace an existing connection.
+		await PlanConnect(app: phone, plan: .codex).signInCodex()
+		XCTAssertEqual(signIns, 1)
 		phone.choose(model: "gpt-6.3-astra", effort: "max")
 		XCTAssertEqual(ScheduleForm(schedule: nil, project: nil, model: phone.model, effort: phone.effort).model, "opus")
 		phone.current.draft = "slow task"

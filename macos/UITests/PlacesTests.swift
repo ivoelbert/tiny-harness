@@ -46,11 +46,11 @@ final class PlacesTests: AppTestCase {
 	func testChatGPTConnectionAndModelChoice() {
 		launch(state: "no-codex,gemini", size: "760x620")
 		menu("tiny-harness", "Connect ChatGPT…")
-		let copy = app.sheets.buttons["Copy Command"]
-		appears(copy, "The Cloudflare command")
-		copy.click()
-		appears(app.sheets.buttons["Copied"], "Copy confirmation")
-		app.sheets.buttons["Check Connection"].click()
+		let signIn = app.sheets.buttons["Sign In with ChatGPT"]
+		appears(signIn, "Browser sign-in")
+		XCTAssertFalse(app.sheets.buttons["Copy Command"].exists)
+		signIn.click()
+		appears(app.sheets.staticTexts["Finish signing in with OpenAI"], "Waiting for the browser")
 		appears(app.sheets.staticTexts["ChatGPT Is Connected"], "The connected plan")
 		app.sheets.buttons["Done"].click()
 		goes(app.sheets.firstMatch, "The ChatGPT sheet")
@@ -60,6 +60,19 @@ final class PlacesTests: AppTestCase {
 		app.popovers.buttons["Max"].click()
 		XCTAssertTrue(chip.label.contains("GPT-6.3 Astra"), chip.label)
 		XCTAssertTrue(chip.label.contains("Max"), chip.label)
+	}
+
+	func testChatGPTRetryAfterCloudflareAndCancel() {
+		launch(state: "codex-ended,codex-cloudflare", size: "760x520", more: ["TH_DEMO_SHEET": "codex"])
+		app.sheets.buttons["Sign In with ChatGPT"].click()
+		let retry = app.sheets.buttons["Sign In to Cloudflare"]
+		appears(retry, "Cloudflare sign-in")
+		retry.click()
+		appears(app.sheets.buttons["Reopen Browser"], "The OpenAI link")
+		app.sheets.buttons["Cancel"].click()
+		goes(app.sheets.firstMatch, "Cancelled sign-in")
+		menu("tiny-harness", "Reconnect ChatGPT…")
+		appears(app.sheets.buttons["Sign In with ChatGPT"], "A fresh sign-in")
 	}
 
 	func testGeminiPlanAndNeonEffort() {
