@@ -211,6 +211,21 @@ final class PlacesTests: AppTestCase {
 		appears(app.buttons["starting-point"], "Where the session starts")
 	}
 
+	func testAddingSlackOpensTheChannelPickerForThisProject() {
+		launch(state: "slack-empty", more: ["TH_DEMO_PLACE": "project"])
+		titled("harness")
+		app.buttons["Channels"].click()
+		let add = app.buttons["add-slack"]
+		appears(add, "Slack authorization")
+		add.click()
+		let channel = app.descendants(matching: .any)["channel-C2"].firstMatch
+		appears(channel, "The channel picker after authorization")
+		channel.click()
+		app.buttons["channels-done"].firstMatch.click()
+		goes(channel, "The picker")
+		appears(app.sheets.staticTexts["#engineering"], "The connected channel")
+	}
+
 	func testAddingAServerSaysWhatIsMissingThenSavesIt() {
 		launch()
 		menu("tiny-harness", "Connections…")

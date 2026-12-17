@@ -16,6 +16,9 @@ actor Demo: Transport {
 	private var projects: [[String: Any]]
 	private var servers: [[String: Any]]
 	private var projectServers: [String: [[String: Any]]] = [:]
+	private let channels: [[String: Any]]
+	// The demo's one Slack workspace, with its channel IDs by project. Nil until Tiny is installed.
+	private var slack: [String: Set<String>]?
 	private var schedules: [[String: Any]]
 	private let repos: [[String: Any]]
 	private let dir: URL
@@ -56,6 +59,8 @@ actor Demo: Transport {
 		}
 		projects = empty ? [] : read("projects.json") as? [[String: Any]] ?? []
 		servers = read("mcp.json") as? [[String: Any]] ?? []
+		channels = read("channels.json") as? [[String: Any]] ?? []
+		if !empty && !state.contains("slack-empty") && !state.contains("slack-disabled") { slack = ["p-harness": ["C2", "C4"]] }
 		// A schedule keeps its times where the person is, so the calendar reads the same on any machine.
 		schedules = (empty ? [] : read("schedules.json") as? [[String: Any]] ?? []).map { schedule in
 			var schedule = schedule
@@ -77,6 +82,7 @@ actor Demo: Transport {
 		try? await Task.sleep(for: .milliseconds(150))
 		let parts = URLComponents(url: page, resolvingAgainstBaseURL: true)
 		if parts?.path.hasPrefix("/auth/") == true { return URL(string: "tinyharness://signed-in?grant=demo")! }
+		if parts?.path == "/slack" { return URL(string: "tinyharness://slack?code=demo%26slack&state=app.demo")! }
 		let server = parts?.queryItems?.first { $0.name == "server" }?.value ?? ""
 		return URL(string: "tinyharness://oauth?code=demo&state=\(server).app.demo")!
 	}
@@ -178,6 +184,7 @@ actor Demo: Transport {
 			choices[at(1)!] = body
 			return body
 
+		case (_, "slack", _): return try slackAnswer(method, at(1), query, body)
 		case ("GET", "mcp", 1): return list(project)
 		case ("POST", "mcp", 3) where at(2) == "signin":
 			let found = try server(at(1)!, project)
@@ -539,6 +546,48 @@ actor Demo: Transport {
 		let size = 6
 		let slice = repos.dropFirst((page - 1) * size).prefix(size)
 		return ["repos": Array(slice), "more": page * size < repos.count]
+	}
+
+	// ---- Slack ----
+
+	private func slackAnswer(_ method: String, _ path: String?, _ query: [String: String], _ body: [String: Any]) throws -> [String: Any] {
+		let ready = !state.contains("slack-disabled")
+		if method == "GET", path == nil, let project = query["project"] {
+			let connected = channels.filter { slack?[project]?.contains($0["id"] as? String ?? "") == true }
+			let workspace: [String: Any] = ["id": "T1", "name": "Acme", "channels": connected]
+			return ["ready": ready, "workspaces": slack == nil ? [] : [workspace]]
+		}
+		guard ready else { throw Refusal(message: "Slack isn’t set up on this deployment.") }
+		if method == "POST", path == "install", body["native"] as? Bool == true, let project = body["project"] as? String,
+		   projects.contains(where: { $0["id"] as? String == project && $0["archived"] as? Bool != true }) {
+			return ["url": "https://demo.invalid/slack"]
+		}
+		if method == "POST", path == "finish" {
+			let items = URLComponents(string: "?\(body["query"] as? String ?? "")")?.queryItems ?? []
+			guard items.contains(URLQueryItem(name: "state", value: "app.demo")) else { throw Refusal(message: "This Slack link has expired.") }
+			if items.contains(where: { $0.name == "error" }) { throw Refusal(message: "Slack connection cancelled.") }
+			guard items.contains(URLQueryItem(name: "code", value: "demo&slack")) else { throw Refusal(message: "Slack couldn’t connect.") }
+			if slack == nil { slack = [:] }
+			return ["team": "T1"]
+		}
+		let missing = Refusal(message: "No such Slack connection.", status: 404)
+		guard slack != nil, (query["team"] ?? body["team"] as? String) == "T1" else { throw missing }
+		if method == "DELETE", path == "install" {
+			slack = nil
+			return ["ok": true]
+		}
+		guard path == "channels" else { throw missing }
+		if method == "GET" {
+			let cursor = "page+2&after="
+			if query["cursor"] == cursor { return ["channels": Array(channels.dropFirst(5)), "next": ""] }
+			return ["channels": Array(channels.prefix(5)), "next": cursor]
+		}
+		guard let project = body["project"] as? String, let channel = body["channel"] as? String,
+		      channels.contains(where: { $0["id"] as? String == channel }) else { throw missing }
+		if method == "PUT" { slack?[project, default: []].insert(channel) }
+		else if method == "DELETE" { slack?[project]?.remove(channel) }
+		else { throw missing }
+		return ["ok": true]
 	}
 
 	// ---- Connections ----

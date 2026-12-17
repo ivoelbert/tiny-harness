@@ -18,6 +18,8 @@ enum Sheet: Hashable, Identifiable {
 	case settings
 	// MCP connections for the account (nil) or one project.
 	case connections(String?)
+	// One project's Slack channels, optionally opening a workspace's picker.
+	case channels(String, team: String? = nil)
 	case billing
 	// Creating a project (nil) or one project's settings.
 	case projectEditor(String?)

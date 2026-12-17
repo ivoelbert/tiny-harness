@@ -1,0 +1,10 @@
+[
+	{ "id": "C1", "name": "design", "private": false },
+	{ "id": "C2", "name": "engineering", "private": false },
+	{ "id": "C3", "name": "general", "private": false },
+	{ "id": "C4", "name": "incidents", "private": true },
+	{ "id": "C5", "name": "product", "private": false },
+	{ "id": "C6", "name": "releases", "private": false },
+	{ "id": "C7", "name": "support", "private": true },
+	{ "id": "C8", "name": "website", "private": false }
+]

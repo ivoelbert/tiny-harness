@@ -108,6 +108,25 @@ final class PhoneTests: PhoneTestCase {
 		appears(app.descendants(matching: .any)["agenda"].firstMatch, "The calendar's list")
 	}
 
+	func testProjectChannelsReuseTheSlackWorkspace() {
+		launch()
+		button("Projects").tap()
+		app.buttons["project-p-site"].firstMatch.tap()
+		appears(bar("Website"), "The project")
+		button("Channels").tap()
+		let choose = app.buttons["choose-T1"].firstMatch
+		appears(choose, "The workspace already authorized in another project")
+		choose.tap()
+		let channel = app.switches["channel-C1"].firstMatch
+		appears(channel, "The channel picker")
+		// SwiftUI exposes the entire row as a switch, but only the trailing control toggles it.
+		channel.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+		XCTAssertEqual(channel.value as? String, "1")
+		app.buttons["channels-done"].firstMatch.tap()
+		goes(channel, "The picker")
+		appears(app.staticTexts["#design"].firstMatch, "The channel connected to Website")
+	}
+
 	func testTheKeyboardLeavesTheEndOfTheConversationInView() {
 		launch(open: "s-flaky")
 		let end = transcript("Pull request #447 is open.")

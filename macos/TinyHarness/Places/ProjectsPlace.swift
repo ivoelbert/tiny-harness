@@ -118,15 +118,20 @@ struct ProjectPlace: View {
 					.padding(.top, 2)
 					.help("\(project.repo) · \(project.branch)")
 				}
-				// One row where there is room. On a phone the project's own pages go under its one action.
+				// On a phone, keep Settings beside New session so the three pages fit on the next line.
 				ViewThatFits(in: .horizontal) {
 					HStack(spacing: 4) {
 						act(project)
 						Spacer(minLength: 12)
 						pages(project)
+						settings(project)
 					}
 					VStack(alignment: .leading, spacing: 12) {
-						act(project)
+						HStack {
+							act(project)
+							Spacer()
+							settings(project)
+						}
 						HStack(spacing: 4) { pages(project) }.padding(.leading, -8)
 					}
 				}
@@ -181,6 +186,10 @@ struct ProjectPlace: View {
 	@ViewBuilder private func pages(_ project: Project) -> some View {
 		chip("Schedules", "calendar") { app.showSchedules(.project(project.id)) }
 		chip("Connections", "plug") { app.sheet = .connections(project.id) }
+		chip("Channels", "hash") { app.sheet = .channels(project.id) }
+	}
+
+	@ViewBuilder private func settings(_ project: Project) -> some View {
 		if !project.archived { chip("Settings", "settings") { app.sheet = .projectEditor(project.id) } }
 	}
 
