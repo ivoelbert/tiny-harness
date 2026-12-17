@@ -7,6 +7,7 @@ import { state, NEON, CODEX, planFor, newSessionModels, effortsFor } from "./sta
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
 import { openPlan, planHooks } from "./claude.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
+import { openChannels } from "./channels.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, showSetup, find } from "./projects.js";
 import { scheduleHooks, setSchedules, openCalendar, calendarPath, timezone } from "./schedules.js";
 import { hooks, blankSession, show, mount, readingPosition, loader, showUserMessage, showQueued, unqueue, setRunning, paintRunning, setLive, showUsage, usageKey, setStatus, updateAct, stopTimer } from "./transcript.js";
@@ -149,6 +150,11 @@ async function start() {
 	renderAccount();
 	openLocation();
 	// Coming back from a provider's sign-in page: show the result where the sign-in started.
+	if (params.has("slack")) {
+		if (!state.project) return toast("Start again from Channels. This Slack link has expired.", "alert");
+		showProjects(state.project);
+		return openChannels(state.project, params.get("slack"), params.get("team"));
+	}
 	const notice = sessionStorage.getItem("mcpNotice");
 	if (notice) {
 		sessionStorage.removeItem("mcpNotice");

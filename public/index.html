@@ -35,6 +35,7 @@
 	<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M5.5 7l1 12a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2l1-12M9 7V4.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V7"/></symbol>
 	<symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.25" fill="currentColor"/><circle cx="12" cy="12" r="1.25" fill="currentColor"/><circle cx="18.5" cy="12" r="1.25" fill="currentColor"/></symbol>
 	<symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-10 0V7ZM12 16v5"/></symbol>
+	<symbol id="i-hash" viewBox="0 0 24 24"><path d="M4 9h17M3 15h17M10 4 7 20M17 4l-3 16"/></symbol>
 	<symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></symbol>
 	<symbol id="i-x" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></symbol>
 	<symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
@@ -266,9 +267,26 @@
 		<button id="project-start" class="btn btn-primary"></button>
 		<button id="project-schedules" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>Schedules</button>
 		<button id="project-services" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>Connections</button>
+		<button id="project-channels" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-hash"/></svg>Channels</button>
 		<button id="edit-project" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Settings</button>
 	</div>
 	<div id="library-list" class="sheet-body"></div>
+</dialog>
+
+<dialog id="channels" class="sheet" aria-labelledby="channels-title">
+	<header class="sheet-head">
+		<div><h2 id="channels-title"></h2></div>
+		<button class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+	</header>
+	<div class="sheet-body" tabindex="-1" autofocus>
+		<p id="channels-error" class="banner banner-error" role="alert"></p>
+		<div id="channels-content"></div>
+		<div id="channels-guide" hidden>
+			<p class="sheet-lede">Mention <strong>@Tiny</strong> in a connected Slack channel. In a DM, you can choose any active project.</p>
+			<p class="sheet-lede">Only the person who connected Slack can ask questions or start work. Everyone in the channel sees Tiny’s replies.</p>
+			<p class="sheet-lede">Questions stay in Slack. Work uses your Claude plan and this project’s connections.</p>
+		</div>
+	</div>
 </dialog>
 
 <dialog id="project-editor" class="sheet" aria-labelledby="project-heading">

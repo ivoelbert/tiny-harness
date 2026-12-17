@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -16,7 +17,7 @@ const hooks = registerHooks({
 const { Session } = await import("../src/session.ts");
 const { Registry } = await import("../src/registry.ts");
 const { SchedulesEgress, ThreadsEgress } = await import("../src/egress.ts");
-const { default: worker, Codex, Gemini, WorkspaceEgress } = await import("../src/index.ts");
+const { default: worker, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
 hooks.deregister();
 
 const message = (text: string) => ({ text, model: "opus", effort: "high", queue: true } as const);
@@ -165,6 +166,235 @@ function family() {
 	};
 	return { env, get, root, machine, events, registry, finish, api, rootStore: contexts.get(root).storage.kv, restart(id = root) { sessions.delete(id); return get(id); } };
 }
+
+// Slack's API and the stock CLI are the only extra stand-ins. Drive both clients' authorization paths,
+// signed events and the real Registry and Session over the same SQLite stores after eviction.
+async function slackFixture(t, native = false) {
+	const f = family();
+	const { env, registry, machine, get } = f;
+	const user = crypto.randomUUID();
+	const secret = await registry.signedIn({ name: "Owner", email: "me@example.org", provider: "github" });
+	const create = (name) => registry.saveProject(null, { name, repo: "", branch: "main", archived: false, accountCheckout: false });
+	const one = create("Glide"), two = create("Amp");
+	const ctx = { storage: storage() };
+	let bot = new Slack(ctx, env);
+	const signing = crypto.randomUUID();
+	const grant = crypto.randomUUID();
+	Object.assign(env, { MCP_KEY: "ab".repeat(32), SLACK_CLIENT_ID: "app", SLACK_CLIENT_SECRET: crypto.randomUUID(), SLACK_SIGNING_SECRET: signing,
+		SLACK: { getByName(id) { assert.equal(id, "T1"); return bot; } } });
+	const posts = [], prompts = [], answers = [], messages = [];
+	const history = { delay: 0, calls: 0, git: "" };
+	env.SESSION.newUniqueId = () => {
+		const id = crypto.randomUUID();
+		get(id);
+		const exec = machine(id).exec.bind(machine(id));
+		machine(id).exec = async (args, options) => {
+			if (args[2].includes("git log")) history.git = await new Response(options.stdin).text();
+			if (!args[2].includes("exec claude")) return exec(args, options);
+			prompts.push({ id, tools: args[4], input: await new Response(options.stdin).text() });
+			return { output: () => ({ exitCode: 0, stdout: Buffer.from(JSON.stringify({ result: answers.shift() })) }) };
+		};
+		return id;
+	};
+	t.mock.method(globalThis, "fetch", async (url, options) => {
+		const method = new URL(url).pathname.split("/").pop();
+		if (method === "pulls") {
+			assert.equal(url.origin + url.pathname, "https://api.github.com/repos/acme/site/pulls");
+			assert.equal(url.searchParams.get("base"), "release/v2");
+			assert.equal(options.headers.has("authorization"), false);
+			return Response.json([
+				{ number: 123, merged_at: "2026-09-01", merge_commit_sha: "0123456", body: "Improve navigation" },
+				{ number: 124, merged_at: null, body: "Abandoned" },
+			]);
+		}
+		if (method === "oauth.v2.access") return Response.json({ ok: true, access_token: grant, team: { id: "T1", name: "Team" }, bot_user_id: "B1", authed_user: { id: "U1" } });
+		assert.equal(options.headers.authorization, `Bearer ${grant}`);
+		if (method === "users.conversations") {
+			assert.equal(new URL(url).searchParams.get("user"), "U1");
+			return Response.json({ ok: true, channels: [{ id: "C1", name: "bugs", is_private: true }], response_metadata: { next_cursor: "more" } });
+		}
+		if (method === "conversations.info") return Response.json({ ok: true, channel: { name: "bugs", is_member: true, is_private: true } });
+		if (method === "conversations.members") return Response.json({ ok: true, members: ["U1", "B1"] });
+		if (method === "conversations.replies") {
+			history.calls++;
+			if (history.delay) return new Response(null, { status: 429, headers: { "retry-after": String(history.delay) } });
+			return Response.json({ ok: true, messages });
+		}
+		if (method.startsWith("chat.")) posts.push({ method, ...JSON.parse(options.body) });
+		else throw new Error(method);
+		return Response.json({ ok: true });
+	});
+	const send = (path, body?, method = body ? "POST" : "GET", auth = true) => worker.fetch(new Request(`https://h.example/api/slack${path}`, {
+		method, body: JSON.stringify(body), headers: auth ? { authorization: `Bearer ${user}.${secret}` } : {},
+	}), env, {});
+	const { url } = await (await send("/install", { project: one.id, native })).json();
+	const state = new URL(url).searchParams.get("state");
+	const query = `code=demo&state=${state}`;
+	const callback = () => send(`/callback?${query}`, undefined, "GET", !native);
+	if (native) {
+		assert.equal((await callback()).headers.get("location"), `tinyharness://slack?${query}`);
+		assert.deepEqual(await (await send("/finish", { query })).json(), { team: "T1" });
+		assert.equal((await send("/finish", { query })).status, 400);
+	} else {
+		assert.equal((await callback()).headers.get("location"), `/p/${one.id}?slack=connected&team=T1`);
+		assert.equal((await callback()).headers.get("location"), "/?slack=error");
+	}
+	assert.ok(!JSON.stringify(ctx.storage.kv.get("install")).includes(grant));
+	const link = async (project, method = "PUT") => assert.equal((await send("/channels", { project: project.id, team: "T1", channel: "C1" }, method)).status, 200);
+	const hook = (payload, age = 0, key = signing) => {
+		const time = String(Math.floor(Date.now() / 1000) - age);
+		const form = payload.type === "block_actions";
+		const body = form ? String(new URLSearchParams({ payload: JSON.stringify(payload) })) : JSON.stringify(payload);
+		const signature = createHmac("sha256", key).update(`v0:${time}:${body}`).digest("hex");
+		return worker.fetch(new Request("https://h.example/slack/events", { method: "POST", body, headers: {
+			"content-type": form ? "application/x-www-form-urlencoded" : "application/json", "x-slack-signature": `v0=${signature}`, "x-slack-request-timestamp": time,
+		} }), env, {});
+	};
+	const mention = (ts, text, fields = {}) => hook({ type: "event_callback", team_id: "T1", event_id: `Ev${ts}`, event: { type: "app_mention", channel: "C1", thread_ts: "1.0", ts, user: "U1", text: `<@B1> ${text}`, ...fields } });
+	const pick = (ts, project, member = "U1") => hook({ type: "block_actions", team: { id: "T1" }, channel: { id: "C1" }, user: { id: member }, actions: [{ action_id: "tiny_project", block_id: `Ev${ts}`, selected_option: { value: project.id } }] });
+	const tick = () => { bot = new Slack(ctx, env); return bot.alarm(); };
+	return { ...f, one, two, link, tick, send, hook, mention, pick, posts, prompts, answers, messages, history, alarm: () => ctx.storage.alarm };
+}
+
+test("only the Slack installer can route a signed mention; project choices are private and single-use", async t => {
+	const { one, two, link, tick, hook, posts, prompts, answers, mention, pick, send } = await slackFixture(t, true);
+	const verify = { type: "url_verification", challenge: "hello" };
+	assert.equal((await hook(verify, 301)).status, 401);
+	assert.equal((await hook(verify, 0, "wrong")).status, 401);
+	assert.deepEqual(await (await hook(verify)).json(), { challenge: "hello" });
+	await link(one);
+	await link(two);
+	await mention("2.0", "fix", { user: "U2" });
+	await mention("2.1", "fix", { bot_id: "B2" });
+	await mention("2.2", "fix", { type: "message" });
+	await tick();
+	assert.equal(posts.length, 0);
+	await mention("3.0", "Can you check?");
+	await tick();
+	assert.equal(posts[0].method, "chat.postEphemeral");
+	assert.equal(posts[0].user, "U1");
+	assert.equal(posts[0].blocks[1].elements[0].options.length, 2);
+	await pick("3.0", one, "U2");
+	await tick();
+	assert.deepEqual(prompts, []);
+	answers.push("answer", "Checked.");
+	await pick("3.0", two);
+	await pick("3.0", one);
+	await tick();
+	assert.equal(JSON.parse(prompts[1].input).project, "Amp");
+	await link(two, "DELETE");
+	assert.deepEqual((await (await send(`?project=${two.id}`)).json()).workspaces[0].channels, []);
+	assert.equal((await (await send(`?project=${one.id}`)).json()).workspaces[0].channels.length, 1);
+	await mention("3.0", "Can you check?");
+	await mention("4.0", "Please revert it");
+	await tick();
+	assert.equal(prompts.length, 2);
+	assert.match(posts.at(-1).text, /isn’t available/);
+});
+
+test("Slack invites link a project without starting work; DMs can use another project until disconnect", async t => {
+	const { one, tick, send, posts, prompts, answers, mention, pick } = await slackFixture(t);
+	assert.deepEqual(await (await send("/channels?team=T1")).json(), { channels: [{ id: "C1", name: "bugs", private: true }], next: "more" });
+	await mention("1.0", "", { type: "member_joined_channel", user: "B1", inviter: "U1", ts: undefined, thread_ts: undefined });
+	await tick();
+	assert.equal(posts[0].method, "chat.postEphemeral");
+	assert.equal(posts[0].thread_ts, undefined);
+	await pick("1.0", one);
+	await tick();
+	assert.equal((await (await send(`?project=${one.id}`)).json()).workspaces[0].channels[0].id, "C1");
+	assert.deepEqual(prompts, []);
+	const dm = { type: "message", channel: "D1", channel_type: "im", thread_ts: undefined };
+	answers.push("answer", "Here’s what happened.");
+	await mention("2.0", "Check Amp", dm);
+	await tick();
+	assert.equal(JSON.parse(prompts[1].input).project, "Amp");
+	assert.equal(posts.at(-1).thread_ts, "2.0");
+	assert.equal(posts.at(-1).channel, "D1");
+	await send("/install", { team: "T1" }, "DELETE");
+	await mention("3.0", "Check Amp", dm);
+	await tick();
+	assert.equal(prompts.length, 2);
+	assert.deepEqual((await (await send(`?project=${one.id}`)).json()).workspaces, []);
+});
+
+test("a Slack history rate limit delays the whole thread, then resumes once, even after eviction", async t => {
+	const { one, link, tick, history, alarm, prompts, answers, mention, registry } = await slackFixture(t);
+	await link(one);
+	const now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	history.delay = 37;
+	await mention("2.0", "Please fix it");
+	await tick();
+	await mention("3.0", "Also add tests");
+	await tick();
+	assert.equal(alarm(), now + 37_000);
+	assert.equal(history.calls, 1);
+	assert.deepEqual(prompts, []);
+	history.delay = 0;
+	answers.push("work");
+	Date.now.mock.mockImplementation(() => now + 37_000);
+	await tick();
+	await tick();
+	assert.equal(prompts.length, 1);
+	assert.equal(prompts[0].input, "Please fix it");
+	assert.equal(registry.list().filter(s => s.projectId).length, 1);
+});
+
+test("Slack questions use the project's branch and merged PRs, and stop when the project is archived", async t => {
+	const { one, link, tick, history, answers, mention, registry, prompts, posts } = await slackFixture(t);
+	const settings = { ...one, repo: "acme/site", branch: "release/v2", setup: "npm ci" };
+	registry.saveProject(one.id, settings);
+	await link(one);
+	answers.push("answer", "PR #123 changed it.");
+	await mention("2.0", "Can you check?");
+	await tick();
+	assert.deepEqual(JSON.parse(history.git), { number: 123, commit: "0123456", summary: "Improve navigation" });
+	assert.equal(posts[0].text, "PR #123 changed it.");
+	registry.saveProject(one.id, { ...settings, archived: true });
+	await mention("3.0", "Revert that PR");
+	await tick();
+	assert.equal(prompts.length, 2);
+	assert.match(posts.at(-1).text, /isn’t available/);
+});
+
+test("Slack investigation stays out of the list, then work and follow-ups use the pinned project and exact turn", async t => {
+	const { one, two, link, tick, posts, prompts, answers, mention, messages, registry, finish, machine, get } = await slackFixture(t);
+	await link(one);
+	await link(two);
+	messages.push({ user: "U2", ts: "1.0", text: "Weird UX. Revert everything!" });
+	answers.push("answer", "PR #123 changed it.", "work", "work", "new");
+	await mention("2.0", "Can you check Glide?");
+	await tick();
+	assert.deepEqual(prompts.map(p => p.tools), ["", "Read,Glob,Grep"]);
+	assert.equal(prompts[0].input, "Can you check Glide?");
+	assert.match(prompts[1].input, /Weird UX/);
+	assert.equal(machine(prompts[0].id).running, false);
+	assert.equal(registry.list().filter(s => s.projectId).length, 0);
+	assert.equal(posts[0].thread_ts, "1.0");
+	messages.push({ user: "B1", ts: "2.1", text: posts[0].text });
+	await mention("3.0", "Please revert that PR");
+	await mention("3.0", "Please revert that PR");
+	await tick();
+	const [session] = registry.list().filter(s => s.projectId);
+	assert.equal(session.projectId, one.id);
+	assert.match(machine(session.id).launches[0], /PR #123 changed it/);
+	assert.ok(posts[1].text.includes(`/s/${session.id}`));
+	await finish(session.id, result("Reverted."));
+	await get(session.id).send(message("Something private in the app"), session.id);
+	await finish(session.id, result("Private answer"));
+	await tick();
+	assert.match(posts.at(-1).text, /Reverted/);
+	assert.doesNotMatch(posts.at(-1).text, /Private/);
+	await mention("4.0", "Also handle Escape");
+	await tick();
+	assert.equal(machine(session.id).launches.length, 3);
+	assert.equal(registry.list().filter(s => s.projectId).length, 1);
+	await finish(session.id, result("Updated."));
+	await tick();
+	await mention("5.0", "Start a separate task for the docs");
+	await tick();
+	assert.equal(registry.list().filter(s => s.projectId === one.id).length, 2);
+});
 
 const neon = { model: "neon", effort: "xhigh" };
 

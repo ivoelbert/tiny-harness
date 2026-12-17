@@ -4,13 +4,13 @@
 // writes its events to a file, so the turn survives this object being evicted or redeployed. This object
 // follows that file, copies the events into its SQLite log, and forwards them to open pages.
 import { DurableObject } from "cloudflare:workers";
-import { CHECKOUT, GIT_HOST, PREBUILD, PREPARE } from "./checkout";
+import { CHECKOUT, GIT_HOST, PREBUILD, PREPARE, recentMerges } from "./checkout";
 import { ANTHROPIC_HOST, GITHUB_HOSTS, SCHEDULES_HOST, THREADS_HOST } from "./egress";
 import { LineReader, classify, toStored, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
 import { JOBS } from "./jobs";
-import { MACHINES, runnerFor, type Preferences, type Project, type Setup } from "./projects";
-import { SCHEDULED_RUN, SYSTEM_PROMPT, THREAD } from "./prompt";
+import { connectionRegistry, MACHINES, runnerFor, type Preferences, type Project, type Setup } from "./projects";
+import { SCHEDULED_RUN, SLACK_ANSWER, SLACK_INTENT, SYSTEM_PROMPT, THREAD } from "./prompt";
 import { replyOf, type ThreadReply } from "./threads";
 
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
@@ -503,6 +503,42 @@ export class Session extends DurableObject<Env> {
 			this.kv.put("setup", setup);
 			this.setConnections({ on: setup.connections });
 		} else if (off) this.setConnections({ off });
+	}
+
+	// A Slack conversation uses a disposable machine, never a registered session or a saved disk. No project
+	// setup, shell, MCP, or session grants. Git gets only the same one-repo read as a fresh checkout.
+	async slackConversation(user: string, project: Project, text: string, history: string) {
+		if (this.owner() || this.container.running || this.snapshotId()) throw new Error("Expected a fresh machine.");
+		try {
+			await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user } }));
+			await this.ensureContainer(undefined, DEFAULT_MACHINE);
+			const ask = async (prompt: string, tools: string, stdin: string) => {
+				const result = await this.run('exec claude -p --output-format json --no-session-persistence --setting-sources "" --strict-mcp-config --permission-mode bypassPermissions --model sonnet --effort low --tools "$1" --system-prompt "$2" 2>/dev/null', [tools, prompt], { stdin, cwd: "/workspace", timeoutMs: 180_000 });
+				if (result.exitCode !== 0) throw new Error("Slack conversation failed.");
+				const reply = JSON.parse(result.text);
+				if (reply.is_error || typeof reply.result !== "string" || !reply.result.trim()) throw new Error("No answer.");
+				return reply.result.trim() as string;
+			};
+			const intent = (await ask(SLACK_INTENT, "", text)).toLowerCase();
+			if (intent === "work" || intent === "new") return { intent } as const;
+			if (intent !== "answer") return { reply: "Should I investigate or make a change?" };
+			if (project.repo) {
+				const [merges] = await Promise.all([
+					recentMerges(this.env, connectionRegistry(user, project.id), project.repo, project.branch),
+					this.git(user, project.repo, project.accountCheckout, CHECKOUT, project.branch),
+				]);
+				const log = await this.run(`
+set -e
+cat > /tmp/tiny-history
+git log -250 --name-only --format='%H %s%n%b' | head -c 2000000 >> /tmp/tiny-history
+cp -T --remove-destination /tmp/tiny-history .tiny-history`, [], { cwd: "/workspace", stdin: merges.map(p => JSON.stringify(p)).join("\n") + "\n" });
+				if (log.exitCode !== 0) throw new Error("Couldn’t prepare project history.");
+			}
+			const question = JSON.stringify({ project: project.name, repo: project.repo, history, question: text });
+			return { reply: await ask(SLACK_ANSWER, "Read,Glob,Grep", question) };
+		} finally {
+			if (this.container.running) await this.container.destroy();
+		}
 	}
 
 	// ---- Called by the operator API (/ops), for whoever runs the harness to find what went wrong ----

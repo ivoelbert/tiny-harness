@@ -36,6 +36,7 @@
 		<li><strong>Your projects:</strong> names, repository and branch choices, and project connections. Older projects may also have saved instructions and session defaults. Archiving a project hides it without deleting it.</li>
 		<li><strong>Your sessions:</strong> the messages you send, what the agent does and answers, and the session's files, which are saved after every turn so they are there when you come back.</li>
 		<li><strong>Your connections:</strong> the MCP servers you add, with their addresses and the credentials or sign-ins you give them, stored encrypted.</li>
+		<li><strong>Slack channels:</strong> if you add Tiny, it keeps an encrypted bot token, your Slack member and workspace IDs, channel choices and thread links. It temporarily queues requests and reads the surrounding thread for context, including messages by other people. Context sent to a work session can stay in that session.</li>
 		<li><strong>Two cookies:</strong> one keeps you signed in for 90 days, and one lasts ten minutes while a sign-in is under way. There are no other cookies, and no analytics, ads, or tracking.</li>
 	</ul>
 
@@ -45,6 +46,7 @@
 		<li><strong>Google</strong> receives the sign-in credentials for Antigravity and what the agent sends to Gemini, under Google’s terms and privacy policy. Gemini 4 Neon uses your Google AI Pro or Ultra allowance, not extra credits.</li>
 		<li><strong>OpenAI</strong> handles the owner’s ChatGPT sign-in and receives the messages and tool results Codex sends to GPT models under OpenAI’s terms and privacy policy.</li>
 		<li><strong>The MCP servers you connect</strong> receive the calls the agent makes to them.</li>
+		<li><strong>Slack</strong> receives Tiny’s answers and session links. Everyone who can read the thread can see those replies, including anything they say about your repository. The session itself stays private.</li>
 		<li><strong>GitHub</strong> receives public repository searches and requests to list or clone repositories. Browsing your repositories and cloning one you picked from that list use your account’s GitHub connection. Sessions you let use GitHub act there as you: what the agent does with GitHub’s own tools reaches it through your connection.</li>
 		<li><strong>Ivo Elbert</strong>, who runs <span class="nowrap">tiny-harness</span>, can open a session, its log, and its files to find and fix a problem in it. Your plan and MCP credentials are never in a session, so this never shows them.</li>
 		<li><strong>Cloudflare</strong> hosts <span class="nowrap">tiny-harness</span>. Its machines run your sessions and store everything above, and it keeps request logs for a few days.</li>
@@ -55,6 +57,7 @@
 	<ul>
 		<li>Delete a session to delete its messages and its machine. The saved copies of its files are deleted within the hour.</li>
 		<li>Disconnect Claude to delete its token, and remove an MCP server to delete its credentials.</li>
+		<li>Choose Forget workspace in Channels to remove Tiny’s Slack token and links across all projects. Existing sessions and Slack messages remain.</li>
 		<li>Disconnecting Gemini or resetting an expired connection removes the Antigravity machine and its keyring password. Gemini starts fresh next time. Your visible messages and project files stay. Cloudflare may keep older copies of the Antigravity disk for up to 30 days.</li>
 		<li>Disconnecting ChatGPT removes the Codex machine and its keyring password. Visible messages and project files stay. Cloudflare may keep earlier copies of the Codex disk for up to 30 days.</li>
 		<li>Sign out to end the sign-in on that browser.</li>

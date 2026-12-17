@@ -196,6 +196,29 @@ export class Registry extends DurableObject<Env> {
 		this.ctx.storage.kv.delete("claude");
 	}
 
+	// Slack owns the bot grant and channel routes. Keep only an index for the account's project picker.
+	slackTeams(): string[] {
+		return this.ctx.storage.kv.get<string[]>("slackTeams") ?? [];
+	}
+
+	slackTeam(team: string, installed: boolean): void {
+		const teams = new Set(this.slackTeams());
+		if (installed) teams.add(team);
+		else teams.delete(team);
+		this.ctx.storage.kv.put("slackTeams", [...teams]);
+	}
+
+	slackStart(hash: string, project: string): void {
+		this.ctx.storage.kv.put("slackFlow", { hash, project, at: Date.now() });
+	}
+
+	slackFinish(hash: string): string | undefined {
+		const flow = this.ctx.storage.kv.get<{ hash: string; project: string; at: number }>("slackFlow");
+		if (flow?.hash !== hash) return;
+		this.ctx.storage.kv.delete("slackFlow");
+		if (Date.now() - flow.at < 600_000 && this.activeProject(flow.project)) return flow.project;
+	}
+
 	// ---- Projects ----
 
 	projects(): Project[] {
@@ -274,6 +297,11 @@ export class Registry extends DurableObject<Env> {
 
 	private sessionRow(id: string): Row | undefined {
 		return this.sql.exec<Row>("SELECT * FROM sessions WHERE id = ?", id).toArray()[0];
+	}
+
+	projectSession(project: string, id: string): SessionInfo | undefined {
+		const row = this.sessionRow(id);
+		if (row?.project_id === project && this.activeProject(project)) return info(row);
 	}
 
 	setPreferences(id: string, { model, effort }: Preferences): void {

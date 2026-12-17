@@ -627,9 +627,9 @@ dialog:not([open])::backdrop { opacity: 0; }
 .sheet-body { overflow-y: auto; padding: 4px 24px 24px; outline: none; }
 
 /* Keep the return sheet mounted for focus and scroll, with just one frame and one backdrop visible. */
-:is(#library, #project-editor, #repo-picker, #schedule)[open]:has(~ dialog[open]) { opacity: 0; }
-:is(#library, #project-editor, #repo-picker, #schedule)[open] ~ dialog::backdrop { background: transparent; }
-#library { width: min(540px, calc(100vw - 24px)); }
+:is(#library, #channels, #project-editor, #repo-picker, #schedule)[open]:has(~ dialog[open]) { opacity: 0; }
+:is(#library, #channels, #project-editor, #repo-picker, #schedule)[open] ~ dialog::backdrop { background: transparent; }
+#library { width: min(580px, calc(100vw - 24px)); }
 #library.directory .sheet-head { padding-right: 164px; }
 #library.directory .sheet-head .icon-btn { position: absolute; right: 16px; top: 21px; margin: 0; }
 #library.directory .library-actions { position: absolute; top: 20px; right: 56px; padding: 0; }
@@ -641,7 +641,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 #library-repo, .library-actions, .repo-field, #choose-repo { display: flex; align-items: center; gap: 8px; }
 #library-repo { margin: 6px 0 0; font-size: 14px; color: var(--ink-2); }
 #library-repo span:last-child { max-width: 35%; }
-.library-actions { padding: 0 24px 16px; flex-wrap: wrap; }
+.library-actions { padding: 0 24px 16px; gap: 4px; flex-wrap: wrap; }
+.library-actions .chip { gap: 4px; padding-inline: 5px; }
 #project-start { margin-right: auto; }
 #library-list .menu-item { min-height: 42px; padding-inline: 4px; }
 #library-list .menu-item + .menu-item { border-top: var(--hair); }
@@ -679,6 +680,28 @@ dialog:not([open])::backdrop { opacity: 0; }
 .choices:not(:has(button:hover, button:focus-visible)) .chosen { background: var(--fill); }
 #create-project { flex: none; padding: 12px 26px; border-top: var(--hair); font-weight: 600; }
 .pending { animation: fade 0.2s 0.2s both; }
+
+/* A workspace connects once, its channels switch on per project. */
+#channels {
+	--top: clamp(24px, (100dvh - 600px) / 2, 14dvh);
+	width: min(480px, calc(100vw - 24px)); margin-top: var(--top); max-height: min(780px, calc(100dvh - var(--top) - 24px)); overflow-wrap: anywhere;
+}
+#channels-title { margin: 0; text-transform: none; }
+#channels-content > p + :is(p, .workspace) { margin-top: 8px; }
+#channels-content > .btn:not(:first-child) { margin-top: 14px; }
+#channels-content .workspace { padding: 10px; gap: 14px; }
+.workspace + .workspace { border-top: var(--hair); }
+.workspace .option-text { gap: 3px; }
+.workspace strong { font-size: 15px; font-weight: 600; }
+.channel-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -4px -8px 10px; }
+.channel-heading button:first-child { min-width: 0; font-size: 15px; font-weight: 600; }
+.channel-heading button:last-child { flex: none; color: var(--ink-2); }
+.channel-heading button:last-child:hover { color: var(--danger); background: var(--danger-soft); }
+.channel-list { height: min(228px, 34dvh); overflow-y: auto; padding: 0; margin: 8px 0; }
+.channel-list .menu-item[aria-busy="true"] { cursor: progress; }
+#channels-guide { display: grid; gap: 6px; margin-top: 18px; padding-top: 14px; border-top: var(--hair); }
+#channels-guide p:not(:first-child) { font-size: 13px; }
+#confirm-text { overflow-wrap: anywhere; }
 
 /* Connecting a plan: two numbered steps on blue circles, and a step that is done turns yellow. */
 .claude-top { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 18px; }
@@ -916,12 +939,12 @@ select {
 	#bar .icon-btn { width: 40px; height: 40px; justify-content: center; }
 	.side-actions .side-link, .session, .choices .menu-item { min-height: 42px; }
 	.composer-row .chip { padding: 0 4px; gap: 4px; font-size: 13px; }
-	#project-form :is(input, select, textarea), #query, #repo-query, #branch, #claude-code { font-size: 16px; }
-	:is(#library, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
+	#project-form :is(input, select, textarea), #query, #repo-query, #channels input, #branch, #claude-code { font-size: 16px; }
+	:is(#library, #channels, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
 	#library.directory #library-list { margin-inline: 14px; }
 	#library.directory #library-title { font-size: 26px; line-height: 34px; }
-	.library-actions { gap: 4px; }
-	.library-actions :is(.chip, .btn) { padding-inline: 6px; gap: 4px; }
+	.library-actions .btn { padding-inline: 6px; gap: 4px; }
+	.channel-list { height: min(252px, 32dvh); }
 	#mcp-list li { gap: 8px; padding: 10px; }
 	#mcp-list .btn { padding-inline: 8px; }
 	.project-actions .btn, #setup-form .btn { padding-inline: 9px; }
@@ -960,12 +983,19 @@ select {
 	.schedule-actions .grow { flex-basis: 100%; }
 }
 
+@media (max-width: 540px) {
+	.library-actions { justify-content: space-between; }
+	#library:not(.directory) .library-actions::before { content: ""; flex-basis: 100%; order: 1; }
+	.library-actions .chip:not(#edit-project) { order: 2; height: 38px; }
+}
+
 /* Leave room for Queue beside longer model names. The plug still opens the full list. */
 @media (max-width: 420px) {
 	.long-model + #mcp-button:has(~ #enqueue:not([hidden])) { min-width: 30px; justify-content: center; }
 	.long-model + #mcp-button:has(~ #enqueue:not([hidden])) :is(#mcp-label, .icon-sm) { position: absolute; width: 1px; clip-path: inset(50%); }
 }
 @media (max-width: 360px) {
+	.library-actions .chip:not(#edit-project) .icon { display: none; }
 	.long-model:has(~ #enqueue:not([hidden])) #effort-label { position: absolute; clip-path: inset(50%); }
 	#claude-form .sheet-actions { gap: 4px; }
 	#claude-form .sheet-actions .btn { padding-inline: 6px; }

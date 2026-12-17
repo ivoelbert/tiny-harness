@@ -44,6 +44,7 @@
 		"bindings": [
 			{ "name": "SESSION", "class_name": "Session" },
 			{ "name": "REGISTRY", "class_name": "Registry" },
+			{ "name": "SLACK", "class_name": "Slack" },
 			{ "name": "ACCOUNTS", "class_name": "Accounts" },
 			{ "name": "CLAUDE_LOGIN", "class_name": "ClaudeLogin" },
 			{ "name": "GEMINI", "class_name": "Gemini" },
@@ -53,6 +54,7 @@
 	"exports": {
 		"Session": { "type": "durable-object", "storage": "sqlite" },
 		"Registry": { "type": "durable-object", "storage": "sqlite" },
+		"Slack": { "type": "durable-object", "storage": "sqlite" },
 		"Accounts": { "type": "durable-object", "storage": "sqlite" },
 		"ClaudeLogin": { "type": "durable-object", "storage": "sqlite" },
 		"Gemini": { "type": "durable-object", "storage": "sqlite" },

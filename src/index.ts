@@ -10,6 +10,7 @@ import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { connectionRegistry, EFFORTS, MODELS, parseProject, parseSession, preferences, runnerFor, serverNames, validBranch, type Preferences, type Project } from "./projects";
 import { parseSchedule, validTimezone } from "./schedules";
 import { projectBase, type Message } from "./session";
+import { slackApi, slackNative, slackWebhook } from "./slack";
 import {
 	PROVIDERS,
 	appsFor,
@@ -39,6 +40,7 @@ export { Codex, Gemini, WorkspaceEgress } from "./runner";
 export { ClaudeLogin } from "./login";
 export { Registry } from "./registry";
 export { Session } from "./session";
+export { Slack } from "./slackWorkspace";
 
 const MAX_MESSAGE_CHARS = 1_000_000;
 
@@ -234,15 +236,19 @@ export default {
 		}
 		if (root === "auth") return handleAuth(request, env, url, collection, id);
 		if (root === "ops") return handleOps(request, env, url, collection, id, action, extra);
+		if (url.pathname === "/slack/events" && request.method === "POST") return slackWebhook(request, env);
 		// A session's address, the calendar's, and the sign-in page are the page itself; the page decides what to show.
 		const page = ((root === "s" || root === "p") && collection && !id) || (root === "schedules" && !id) || (root === "signin" && !collection);
 		if (page && (request.method === "GET" || request.method === "HEAD")) {
 			return env.ASSETS.fetch(new Request(new URL("/", url), request));
 		}
 		if (root !== "api") return new Response("Not found\n", { status: 404 });
+		const native = slackNative(url);
+		if (native) return native;
 		const user = await signedInUser(request, env);
 		if (!user) return json({ error: "Sign in to continue." }, 401);
 		if (request.method !== "GET" && !sameOrigin(request, url)) return json({ error: "Forbidden" }, 403);
+		if (collection === "slack" && !action) return slackApi(request, url, env, user, id);
 		const scope = collection === "mcp" || collection === "oauth" ? url.searchParams.get("project") : null;
 		if (scope !== null && !(await env.REGISTRY.getByName(user).projects()).some((project) => project.id === scope)) {
 			return json({ error: "No such project." }, 404);
