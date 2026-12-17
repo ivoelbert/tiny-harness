@@ -54,21 +54,11 @@ struct Home: View {
 				}
 			}
 		}
-		let groups = app.groups
+		let (groups, archived) = app.listing
 		ForEach(groups) { group in
 			let name = group.project?.name ?? "No Project"
 			Section {
-				ForEach(group.families) { family in
-					if family.threads.isEmpty {
-						SessionLine(row: family.session, busy: family.busy)
-					} else {
-						DisclosureGroup(isExpanded: Binding { !app.isFolded(family) } set: { app.fold(family.id, !$0) }) {
-							ForEach(family.threads) { SessionLine(row: $0, busy: $0.running) }
-						} label: {
-							SessionLine(row: family.session, busy: family.busy, chevron: false)
-						}
-					}
-				}
+				rows(group.families)
 			} header: {
 				HStack {
 					Text(name).lineLimit(1)
@@ -78,9 +68,31 @@ struct Home: View {
 				}
 			}
 		}
-		if groups.isEmpty {
+		if !archived.isEmpty {
+			Section {
+				DisclosureGroup {
+					rows(archived)
+				} label: {
+					Label("Archived", systemImage: "archivebox").badge(archived.count)
+				}
+			}
+		} else if groups.isEmpty {
 			Section {
 				Text("Your sessions appear here.").foregroundStyle(.secondary)
+			}
+		}
+	}
+
+	private func rows(_ families: [Family]) -> some View {
+		ForEach(families) { family in
+			if family.threads.isEmpty {
+				SessionLine(row: family.session, busy: family.busy)
+			} else {
+				DisclosureGroup(isExpanded: Binding { !app.isFolded(family) } set: { app.fold(family.id, !$0) }) {
+					ForEach(family.threads) { SessionLine(row: $0, busy: $0.running) }
+				} label: {
+					SessionLine(row: family.session, busy: family.busy, chevron: false)
+				}
 			}
 		}
 	}
@@ -148,7 +160,7 @@ extension GoRow where Detail == EmptyView {
 }
 
 // One session's row: its name, and whether it is at work or holds a draft. A long press offers what can be done
-// with it, and a swipe deletes it, after asking.
+// with it. A swipe archives a session, or offers to delete a thread, a run, or an archived session.
 private struct SessionLine: View {
 	@Environment(AppModel.self) private var app
 	let row: SessionRow
@@ -167,7 +179,14 @@ private struct SessionLine: View {
 		}
 		.contextMenu { SessionActions(app: app, row: row) }
 		.swipeActions(edge: .trailing, allowsFullSwipe: false) {
-			Button { Task { await app.delete(row.id) } } label: { Label("Delete", systemImage: "trash") }.tint(.red)
+			if row.isActiveSession {
+				Button("Archive", systemImage: "archivebox") { Task { await app.setArchived(row.id, true) } }
+			} else {
+				Button { Task { await app.delete(row.id) } } label: { Label("Delete", systemImage: "trash") }.tint(.red)
+				if row.deleteAt != nil {
+					Button("Restore", systemImage: "arrow.uturn.backward") { Task { await app.setArchived(row.id, false) } }
+				}
+			}
 		}
 		.accessibilityIdentifier("session-\(row.id)")
 	}

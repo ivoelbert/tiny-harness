@@ -18,6 +18,7 @@ typeset -A states=(
 	connected "TH_DEMO_STATE=gemini TH_DEMO_SHEET=gemini"
 	empty "TH_DEMO_STATE=empty"
 	home ""
+	archived "TH_DEMO_STATE=archived TH_DEMO_OPEN=s-hello"
 	session "TH_DEMO_OPEN=s-flaky"
 	long "TH_DEMO_OPEN=s-long"
 	schedules "TH_DEMO_PLACE=schedules"
@@ -31,7 +32,7 @@ typeset -A states=(
 	newschedule "TH_DEMO_SHEET=new-schedule"
 	newproject "TH_DEMO_SHEET=new-project"
 )
-order=(signin claude gemini codex chatgpt reconnect connected empty home session long schedules projects project connections billing pending failed settings newschedule newproject)
+order=(signin claude gemini codex chatgpt reconnect connected empty home archived session long schedules projects project connections billing pending failed settings newschedule newproject)
 app=$1
 [[ $app == phone || $app == mac ]] || { echo "usage: macos/shots.sh phone|mac [state ...], where a state is one of: $order"; exit 1; }
 shift

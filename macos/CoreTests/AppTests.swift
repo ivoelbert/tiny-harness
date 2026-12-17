@@ -15,8 +15,8 @@ final class AppTests: XCTestCase {
 
 	func testSessionsListByProjectWithThreadsUnderTheirSession() async {
 		let app = await TestApp.make()
-		XCTAssertEqual(app.groups.map(\.id), ["p-harness", "p-site", ""])
-		let harness = app.groups[0].families
+		XCTAssertEqual(app.listing.groups.map(\.id), ["p-harness", "p-site", ""])
+		let harness = app.listing.groups[0].families
 		// r-nightly is a schedule's run, which stays out of the list.
 		XCTAssertEqual(harness.map(\.id), ["s-flaky", "s-nightly", "s-changelog"])
 		XCTAssertEqual(harness[0].threads.map(\.id), ["t-audit", "t-docs"])
@@ -29,15 +29,15 @@ final class AppTests: XCTestCase {
 	func testAScheduleRunIsListedOnlyWhileItIsOpen() async {
 		let app = await TestApp.make()
 		app.open("r-nightly")
-		XCTAssertTrue(app.groups[0].families.contains { $0.id == "r-nightly" })
+		XCTAssertTrue(app.listing.groups[0].families.contains { $0.id == "r-nightly" })
 		app.open("s-hello")
-		XCTAssertFalse(app.groups[0].families.contains { $0.id == "r-nightly" })
+		XCTAssertFalse(app.listing.groups[0].families.contains { $0.id == "r-nightly" })
 	}
 
 	func testFoldedThreadsStillShowTheOneThatIsOpen() async {
 		let app = await TestApp.make()
 		app.fold("s-flaky", true)
-		let family = app.groups[0].families[0]
+		let family = app.listing.groups[0].families[0]
 		XCTAssertTrue(app.isFolded(family))
 		app.open("t-audit")
 		XCTAssertFalse(app.isFolded(family))
@@ -615,8 +615,57 @@ final class AppTests: XCTestCase {
 		XCTAssertNil(app.renaming)
 	}
 
+	func testArchivingWaitsForThreadsAndRestoresTheFamilyFromAThread() async throws {
+		let app = await TestApp.make()
+		let project = try XCTUnwrap(app.projects.first { $0.id == "p-harness" })
+		let thread = await opened("t-docs", in: app)
+		await app.setArchived("s-flaky", true)
+		XCTAssertEqual(reported.count, 1)
+		XCTAssertTrue(app.listing.archived.isEmpty)
+		await thread.stop()
+		await TestApp.wait("the thread to finish") { !thread.running }
+		thread.draft = "Check the examples"
+		let before = Date().timeIntervalSince1970 * 1000
+		await app.setArchived("s-flaky", true)
+		let archive = try XCTUnwrap(app.archive(for: thread.id))
+		XCTAssertEqual(archive.id, "s-flaky")
+		XCTAssertEqual(archive.deleteAt, before + 7 * 86_400_000, accuracy: 5000)
+		await app.refresh()
+		XCTAssertEqual(app.archive(for: "s-flaky")?.deleteAt, archive.deleteAt)
+		XCTAssertEqual(app.listing.archived.map(\.id), ["s-flaky"])
+		XCTAssertEqual(app.listing.archived.first?.threads.map(\.id), ["t-audit", "t-docs"])
+		XCTAssertFalse(app.listing.groups.flatMap(\.families).contains { $0.id == "s-flaky" })
+		XCTAssertEqual(app.sessions(in: project).map(\.id), ["s-nightly", "s-changelog"])
+		XCTAssertTrue(app.find("flaky").sessions.isEmpty)
+		XCTAssertTrue(app.find("retry").sessions.isEmpty)
+		await thread.send()
+		XCTAssertEqual(thread.draft, "Check the examples")
+		XCTAssertEqual(reported.count, 1, "The archived thread tried to send.")
+		await app.setArchived(archive.id, false)
+		XCTAssertNil(app.archive(for: thread.id))
+		XCTAssertTrue(app.current === thread)
+		XCTAssertEqual(thread.draft, "Check the examples")
+		XCTAssertEqual(app.find("retry").sessions.map(\.id), ["t-audit", "t-docs"])
+		XCTAssertEqual(app.sessions(in: project).count, 3)
+	}
+
+	func testOnlyArchivedSessionsThreadsAndRunsCanBeDeleted() async {
+		let app = await TestApp.make()
+		await app.delete("s-hello")
+		await app.delete("t-audit")
+		await app.delete("r-nightly")
+		await app.refresh()
+		XCTAssertTrue(app.sessions.contains { $0.id == "s-hello" })
+		XCTAssertTrue(app.sessions.contains { $0.id == "s-flaky" })
+		XCTAssertFalse(app.sessions.contains { ["t-audit", "r-nightly"].contains($0.id) })
+	}
+
 	func testDeletingASessionAsksAndTakesItsThreadsAlong() async {
 		let app = await TestApp.make()
+		let thread = await opened("t-docs", in: app)
+		await thread.stop()
+		await TestApp.wait("the thread to finish") { !thread.running }
+		await app.setArchived("s-flaky", true)
 		var asked: [Question] = []
 		Platform.confirm = { question in
 			asked.append(question)
@@ -624,10 +673,11 @@ final class AppTests: XCTestCase {
 		}
 		await app.delete("s-flaky")
 		XCTAssertEqual(asked.count, 1)
-		XCTAssertTrue(asked[0].message.contains("2 threads"), asked[0].message)
+		XCTAssertTrue(asked.first?.message.contains("2 threads") == true)
 		XCTAssertTrue(app.sessions.contains { $0.id == "s-flaky" })
 		Platform.confirm = { _ in true }
 		await app.delete("s-flaky")
+		XCTAssertNil(app.shown)
 		XCTAssertFalse(app.sessions.contains { ["s-flaky", "t-audit", "t-docs"].contains($0.id) })
 		XCTAssertTrue(app.sessions.contains { $0.id == "s-nightly" })
 	}

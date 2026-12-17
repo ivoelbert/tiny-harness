@@ -250,6 +250,12 @@ input:read-only { color: var(--ink-2); }
 .group-label:first-child { margin-top: 8px; }
 #sessions .group-label { padding: 0 6px; text-transform: none; }
 #sessions section + section { margin-top: 16px; }
+.archive summary { height: 36px; list-style: none; cursor: pointer; transition: background-color 0.12s; }
+.archive summary::-webkit-details-marker { display: none; }
+.archive summary:hover { background: var(--fill); }
+.archive summary span { margin-left: auto; color: var(--ink-3); font-weight: 500; }
+.archive summary .icon { transition: transform 0.2s var(--ease); }
+.archive[open] summary .icon { transform: rotate(90deg); }
 .session {
 	position: relative; display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 8px; margin: 0 -2px;
 	color: var(--ink-2); font-size: 14px; text-decoration: none; transition: background-color 0.12s, color 0.12s;
@@ -506,6 +512,11 @@ button.thread-link:hover { background: var(--fill); }
 #queue button:hover { color: var(--danger); background: var(--danger-soft); }
 #queue button:disabled { opacity: 0.5; }
 #enqueue { padding-inline: 10px; margin-right: 4px; }
+#archive-notice {
+	display: flex; align-items: center; gap: 10px; max-width: var(--column); margin: 0 auto; padding: 12px 12px 12px 16px;
+	background: var(--side); color: var(--ink-2); font-size: 14px;
+}
+#archive-notice button { flex: none; }
 #composer {
 	max-width: var(--column); margin: 0 auto; padding: 12px 12px 10px 16px; background: var(--surface);
 	box-shadow: inset 0 0 0 2px var(--ink); transition: box-shadow 0.2s var(--ease);
@@ -941,7 +952,7 @@ select {
 	#parent { font-size: 12.5px; max-width: 100%; }
 	#parent:not([hidden]) + #title::before { display: none; }
 	#bar .icon-btn { width: 40px; height: 40px; justify-content: center; }
-	.side-actions .side-link, .session, .choices .menu-item { min-height: 42px; }
+	.side-actions .side-link, .session, .archive summary, .choices .menu-item { min-height: 42px; }
 	.composer-row .chip { padding: 0 4px; gap: 4px; font-size: 13px; }
 	#project-form :is(input, select, textarea), #query, #repo-query, #channels input, #branch, #claude-code { font-size: 16px; }
 	:is(#library, #channels, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }

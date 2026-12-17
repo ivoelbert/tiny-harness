@@ -38,10 +38,6 @@ struct PaperList<Item: Identifiable, Row: View>: View {
 struct ProjectsPlace: View {
 	@Environment(AppModel.self) private var app
 
-	private func count(_ project: Project) -> Int {
-		app.sessions.filter { $0.projectId == project.id && !$0.run && $0.parentId == nil }.count
-	}
-
 	var body: some View {
 		let active = app.projects.filter { !$0.archived }
 		let archived = app.projects.filter(\.archived)
@@ -84,7 +80,7 @@ struct ProjectsPlace: View {
 						if !project.repo.isEmpty { Text(project.repo).font(.mono(11.5)).foregroundStyle(Th.ink3).lineLimit(1).truncationMode(.middle) }
 					}
 					Spacer(minLength: 12)
-					Text(Words.plural(count(project), "session")).font(.jost(13)).foregroundStyle(Th.ink3)
+					Text(Words.plural(app.sessions(in: project).count, "session")).font(.jost(13)).foregroundStyle(Th.ink3)
 					Icon(name: "chevron-right", size: 14).foregroundStyle(Th.ink3)
 				}
 				.padding(.horizontal, 10).frame(minHeight: 52)
@@ -107,7 +103,7 @@ struct ProjectPlace: View {
 
 	var body: some View {
 		if let project = app.projects.first(where: { $0.id == id }) {
-			let rows = app.sessions.filter { $0.projectId == project.id && !$0.run && $0.parentId == nil }
+			let rows = app.sessions(in: project)
 			PaperPage {
 				// A project's name keeps its case, and wraps whole rather than being cut.
 				Headline(text: project.name, size: Th.phone ? 26 : 40)

@@ -150,6 +150,14 @@ final class PhoneTests: PhoneTestCase {
 		alert.buttons["Rename"].tap()
 		appears(app.staticTexts["Tighten the landing page copy again"].firstMatch, "The new name")
 
+		session("s-copy").swipeLeft()
+		button("Archive").tap()
+		goes(session("s-copy"), "The session in the collapsed archive")
+		app.swipeUp()
+		button("Archived").tap()
+		appears(session("s-copy"), "The archived session")
+		// Expanding adds the last row under the floating Find field.
+		app.swipeUp()
 		session("s-copy").press(forDuration: 1)
 		button("Delete Session").tap()
 		let sure = app.alerts.firstMatch
@@ -167,6 +175,10 @@ final class PhoneTests: PhoneTestCase {
 		launch()
 		session("s-pricing").tap()
 		appears(bar("Screenshot the pricing page"), "The session")
+		app.navigationBars.buttons["Session"].firstMatch.tap()
+		button("Archive Session").tap()
+		appears(button("Restore Session"), "Restore in place of the composer")
+		goes(composer, "The composer")
 		app.navigationBars.buttons["Session"].firstMatch.tap()
 		button("Delete Session").tap()
 		app.alerts.firstMatch.buttons["Delete Session"].tap()

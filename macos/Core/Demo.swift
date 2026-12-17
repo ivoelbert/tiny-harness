@@ -1,12 +1,13 @@
 // The demo: a stand-in for the Worker that lives inside debug builds, so the app can be run, looked at, and tested
 // without signing in. It answers the same /api routes from the saved answers in macos/Fixtures and keeps what the
-// person changes in memory: sessions can be renamed, moved, and deleted, a message gets a short scripted turn back,
+// person changes in memory: sessions can be renamed, moved, archived, and deleted, a message gets a scripted turn back,
 // and schedules, projects, and connections save. Nothing reaches the network. Run the app with TH_DEMO=<the Fixtures
 // directory>; macos/AGENTS.md lists what TH_DEMO_STATE can set up. The UI tests run on it (macos/UITests).
 #if DEBUG
 import Foundation
 
 actor Demo: Transport {
+	private static let week = 7 * 86_400_000.0
 	// A failed billing request succeeds the next time, so Try Again works in the demo.
 	private var state: Set<String>
 	private var me: [String: Any]
@@ -50,6 +51,9 @@ actor Demo: Transport {
 		}
 		self.bill = bill
 		sessions = empty ? [] : read("sessions.json") as? [[String: Any]] ?? []
+		if state.contains("archived"), let index = sessions.firstIndex(where: { $0["id"] as? String == "s-hello" }) {
+			sessions[index]["deleteAt"] = Date().timeIntervalSince1970 * 1000 + Self.week
+		}
 		projects = empty ? [] : read("projects.json") as? [[String: Any]] ?? []
 		servers = read("mcp.json") as? [[String: Any]] ?? []
 		// A schedule keeps its times where the person is, so the calendar reads the same on any machine.
@@ -128,25 +132,31 @@ actor Demo: Transport {
 		case ("PUT", "projects", 2): return try save(project: at(1), body)
 		case ("GET", "repositories", 1): return try repositories(page: Int(query["page"] ?? "") ?? 1, search: query["q"] ?? "")
 
-		case ("GET", "sessions", 1): return sessions.filter { query["runs"] == "1" || $0["run"] as? Bool != true }
+		case ("GET", "sessions", 1):
+			for row in sessions {
+				if let deadline = row["deleteAt"] as? Double, deadline <= now(), let id = row["id"] as? String { erase(id) }
+			}
+			return sessions.filter { query["runs"] == "1" || $0["run"] as? Bool != true }
 		case ("POST", "sessions", 1): return create(body)
 		case ("GET", "sessions", 2): return try view(of: at(1)!)
 		case ("PATCH", "sessions", 2):
 			let index = try session(at(1)!)
+			if let archived = body["archived"] as? Bool {
+				let row = sessions[index]
+				if row["parentId"] is String { throw Refusal(message: "Archive the session to include its threads.", status: 409) }
+				if row["run"] as? Bool == true { throw Refusal(message: "This run belongs to its schedule.", status: 409) }
+				if archived, row["running"] as? Bool == true || sessions.contains(where: { $0["parentId"] as? String == at(1) && $0["running"] as? Bool == true }) {
+					throw Refusal(message: "Wait for the session and its threads to finish, or stop them before archiving.", status: 409)
+				}
+				sessions[index]["deleteAt"] = archived ? (row["deleteAt"] ?? now() + Self.week) : nil
+				return ["deleteAt": sessions[index]["deleteAt"] ?? NSNull()]
+			}
 			for key in ["title", "projectId", "model", "effort"] where body[key] != nil { sessions[index][key] = body[key] }
 			if body["projectId"] != nil { for i in sessions.indices where sessions[i]["parentId"] as? String == at(1) { sessions[i]["projectId"] = body["projectId"] } }
 			return sessions[index]
 		case ("DELETE", "sessions", 2):
-			let gone = Set([at(1)!] + sessions.filter { $0["parentId"] as? String == at(1) }.compactMap { $0["id"] as? String })
 			_ = try session(at(1)!)
-			sessions.removeAll { gone.contains($0["id"] as? String ?? "") }
-			for id in gone {
-				queues[id] = nil
-				waiting.remove(id)
-				turns[id]?.cancel()
-				for listener in (listeners[id] ?? [:]).values { listener.finish(throwing: Refusal(message: "No such session", code: "404", status: 404)) }
-				listeners[id] = nil
-			}
+			erase(at(1)!)
 			return [:] as [String: Any]
 		case ("POST", "sessions", 3) where at(2) == "messages": return try message(at(1)!, body)
 		case ("POST", "sessions", 3) where at(2) == "fork": return try fork(at(1)!, turn: body["turn"] as? Int)
@@ -276,6 +286,18 @@ actor Demo: Transport {
 		return index
 	}
 
+	private func erase(_ parent: String) {
+		let gone = Set([parent] + sessions.filter { $0["parentId"] as? String == parent }.compactMap { $0["id"] as? String })
+		sessions.removeAll { gone.contains($0["id"] as? String ?? "") }
+		for id in gone {
+			queues[id] = nil
+			waiting.remove(id)
+			turns[id]?.cancel()
+			for listener in (listeners[id] ?? [:]).values { listener.finish(throwing: Refusal(message: "No such session", code: "404", status: 404)) }
+			listeners[id] = nil
+		}
+	}
+
 	private func log(_ id: String) -> [(seq: Int, event: [String: Any])] {
 		if let log = logs[id] { return log }
 		let text = (try? String(contentsOf: dir.appending(path: "\(id).jsonl"), encoding: .utf8)) ?? ""
@@ -363,6 +385,8 @@ actor Demo: Transport {
 	// "no branch" is refused like a missing branch, and "delete thread" deletes the session's finished threads.
 	private func message(_ id: String, _ body: [String: Any]) throws -> [String: Any] {
 		let index = try session(id)
+		let root = try session(sessions[index]["parentId"] as? String ?? id)
+		if sessions[root]["deleteAt"] != nil { throw Refusal(message: "Restore the session before sending a message.", status: 409) }
 		let text = body["text"] as? String ?? ""
 		let plan = Plan(model: sessions[index]["model"] as? String)
 		if (me[plan.rawValue] as? [String: Any])?["state"] as? String != "connected" {

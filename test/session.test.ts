@@ -164,7 +164,7 @@ function family() {
 		const body = method === "PUT" || typeof data === "string" ? data : JSON.stringify(data);
 		return gateway.fetch(new Request(`http://threads.internal/${path}`, { method, body, headers: method === "PUT" ? { "content-length": String(body.length) } : {} }));
 	};
-	return { env, get, root, machine, events, registry, finish, api, rootStore: contexts.get(root).storage.kv, restart(id = root) { sessions.delete(id); return get(id); } };
+	return { env, get, root, machine, events, registry, finish, api, registryStore: ctx.storage, rootStore: contexts.get(root).storage.kv, restart(id = root) { sessions.delete(id); return get(id); } };
 }
 
 // Slack's API and the stock CLI are the only extra stand-ins. Drive both clients' authorization paths,
@@ -394,6 +394,15 @@ test("Slack investigation stays out of the list, then work and follow-ups use th
 	await mention("5.0", "Start a separate task for the docs");
 	await tick();
 	assert.equal(registry.list().filter(s => s.projectId === one.id).length, 2);
+	const docs = registry.list().find(s => s.projectId === one.id && s.id !== session.id);
+	await finish(docs.id, result("Documented."));
+	await tick();
+	await registry.archive(docs.id, true);
+	answers.push("work");
+	await mention("6.0", "Add a screenshot too");
+	await tick();
+	assert.equal(machine(docs.id).launches.length, 1);
+	assert.equal(registry.list().filter(s => s.projectId === one.id && !s.deleteAt).length, 2);
 });
 
 const neon = { model: "neon", effort: "xhigh" };
@@ -450,6 +459,67 @@ async function personalRunner(Agent = Gemini) {
 }
 
 const daily = { name: "Daily review", prompt: "Read the digest.", repeat: { days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], at: "10:00" } };
+
+test("archiving keeps the whole conversation until seven days after archive, even across an earlier schedule alarm", async t => {
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	const { root, registry, registryStore, get, api, machine, finish, request } = await personalRunner();
+	const path = `sessions/${root}`;
+	const archive = () => request(path, { archived: true }, "PATCH");
+	await get(root).send(message("Start"), root);
+	const { id } = await (await api(root, "", { name: "Check", prompt: "Review" })).json();
+	await finish(root, result("Done"));
+	assert.equal((await archive()).status, 409);
+	await finish(id, result("Reviewed"));
+	assert.equal((await request(`sessions/${id}`, { archived: true }, "PATCH")).status, 409);
+	now += 30_000;
+	const deleteAt = now + 604_800_000;
+	assert.deepEqual(await (await archive()).json(), { deleteAt });
+	assert.equal(registryStore.alarm, deleteAt);
+	for (const session of [root, id]) {
+		assert.ok(machine(session).running);
+		await get(session).alarm();
+		assert.equal(machine(session).running, false);
+	}
+	const schedule = await registry.scheduleSave("owner", null, { ...daily, on: true, timezone: "UTC" });
+	assert.ok(schedule.next < deleteAt);
+	assert.equal(registryStore.alarm, schedule.next);
+	now += 1000;
+	assert.deepEqual(await (await archive()).json(), { deleteAt });
+	assert.equal(registryStore.alarm, schedule.next);
+	await registry.scheduleRemove(schedule.id);
+	assert.equal(registryStore.alarm, deleteAt);
+	now = deleteAt - 1;
+	await registry.alarm();
+	assert.equal((await (await request("sessions")).json()).find(s => s.id === root).deleteAt, deleteAt);
+	for (const session of [root, id]) {
+		assert.equal((await request(`sessions/${session}`)).status, 200);
+		assert.equal((await request(`sessions/${session}/messages`, { text: "More" })).status, 409);
+		assert.equal(get(session).snapshotId(), "disk");
+	}
+	now = deleteAt;
+	assert.equal((await request(path, { archived: false }, "PATCH")).status, 409);
+	await registry.alarm();
+	assert.deepEqual(registry.list(), []);
+	assert.equal(registryStore.alarm, undefined);
+	for (const session of [root, id]) assert.equal(get(session).owner(), undefined);
+});
+
+test("restoring cancels expiry and an archived session can be deleted immediately", async t => {
+	const { root, request, registry, registryStore } = await personalRunner();
+	const path = `sessions/${root}`;
+	await request(path, { archived: true }, "PATCH");
+	const deadline = registryStore.alarm;
+	assert.deepEqual(await (await request(path, { archived: false }, "PATCH")).json(), { deleteAt: null });
+	assert.equal(registryStore.alarm, undefined);
+	t.mock.method(Date, "now", () => deadline);
+	await registry.alarm();
+	assert.equal(registry.list()[0].id, root);
+	assert.equal(registry.list()[0].deleteAt, undefined);
+	assert.equal((await request(path, { archived: true }, "PATCH")).status, 200);
+	assert.equal((await request(path, undefined, "DELETE")).status, 200);
+	assert.equal((await request(path)).status, 404);
+});
 
 test("a GPT session proposes a schedule on its own model, and only approval lets the alarm start it", async t => {
 	const { request, runner, registry, machine, events, launches, get, turns } = await personalRunner(Codex);

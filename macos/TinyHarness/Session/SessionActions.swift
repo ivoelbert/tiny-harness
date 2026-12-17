@@ -10,10 +10,16 @@ struct SessionActions: View {
 
 	var body: some View {
 		let thread = row.parentId != nil
-		Button("Rename") { app.renaming = row.id }
-		if app.shown == row.id { Button("Session Settings…") { app.sheet = .settings } }
+		let archive = app.archive(for: row.id)
+		if let archive {
+			Button("Restore Session") { Task { await app.setArchived(archive.id, false) } }
+				.disabled(app.archiving.contains(archive.id))
+		} else {
+			Button("Rename") { app.renaming = row.id }
+			if app.shown == row.id { Button("Session Settings…") { app.sheet = .settings } }
+		}
 		// A thread stays with its session, so it does not move by itself.
-		if !thread {
+		if !thread && archive == nil {
 			Menu("Move to Project") {
 				ForEach(app.projects.filter { !$0.archived && $0.id != row.projectId }) { project in
 					Button(project.name) { Task { await app.move(row.id, to: project.id) } }
@@ -29,6 +35,11 @@ struct SessionActions: View {
 		Button("Open in Browser") { Platform.open(URL(string: "/s/\(row.id)", relativeTo: app.api.base)!.absoluteURL) }
 			.keyboardShortcut(app.shown == row.id ? KeyboardShortcut("o", modifiers: [.command, .shift]) : nil)
 		Divider()
-		Button(thread ? "Delete Thread…" : "Delete Session…", role: .destructive) { Task { await app.delete(row.id) } }
+		if row.isActiveSession {
+			Button("Archive Session") { Task { await app.setArchived(row.id, true) } }
+				.disabled(app.archiving.contains(row.id))
+		} else {
+			Button(thread ? "Delete Thread…" : "Delete Session…", role: .destructive) { Task { await app.delete(row.id) } }
+		}
 	}
 }

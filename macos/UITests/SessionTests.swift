@@ -240,21 +240,36 @@ final class SessionTests: AppTestCase {
 		XCTAssertTrue(sidebar("Greetings").exists)
 	}
 
-	func testDeletingAsksFirst() {
-		launch()
+	func testArchivingLeavesTheConversationReadableAndRestoresTheDraft() {
+		launch(open: "s-hello", size: "760x620")
+		composer.click()
+		app.typeText("Keep this draft")
 		sidebar("Say hello").rightClick()
-		app.outlines.menuItems["Delete Session…"].click()
+		app.outlines.menuItems["Archive Session"].click()
+		goes(sidebar("Say hello"), "The row in the collapsed archive")
+		goes(composer, "The composer")
+		appears(transcript("Hello! What should we work on?"), "The archived reply")
+		app.buttons["Restore Session"].click()
+		appears(sidebar("Say hello"), "The restored row")
+		appears(composer, "The composer")
+		XCTAssertEqual(composer.value as? String, "Keep this draft")
+	}
+
+	func testDeletingAsksFirst() {
+		launch(state: "archived", open: "s-hello")
+		appears(app.buttons["Restore Session"], "The archived session")
+		menu("Session", "Delete Session…")
 		let cancel = app.sheets.buttons["Cancel"]
 		appears(cancel, "The question")
 		cancel.click()
-		XCTAssertTrue(sidebar("Say hello").exists)
+		titled("Say hello")
 
-		sidebar("Say hello").rightClick()
-		app.outlines.menuItems["Delete Session…"].click()
+		menu("Session", "Delete Session…")
 		let delete = app.sheets.buttons["Delete Session"]
 		appears(delete, "The question")
 		delete.click()
-		goes(sidebar("Say hello"), "The deleted session's row")
+		titled("New Session")
+		goes(app.buttons["Restore Session"], "The archived session")
 	}
 
 	func testTheModelMenuChoosesAndClosesOnEscape() {

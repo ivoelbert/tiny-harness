@@ -3,6 +3,8 @@
 // calendar takes the open session's place. A session with `run` set is a schedule's run that nobody wrote in: it
 // is filed with its schedule, not in the lists of sessions.
 export const state = { me: null, projects: [], project: null, sessions: [], servers: [], schedules: [], current: null, view: "session" };
+export const listed = (id) => state.sessions.find((s) => s.id === id);
+export const familyRoot = (row) => row?.parentId ? listed(row.parentId) : row;
 
 const CLAUDE = [
 	{ value: "opus", label: "Opus", hint: "Strong all-rounder for long tasks" },

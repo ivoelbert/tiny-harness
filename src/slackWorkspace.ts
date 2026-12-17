@@ -264,6 +264,7 @@ export class Slack extends DurableObject<Env> {
 			// Once dispatch begins an interrupted alarm must not send the same request a second time.
 			this.sql.exec("UPDATE inbox SET state = 'starting' WHERE id = ?", id);
 			let session: SessionInfo | undefined = pin?.session && answer.intent === "work" ? await registry.projectSession(project.id, pin.session) : undefined;
+			if (session?.deleteAt) session = undefined;
 			const continuing = !!session;
 			if (!session) {
 				const connections = await this.env.REGISTRY.getByName(connectionRegistry(user, project.id)).mcpUsable(appsOf(this.env));

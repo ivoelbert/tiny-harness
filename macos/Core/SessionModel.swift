@@ -675,7 +675,7 @@ final class SessionModel {
 	// An idle session shows the message at once. While busy only the stream knows whether the new message
 	// queued or started a turn straight away, and we must not disturb the turn already on screen.
 	func send() async {
-		guard let app, hasText, ready, !sending, !stopping, !planUnavailable else { return }
+		guard let app, hasText, ready, !sending, !stopping, !planUnavailable, app.archive(for: id) == nil else { return }
 		if plan != .claude && app.me?[plan]?.state != "connected" { app.sheet = .plan(plan); return }
 		let queue = running
 		let text = draft

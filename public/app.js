@@ -3,7 +3,7 @@
 // The parts live in their own modules: ui.js (small shared pieces), api.js, state.js, claude.js, connections.js, and
 // transcript.js (drawing one session). This one ties them together.
 import { api, onSignedOut } from "./api.js";
-import { state, NEON, CODEX, planFor, newSessionModels, effortsFor } from "./state.js";
+import { state, listed, familyRoot, NEON, CODEX, planFor, newSessionModels, effortsFor } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
 import { openPlan, planHooks } from "./claude.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
@@ -18,7 +18,6 @@ const opened = new Map();
 const OPENED_LIMIT = 12;
 // A new composer per project, and a lightweight bookmark for each visited session, even after its DOM is evicted.
 const blanks = new Map();
-const listed = (id) => state.sessions.find((s) => s.id === id);
 
 onSignedOut(() => showSignIn(state.me ? "expired" : ""));
 
@@ -44,7 +43,7 @@ async function follow(session) {
 			const response = await fetch(`/api/sessions/${session.id}/stream?after=${session.lastSeq}`, { signal: abort.signal });
 			if (session.stream !== abort || state.current !== session) return;
 			if (response.status === 401) return showSignIn(state.me ? "expired" : "");
-			if (response.status === 404) return openSession(null);
+			if (response.status === 404) return forgetFamily(session.id);
 			if (!response.ok) throw new Error(String(response.status));
 			delay = 500;
 			const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -442,8 +441,14 @@ function renderSessions() {
 	for (const list of threads.values()) list.sort((a, b) => a.createdAt - b.createdAt);
 	// Sessions arrive newest first, so the first row for each project also orders the groups.
 	const groups = new Map();
+	const archived = [];
+	const entry = (session) => threads.has(session.id) ? family(session, threads.get(session.id), open) : sessionLink(session, open);
 	for (const session of state.sessions) {
 		if (listed(session.parentId)) continue;
+		if (session.deleteAt) {
+			archived.push(session);
+			continue;
+		}
 		const project = projectOf(session.projectId);
 		const under = threads.get(session.id) ?? [];
 		if ((project?.archived || session.run) && session.id !== open && !under.some((thread) => thread.id === open)) continue;
@@ -457,10 +462,19 @@ function renderSessions() {
 			group.append(heading);
 			groups.set(project, group);
 		}
-		groups.get(project).append(under.length ? family(session, under, open) : sessionLink(session, open));
+		groups.get(project).append(entry(session));
 	}
-	if (groups.size) $("sessions").replaceChildren(...groups.values());
-	else $("sessions").replaceChildren(el("p", "sessions-empty", "Your sessions appear here."));
+	const sections = [...groups.values()];
+	if (archived.length) {
+		const archive = el("details", "archive");
+		archive.open = !!$("sessions").querySelector(".archive[open]");
+		const heading = el("summary", "group-label");
+		heading.append("archived", el("span", "", String(archived.length)), icon("chevron-right", "icon-sm"));
+		archive.append(heading, ...archived.sort((a, b) => b.deleteAt - a.deleteAt).map(entry));
+		sections.push(archive);
+	}
+	if (!sections.length) sections.push(el("p", "sessions-empty", "Your sessions appear here."));
+	$("sessions").replaceChildren(...sections);
 	renamed = null;
 }
 hooks.runningChanged = () => {
@@ -518,7 +532,15 @@ function renderWorkspace() {
 	renderModelMenu();
 	renderSessionMcp();
 	renderSessions();
-	const hidden = !availableModels().length || (!!state.project?.archived && !state.current.id);
+	const root = familyRoot(listed(state.current.id));
+	const notice = $("archive-notice");
+	notice.hidden = !root?.deleteAt;
+	if (root?.deleteAt) {
+		$("archive-date").textContent = new Date(root.deleteAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+		$("restore-session").onclick = () => archiveSession(root.id, false);
+		$("checkout-error").hidden = true;
+	}
+	const hidden = !!root?.deleteAt || !availableModels().length || (!!state.project?.archived && !state.current.id);
 	if ($("composer").hidden !== hidden) {
 		$("composer").hidden = hidden;
 		if (!hidden) resizeInput();
@@ -559,14 +581,13 @@ function openSession(id, { history: how = "replace", projectId = null } = {}) {
 	$("title").textContent = titleText(row?.title);
 	document.title = id || state.project ? `${id ? $("title").textContent : state.project.name} · tiny-harness` : "tiny-harness";
 	$("session-menu-button").hidden = !id;
-	// A thread stays with its session, so it does not move by itself.
-	$("session-menu").querySelector('[data-action="move"]').hidden = !!row?.parentId;
 	showWelcome(!session.sending && (!id || session.started === false));
 	setLive(session.liveText ? "text" : "", session.liveText ?? "");
 	input.value = session.draft.text ?? "";
 	resizeInput();
 	paintRunning();
 	renderWorkspace();
+	if (familyRoot(row)?.deleteAt) $("sessions").querySelector(".archive").open = true;
 	mount(session.ready ? session.log : loader);
 	loadSessionServers();
 	if (matchMedia("(hover: hover)").matches) input.focus({ preventScroll: true });
@@ -600,7 +621,7 @@ async function loadSetup(session) {
 }
 
 // Reads the list of sessions again: the ones that are new, such as a thread the agent just started, the names
-// and states of the others, and the threads an agent deleted. Only threads leave the list here, because a
+// and states of the others, expired archives and threads an agent deleted. Keep other sessions because a
 // session the page just made can be missing from a list the Worker read a moment earlier. A list that a later
 // request replaced is ignored, so a thread a newer list added does not leave again.
 let refreshes = 0;
@@ -609,11 +630,15 @@ async function refreshSessions() {
 	const fresh = await api("GET", SESSIONS);
 	if (asked !== refreshes) return;
 	const ids = new Set(fresh.map((item) => item.id));
-	const gone = new Set(state.sessions.filter((session) => session.parentId && !ids.has(session.id)).map((session) => session.id));
+	const gone = new Set(state.sessions.filter((session) => (session.parentId || session.deleteAt) && !ids.has(session.id)).map((session) => session.id));
 	if (gone.size) forget(gone);
 	let changed = false;
 	for (const item of fresh) {
 		const row = listed(item.id);
+		if (row && row.deleteAt !== item.deleteAt) {
+			row.deleteAt = item.deleteAt;
+			changed = true;
+		}
 		if (!row) {
 			state.sessions.push(item);
 			changed = true;
@@ -627,6 +652,11 @@ async function refreshSessions() {
 	state.sessions.sort((a, b) => b.updatedAt - a.updatedAt);
 	renderWorkspace();
 }
+
+// Refresh when returning from another device, even when no session is running.
+document.addEventListener("visibilitychange", () => {
+	if (state.me && !document.hidden) void refreshSessions().catch(() => {});
+});
 
 // Only the open session needs a live stream. Refresh the small index while another one is working.
 setInterval(() => {
@@ -708,7 +738,7 @@ document.addEventListener("keydown", (event) => {
 	if (event.key === "Escape" && !document.querySelector("dialog[open]")) $("app").classList.remove("menu-open");
 });
 
-// ---- Renaming and deleting ----
+// ---- Session actions ----
 
 // The session menu acts on the open session from the header's button, and on any session from a right-click on
 // its entry in the list. Both show the same items.
@@ -719,16 +749,32 @@ document.body.append(contextMenu);
 let contextFor = null;
 anchorPopover($("session-menu"), $("session-menu-button"), "end");
 for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id, false], [contextMenu, () => contextFor, true]]) {
+	menu.addEventListener("beforetoggle", (event) => {
+		if (event.newState !== "open") return;
+		const row = listed(target());
+		const thread = !!row.parentId;
+		const archived = !!familyRoot(row)?.deleteAt;
+		menu.querySelector('[data-action="rename"]').hidden = archived;
+		if (!inList) menu.querySelector('[data-action="setup"]').hidden = archived;
+		menu.querySelector('[data-action="move"]').hidden = thread || archived;
+		menu.querySelector('[data-action="archive"]').hidden = thread || row.run || archived;
+		menu.querySelector('[data-action="restore"]').hidden = !archived;
+		const remove = menu.querySelector('[data-action="delete"]');
+		remove.hidden = !thread && !row.run && !archived;
+		remove.querySelector("span").textContent = thread ? "Delete thread" : "Delete session";
+	});
 	menu.addEventListener("click", (event) => {
 		const item = event.target.closest("[data-action]");
 		if (!item) return;
 		menu.hidePopover();
 		const id = target();
-		if (!id) return;
+		if (!listed(id)) return;
 		if (item.dataset.action === "rename") renameSession(id, inList);
 		else if (item.dataset.action === "move") find("projects", listed(id));
 		else if (item.dataset.action === "setup") showSetup();
-		else void deleteSession(id);
+		else if (item.dataset.action === "archive") void archiveSession(id, true);
+		else if (item.dataset.action === "restore") void archiveSession(familyRoot(listed(id)).id, false);
+		else if (item.dataset.action === "delete") void deleteSession(id);
 	});
 }
 contextMenu.addEventListener("toggle", (event) => {
@@ -738,7 +784,6 @@ contextMenu.addEventListener("toggle", (event) => {
 function openContextMenu(event, entry, id) {
 	event.preventDefault();
 	contextFor = id;
-	contextMenu.querySelector('[data-action="move"]').hidden = !!listed(id)?.parentId;
 	if (contextMenu.matches(":popover-open")) contextMenu.hidePopover();
 	document.querySelector(".session.menu-target")?.classList.remove("menu-target");
 	entry.classList.add("menu-target");
@@ -753,6 +798,21 @@ function openContextMenu(event, entry, id) {
 	});
 }
 
+async function archiveSession(id, archived) {
+	const row = listed(id);
+	try {
+		const { deleteAt } = await api("PATCH", `/sessions/${id}`, { archived });
+		refreshes++;
+		row.deleteAt = deleteAt ?? undefined;
+		renderWorkspace();
+		if (familyRoot(listed(state.current.id)) !== row || state.view !== "session") {
+			toast(archived ? "Archived for 7 days" : "Session restored");
+		}
+	} catch (error) {
+		toast(error.message, "alert");
+	}
+}
+
 async function deleteSession(id) {
 	const under = state.sessions.filter((session) => session.parentId === id);
 	const thread = !!listed(id)?.parentId;
@@ -764,11 +824,16 @@ async function deleteSession(id) {
 	if (!ok) return;
 	try {
 		await api("DELETE", `/sessions/${id}`);
+		refreshes++;
 	} catch (error) {
 		return toast(error.message, "alert");
 	}
-	forget(new Set([id, ...under.map((session) => session.id)]));
+	forgetFamily(id);
 	toast(thread ? "Thread deleted" : "Session deleted");
+}
+
+function forgetFamily(id) {
+	forget(new Set(state.sessions.filter((row) => row.id === id || row.parentId === id).map((row) => row.id)));
 }
 
 // Takes deleted sessions out of the list. When the open one is among them, an open thread goes back to its

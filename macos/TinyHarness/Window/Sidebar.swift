@@ -14,6 +14,7 @@ struct Sidebar: View {
 	@Environment(Shell.self) private var shell
 	// What is typed in Find. While it holds words, the list shows what they match in place of the sessions.
 	@State private var query = ""
+	@State private var archiveExpanded = false
 	@FocusState private var inList: Bool
 
 	// The list's selection is where the window is. Choosing a row goes there.
@@ -89,29 +90,34 @@ struct Sidebar: View {
 				.help(waiting == 0 ? "Schedules" : waiting == 1 ? "1 proposed schedule waits for you" : "\(waiting) proposed schedules wait for you")
 				.tag(SideItem.schedules)
 		}
-		let groups = app.groups
+		let (groups, archived) = app.listing
 		ForEach(groups) { group in
 			Section {
-				ForEach(group.families) { family in
-					if family.threads.isEmpty {
-						SessionLabel(row: family.session, busy: family.busy).tag(SideItem.session(family.id))
-					} else {
-						DisclosureGroup(isExpanded: Binding { !app.isFolded(family) } set: { app.fold(family.id, !$0) }) {
-							ForEach(family.threads) { thread in
-								SessionLabel(row: thread, busy: thread.running).tag(SideItem.session(thread.id))
-							}
-						} label: {
-							SessionLabel(row: family.session, busy: family.busy).tag(SideItem.session(family.id))
-						}
-					}
-				}
+				rows(group.families)
 			} header: {
 				GroupHeader(project: group.project)
 			}
 		}
-		if groups.isEmpty {
+		if !archived.isEmpty {
+			Section("Archived", isExpanded: $archiveExpanded) { rows(archived) }
+		} else if groups.isEmpty {
 			Section {
 				Text("Your sessions appear here.").foregroundStyle(.secondary).selectionDisabled()
+			}
+		}
+	}
+
+	private func rows(_ families: [Family]) -> some View {
+		ForEach(families) { family in
+			let label = SessionLabel(row: family.session, busy: family.busy).tag(SideItem.session(family.id))
+			if family.threads.isEmpty {
+				label
+			} else {
+				DisclosureGroup(isExpanded: Binding { !app.isFolded(family) } set: { app.fold(family.id, !$0) }) {
+					ForEach(family.threads) { thread in
+						SessionLabel(row: thread, busy: thread.running).tag(SideItem.session(thread.id))
+					}
+				} label: { label }
 			}
 		}
 	}

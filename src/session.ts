@@ -659,6 +659,14 @@ cp -T --remove-destination /tmp/tiny-history .tiny-history`, [], { cwd: "/worksp
 		this.append({ type: "harness.title", title });
 	}
 
+	// Archiving ends the warm period early. Use the usual idle alarm so a failed save is retried
+	// and a new turn after a quick restore can take the machine back.
+	async endIdlePeriod(): Promise<void> {
+		if (!this.container.running || this.turn) return;
+		this.kv.delete("idleSince");
+		await this.ctx.storage.setAlarm(Date.now());
+	}
+
 	async erase(): Promise<void> {
 		await this.exclusive(async () => {
 			if (this.provider()) {

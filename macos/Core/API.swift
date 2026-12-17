@@ -77,6 +77,9 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 	var run: Bool
 	// The session whose agent started this one as a thread. A thread is filed under that session.
 	var parentId: String?
+	// Only an archived parent carries the deletion time, in milliseconds, for its whole family.
+	var deleteAt: Double?
+	var isActiveSession: Bool { parentId == nil && !run && deleteAt == nil }
 
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -91,9 +94,10 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 		scheduleId = try c.decodeIfPresent(String.self, forKey: .scheduleId)
 		run = try c.decodeIfPresent(Bool.self, forKey: .run) ?? false
 		parentId = try c.decodeIfPresent(String.self, forKey: .parentId)
+		deleteAt = try c.decodeIfPresent(Double.self, forKey: .deleteAt)
 	}
 
-	private enum CodingKeys: String, CodingKey { case id, title, createdAt, updatedAt, projectId, running, model, effort, scheduleId, run, parentId }
+	private enum CodingKeys: String, CodingKey { case id, title, createdAt, updatedAt, projectId, running, model, effort, scheduleId, run, parentId, deleteAt }
 }
 // A schedule's recurrence, one of three shapes (src/schedules.ts): on weekdays, every few hours, or on a day of the
 // month. `at` is a 24-hour HH:MM in the schedule's timezone.

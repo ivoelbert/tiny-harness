@@ -47,6 +47,8 @@ final class AppModel {
 	var usage: [(name: String, percent: Int)] = []
 	// The session whose name is being edited in the list.
 	var renaming: String?
+	// Parent sessions waiting for the Worker to archive or restore them.
+	private(set) var archiving: Set<String> = []
 
 	@ObservationIgnored let api: API
 	// Opens a sign-in page and answers where it ended (WebSheet in API.swift).
@@ -433,6 +435,10 @@ final class AppModel {
 		if let newProjects, newProjects.map(\.id) != self.projects.map(\.id) || newProjects != self.projects { self.projects = newProjects }
 		if let newServers, newServers != self.servers { self.servers = newServers }
 		if let newSessions {
+			// The Worker may have deleted an archived family while it was open on this device.
+			let listed = Set(newSessions.map(\.id))
+			let gone = Set(self.sessions.filter { $0.deleteAt != nil && !listed.contains($0.id) }.map(\.id))
+			if !gone.isEmpty { forget(Set(self.sessions.filter { gone.contains($0.parentId ?? $0.id) }.map(\.id))) }
 			// The open session keeps the running state its own stream reports.
 			let merged = newSessions.map { row in
 				var row = row
@@ -499,14 +505,31 @@ final class AppModel {
 		}
 	}
 
+	// Threads share the parent's deadline and restore the whole session from their own conversation.
+	func archive(for id: String?) -> (id: String, deleteAt: Double)? {
+		guard let id, let row = sessions.first(where: { $0.id == id }) else { return nil }
+		let root = row.parentId.flatMap { parent in sessions.first { $0.id == parent } } ?? row
+		guard let deleteAt = root.deleteAt else { return nil }
+		return (root.id, deleteAt)
+	}
+
+	func setArchived(_ id: String, _ archived: Bool) async {
+		guard archiving.insert(id).inserted else { return }
+		defer { archiving.remove(id) }
+		do {
+			let answer = try await api.object("PATCH", "/sessions/\(id)", ["archived": archived])
+			if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index].deleteAt = answer["deleteAt"] as? Double }
+		} catch { report(error) }
+	}
+
 	// Asks first: a deleted session cannot come back.
 	func delete(_ id: String) async {
-		let row = sessions.first { $0.id == id }
+		guard let row = sessions.first(where: { $0.id == id }), !row.isActiveSession else { return }
 		let under = sessions.filter { $0.parentId == id }
-		let thread = row?.parentId != nil
+		let thread = row.parentId != nil
 		let too = under.isEmpty ? "" : under.count == 1 ? ", and so is its thread" : ", and so are its \(under.count) threads"
 		let sure = await Platform.confirm(Question(
-			title: thread ? "Delete this thread?" : "Delete “\(Words.title(row?.title))”?",
+			title: thread ? "Delete this thread?" : "Delete “\(Words.title(row.title))”?",
 			message: "Its container, its files, and its conversation are deleted\(too). This cannot be undone.",
 			confirm: thread ? "Delete Thread" : "Delete Session"
 		))

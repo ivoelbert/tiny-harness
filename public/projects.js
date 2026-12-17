@@ -1,5 +1,5 @@
 import { api } from "./api.js";
-import { state } from "./state.js";
+import { state, listed, familyRoot } from "./state.js";
 import { $, el, icon, plural, toast, titleText } from "./ui.js";
 import { enabledServers, openConnections, startOAuth, titleOf } from "./connections.js";
 import { openChannels } from "./channels.js";
@@ -9,10 +9,7 @@ const unfiled = { id: null, name: "No project" };
 export const projectOf = (id) => state.projects.find((project) => project.id === id) ?? null;
 
 // The session whose agent started the open one, when the open one is a thread.
-const above = () => {
-	const row = state.sessions.find((session) => session.id === state.current.id);
-	return row?.parentId ? state.sessions.find((session) => session.id === row.parentId) : undefined;
-};
+const above = () => listed(listed(state.current.id)?.parentId);
 
 export function renderProjectHeader() {
 	const { project, current } = state;
@@ -68,8 +65,9 @@ export function showProjects(project = null) {
 	};
 	const list = $("library-list");
 	list.replaceChildren();
+	const inProject = (id) => state.sessions.filter((s) => s.projectId === id && !s.run && !s.parentId && !s.deleteAt);
 	if (project) {
-		const sessions = state.sessions.filter((s) => s.projectId === project.id && !s.run && !s.parentId);
+		const sessions = inProject(project.id);
 		list.append(el("p", "group-label", "Sessions"));
 		for (const session of sessions) {
 			const date = new Date(session.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
@@ -87,7 +85,7 @@ export function showProjects(project = null) {
 			if (!group.length) continue;
 			if (archived) list.append(el("p", "group-label", "Archived"));
 			for (const p of group) {
-				const count = state.sessions.filter((s) => s.projectId === p.id && !s.run && !s.parentId).length;
+				const count = inProject(p.id).length;
 				const item = row(p.name, plural(count, "session"), () => showProjects(p), "folder");
 				item.append(icon("chevron-right", "icon-sm"));
 				list.append(item);
@@ -342,7 +340,7 @@ export function find(mode = "all", moving = null) {
 			for (const session of state.sessions) {
 				const name = projectOf(session.projectId)?.name ?? "";
 				const title = titleText(session.title);
-				if (session.run || !matches(`${name} ${title}`)) continue;
+				if (session.run || familyRoot(session)?.deleteAt || !matches(`${name} ${title}`)) continue;
 				if (first) results.append(el("p", "group-label", "Sessions"));
 				first = false;
 				results.append(row(title, name, () => choose(() => projectHooks.open(session.id))));

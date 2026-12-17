@@ -12,6 +12,8 @@ On a Mac with Apple silicon, **[download tiny-harness for Mac](https://github.co
 
 Choose **New session** to pick a project or work without one. The sidebar groups sessions by project, with the most recently used project first. Sessions without a project appear under **no project**. The tab remembers drafts and reading positions. Find (⌘K or Ctrl+K) searches projects and session titles. **Projects** opens the directory. Select a project to see its sessions, change settings, connect services, or restore an archived project.
 
+Choose **Archive session** when the session and its threads have finished. They move together to **Archived** at the bottom of the list. You can read them there, restore the session to continue, or delete it immediately. After seven days the harness deletes the session and its threads automatically, even if you never reopen the app. Archiving a project only hides it and does not start this timer.
+
 Choose **Channels** to [connect Tiny to Slack](docs/slack.md). Install one bot per workspace, then choose channels for each project. Ask questions in Slack and start a linked session when you ask Tiny to make a change.
 
 Give the project a name and optionally pick a repository. Search public repositories or browse your own using the account GitHub connection. The Worker supplies the credential only to GitHub, never to Git in the machine. Picking a repository does not enable GitHub tools. Choose model and effort in the composer.
@@ -237,7 +239,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `GET /api/repositories?page=1` | List your GitHub repositories. Add `&q=<name>` to search public repositories instead |
 | `GET /api/sessions`, `POST /api/sessions` | List sessions, or create one with an optional `projectId`. Supply `connections` to choose a subset of the project's services. The list leaves out the sessions of scheduled runs unless you add `?runs=1` |
 | `GET /api/sessions/<id>`, `DELETE /api/sessions/<id>` | A session's state; delete it with its container |
-| `PATCH /api/sessions/<id>` | Rename a session with `title`, move it with `projectId`, or change `model` and `effort` together |
+| `PATCH /api/sessions/<id>` | Rename a session with `title`, move it with `projectId`, or change `model` and `effort` together. Send `{"archived":true}` to archive or `{"archived":false}` to restore. The response gives `deleteAt` in epoch milliseconds or `null` on restore. Archived parents also carry `deleteAt` in the session list. |
 | `POST /api/sessions/<id>/messages` | Start a turn: `{"text", "model", "effort"}`. Claude models are `opus`, `fable`, or `sonnet`; `effort` is `low`, `medium`, `high`, `xhigh`, or `max`. Sessions created with `model: "neon"` only accept `neon` and exclude `max`. An optional `timezone`, such as `Europe/Berlin`, is the one a schedule proposed in this session is set in |
 | `DELETE /api/sessions/<id>/queue/<message>` | Remove a queued message by its `harness.queued` event's `id`. Send `queue: true` with a message to queue it if busy |
 | `POST /api/sessions/<id>/stop` | Stop the running turn or wait and cancel pending messages |

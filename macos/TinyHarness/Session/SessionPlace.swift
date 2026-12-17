@@ -13,12 +13,27 @@ struct SessionPlace: View {
 	var body: some View {
 		VStack(spacing: 0) {
 			TranscriptView(session: session)
-			if let error = session.checkoutError { CheckoutError(session: session, text: error) }
-			if session.ready && !session.queueRows.isEmpty { QueuedMessages(session: session) }
-			if session.models.isEmpty {
-				Text("\(session.plan.name) is no longer available. This session is read-only.")
-					.font(.jost(14)).foregroundStyle(Th.ink2).padding(16)
-			} else if !(session.id == nil && project?.archived == true) { Composer(session: session) }
+			if let archive = app.archive(for: session.id) {
+				let restoring = app.archiving.contains(archive.id)
+				HStack(spacing: 12) {
+					VStack(alignment: .leading, spacing: 2) {
+						Text("Archived").font(.jost(15, 600))
+						Text("Deletes \(Times.when(archive.deleteAt))").font(.jost(14)).foregroundStyle(Th.ink2)
+					}
+					Spacer(minLength: 0)
+					Button("Restore Session") { Task { await app.setArchived(archive.id, false) } }
+						.buttonStyle(.paper(.act, height: Th.row, busy: restoring)).fixedSize().disabled(restoring)
+				}
+				.padding(.vertical, 16).overlay(alignment: .top) { Th.line.frame(height: 1) }
+				.frame(maxWidth: Th.column).padding(.horizontal, Th.gutter)
+			} else {
+				if let error = session.checkoutError { CheckoutError(session: session, text: error) }
+				if session.ready && !session.queueRows.isEmpty { QueuedMessages(session: session) }
+				if session.models.isEmpty {
+					Text("\(session.plan.name) is no longer available. This session is read-only.")
+						.font(.jost(14)).foregroundStyle(Th.ink2).padding(16)
+				} else if !(session.id == nil && project?.archived == true) { Composer(session: session) }
+			}
 		}
 		.onPaper()
 		.paperBar()

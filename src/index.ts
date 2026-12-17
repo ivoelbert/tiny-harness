@@ -472,6 +472,11 @@ export default {
 		if (!action && method === "GET") return json(await session.view());
 		if (!action && method === "PATCH") {
 			const data = (await request.json().catch(() => null)) ?? {};
+			const { archived } = data as { archived?: unknown };
+			if (typeof archived === "boolean") {
+				const result = await registry.archive(id, archived);
+				return json(result, "error" in result ? 409 : 200);
+			}
 			if (preferences(data, plans) && runnerFor(data.model) === runner) {
 				await registry.setPreferences(id, data);
 				return json({ model: data.model, effort: data.effort });
@@ -493,6 +498,7 @@ export default {
 			return json({ deleted: true });
 		}
 		if (action === "messages" && method === "POST") {
+			if (defaults.archived) return json({ error: "Restore the session before sending a message." }, 409);
 			const message = parseMessage(await request.json().catch(() => null), defaults);
 			if (!message) {
 				const error = runner === "codex" ? "Send text and choose a GPT model for this session."

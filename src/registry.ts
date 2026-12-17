@@ -17,14 +17,14 @@ import { seal, unseal } from "./vault";
 // `scheduleId` names the schedule that started a session. `run` is true until the person writes in it: until then
 // it is filed with its schedule instead of with the project's sessions, and only the newest runs are kept.
 // `parentId` names the session whose agent started this one as a thread. A thread is filed under that session.
-export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean; parentId: string | null };
+export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean; parentId: string | null; deleteAt?: number };
 export type Profile = { name: string; email: string; provider: Identity["provider"]; avatar: string | null };
 // The account's Claude connection, as the page may see it. `endedAt` is set once Anthropic refused the token,
 // such as after the person revoked it, so the page asks them to connect again.
 export type ClaudeInfo = { connectedAt: number; expiresAt: number; endedAt?: number };
 type StoredClaude = ClaudeInfo & { sealed: string };
 
-type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number; parent_id: string | null };
+type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number; parent_id: string | null; delete_at: number | null };
 type McpRow = { name: string; title: string | null; url: string; header_names: string; tools: string | null };
 // `app` and `scope` are set for a built-in server. Every method that may use the deployment's OAuth apps
 // takes them from its caller as `apps`; see appsOf() for why the Registry does not read them itself.
@@ -45,6 +45,7 @@ type RunRow = { id: number; schedule_id: string; at: number; state: RunState; se
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
+const ARCHIVE_MS = 7 * DAY_MS;
 const MAX_SCHEDULES = 50;
 // Proposals the person has not answered. More would be an agent filling the calendar's waiting list.
 const MAX_WAITING = 10;
@@ -62,6 +63,7 @@ const shown = (settings: ScheduleSettings): Shown => ({ ...settings, when: descr
 
 const info = (row: Row): SessionInfo => ({
 	id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at, projectId: row.project_id, running: Boolean(row.running),
+	deleteAt: row.delete_at ?? undefined,
 	scheduleId: row.schedule_id, run: Boolean(row.run), parentId: row.parent_id, ...(row.preferences && JSON.parse(row.preferences)),
 });
 
@@ -89,6 +91,8 @@ export class Registry extends DurableObject<Env> {
 		if (!columns.includes("schedule_id")) this.sql.exec("ALTER TABLE sessions ADD COLUMN schedule_id TEXT");
 		if (!columns.includes("run")) this.sql.exec("ALTER TABLE sessions ADD COLUMN run INTEGER NOT NULL DEFAULT 0");
 		if (!columns.includes("parent_id")) this.sql.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
+		if (!columns.includes("delete_at")) this.sql.exec("ALTER TABLE sessions ADD COLUMN delete_at INTEGER");
+		this.sql.exec("CREATE INDEX IF NOT EXISTS archive_expiry ON sessions (delete_at) WHERE delete_at IS NOT NULL");
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS handoffs (
 			thread TEXT REFERENCES sessions(id) ON DELETE CASCADE, to_parent INTEGER, data BLOB NOT NULL, PRIMARY KEY(thread, to_parent)
 		)`);
@@ -318,9 +322,11 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	// An older session may have no saved choices. Only a missing row means this isn't our session.
-	preferencesFor(id: string): Partial<Preferences> | undefined {
-		const [row] = this.sql.exec<{ preferences: string | null }>("SELECT preferences FROM sessions WHERE id = ?", id).toArray();
-		return row && JSON.parse(row.preferences ?? "{}");
+	preferencesFor(id: string): (Partial<Preferences> & { archived: boolean }) | undefined {
+		const [row] = this.sql.exec<{ preferences: string | null; delete_at: number | null }>(
+			"SELECT s.preferences, COALESCE(s.delete_at, p.delete_at) AS delete_at FROM sessions s LEFT JOIN sessions p ON p.id = s.parent_id WHERE s.id = ?", id,
+		).toArray();
+		return row && { ...JSON.parse(row.preferences ?? "{}"), archived: row.delete_at !== null };
 	}
 
 	// Records a message the person sent, and says whether the session still needs a name. A run the person writes
@@ -342,6 +348,30 @@ export class Registry extends DurableObject<Env> {
 	// Names a session that has no name yet, and says whether it did.
 	setTitle(id: string, title: string): boolean {
 		return this.sql.exec("UPDATE sessions SET title = ? WHERE id = ? AND title = ''", title, id).rowsWritten > 0;
+	}
+
+	// Only the parent carries the deadline. A repeated request must not restart the week, and once
+	// deletion can have begun (including a retry partway through a family), it is too late to restore.
+	async archive(id: string, archived: boolean) {
+		const row = this.sessionRow(id);
+		if (!row || (row.delete_at !== null && row.delete_at <= Date.now())) return { error: "This session has expired." };
+		if (row.parent_id) return { error: "Archive the session to include its threads." };
+		if (row.run) return { error: "This run belongs to its schedule." };
+		if (archived === (row.delete_at !== null)) return { deleteAt: row.delete_at };
+		const threads = archived ? this.threads(id) : [];
+		if (archived && (row.running || threads.some((thread) => thread.running))) {
+			return { error: "Wait for the session and its threads to finish, or stop them before archiving." };
+		}
+		const deleteAt = archived ? Date.now() + ARCHIVE_MS : null;
+		this.sql.exec("UPDATE sessions SET delete_at = ? WHERE id = ?", deleteAt, id);
+		await this.arm();
+		if (archived) {
+			for (const session of [row, ...threads]) {
+				this.ctx.waitUntil(this.env.SESSION.getByName(session.id).endIdlePeriod().catch((error: unknown) =>
+					console.error(JSON.stringify({ archive: "early stop failed", session: session.id, error: String(error) }))));
+			}
+		}
+		return { deleteAt };
 	}
 
 	// A run whose session is deleted is over, so its schedule is free to run again.
@@ -390,6 +420,7 @@ export class Registry extends DurableObject<Env> {
 	async threadStart(user: string, parent: string, thread: NewThread, setup: Setup | undefined, connections: Connections): Promise<{ thread: SessionInfo; failed: boolean } | { error: string }> {
 		const row = this.sessionRow(parent);
 		if (!row) return { error: "This session is gone." };
+		if (row.delete_at) return { error: "This session is archived." };
 		if (row.parent_id) return { error: "This session is a thread, and a thread cannot start threads. Do the work here." };
 		const blocked = this.threadBlocked();
 		if (blocked) return { error: blocked };
@@ -419,6 +450,7 @@ export class Registry extends DurableObject<Env> {
 	// The agent of `parent` writes to one of its threads again.
 	async threadSend(parent: string, id: string, { prompt, model, effort }: ThreadMessage): Promise<{ sent: true; failed: boolean; queued: boolean } | { error: string }> {
 		if (this.sessionRow(id)?.parent_id !== parent) return { error: "No such thread." };
+		if (this.sessionRow(parent)?.delete_at) return { error: "This session is archived." };
 		const blocked = this.threadBlocked();
 		if (blocked) return { error: blocked };
 		const result = await this.env.SESSION.getByName(id).send({ text: prompt, model, effort, agent: true, queue: true }, id);
@@ -544,6 +576,9 @@ export class Registry extends DurableObject<Env> {
 		} catch (error) {
 			console.error(JSON.stringify({ schedules: "alarm failed", error: String(error) }));
 		}
+		for (const { id } of this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE delete_at <= ? ORDER BY delete_at LIMIT 20", Date.now()).toArray()) {
+			await this.erase(id).catch((error: unknown) => console.error(JSON.stringify({ archive: "erase failed", session: id, error: String(error) })));
+		}
 		await this.arm().catch((error: unknown) => console.error(JSON.stringify({ schedules: "no alarm set", error: String(error) })));
 	}
 
@@ -630,11 +665,13 @@ export class Registry extends DurableObject<Env> {
 		for (const { id } of old) await this.erase(id).catch((error: unknown) => console.error(JSON.stringify({ schedules: "erase failed", session: id, error: String(error) })));
 	}
 
-	// Sets the alarm for the next thing to do: a run to start, or a run that has gone on too long to stop.
+	// Runs and archived sessions share the account's one alarm. Retry overdue deletions in a minute.
 	private async arm(): Promise<void> {
 		const { next } = this.sql.exec<{ next: number | null }>("SELECT MIN(next) AS next FROM schedules WHERE settings IS NOT NULL").one();
 		const { started } = this.sql.exec<{ started: number | null }>("SELECT MIN(started_at) AS started FROM runs WHERE state = 'running'").one();
+		const { expiry } = this.sql.exec<{ expiry: number | null }>("SELECT MIN(delete_at) AS expiry FROM sessions WHERE delete_at IS NOT NULL").one();
 		const times = [next, started === null ? null : started + RUN_LIMIT_MS].filter((time) => time !== null);
+		if (expiry !== null) times.push(expiry <= Date.now() ? Date.now() + 60_000 : expiry);
 		if (times.length === 0) await this.ctx.storage.deleteAlarm();
 		else await this.ctx.storage.setAlarm(Math.max(Math.min(...times), Date.now() + 1000));
 	}

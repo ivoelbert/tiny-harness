@@ -19,23 +19,31 @@ struct SessionGroup: Identifiable {
 
 extension AppModel {
 	// Projects in the order of their newest session. A session of an archived project, and a schedule's run, stay
-	// out of the list unless it, or a thread of it, is the session on show.
-	var groups: [SessionGroup] {
+	// out unless it or a thread of it is on show. Archived families always go together at the end, newest first.
+	var listing: (groups: [SessionGroup], archived: [Family]) {
 		var order: [String] = []
 		var families: [String: [Family]] = [:]
+		var archived: [Family] = []
 		let listed = Set(sessions.map(\.id))
 		var threads: [String: [SessionRow]] = [:]
 		for session in sessions { if let parent = session.parentId, listed.contains(parent) { threads[parent, default: []].append(session) } }
 		for session in sessions {
 			if let parent = session.parentId, listed.contains(parent) { continue }
 			let under = (threads[session.id] ?? []).sorted { $0.createdAt < $1.createdAt }
+			let family = Family(session: session, threads: under)
+			if session.deleteAt != nil { archived.append(family); continue }
 			let project = projects.first { $0.id == session.projectId }
 			if (project?.archived == true || session.run) && session.id != shown && !under.contains(where: { $0.id == shown }) { continue }
 			let key = project?.id ?? ""
 			if families[key] == nil { order.append(key) }
-			families[key, default: []].append(Family(session: session, threads: under))
+			families[key, default: []].append(family)
 		}
-		return order.map { key in SessionGroup(project: projects.first { $0.id == key }, families: families[key]!) }
+		let groups = order.map { key in SessionGroup(project: projects.first { $0.id == key }, families: families[key]!) }
+		return (groups, archived.sorted { $0.session.deleteAt! > $1.session.deleteAt! })
+	}
+
+	func sessions(in project: Project) -> [SessionRow] {
+		sessions.filter { $0.projectId == project.id && $0.isActiveSession }
 	}
 
 	// Whether a session's threads are folded away. The thread on show always shows.
@@ -48,9 +56,12 @@ extension AppModel {
 		let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
 		guard !needle.isEmpty else { return ([], []) }
 		let found = { (text: String) in text.lowercased().contains(needle) }
+		let archived = Set(sessions.filter { $0.deleteAt != nil }.map(\.id))
 		return (
 			projects.filter { found($0.name) },
-			sessions.filter { row in !row.run && found("\(projectName(row.projectId) ?? "") \(Words.title(row.title))") }
+			sessions.filter { row in
+				!row.run && !archived.contains(row.parentId ?? row.id) && found("\(projectName(row.projectId) ?? "") \(Words.title(row.title))")
+			}
 		)
 	}
 
