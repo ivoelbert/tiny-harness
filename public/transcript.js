@@ -1,7 +1,7 @@
 // The open session's transcript: how each stored event is drawn, the status of the turn that runs, the button that
 // sends or stops, scrolling with the newest output, and the plan's usage the events report.
 import { render } from "./markdown.js";
-import { state, modelText } from "./state.js";
+import { state, modelText, readyToSend } from "./state.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { sessionServers, titleOf, MARKS } from "./connections.js";
 import { showProposal, settleProposal } from "./schedules.js";
@@ -37,7 +37,8 @@ export function updateAct() {
 	const { current } = state;
 	const act = $("act");
 	const running = current.running && current.ready;
-	const empty = !$("input").value.trim();
+	const empty = !readyToSend(current.draft);
+	$("retry").disabled = empty;
 	act.classList.toggle("running", running);
 	act.setAttribute("aria-label", running ? "Stop" : "Send");
 	act.disabled = running ? !current.id || (current.sending && !current.started) || current.stopping : !current.ready || current.sending || empty;
@@ -254,15 +255,16 @@ export function showQueued(message) {
 	const { id, text, agent } = message;
 	if (id && current.queued.has(id)) return;
 	const row = el("li");
-	const preview = el("span", "cut grow", text);
-	preview.title = text;
+	const caption = message.previews?.length ? [plural(message.previews.length, "image"), text].filter(Boolean).join(" · ") : text;
+	const preview = el("span", "cut grow", caption);
+	preview.title = caption;
 	row.append(el("span", "", agent ? "Agent queued" : "Queued"), preview);
 	if (id) {
 		const cancel = el("button", "icon-btn");
 		cancel.type = "button";
 		cancel.dataset.id = id;
 		cancel.title = "Remove from queue";
-		cancel.setAttribute("aria-label", `Remove from queue: ${text}`);
+		cancel.setAttribute("aria-label", `Remove from queue: ${caption}`);
 		cancel.append(icon("x"));
 		row.append(cancel);
 	}
@@ -278,20 +280,32 @@ export function unqueue(session, key) {
 	return session.queued.delete(key);
 }
 
+// Different image-only messages have the same empty text.
+function sameMessage(sent, event) {
+	return sent?.text === event.text && (sent.previews ?? []).join() === (event.previews ?? []).join();
+}
+
 // Only a direct send or a new queue entry can confirm a local submission, never delivery of an older one.
 function confirmQueued(event) {
 	if (event.agent || event.scheduled) return;
 	const { current } = state;
 	for (const key of current.queued.keys()) {
-		if (key.text === event.text && key.model === event.model && key.effort === event.effort) return unqueue(current, key);
+		if (sameMessage(key, event) && key.model === event.model && key.effort === event.effort) return unqueue(current, key);
 	}
 }
 
 // A schedule sends the person's saved words. Messages between agents aren't the person's, in either direction.
-export function showUserMessage({ text, model, effort, scheduled, agent, fromThread, queuedId }) {
+export function showUserMessage({ text, previews, model, effort, scheduled, agent, fromThread, queuedId }) {
 	$("welcome").hidden = true;
 	const turn = el("div", "turn-start");
-	turn.append(el("div", agent ? "user from-agent" : "user", text));
+	if (previews?.length) {
+		const strip = el("div", "sent-images");
+		for (const [i, preview] of previews.entries()) {
+			strip.append(pictureButton(`Image ${i + 1} preview`, `data:image/jpeg;base64,${preview}`));
+		}
+		turn.append(strip);
+	}
+	if (text) turn.append(el("div", agent ? "user from-agent" : "user", text));
 	let sender = scheduled ? "Sent by its schedule" : "";
 	if (fromThread) sender = `From thread “${fromThread}”`;
 	else if (agent) {
@@ -475,19 +489,10 @@ function showToolResult(block, at) {
 	if (pictures.length > 0) {
 		const strip = el("div", "pictures");
 		for (const picture of pictures) {
-			const button = el("button", "picture");
-			button.type = "button";
-			button.setAttribute("aria-label", "Open the picture");
-			const image = el("img");
-			image.alt = "Picture the agent received from this command";
-			image.src = `data:${picture.source.media_type};base64,${picture.source.data}`;
+			const button = pictureButton("Open the picture", `data:${picture.source.media_type};base64,${picture.source.data}`);
+			const image = button.firstChild;
 			// A picture of a few pixels is drawn larger, with sharp edges, so it can be seen at all.
 			image.addEventListener("load", () => image.classList.toggle("tiny", image.naturalWidth < 48 && image.naturalHeight < 48), { once: true });
-			button.append(image);
-			button.addEventListener("click", () => {
-				$("viewer-img").src = image.src;
-				$("viewer").showModal();
-			});
 			strip.append(button);
 		}
 		const pinned = current.ready && nearBottom();
@@ -496,7 +501,23 @@ function showToolResult(block, at) {
 	}
 	if (current.running) setStatus("Working");
 }
+
+export function pictureButton(label, preview, full = preview) {
+	const button = el("button", "picture");
+	button.type = "button";
+	button.setAttribute("aria-label", label);
+	const image = el("img");
+	image.alt = "";
+	image.src = preview;
+	button.append(image);
+	button.addEventListener("click", () => {
+		$("viewer-img").src = full;
+		$("viewer").showModal();
+	});
+	return button;
+}
 $("viewer").addEventListener("click", () => $("viewer").close());
+$("viewer").addEventListener("close", () => $("viewer-img").removeAttribute("src"));
 
 // A command that never got a result, because the turn ended first.
 function settlePending() {
@@ -562,7 +583,7 @@ export function show(event) {
 			// The message the person just sent is already on the page.
 			const shown = current.sent;
 			current.sent = null;
-			if (shown?.text !== event.text || event.agent || event.queuedId) {
+			if (!sameMessage(shown, event) || event.agent || event.queuedId) {
 				shown?.node.remove();
 				showUserMessage(event);
 			} else shown.confirmed = true;

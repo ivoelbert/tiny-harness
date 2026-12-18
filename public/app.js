@@ -3,14 +3,14 @@
 // The parts live in their own modules: ui.js (small shared pieces), api.js, state.js, claude.js, connections.js, and
 // transcript.js (drawing one session). This one ties them together.
 import { api, onSignedOut } from "./api.js";
-import { state, listed, familyRoot, NEON, CODEX, planFor, newSessionModels, effortsFor } from "./state.js";
+import { state, listed, familyRoot, hasDraft, readyToSend, NEON, CODEX, planFor, newSessionModels, effortsFor } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
 import { openPlan, planHooks } from "./claude.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, showSetup, find } from "./projects.js";
 import { scheduleHooks, setSchedules, openCalendar, calendarPath, runDetail, timezone } from "./schedules.js";
-import { hooks, blankSession, show, mount, readingPosition, loader, showUserMessage, showQueued, unqueue, setRunning, paintRunning, setLive, showUsage, usageKey, setStatus, updateAct, stopTimer } from "./transcript.js";
+import { hooks, blankSession, show, mount, readingPosition, loader, pictureButton, showUserMessage, showQueued, unqueue, setRunning, paintRunning, setLive, showUsage, usageKey, setStatus, updateAct, stopTimer } from "./transcript.js";
 
 state.current = blankSession(null);
 // Sessions opened in this tab, most recent last, so going back to one shows it at once and reads only newer events.
@@ -388,7 +388,7 @@ function sessionLink(session, open, busy = session.running) {
 		link.append(text);
 	} else link.append(title);
 	if (busy) link.append(el("span", "morph small"));
-	else if (session.draft?.text) link.append(el("span", "draft", "draft"));
+	else if (hasDraft(session)) link.append(el("span", "draft", "draft"));
 	link.addEventListener("contextmenu", (event) => openContextMenu(event, link, session.id));
 	link.addEventListener("click", (event) => {
 		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -555,7 +555,7 @@ function startingModel(project) {
 
 // If a draft lost access, leave its provider alone until the person chooses another one.
 function unavailableDraft(session) {
-	return !session.id && session.draft?.text && state.me[planFor(session.model)] === undefined;
+	return !session.id && hasDraft(session) && state.me[planFor(session.model)] === undefined;
 }
 
 function renderWorkspace() {
@@ -613,9 +613,9 @@ function openSession(id, { history: how = "replace", projectId = null, carryDraf
 		if (!id && state.project) session.setup = startingPoint(state.project);
 		session.draft = row ? (row.draft ??= {}) : {};
 	}
-	if (!id && !session.sending && !session.draft.text) {
+	if (!id && !session.sending && !hasDraft(session)) {
 		// Take the draft and its explicit choice, not the previous project's default.
-		if (carryDraft && !previous.id && previous.draft?.text) {
+		if (carryDraft && !previous.id && hasDraft(previous)) {
 			if (unavailableDraft(previous)) previous.draft.model = previous.model;
 			session.draft = previous.draft;
 			previous.draft = {};
@@ -638,6 +638,7 @@ function openSession(id, { history: how = "replace", projectId = null, carryDraf
 	showWelcome(!session.sending && (!id || session.started === false));
 	setLive(session.liveText ? "text" : "", session.liveText ?? "");
 	input.value = session.draft.text ?? "";
+	renderImages();
 	resizeInput();
 	paintRunning();
 	renderWorkspace();
@@ -753,7 +754,7 @@ hooks.openThread = async (id) => {
 
 projectHooks.fresh = (projectId, carryDraft) => openSession(null, { history: "push", projectId, carryDraft });
 projectHooks.open = (id) => openSession(id, { history: "push" });
-projectHooks.hasDraft = (id) => blanks.get(id)?.draft.text;
+projectHooks.hasDraft = (id) => hasDraft(blanks.get(id));
 projectHooks.updated = (project, modelChanged) => {
 	const blank = blanks.get(project.id);
 	if (blank && !blank.sending) {
@@ -969,8 +970,87 @@ function renameSession(id, inList) {
 // ---- Writing to the agent ----
 
 const input = $("input");
+
+// Bound both the agent's input and the much smaller copy replayed in the transcript.
+function jpeg(bitmap, edge, limit) {
+	const canvas = document.createElement("canvas");
+	const context = canvas.getContext("2d");
+	let scale = Math.min(1, edge / Math.max(bitmap.width, bitmap.height));
+	for (;;) {
+		canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+		canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+		context.fillStyle = "white";
+		context.fillRect(0, 0, canvas.width, canvas.height);
+		context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+		for (const quality of [0.9, 0.75]) {
+			const data = canvas.toDataURL("image/jpeg", quality).split(",")[1];
+			if (!data) throw new Error("Image encoding failed");
+			if (data.length <= limit) return data;
+		}
+		scale *= 0.75;
+	}
+}
+
+function renderImages() {
+	const { draft } = state.current;
+	$("attachments").replaceChildren(...(draft.images ?? []).map((image, i) => {
+		const tile = el("div", "attachment");
+		if (image.preview) tile.append(pictureButton(`Preview image ${i + 1}`, `data:image/jpeg;base64,${image.preview}`, `data:image/jpeg;base64,${image.data}`));
+		const remove = el("button", "icon-btn floating");
+		remove.type = "button";
+		remove.setAttribute("aria-label", `Remove image ${i + 1}`);
+		remove.append(icon("x", "icon-sm"));
+		remove.onclick = () => {
+			draft.images.splice(i, 1);
+			imagesChanged(draft);
+			input.focus({ preventScroll: true });
+		};
+		tile.append(remove);
+		return tile;
+	}));
+}
+
+function imagesChanged(draft) {
+	if (!state.me) return;
+	if (draft === state.current.draft) {
+		renderImages();
+		updateAct();
+	}
+	renderSessions();
+}
+
+input.addEventListener("paste", async (event) => {
+	const files = [...event.clipboardData.files].filter(file => file.type.startsWith("image/"));
+	if (!files.length) return;
+	event.preventDefault();
+	const { draft } = state.current;
+	draft.images ??= [];
+	if (draft.images.length + files.length + (state.current.sendingImages ?? 0) > 4) return toast("Send up to four images at a time.", "alert");
+	// Reserve each place before decoding. A second paste or a switch of sessions must not reorder images.
+	const slots = files.map(() => ({}));
+	draft.images.push(...slots);
+	imagesChanged(draft);
+	for (const [i, file] of files.entries()) {
+		const image = slots[i];
+		if (!draft.images?.includes(image)) continue;
+		let bitmap;
+		try {
+			bitmap = await createImageBitmap(file);
+			if (!draft.images?.includes(image)) continue;
+			image.preview = jpeg(bitmap, 200, 24_000);
+			image.data = jpeg(bitmap, 2000, 1_000_000);
+		} catch {
+			if (!draft.images?.includes(image)) continue;
+			draft.images = draft.images.filter(item => item !== image);
+			toast("Couldn’t read that image. Try copying a screenshot instead.", "alert");
+		} finally {
+			bitmap?.close();
+			imagesChanged(draft);
+		}
+	}
+});
+
 function resizeInput() {
-	$("retry").disabled = !input.value.trim();
 	input.style.height = "auto";
 	input.style.height = `${input.scrollHeight}px`;
 	// The box scrolls only once it reaches its maximum height, so a short message shows no scrollbar.
@@ -1083,7 +1163,8 @@ $("composer").addEventListener("submit", async (event) => {
 	event.preventDefault();
 	const text = input.value;
 	const { current } = state;
-	if (!text.trim() || !current.ready || current.stopping || current.sending || $("composer").hidden) return;
+	if (!readyToSend(current.draft) || !current.ready || current.stopping || current.sending || $("composer").hidden) return;
+	const { images } = current.draft;
 	const plan = planFor(current.model);
 	if (state.me[plan] === undefined) return toast("This model is no longer available. Choose another model to send this draft.", "alert");
 	if (plan !== "claude" && state.me[plan]?.state !== "connected") return openPlan(plan);
@@ -1091,15 +1172,18 @@ $("composer").addEventListener("submit", async (event) => {
 	const { projectId, model, effort, connections } = current;
 	const branch = !current.started && current.setup?.repo ? current.setup.branch : undefined;
 	current.sending = true;
+	current.sendingImages = images?.length;
 	current.checkoutError = null;
 	renderProjectHeader();
 	renderSessionMcp();
 	renderModelMenu();
 	if (!queue) setRunning(true, branch ? `Checking out ${branch}` : "Starting");
 	// A follow-up leaves the running turn, its status and its clock alone, even if the request fails.
+	delete current.draft.images;
+	renderImages();
 	input.value = "";
 	input.dispatchEvent(new Event("input"));
-	const sent = { text, model, effort };
+	const sent = { text, model, effort, previews: images?.map(image => image.preview) };
 	if (queue) {
 		showQueued(sent);
 		input.focus({ preventScroll: true });
@@ -1134,7 +1218,7 @@ $("composer").addEventListener("submit", async (event) => {
 			}
 			renderSessions();
 		}
-		const answer = await api("POST", `/sessions/${current.id}/messages`, { text, model, effort, branch, timezone, queue: queue || undefined });
+		const answer = await api("POST", `/sessions/${current.id}/messages`, { text, images, model, effort, branch, timezone, queue: queue || undefined });
 		if (!answer.accepted) throw Object.assign(new Error(answer.reason), { code: answer.code });
 		current.started = true;
 		const session = listed(current.id);
@@ -1157,10 +1241,12 @@ $("composer").addEventListener("submit", async (event) => {
 				if (row) row.running = false;
 			}
 		}
-		current.draft.text = current.draft.text ? `${text}\n${current.draft.text}` : text;
+		if (images?.length) current.draft.images = [...images, ...(current.draft.images ?? [])];
+		if (text) current.draft.text = current.draft.text ? `${text}\n${current.draft.text}` : text;
 		current.draft.start = current.draft.end = text.length;
 		if (error.code === "checkout") current.checkoutError = error.message;
 		if (state.current === current) {
+			renderImages();
 			input.value = current.draft.text;
 			input.dispatchEvent(new Event("input"));
 			if (!current.started) {
@@ -1177,6 +1263,7 @@ $("composer").addEventListener("submit", async (event) => {
 		} else if (!current.checkoutError || state.current !== current) toast(error.message, "alert");
 	} finally {
 		current.sending = false;
+		current.sendingImages = 0;
 		if (state.current === current) {
 			renderWorkspace();
 			if (queue) updateAct();

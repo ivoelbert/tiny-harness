@@ -16,7 +16,7 @@ import { replyOf, type ThreadReply } from "./threads";
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
 // `agent` is set for a message the agent of a thread's session wrote, instead of the person.
 type SlackThread = { team: string; thread: string; event: string };
-export type Message = Preferences & { text: string; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; fromThread?: string; context?: string; slack?: SlackThread & { history: string } };
+export type Message = Preferences & { text: string; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; fromThread?: string; context?: string; slack?: SlackThread & { history: string } };
 type Delivery = { accepted: true; turn?: number; queued?: true; failed?: true } | { accepted: false; reason: string; code?: string };
 type Watch = { ids: string[]; mode: "next" | "all" };
 type Report = { id: string; running: boolean; outcome?: { ok: boolean; stopped: boolean } };
@@ -245,8 +245,10 @@ export class Session extends DurableObject<Env> {
 		if (this.turn?.stopping) return { accepted: false, reason: "Stopping. Send again when the turn ends." };
 		if (this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM pending").one().n >= 32) return { accepted: false, reason: "The queue is full. Remove a message or wait for one to run." };
 		const id = crypto.randomUUID();
-		this.sql.exec("INSERT INTO pending VALUES (?, ?)", id, JSON.stringify(message));
-		this.append({ type: "harness.queued", id, text: message.text, model: message.model, effort: message.effort, agent: message.agent });
+		const json = JSON.stringify(message);
+		if (new TextEncoder().encode(json).length > 7_900_000) return { accepted: false, reason: "This message is too large to queue. Send fewer images or less text." };
+		this.sql.exec("INSERT INTO pending VALUES (?, ?)", id, json);
+		this.append({ type: "harness.queued", id, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, agent: message.agent });
 		if (this.turn?.waiting) this.ctx.waitUntil(this.exclusive(() => this.settle()));
 		return { accepted: true, queued: true };
 	}
@@ -257,7 +259,7 @@ export class Session extends DurableObject<Env> {
 		return true;
 	}
 
-	private begin(id: string, n: number, message: { text: string; model: string; effort: string; agent?: boolean; fromThread?: string }, scheduled?: boolean, queuedId?: string): Turn {
+	private begin(id: string, n: number, message: { text: string; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string }, scheduled?: boolean, queuedId?: string): Turn {
 		const turn: Turn = { id, n, offset: 0, stopping: false, neon: runnerFor(message.model) ? crypto.randomUUID() : undefined };
 		this.turn = turn;
 		this.kv.put("turn", turn);
@@ -265,7 +267,7 @@ export class Session extends DurableObject<Env> {
 		this.kv.put(`before:${n}`, this.lastSeq());
 		this.kv.put("name", id);
 		this.kv.delete("inspectOnly");
-		this.append({ type: "harness.user", turn: n, text: message.text, model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, queuedId });
+		this.append({ type: "harness.user", turn: n, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, queuedId });
 		return turn;
 	}
 
@@ -302,16 +304,28 @@ export class Session extends DurableObject<Env> {
 		}
 		try {
 			if (turn.stopping) return { accepted: true, turn: n };
-			const stdin = message.context ? `${message.context}\n${message.text}` : message.text;
+			let stdin = message.context ? `${message.context}\n${message.text}` : message.text;
+			const images = message.images?.map(image => image.data);
 			if (turn.neon) {
 				const installed = await this.run(INSTALL_JOB, []);
 				if (installed.exitCode !== 0) throw new Error("Couldn’t install the job command.");
-				const error = await this.runner().launch({ session: id, key: turn.neon, user: this.owner()! }, { model: message.model, effort: message.effort }, stdin, origin);
+				// Antigravity's stream input accepts only text, but its MCP results support images.
+				const gemini = this.provider() === "gemini";
+				if (gemini && images) {
+					this.kv.put("attachments", images);
+					stdin = `The user attached ${images.length} image(s). Call mcp_tiny_bash with the exact command "view-attachments" to see them before answering.\n${stdin}`;
+				}
+				const error = await this.runner().launch({ session: id, key: turn.neon, user: this.owner()! }, { model: message.model, effort: message.effort }, stdin, origin, gemini ? undefined : images);
 				if (error) {
 					await this.finish(turn, 1, error);
 					return { accepted: true, turn: n, failed: true };
 				}
 			} else {
+				if (images) {
+					const content: unknown[] = images.map(data => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } }));
+					if (stdin.trim()) content.push({ type: "text", text: stdin });
+					stdin = JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n";
+				}
 				await this.launch(turn, stdin, [this.claudeSession(), ...claudeCommand(message, this.machine(), setup, origin)]);
 			}
 			this.follow();
@@ -626,6 +640,11 @@ export class Session extends DurableObject<Env> {
 	async workspaceShell(user: string, key: string, command: string) {
 		const turn = this.turn;
 		if (!key || !this.container.running || !turn || turn.neon !== key || turn.stopping || turn.neonDone || this.owner() !== user) return;
+		if (command.trim() === "view-attachments" && this.provider() === "gemini") {
+			const images = this.kv.get<string[]>("attachments");
+			if (images) return { content: images.map(data => ({ type: "image", mimeType: "image/jpeg", data })) };
+			return { isError: true, content: [{ type: "text", text: "No images attached to this turn." }] };
+		}
 		const id = crypto.randomUUID();
 		this.append({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", id, input: { command } }] } });
 		const controller = new AbortController();
@@ -868,6 +887,7 @@ export class Session extends DurableObject<Env> {
 	}
 
 	private async finish(turn: Turn, exitCode: number | null, error?: string, lost?: true): Promise<void> {
+		if (turn.neon) this.kv.delete("attachments");
 		let resume: Message | undefined;
 		if (exitCode === 0 && !turn.stopping && turn.watch) {
 			const { ids, mode } = turn.watch;
@@ -1208,6 +1228,7 @@ function claudeCommand(message: Message, machine: keyof typeof MACHINES, setup?:
 	const prompt = SYSTEM_PROMPT + capacity + originPrompt(origin);
 	return [
 		"claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+		...(message.images ? ["--input-format", "stream-json"] : []),
 		"--tools", "Bash",
 		"--system-prompt", setup?.instructions ? `${prompt}\n# Project instructions\n\n${setup.instructions}` : prompt,
 		"--setting-sources", "",

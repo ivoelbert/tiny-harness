@@ -107,6 +107,7 @@ enum Th {
 	static let row: CGFloat = phone ? 44 : 34
 	static let listRow: CGFloat = phone ? 44 : 38
 	static let chip: CGFloat = phone ? 36 : 30
+	static let thumbnail: CGFloat = phone ? 64 : 56
 }
 
 extension Color {

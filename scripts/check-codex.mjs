@@ -120,6 +120,7 @@ supports_websockets=false
 		if (endpoint) break;
 	}
 	assert.ok(endpoint);
+	const jpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/wAALCAAQABABAREA/8QAFQABAQAAAAAAAAAAAAAAAAAAAAL/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAA/AIAf/9k=";
 	const turn = (text, ...resume) => new Promise((resolve, reject) => {
 		const workspace = resume.length ? "/mcp/resumed" : text === "Sibling question" ? "/mcp/sibling" : "/mcp";
 		const proc = execFile(process.execPath, ["--input-type=module", "-e", CODEX_TURN, endpoint, "gpt-6.3-astra", "high", url + workspace, ...resume], { cwd: home, env, timeout: 10000 }, (error, stdout) => {
@@ -128,7 +129,8 @@ supports_websockets=false
 		});
 		// Existing sessions started before the thread instructions were added.
 		const prompt = text === "First question" ? "Use the remote workspace." : CODEX_PROMPT;
-		proc.stdin.end(JSON.stringify({ prompt, text, update: resume.length ? THREADS_PROMPT : undefined }));
+		const images = text === "Sibling question" ? [jpeg] : undefined;
+		proc.stdin.end(JSON.stringify({ prompt, text, images, update: resume.length ? THREADS_PROMPT : undefined }));
 	});
 	const history = (...args) => new Promise((resolve, reject) => {
 		const proc = execFile(process.execPath, ["--input-type=module", "-", "codex", ...args], { cwd: home, env, timeout: 10000 }, (error, stdout) => {
@@ -138,6 +140,9 @@ supports_websockets=false
 		proc.stdin.end(PRIVATE_FORK);
 	});
 	const [first, sibling] = await Promise.all([turn("First question"), turn("Sibling question")]);
+	const withImage = requests.filter(request => request.input.some(item => item.role === "user" && item.content.some(part => part.type === "input_image" && part.image_url === `data:image/jpeg;base64,${jpeg}`)));
+	assert.equal(withImage.length, 2);
+	assert.ok(withImage.every(request => JSON.stringify(request.input).includes("Sibling question")));
 	assert.deepEqual(calls.sort(), [["/mcp", "bash", command], ["/mcp/sibling", "bash", "pwd"]]);
 	assert.notEqual(first[0].session_id, sibling[0].session_id);
 	assert.equal(sibling.at(-1).result, "Sibling reply");

@@ -6,6 +6,32 @@ import AppKit
 import UIKit
 #endif
 import SwiftUI
+import UniformTypeIdentifiers
+
+private struct DraftImage: View {
+	let picture: Picture
+	let number: Int
+	let remove: () -> Void
+	@State private var hovered = false
+	@FocusState private var focused: Bool
+
+	var body: some View {
+		ZStack(alignment: .topTrailing) {
+			ImagePreview(picture: picture, side: Th.thumbnail)
+				.accessibilityHidden(true)
+				.padding([.top, .trailing], 8)
+			Button(action: remove) { Icon(name: "x", size: 14, weight: 2.2) }
+				.buttonStyle(FloatingStyle(diameter: Th.phone ? 20 : 18, target: Th.phone ? Th.row : 22, visible: Th.phone || hovered || focused))
+				.focused($focused)
+				.focusShape(Circle())
+				.offset(x: Th.phone ? 10 : 0, y: Th.phone ? -10 : 0)
+				.accessibilityLabel("Remove image \(number)")
+				.help("Remove image")
+		}
+		.onHover { hovered = $0 }
+		.animation(Th.ease(0.12), value: hovered)
+	}
+}
 
 struct Composer: View {
 	@Environment(AppModel.self) private var app
@@ -16,6 +42,15 @@ struct Composer: View {
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 8) {
+			if !session.draftImages.isEmpty {
+				HStack(spacing: 6) {
+					ForEach(Array(session.draftImages.enumerated()), id: \.element.id) { index, image in
+						DraftImage(picture: image.preview, number: index + 1) {
+							session.draftImages.removeAll { $0.id == image.id }
+						}
+					}
+				}
+			}
 			ZStack(alignment: .topLeading) {
 				if session.draft.isEmpty {
 					// A phone has room for fewer words, and the composer must not grow to hold its own hint.
@@ -24,7 +59,7 @@ struct Composer: View {
 						.allowsHitTesting(false).accessibilityHidden(true)
 				}
 				// Only the session on show answers a request to write. An iPhone keeps the screens under it alive.
-				ComposerText(text: $session.draft, focused: $focused, height: $height, writing: app.current === session ? shell.writing : 0) { Task { await session.send() } }
+				ComposerText(text: $session.draft, focused: $focused, height: $height, writing: app.current === session ? shell.writing : 0, onPaste: session.paste) { Task { await session.send() } }
 					.frame(height: height)
 			}
 			HStack(spacing: 4) {
@@ -32,7 +67,7 @@ struct Composer: View {
 				// It gives way first when the composer is narrow.
 				ConnectionsChip(session: session)
 				Spacer(minLength: 0)
-				if session.ready && session.running && session.hasText {
+				if session.ready && session.running && session.hasDraft {
 					Button("Queue") { Task { await session.send() } }
 						.buttonStyle(.paper(.plain))
 						.fixedSize()
@@ -70,6 +105,11 @@ struct QueuedMessages: View {
 					HStack(spacing: 10) {
 						Text(message.fromAgent ? "Queued by agent" : "Queued")
 							.font(.jost(12.5, 600)).foregroundStyle(Th.ink2).fixedSize()
+						if !message.previews.isEmpty {
+							HStack(spacing: 4) {
+								ForEach(message.previews) { ImagePreview(picture: $0, side: 24) }
+							}
+						}
 						Text(message.text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
 							.font(.geist(Th.text)).lineLimit(1).truncationMode(.tail)
 							.frame(maxWidth: .infinity, alignment: .leading)
@@ -79,7 +119,7 @@ struct QueuedMessages: View {
 							.disabled(message.submitting || message.cancelling || session.stopping)
 							.opacity(message.submitting ? 0 : 1)
 							.help("Remove from queue")
-							.accessibilityLabel("Remove from queue: \(message.text)")
+							.accessibilityLabel("Remove from queue: \(message.text.isEmpty ? Words.plural(message.previews.count, "image") : message.text)")
 							.accessibilityIdentifier("cancel-queued-\(message.id)")
 					}
 					.frame(height: 34).padding(.horizontal, 16)
@@ -104,10 +144,26 @@ struct ComposerText: NSViewRepresentable {
 	@Binding var height: CGFloat
 	// Changes when the person asked to write: a new session, or Return on a session in the list.
 	let writing: Int
+	let onPaste: ([Data]) -> Void
 	let onSubmit: () -> Void
 
 	final class Field: NSTextView {
 		var onFocus: (Bool) -> Void = { _ in }
+		var onPaste: ([Data]) -> Void = { _ in }
+
+		// Advertise images so the Edit menu enables Paste even though the field itself is plain text.
+		private static let imageTypes = NSImage.imageTypes.filter { UTType($0)?.conforms(to: .image) == true }.map { NSPasteboard.PasteboardType($0) }
+		override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { super.readablePasteboardTypes + Self.imageTypes }
+
+		override func paste(_ sender: Any?) {
+			var images: [Data] = []
+			for item in NSPasteboard.general.pasteboardItems ?? [] {
+				guard let type = item.availableType(from: Self.imageTypes), let data = item.data(forType: type) else { continue }
+				images.append(data)
+				if images.count > PastedImage.limit { break }
+			}
+			if images.isEmpty { super.paste(sender) } else { onPaste(images) }
+		}
 
 		override func becomeFirstResponder() -> Bool {
 			let became = super.becomeFirstResponder()
@@ -138,6 +194,7 @@ struct ComposerText: NSViewRepresentable {
 		let field = Field()
 		field.delegate = context.coordinator
 		field.onFocus = { value in DispatchQueue.main.async { context.coordinator.parent.focused = value } }
+		field.onPaste = { context.coordinator.parent.onPaste($0) }
 		field.drawsBackground = false
 		field.isRichText = false
 		field.allowsUndo = true
@@ -230,6 +287,7 @@ struct ComposerText: UIViewRepresentable {
 	@Binding var height: CGFloat
 	// Grows when the person asked to write: a new session.
 	let writing: Int
+	let onPaste: ([Data]) -> Void
 	let onSubmit: () -> Void
 
 	// The newest request to write that a composer answered. A new session's composer comes on screen after the request
@@ -237,10 +295,32 @@ struct ComposerText: UIViewRepresentable {
 	private static var answered = 0
 
 	final class Field: UITextView {
+		var onPaste: ([Data]) -> Void = { _ in }
 		var onSubmit: () -> Void = {}
 		var onWidth: () -> Void = {}
 		var wantsKeyboard = false
 		private var width: CGFloat = 0
+
+		override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+			if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return true }
+			return super.canPerformAction(action, withSender: sender)
+		}
+
+		override func paste(_ sender: Any?) {
+			let board = UIPasteboard.general
+			guard board.hasImages else { return super.paste(sender) }
+			// Read the source bytes so ImageIO can downsample before decoding a large photo.
+			let items = board.types(forItemSet: nil) ?? []
+			var images: [Data] = []
+			for (index, types) in items.enumerated() {
+				guard let type = types.first(where: { UTType($0)?.conforms(to: .image) == true }),
+				      let data = board.data(forPasteboardType: type, inItemSet: IndexSet(integer: index))?.first else { continue }
+				images.append(data)
+				if images.count > PastedImage.limit { break }
+			}
+			if images.isEmpty { images = board.images?.prefix(PastedImage.limit + 1).compactMap { $0.pngData() } ?? [] }
+			if images.isEmpty { super.paste(sender) } else { onPaste(images) }
+		}
 
 		override func didMoveToWindow() {
 			super.didMoveToWindow()
@@ -271,6 +351,7 @@ struct ComposerText: UIViewRepresentable {
 		let coordinator = context.coordinator
 		let field = Field(usingTextLayoutManager: false)
 		field.delegate = coordinator
+		field.onPaste = { coordinator.parent.onPaste($0) }
 		field.onSubmit = { coordinator.parent.onSubmit() }
 		field.onWidth = { [weak field] in
 			guard let field else { return }
@@ -623,7 +704,7 @@ private struct ActButton: View {
 		let running = session.running && session.ready
 		let disabled = running
 			? session.id == nil || (session.sending && !session.started) || session.stopping
-			: !session.ready || session.sending || !session.hasText || session.planUnavailable
+			: !session.ready || session.sending || !session.hasDraft || session.planUnavailable
 		Button {
 			Task { if running { await session.stop() } else { await session.send() } }
 		} label: {

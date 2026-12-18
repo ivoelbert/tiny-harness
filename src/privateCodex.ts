@@ -21,7 +21,7 @@ export const CODEX_TURN = String.raw`
 import { readFileSync } from "node:fs";
 
 const [endpoint, model, effort, url, conversation] = process.argv.slice(1);
-const { prompt, text, update } = JSON.parse(readFileSync(0, "utf8"));
+const { prompt, text, update, images = [] } = JSON.parse(readFileSync(0, "utf8"));
 const socket = new WebSocket(endpoint);
 const send = (method, params) => socket.send(JSON.stringify({ id: method, method, params }));
 const emit = event => console.log(JSON.stringify(event));
@@ -65,7 +65,9 @@ socket.onmessage = ({ data }) => {
   }
   if (opened || id === "thread/inject_items") {
     if (stopping) return socket.close();
-    send("turn/start", { threadId: thread, effort, input: [{ type: "text", text }] });
+    const input = images.map(data => ({ type: "image", url: "data:image/jpeg;base64," + data }));
+    if (text.trim()) input.push({ type: "text", text });
+    send("turn/start", { threadId: thread, effort, input });
   } else if (id === "turn/start") {
     turn = result.turn.id;
     if (stopping) stop();

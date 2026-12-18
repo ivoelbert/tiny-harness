@@ -241,16 +241,31 @@ extension ButtonStyle where Self == LiftStyle {
 	static var lift: LiftStyle { LiftStyle() }
 }
 
+struct ImagePreviewStyle: ButtonStyle {
+	func makeBody(configuration: Configuration) -> some View {
+		ControlStyle { label, state in
+			label.opacity(!state.enabled ? 0.4 : state.down ? 0.65 : state.lit ? 0.85 : 1)
+		}
+		.makeBody(configuration: configuration)
+	}
+}
+
 // ---- A round button that floats over the content, such as the one that scrolls to the newest output ----
 
 struct FloatingStyle: ButtonStyle {
+	var diameter: CGFloat = 32
+	var target: CGFloat? = nil
+	var visible = true
+
 	func makeBody(configuration: Configuration) -> some View {
 		ControlStyle { label, state in
 			label
 				.foregroundStyle(Th.bg)
-				.frame(width: 32, height: 32)
+				.frame(width: diameter, height: diameter)
 				.background(Circle().fill(state.down ? Th.ink2 : Th.ink))
 				.offset(y: state.down ? 0 : state.lit ? -1 : 0)
+				.opacity(visible ? 1 : 0)
+				.frame(minWidth: target, minHeight: target)
 				.contentShape(Circle())
 		}
 		.makeBody(configuration: configuration)

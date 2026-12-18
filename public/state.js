@@ -5,6 +5,10 @@
 export const state = { me: null, projects: [], project: null, sessions: [], servers: [], schedules: [], current: null, view: "session" };
 export const listed = (id) => state.sessions.find((s) => s.id === id);
 export const familyRoot = (row) => row?.parentId ? listed(row.parentId) : row;
+export const hasDraft = (session) => !!(session?.draft?.text || session?.draft?.images?.length);
+export function readyToSend({ text, images = [] } = {}) {
+	return !!(text?.trim() || images.length) && images.length <= 4 && images.every(image => image.data);
+}
 
 const CLAUDE = [
 	{ value: "opus", label: "Opus", hint: "Strong all-rounder for long tasks" },

@@ -6,7 +6,7 @@ import Foundation
 import ImageIO
 import Observation
 
-// A picture a command returned to the agent, as the bytes it arrived in and its size in pixels.
+// A picture in the conversation, as the bytes it arrived in and its size in pixels.
 struct Picture: Identifiable, Equatable {
 	let id = UUID()
 	let data: Data
@@ -61,6 +61,7 @@ struct Item: Identifiable, Equatable {
 	var kind: Kind
 	var text = ""
 	var meta = ""
+	var previews: [Picture] = []
 	var steps: [Step] = []
 	// A successful turn ends before its disk necessarily finishes saving.
 	var turn: Int?
@@ -99,6 +100,7 @@ struct Item: Identifiable, Equatable {
 struct QueuedMessage: Identifiable {
 	let id: String
 	let text: String
+	let previews: [Picture]
 	let meta: String
 	let fromAgent: Bool
 	var submitting = false
@@ -172,6 +174,8 @@ final class SessionModel {
 	private(set) var forking: Int?
 	var started = false
 	var draft = ""
+	var draftImages: [PastedImage] = []
+	@ObservationIgnored private var sendingImages = 0
 	var model: String
 	// A choice in the composer follows the draft; a project's default stays in the project.
 	@ObservationIgnored var choseModel = false
@@ -197,12 +201,12 @@ final class SessionModel {
 	@ObservationIgnored private var nextID = 0
 	@ObservationIgnored private var task: Task<Void, Never>?
 	@ObservationIgnored private var heard = Date()
-	@ObservationIgnored private var sent: (id: Int, text: String)?
+	@ObservationIgnored private var sent: Item?
 	@ObservationIgnored private var summary: String?
 	@ObservationIgnored private var finishing: Task<Void, Never>?
 
 	var showStatus: Bool { running && ready }
-	var hasText: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+	var hasDraft: Bool { !draftImages.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 	var plan: Plan { Plan(model: model) }
 	var planUnavailable: Bool { app?.plans.contains(plan) != true }
 	var modelName: String { Self.modelName(model) }
@@ -357,18 +361,20 @@ final class SessionModel {
 		switch event["type"] as? String ?? "" {
 		case "harness.queued":
 			guard let id = event["id"] as? String, let text = event["text"] as? String, !queued.contains(where: { $0.id == id }) else { break }
-			if event["agent"] as? Bool != true { confirmSubmission(text) }
+			let previews = Self.previews(event)
+			if event["agent"] as? Bool != true { confirmSubmission(text, previews) }
 			let meta = Self.meta(event["model"] as? String, event["effort"] as? String)
-			queued.append(QueuedMessage(id: id, text: text, meta: meta, fromAgent: event["agent"] as? Bool == true))
+			queued.append(QueuedMessage(id: id, text: text, previews: previews, meta: meta, fromAgent: event["agent"] as? Bool == true))
 		case "harness.unqueued":
 			if let id = event["id"] as? String { queued.removeAll { $0.id == id } }
 		case "harness.user":
 			let text = event["text"] as? String ?? ""
+			let previews = Self.previews(event)
 			let agent = event["agent"] as? Bool == true
 			if let id = event["queuedId"] as? String { queued.removeAll { $0.id == id } }
-			else if !agent, event["scheduled"] as? Bool != true { confirmSubmission(text) }
+			else if !agent, event["scheduled"] as? Bool != true { confirmSubmission(text, previews) }
 			// The message the person just sent is already on screen.
-			if sent?.text != text || agent || event["queuedId"] != nil {
+			if sent?.text != text || sent?.previews.map(\.data) != previews.map(\.data) || agent || event["queuedId"] != nil {
 				if let shown = sent { items.removeAll { $0.id == shown.id } }
 				var sender = ""
 				if let title = event["fromThread"] as? String { sender = "From thread “\(title)”" }
@@ -379,6 +385,7 @@ final class SessionModel {
 				else if event["scheduled"] as? Bool == true { sender = "Sent by its schedule" }
 				let meta = Self.meta(event["model"] as? String, event["effort"] as? String)
 				var item = make(.user, text: text, meta: [sender, meta].filter { !$0.isEmpty }.joined(separator: " · "))
+				item.previews = previews
 				item.fromAgent = agent
 				items.append(item)
 				status = "Starting"
@@ -669,38 +676,68 @@ final class SessionModel {
 
 	// ---- Writing to the agent ----
 
+	func paste(_ images: [Data]) {
+		// Reserve room for a failed send to return to the draft without losing later pastes.
+		guard draftImages.count + sendingImages + images.count <= PastedImage.limit else {
+			app?.report("You can send up to \(PastedImage.limit) images in one message.")
+			return
+		}
+		let pasted = images.compactMap(PastedImage.init)
+		guard pasted.count == images.count else { app?.report("Couldn’t read the pasted image."); return }
+		draftImages.append(contentsOf: pasted)
+	}
+
+	private static func previews(_ event: [String: Any]) -> [Picture] {
+		let encoded = event["previews"] as? [String] ?? []
+		return encoded.prefix(PastedImage.limit).compactMap { text in
+			guard text.utf8.count <= 24_000, let data = Data(base64Encoded: text), data.starts(with: [0xff, 0xd8]),
+			      let size = pixels(data), max(size.width, size.height) <= 200 else { return nil }
+			return Picture(data: data, size: size)
+		}
+	}
+
 	// Before a queue id arrives, two identical submissions are distinguished by their order.
-	private func confirmSubmission(_ text: String) {
-		if let index = submissions.firstIndex(where: { $0.text == text }) { submissions.remove(at: index) }
+	private func confirmSubmission(_ text: String, _ previews: [Picture]) {
+		if let index = submissions.firstIndex(where: { $0.text == text && $0.previews.map(\.data) == previews.map(\.data) }) { submissions.remove(at: index) }
 	}
 
 	// An idle session shows the message at once. While busy only the stream knows whether the new message
 	// queued or started a turn straight away, and we must not disturb the turn already on screen.
 	func send() async {
-		guard let app, hasText, ready, !sending, !stopping, !planUnavailable, app.archive(for: id) == nil else { return }
+		guard let app, hasDraft, ready, !sending, !stopping, !planUnavailable, app.archive(for: id) == nil else { return }
 		if plan != .claude && app.me?[plan]?.state != "connected" { app.sheet = .plan(plan); return }
 		let queue = running
 		let text = draft
+		let images = draftImages
+		let previews = images.map(\.preview)
 		let model = self.model, effort = self.effort
 		let submission = UUID().uuidString
 		let branch = !started ? setup.flatMap { $0.branch.isEmpty ? nil : $0.branch } : nil
 		sending = true
-		defer { sending = false }
+		sendingImages = images.count
+		defer { sending = false; sendingImages = 0 }
 		error = nil
 		checkoutError = nil
 		draft = ""
+		draftImages = []
 		if queue {
-			submissions.append(QueuedMessage(id: submission, text: text, meta: Self.meta(model, effort), fromAgent: false, submitting: true))
+			submissions.append(QueuedMessage(id: submission, text: text, previews: previews, meta: Self.meta(model, effort), fromAgent: false, submitting: true))
 		} else {
 			status = branch.map { "Checking out \($0)" } ?? "Starting"
 			startedAt = Date()
 			setRunning(true)
-			let shown = make(.user, text: text, meta: Self.meta(model, effort))
+			var shown = make(.user, text: text, meta: Self.meta(model, effort))
+			shown.previews = previews
 			items.append(shown)
-			sent = (shown.id, text)
+			sent = shown
 		}
 		app.askToNotify()
 		do {
+			var attachments: [[String: String]] = []
+			for image in images {
+				guard let data = await image.data.value else { throw APIError(message: "Couldn’t prepare the image. Remove it and try pasting it again.") }
+				attachments.append(["data": data, "preview": image.preview.data.base64EncodedString()])
+			}
 			// A switch flipped a moment ago must reach the Worker before the turn can use it.
 			if !(await app.mcp.waitForSaves(self)) { throw APIError(message: "Check the session’s connections before sending again.") }
 			if id == nil {
@@ -718,6 +755,7 @@ final class SessionModel {
 			}
 			// Where the person is, for the times of a schedule the agent proposes in this session.
 			var body: [String: Any] = ["text": text, "model": model, "effort": effort, "timezone": TimeZone.current.identifier]
+			if !attachments.isEmpty { body["images"] = attachments }
 			if let branch { body["branch"] = branch }
 			if queue { body["queue"] = true }
 			let answer = try await app.api.object("POST", "/sessions/\(id!)/messages", body)
@@ -736,7 +774,8 @@ final class SessionModel {
 				items.removeAll { $0.id == shown.id }
 				sent = nil
 			}
-			draft = draft.isEmpty ? text : text + "\n" + draft
+			if !text.isEmpty { draft = draft.isEmpty ? text : text + "\n" + draft }
+			draftImages.insert(contentsOf: images, at: 0)
 			let code = (error as? APIError)?.code
 			if code == "checkout" { checkoutError = error.localizedDescription }
 			if code == "\(plan.rawValue)-missing", app.current === self { app.planEnded(plan) }

@@ -391,21 +391,35 @@ struct Avatar: View {
 	}
 }
 
-// Pictures a command returned, decoded once each.
+// Keep the whole screenshot visible, including the edges of a tall phone screen.
+struct ImagePreview: View {
+	let picture: Picture
+	let side: CGFloat
+
+	var body: some View {
+		Image(native: Pictures.image(picture))
+			.resizable().interpolation(.high).scaledToFit()
+			.frame(width: side, height: side)
+			.background(Th.fill)
+			.accessibilityLabel("Image")
+	}
+}
+
+// Reuse decoded pictures without keeping every past draft in memory.
 @MainActor
 enum Pictures {
-	private static var images: [UUID: NativeImage] = [:]
+	private static let images = NSCache<NSUUID, NativeImage>()
 
 	// A picture's points are its pixels, whatever density its file claims.
 	static func image(_ picture: Picture) -> NativeImage {
-		if let image = images[picture.id] { return image }
+		if let image = images.object(forKey: picture.id as NSUUID) { return image }
 		#if os(macOS)
 		let image = NSImage(data: picture.data) ?? NSImage()
 		image.size = picture.size
 		#else
 		let image = UIImage(data: picture.data, scale: 1) ?? UIImage()
 		#endif
-		images[picture.id] = image
+		images.setObject(image, forKey: picture.id as NSUUID)
 		return image
 	}
 

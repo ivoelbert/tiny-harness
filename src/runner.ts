@@ -206,7 +206,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	}
 
 	// Serialize changes to the shared home, not the lifetime of the detached CLI processes.
-	launch(run: Run, { model, effort }: Preferences, text: string, origin?: Origin) {
+	launch(run: Run, { model, effort }: Preferences, text: string, origin?: Origin, images?: string[]) {
 		return this.exclusive(async () => {
 			if (runnerFor(model) !== this.provider || !plansFor(this.env, run.user)[this.provider] || this.info()?.state !== "connected") return this.reconnect;
 			if (!this.machine.running) await this.start(this.snapshotId());
@@ -221,7 +221,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const prompt = (codex ? CODEX_PROMPT : NEON_PROMPT) + originPrompt(origin);
 			// Codex replays the original developer instructions on resume. Teach older conversations once.
 			const update = codex && conversation && !this.kv.get(`threads:${run.session}`) ? THREADS_PROMPT : undefined;
-			const launched = await this.run(DETACH, args, JSON.stringify({ prompt, text, update }), 120_000);
+			const launched = await this.run(DETACH, args, JSON.stringify({ prompt, text, update, images }), 120_000);
 			if (launched.exitCode) throw new Error("The agent did not start.");
 		});
 	}

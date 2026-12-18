@@ -287,7 +287,7 @@ final class AppModel {
 		let model = startingModel(project)
 		let effort = Plan(model: model).adjustedEffort(self.effort)
 		if let cached = blanks[projectId ?? ""] {
-			if !cached.sending && !cached.hasText && !cached.choseModel {
+			if !cached.sending && !cached.hasDraft && !cached.choseModel {
 				cached.model = model
 				cached.effort = effort
 			}
@@ -348,21 +348,23 @@ final class AppModel {
 	}
 
 	func hasDraft(_ id: String) -> Bool {
-		!(opened[id]?.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+		opened[id]?.hasDraft == true
 	}
 
 	func hasBlankDraft(_ projectId: String?) -> Bool {
-		!(blanks[projectId ?? ""]?.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+		blanks[projectId ?? ""]?.hasDraft == true
 	}
 
 	// Changing projects takes the draft and the person's choices along, unless that project has a draft of its own.
 	func fresh(_ projectId: String?, carry: Bool) {
 		let from = current!
-		let take = carry && place == .session && from.id == nil && projectId != from.projectId && !from.draft.isEmpty && !hasBlankDraft(projectId)
+		let take = carry && place == .session && from.id == nil && projectId != from.projectId && from.hasDraft && !hasBlankDraft(projectId)
 		open(nil, projectId: projectId)
 		guard take, !current.sending else { return }
 		current.draft = from.draft
+		current.draftImages = from.draftImages
 		from.draft = ""
+		from.draftImages = []
 		// A draft whose plan went away must still wait for an explicit choice in its new project.
 		if from.choseModel || from.planUnavailable {
 			current.model = from.model
@@ -386,7 +388,7 @@ final class AppModel {
 	func projectSaved(_ project: Project, modelChanged: Bool) {
 		guard let blank = blanks[project.id], !blank.sending else { return }
 		blank.setup = project.repo.isEmpty ? nil : (project.repo, project.branch)
-		if modelChanged, !blank.choseModel, !(blank.hasText && blank.planUnavailable) {
+		if modelChanged, !blank.choseModel, !(blank.hasDraft && blank.planUnavailable) {
 			blank.model = startingModel(project)
 			blank.effort = blank.plan.adjustedEffort(blank.effort)
 		}

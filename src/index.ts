@@ -67,14 +67,24 @@ const sameOrigin = (request: Request, url: URL) => {
 	return origin === null || origin === url.origin;
 };
 
+// The clients resize and flatten clipboard images to JPEG before sending them. Never pass a
+// client-supplied URL, path or content type to a CLI.
+function jpeg(value: unknown, limit: number): value is string {
+	return typeof value === "string" && value.length <= limit && value.length % 4 === 0
+		&& /^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(value) && atob(value.slice(-8)).endsWith("\xff\xd9");
+}
+
 function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | undefined {
 	if (typeof body !== "object" || body === null) return undefined;
-	const { text, model = defaults.model ?? "opus", effort = defaults.effort ?? "high", branch, timezone, queue } = body as Record<string, unknown>;
-	if (typeof text !== "string" || text.trim() === "" || text.length > MAX_MESSAGE_CHARS) return undefined;
+	const { text, images, model = defaults.model ?? "opus", effort = defaults.effort ?? "high", branch, timezone, queue } = body as Record<string, unknown>;
+	if (images !== undefined && (!Array.isArray(images) || images.length > 4 || images.some(image => !jpeg(image?.data, 1_000_000) || !jpeg(image?.preview, 24_000)))) return undefined;
+	if (typeof text !== "string" || (!text.trim() && !images?.length) || text.length > MAX_MESSAGE_CHARS) return undefined;
 	if (branch !== undefined && !validBranch(branch)) return undefined;
 	const choice = { model, effort };
-	return sessionPreferences(choice, defaults.model)
-		? { text, ...choice, branch, timezone: validTimezone(timezone) ? timezone : undefined, queue: queue === true } : undefined;
+	if (!sessionPreferences(choice, defaults.model)) return undefined;
+	const message: Message = { text, ...choice, branch, timezone: validTimezone(timezone) ? timezone : undefined, queue: queue === true };
+	if (images?.length) message.images = images.map(({ data, preview }) => ({ data, preview }));
+	return message;
 }
 
 function prepareProjects(env: Env, user: string, projects: Project[], maintenance = false) {
@@ -503,9 +513,9 @@ export default {
 			if (defaults.archived) return json({ error: "Restore the session before sending a message." }, 409);
 			const message = parseMessage(await request.json().catch(() => null), defaults);
 			if (!message) {
-				const error = runner === "codex" ? "Send text and choose a GPT model for this session."
-					: runner === "gemini" ? "Send text and choose Neon with low, medium, high or extra high effort."
-					: `Send JSON with text, and optionally model (${MODELS.join(", ")}) and effort (${EFFORTS.join(", ")}).`;
+				const error = runner === "codex" ? "Send text or images and choose a GPT model for this session."
+					: runner === "gemini" ? "Send text or images and choose Neon with low, medium, high or extra high effort."
+					: `Send JSON with text and optional images, model (${MODELS.join(", ")}) and effort (${EFFORTS.join(", ")}).`;
 				return json({ error }, 400);
 			}
 			if (runner === "gemini" && (await gemini?.info())?.state !== "connected") return json({ error: "Connect Gemini to send a message.", code: "gemini-missing" }, 409);
@@ -519,7 +529,7 @@ export default {
 			if (result.accepted && await registry.touch(id, timezone)) {
 				ctx.waitUntil(
 					(async () => {
-						const title = token ? await nameFor(token, message.text) : fallbackTitle(message.text);
+						const title = !message.text.trim() ? "Shared images" : token ? await nameFor(token, message.text) : fallbackTitle(message.text);
 						if (await registry.setTitle(id, title)) await session.announceTitle(title);
 					})(),
 				);

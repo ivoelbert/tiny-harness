@@ -420,6 +420,7 @@ actor Demo: Transport {
 		sessions[index]["run"] = false
 		if sessions[root]["ephemeralUntil"] != nil { sessions[root]["ephemeralUntil"] = now() + Self.week }
 		var message: [String: Any] = ["text": text, "model": body["model"] ?? "opus", "effort": body["effort"] ?? "high"]
+		if let images = body["images"] as? [[String: String]] { message["previews"] = images.compactMap { $0["preview"] } }
 		if busy {
 			message["type"] = "harness.queued"
 			message["id"] = self.id("queued")
@@ -454,7 +455,7 @@ actor Demo: Transport {
 		var stopped = !(await pause(200))
 		if !stopped {
 			if first {
-				let title = String(text.split(whereSeparator: \.isNewline).first ?? "").prefix(48)
+				let title = String(text.split(whereSeparator: \.isNewline).first ?? "Image").prefix(48)
 				if let index = sessions.firstIndex(where: { $0["id"] as? String == id }) { sessions[index]["title"] = String(title) }
 				emit(id, ["type": "harness.title", "title": String(title)])
 			}
@@ -473,7 +474,8 @@ actor Demo: Transport {
 					emit(id, ["type": "harness.thread", "thread": gone, "name": thread["title"] as? String ?? "", "deleted": true])
 				}
 			}
-			let reply = text.contains("long reply") ? Self.long : "This is the demo, so nothing ran. You wrote: \(text)"
+			let echo = text.isEmpty ? "You sent an image." : "You wrote: \(text)"
+			let reply = text.contains("long reply") ? Self.long : "This is the demo, so nothing ran. \(echo)"
 			emit(id, ["type": "stream_event", "event": ["type": "content_block_start", "content_block": ["type": "text"]]])
 			for word in reply.split(separator: " ", omittingEmptySubsequences: false) {
 				if !(await pause(12)) { stopped = true; break }

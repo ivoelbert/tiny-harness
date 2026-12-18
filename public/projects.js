@@ -1,5 +1,5 @@
 import { api } from "./api.js";
-import { state, listed, familyRoot, newSessionModels, modelText } from "./state.js";
+import { state, listed, familyRoot, hasDraft, newSessionModels, modelText } from "./state.js";
 import { $, el, icon, plural, toast, titleText } from "./ui.js";
 import { enabledServers, openConnections, startOAuth, titleOf } from "./connections.js";
 import { openChannels } from "./channels.js";
@@ -72,7 +72,7 @@ export function showProjects(project = null) {
 		list.append(el("p", "group-label", "Sessions"));
 		for (const session of sessions) {
 			const date = new Date(session.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-			const item = row(titleText(session.title), session.draft?.text ? "Draft" : date, () => {
+			const item = row(titleText(session.title), hasDraft(session) ? "Draft" : date, () => {
 				library.close();
 				projectHooks.open(session.id);
 			});

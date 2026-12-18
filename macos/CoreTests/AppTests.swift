@@ -242,6 +242,61 @@ final class AppTests: XCTestCase {
 		XCTAssertTrue(reported.isEmpty)
 	}
 
+	private func sampleImage() throws -> Data {
+		let icon = TestApp.fixtures.deletingLastPathComponent().appending(path: "TinyHarness/Assets.xcassets/AppIcon.appiconset/icon-512@2x.png")
+		return try Data(contentsOf: icon)
+	}
+
+	func testPastedImagesFollowTheDraftAndReplayAsPreviews() async throws {
+		let app = await TestApp.make()
+		let png = try sampleImage()
+		app.fresh(nil, carry: false)
+		app.current.paste([png])
+		let image = try XCTUnwrap(app.current.draftImages.first)
+		XCTAssertTrue(app.hasBlankDraft(nil))
+		app.fresh("p-harness", carry: true)
+		let session = app.current!
+		XCTAssertFalse(app.hasBlankDraft(nil))
+		XCTAssertEqual(session.draftImages.map(\.id), [image.id])
+		XCTAssertEqual(image.preview.size, CGSize(width: 200, height: 200))
+		XCTAssertLessThanOrEqual(image.preview.data.count, 18_000)
+		let encoded = await image.data.value
+		let full = try XCTUnwrap(encoded.flatMap { Data(base64Encoded: $0) })
+		XCTAssertTrue(full.starts(with: [0xff, 0xd8]))
+		XCTAssertLessThanOrEqual(full.count, 750_000)
+		XCTAssertNotEqual(full, image.preview.data)
+
+		session.draft = "no branch"
+		await session.send()
+		XCTAssertEqual(session.draft, "no branch")
+		XCTAssertEqual(session.draftImages.map(\.id), [image.id])
+		XCTAssertTrue(session.items.isEmpty)
+		session.draft = ""
+		await session.send()
+		XCTAssertFalse(session.hasDraft)
+		await TestApp.wait("the image-only turn") { !session.running }
+		XCTAssertEqual(session.items.first?.previews, [image.preview])
+		session.paste([png, png, png, png])
+		let previews = session.draftImages.map(\.preview.data)
+		XCTAssertEqual(previews.count, 4)
+		XCTAssertTrue(app.hasDraft(try XCTUnwrap(session.id)))
+		session.paste([png])
+		XCTAssertEqual(reported, ["You can send up to 4 images in one message."])
+		reported.removeAll()
+		session.draft = "Compare these"
+		await session.send()
+		await TestApp.wait("the comparison") { !session.running }
+
+		let replay = SessionModel(id: session.id, projectId: session.projectId, model: session.model, effort: session.effort, app: app)
+		replay.follow()
+		defer { replay.unfollow() }
+		await TestApp.wait("the replay") { replay.ready }
+		let messages = replay.items.filter { $0.kind == .user }
+		XCTAssertEqual(messages.map(\.text), ["", "Compare these"])
+		XCTAssertEqual(messages.flatMap(\.previews).map(\.data), [image.preview.data] + previews)
+		XCTAssertTrue(reported.isEmpty)
+	}
+
 	func testFollowUpsWaitForExitThenRunInOrderWithTheirOwnSettings() async {
 		let app = await TestApp.make()
 		let session = await opened("s-hello", in: app)
@@ -289,13 +344,16 @@ final class AppTests: XCTestCase {
 	func testThreadQueueReplaysAndCancelsByIDNotText() async throws {
 		let app = await TestApp.make()
 		let thread = await opened("t-docs", in: app)
+		let png = try sampleImage()
 		for _ in 0 ..< 2 {
+			thread.paste([png])
 			thread.draft = "Check the examples"
 			await thread.send()
 		}
 		await TestApp.wait("both copies") { thread.queued.count == 2 }
 		let first = try XCTUnwrap(thread.queued.first?.id)
 		let second = try XCTUnwrap(thread.queued.last?.id)
+		let preview = try XCTUnwrap(thread.queued.last?.previews.first)
 		XCTAssertNotEqual(first, second)
 		await thread.cancelQueued(first)
 		await TestApp.wait("the first cancellation") { thread.queued.map(\.id) == [second] }
@@ -308,6 +366,7 @@ final class AppTests: XCTestCase {
 		defer { replay.unfollow() }
 		await TestApp.wait("the replay") { replay.ready }
 		XCTAssertEqual(replay.queued.map(\.id), [second])
+		XCTAssertEqual(replay.queued.first?.previews.map(\.data), [preview.data])
 		XCTAssertFalse(replay.items.contains { $0.text == "Check the examples" })
 		await replay.stop()
 		await TestApp.wait("stop to clear the queue") { !replay.running && replay.queued.isEmpty }

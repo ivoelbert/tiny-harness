@@ -160,7 +160,7 @@ private struct Growth: View {
 
 	private var mark: String {
 		let last = session.items.last
-		return "\(session.items.count) \(last?.steps.count ?? 0) \(last?.steps.last?.output != nil) \(last?.steps.last?.calls.count ?? 0) \(last?.steps.last?.threads.count ?? 0) \(session.live.count) \(session.showStatus) \(session.queueRows.count)"
+		return "\(session.items.count) \(last?.steps.count ?? 0) \(last?.steps.last?.output != nil) \(last?.steps.last?.calls.count ?? 0) \(last?.steps.last?.threads.count ?? 0) \(session.live.count) \(session.showStatus) \(session.queueRows.count) \(session.draftImages.isEmpty)"
 	}
 
 	var body: some View {
@@ -193,11 +193,24 @@ private struct ItemView: View, Equatable {
 		switch item.kind {
 		case .user:
 			VStack(alignment: .trailing, spacing: 6) {
-				// Messages between agents are plain square blocks: the blue and its half circle are the person's.
-				ProseText(text: Prose.plain(item.text, font: Fonts.native("Geist", Th.text, 450), color: item.fromAgent ? Th.Native.ink : Th.Native.white, height: Th.messageLine), maxWidth: 460, hugs: true)
-					.padding(.vertical, 8).padding(.leading, item.fromAgent ? 14 : 20).padding(.trailing, 14)
-					.background(UnevenRoundedRectangle(topLeadingRadius: item.fromAgent ? 0 : 20, bottomLeadingRadius: item.fromAgent ? 0 : 20).fill(item.fromAgent ? Th.fill : Th.blue))
+				if !item.previews.isEmpty {
+					HStack(spacing: 8) {
+						ForEach(item.previews) { picture in
+							Button { show(picture) } label: { ImagePreview(picture: picture, side: Th.thumbnail) }
+								.buttonStyle(ImagePreviewStyle())
+								.help("Open image preview")
+								.accessibilityLabel("Image preview")
+						}
+					}
 					.enter(item, session, from: CGSize(width: 32, height: 0), duration: 0.45)
+				}
+				// Messages between agents are plain square blocks: the blue and its half circle are the person's.
+				if !item.text.isEmpty {
+					ProseText(text: Prose.plain(item.text, font: Fonts.native("Geist", Th.text, 450), color: item.fromAgent ? Th.Native.ink : Th.Native.white, height: Th.messageLine), maxWidth: 460, hugs: true)
+						.padding(.vertical, 8).padding(.leading, item.fromAgent ? 14 : 20).padding(.trailing, 14)
+						.background(UnevenRoundedRectangle(topLeadingRadius: item.fromAgent ? 0 : 20, bottomLeadingRadius: item.fromAgent ? 0 : 20).fill(item.fromAgent ? Th.fill : Th.blue))
+						.enter(item, session, from: CGSize(width: 32, height: 0), duration: 0.45)
+				}
 				if !item.meta.isEmpty { Text(item.meta).font(.jost(12)).foregroundStyle(Th.ink3).enter(item, session, duration: 0.4) }
 			}
 			.frame(maxWidth: .infinity, alignment: .trailing)

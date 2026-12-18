@@ -98,6 +98,7 @@ class Machine {
 		if (script === CHECKOUT) this.checkout = [first, from];
 		if (script.includes("--session-id")) {
 			assert.equal(options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1");
+			this.streamInput = args.includes("--input-format") && args[args.indexOf("--input-format") + 1] === "stream-json";
 			this.toolMemory = options.env.CLAUDE_CODE_TOOL_MEMORY_LIMIT;
 			this.prompt = args[args.indexOf("--system-prompt") + 1];
 			this.launches.push(await new Response(options.stdin).text());
@@ -542,9 +543,50 @@ async function personalRunner(Agent = Gemini, familyState = family()) {
 		assert.equal((await (await request("gemini", { reset })).json()).url, "https://accounts.google.com/example");
 		assert.equal((await (await request("gemini/code", { code: "one-time-example" })).json()).gemini.state, "connected");
 	};
-	const call = url => routes.at(-1).fetch(new Request(url, { method: "POST", body: JSON.stringify({ id: 1, method: "tools/call", params: { name: "bash", arguments: { command: "pwd" } } }) }));
+	const call = (url, command = "pwd") => routes.at(-1).fetch(new Request(url, { method: "POST", body: JSON.stringify({ id: 1, method: "tools/call", params: { name: "bash", arguments: { command } } }) }));
 	return { ...familyState, request, connect, runner, gemini: agent, call, launches, turns, restartRunner() { agent = new Agent(context, env); } };
 }
+
+const jpeg = (label: string) => btoa(`\xff\xd8\xff${label}\xff\xd9`);
+const picture = { data: jpeg("full"), preview: jpeg("small") };
+
+test("a pasted image can start a turn or wait in the queue, and only previews enter the replay", async () => {
+	const { request, registry, machine, finish, restart, events, root } = await personalRunner();
+	registry.claudeToken = async () => "fixture";
+	const send = (images, text = "") => request(`sessions/${root}/messages`, { text, images, queue: true });
+	for (const images of [[], [null], [picture, { ...picture, data: "https://example.org" }], Array(5).fill(picture), [{ ...picture, preview: jpeg("X".repeat(18000)) }]]) {
+		assert.equal((await send(images)).status, 400);
+	}
+	assert.equal((await send([picture])).status, 202);
+	assert.equal(machine().streamInput, true);
+	const block = { type: "image", source: { type: "base64", media_type: "image/jpeg", data: picture.data } };
+	assert.deepEqual(JSON.parse(machine().launches[0]), { type: "user", message: { role: "user", content: [block] } });
+	const second = { data: jpeg("second"), preview: jpeg("tiny") };
+	assert.equal((await (await send([second, picture], "Compare")).json()).queued, true);
+	restart();
+	await finish();
+	assert.deepEqual(JSON.parse(machine().launches[1]).message.content, [
+		{ type: "image", source: { ...block.source, data: second.data } }, block, { type: "text", text: "Compare" },
+	]);
+	assert.deepEqual(events().filter(e => e.previews).map(e => e.previews), [[picture.preview], [second.preview, picture.preview], [second.preview, picture.preview]]);
+	assert.ok(!JSON.stringify(events()).includes(picture.data));
+});
+
+test("Gemini can read pasted images only through the current turn's MCP binding", async () => {
+	const { request, connect, call, runner, launches, get, turns, restart } = await personalRunner();
+	await connect();
+	const { id } = await (await request("sessions", neon)).json();
+	await request(`sessions/${id}/messages`, { text: "Explain", images: [picture] });
+	assert.match(runner.launches[0], /view-attachments.*\nExplain/);
+	restart(id);
+	const view = index => call(launches[index][1], "view-attachments");
+	assert.deepEqual((await (await view(0)).json()).result.content, [{ type: "image", mimeType: "image/jpeg", data: picture.data }]);
+	turns[0].status = "0";
+	await get(id).alarm();
+	await request(`sessions/${id}/messages`, { text: "Next" });
+	assert.equal((await view(0)).status, 404);
+	assert.equal((await (await view(1)).json()).result.isError, true);
+});
 
 const daily = { name: "Daily review", prompt: "Read the digest.", repeat: { days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], at: "10:00" } };
 
