@@ -834,14 +834,21 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		remove.hidden = !thread && !row.run && !archived;
 		remove.querySelector("span").textContent = thread ? "Delete thread" : "Delete session";
 	});
-	menu.addEventListener("click", (event) => {
+	menu.addEventListener("click", async (event) => {
 		const item = event.target.closest("[data-action]");
 		if (!item) return;
 		menu.hidePopover();
 		const id = target();
 		const row = listed(id);
 		if (!row) return;
-		if (item.dataset.action === "rename") renameSession(id, inList);
+		if (item.dataset.action === "copy-link") {
+			try {
+				await navigator.clipboard.writeText(location.origin + pathOf(id));
+				toast("Session link copied");
+			} catch {
+				toast("Couldn’t copy the session link.", "alert");
+			}
+		} else if (item.dataset.action === "rename") renameSession(id, inList);
 		else if (item.dataset.action === "move") find("projects", row);
 		else if (item.dataset.action === "setup") showSetup();
 		else if (item.dataset.action === "keep") void updateRetention(familyRoot(row), { keep: true });

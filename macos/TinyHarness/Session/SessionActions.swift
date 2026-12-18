@@ -39,7 +39,9 @@ struct SessionActions: View {
 		if let above = parent { Button("Open “\(Words.title(above.title))”") { app.open(above.id) } }
 		else if let project = row.projectId, app.projects.contains(where: { $0.id == project }) { Button("Show Project") { app.show(.project(project)) } }
 		if let link = root.slackThread { Button("Open Slack Thread") { Platform.open(link) } }
-		Button("Open in Browser") { Platform.open(URL(string: "/s/\(row.id)", relativeTo: app.api.base)!.absoluteURL) }
+		let address = URL(string: "/s/\(row.id)", relativeTo: app.api.base)!.absoluteURL
+		Button("Copy Session Link") { Clipboard.copy(address.absoluteString) }
+		Button("Open in Browser") { Platform.open(address) }
 			.keyboardShortcut(app.shown == row.id ? KeyboardShortcut("o", modifiers: [.command, .shift]) : nil)
 		Divider()
 		if archive == nil && !row.run {
