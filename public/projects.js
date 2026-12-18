@@ -1,5 +1,5 @@
 import { api } from "./api.js";
-import { state, listed, familyRoot, hasDraft, newSessionModels, modelText } from "./state.js";
+import { state, listed, archivedBy, hasDraft, newSessionModels, modelText } from "./state.js";
 import { $, el, icon, plural, toast, titleText } from "./ui.js";
 import { enabledServers, openConnections, startOAuth, titleOf } from "./connections.js";
 import { openChannels } from "./channels.js";
@@ -353,7 +353,7 @@ export function find(mode = "all", moving = null) {
 			for (const session of state.sessions) {
 				const name = projectOf(session.projectId)?.name ?? "";
 				const title = titleText(session.title);
-				if ((!needle && session.run) || familyRoot(session)?.deleteAt || !matches(`${name} ${title}`)) continue;
+				if ((!needle && session.run) || archivedBy(session) || !matches(`${name} ${title}`)) continue;
 				if (first) results.append(el("p", "group-label", "Sessions"));
 				first = false;
 				results.append(row(title, session.run ? runDetail(session) : name, () => choose(() => projectHooks.open(session.id))));

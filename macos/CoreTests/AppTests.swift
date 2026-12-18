@@ -822,6 +822,58 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(app.sessions(in: project).count, 3)
 	}
 
+	func testArchivedThreadKeepsItsDeadlineAndRestoresAfterItsSession() async throws {
+		let app = await TestApp.make()
+		let thread = await opened("t-audit", in: app)
+		thread.draft = "Check the examples"
+		let before = Date().timeIntervalSince1970 * 1000
+		await app.setArchived("t-audit", true)
+		let archive = try XCTUnwrap(app.archive(for: thread.id))
+		XCTAssertEqual(archive.id, "t-audit")
+		XCTAssertEqual(archive.deleteAt, before + 7 * 86_400_000, accuracy: 5000)
+		XCTAssertNil(app.archive(for: "s-flaky"))
+		XCTAssertEqual(app.listing.archived.map(\.id), ["t-audit"])
+		XCTAssertEqual(app.listing.groups.first?.families.first?.threads.map(\.id), ["t-docs"])
+		XCTAssertEqual(app.find("retry").sessions.map(\.id), ["t-docs"])
+		await thread.send()
+		XCTAssertEqual(thread.draft, "Check the examples")
+		XCTAssertTrue(reported.isEmpty)
+
+		let sibling = await opened("t-docs", in: app)
+		await sibling.stop()
+		await TestApp.wait("the sibling to finish") { !sibling.running }
+		await app.setArchived("s-flaky", true)
+		await app.refresh()
+		XCTAssertEqual(app.listing.archived.map(\.id).sorted(), ["s-flaky", "t-audit"])
+		XCTAssertEqual(app.listing.archived.flatMap(\.threads).map(\.id), ["t-docs"])
+		let first = try XCTUnwrap(app.archive(for: thread.id))
+		XCTAssertEqual(first.id, "s-flaky")
+		XCTAssertEqual(first.deleteAt, archive.deleteAt)
+		await app.setArchived("t-audit", false)
+		XCTAssertEqual(reported.count, 1)
+		await app.setArchived(first.id, false)
+		XCTAssertNil(app.archive(for: sibling.id))
+		XCTAssertEqual(app.archive(for: thread.id)?.id, "t-audit")
+		XCTAssertEqual(app.archive(for: thread.id)?.deleteAt, archive.deleteAt)
+		await app.setArchived("t-audit", false)
+		await app.refresh()
+		XCTAssertTrue(app.listing.archived.isEmpty)
+		XCTAssertEqual(app.listing.groups.first?.families.first?.threads.map(\.id), ["t-audit", "t-docs"])
+		XCTAssertEqual(thread.draft, "Check the examples")
+	}
+
+	func testAgentSelfArchiveReachesTheOpenThreadAtTurnEnd() async {
+		let app = await TestApp.make()
+		let thread = await opened("t-audit", in: app)
+		thread.draft = "archive me"
+		await thread.send()
+		await TestApp.wait("the thread to archive itself") { !thread.running && app.archive(for: thread.id) != nil }
+		XCTAssertEqual(app.listing.archived.map(\.id), ["t-audit"])
+		XCTAssertNil(app.archive(for: "s-flaky"))
+		XCTAssertTrue(app.current === thread)
+		XCTAssertTrue(reported.isEmpty)
+	}
+
 	func testOnlyArchivedSessionsThreadsAndRunsCanBeDeleted() async {
 		let app = await TestApp.make()
 		await app.delete("s-hello")

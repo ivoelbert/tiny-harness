@@ -3,7 +3,7 @@
 // The parts live in their own modules: ui.js (small shared pieces), api.js, state.js, claude.js, connections.js, and
 // transcript.js (drawing one session). This one ties them together.
 import { api, onSignedOut } from "./api.js";
-import { state, listed, familyRoot, hasDraft, readyToSend, NEON, CODEX, planFor, newSessionModels, effortsFor } from "./state.js";
+import { state, listed, familyRoot, archivedBy, hasDraft, readyToSend, NEON, CODEX, planFor, newSessionModels, effortsFor } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
 import { openPlan, planHooks } from "./claude.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
@@ -436,9 +436,11 @@ function renderSessions() {
 	if (renaming) return;
 	const { current } = state;
 	const open = state.view === "schedules" ? null : current.id;
+	const selected = listed(open);
+	const openEntry = selected?.deleteAt ? selected : familyRoot(selected);
 	const threads = new Map();
 	for (const session of state.sessions) {
-		if (!listed(session.parentId)) continue;
+		if (session.deleteAt || !listed(session.parentId)) continue;
 		if (!threads.has(session.parentId)) threads.set(session.parentId, []);
 		threads.get(session.parentId).push(session);
 	}
@@ -450,11 +452,11 @@ function renderSessions() {
 	const archived = [];
 	const entry = (session) => threads.has(session.id) ? family(session, threads.get(session.id), open) : sessionLink(session, open);
 	for (const session of state.sessions) {
-		if (listed(session.parentId)) continue;
 		if (session.deleteAt) {
 			archived.push(session);
 			continue;
 		}
+		if (listed(session.parentId)) continue;
 		if (session.ephemeralUntil) {
 			ephemeral.push(session);
 			continue;
@@ -484,7 +486,7 @@ function renderSessions() {
 		if (!rows.length) continue;
 		const group = el("details", "session-group");
 		group.id = `group-${label.replaceAll(" ", "-")}`;
-		group.open = $(group.id)?.open || rows.includes(familyRoot(listed(open)));
+		group.open = $(group.id)?.open || rows.includes(openEntry);
 		const heading = el("summary", "group-label");
 		group.append(heading, ...rows.map(entry));
 		heading.append(label);
@@ -498,8 +500,8 @@ function renderSessions() {
 }
 hooks.runningChanged = () => {
 	const row = listed(state.current.id);
-	// A short turn can keep a Slack session before the next index refresh.
-	if (row?.ephemeralUntil && row.running && !state.current.running) void refreshSessions().catch(() => {});
+	// A completed turn can archive itself or keep a Slack session. Both changes live in the index.
+	if (row?.running && !state.current.running) refreshSoon();
 	if (row) row.running = state.current.running;
 	renderSessions();
 };
@@ -558,6 +560,11 @@ function unavailableDraft(session) {
 	return !session.id && hasDraft(session) && state.me[planFor(session.model)] === undefined;
 }
 
+function restoreLabel(row, target) {
+	if (target !== row) return "Restore parent session";
+	return row.parentId ? "Restore thread" : "Restore session";
+}
+
 function renderWorkspace() {
 	renderProjectHeader();
 	renderModelMenu();
@@ -565,26 +572,29 @@ function renderWorkspace() {
 	renderSessions();
 	const row = listed(state.current.id);
 	const root = familyRoot(row);
+	const archived = archivedBy(row);
+	const ephemeral = !archived && root?.ephemeralUntil;
 	// Keeping applies to the family. Only the linked session can report back to Slack.
 	const slack = row?.slackThread?.startsWith("https://") ? row.slackThread : null;
-	$("session-notice").hidden = !root?.deleteAt && !root?.ephemeralUntil && !slack;
+	$("session-notice").hidden = !archived && !ephemeral && !slack;
 	$("slack-thread").hidden = !slack;
 	if (slack) $("slack-thread").href = slack;
-	$("slack-help").hidden = !slack || !!root?.deleteAt;
-	$("ephemeral-expiry").hidden = $("keep-session").hidden = !root?.ephemeralUntil;
-	if (root?.ephemeralUntil) {
+	$("slack-help").hidden = !slack || !!archived;
+	$("ephemeral-expiry").hidden = $("keep-session").hidden = !ephemeral;
+	if (ephemeral) {
 		$("ephemeral-expiry").title = `Expires ${new Date(root.ephemeralUntil).toLocaleString()} without further activity`;
 		$("keep-session").disabled = !!root.filing;
 		$("keep-session").onclick = () => updateRetention(root, { keep: true });
 	}
-	$("archive-expiry").hidden = $("restore-session").hidden = !root?.deleteAt;
-	if (root?.deleteAt) {
-		$("archive-date").textContent = new Date(root.deleteAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
-		$("restore-session").disabled = !!root.filing;
-		$("restore-session").onclick = () => updateRetention(root, { archived: false });
+	$("archive-expiry").hidden = $("restore-session").hidden = !archived;
+	if (archived) {
+		$("archive-date").textContent = new Date(row.deleteAt ?? archived.deleteAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+		$("restore-session").textContent = restoreLabel(row, archived);
+		$("restore-session").disabled = !!archived.filing;
+		$("restore-session").onclick = () => updateRetention(archived, { archived: false });
 		$("checkout-error").hidden = true;
 	}
-	const hidden = !!root?.deleteAt || !availableModels().length || (!!state.project?.archived && !state.current.id);
+	const hidden = !!archived || !availableModels().length || (!!state.project?.archived && !state.current.id);
 	if ($("composer").hidden !== hidden) {
 		$("composer").hidden = hidden;
 		if (!hidden) resizeInput();
@@ -808,13 +818,18 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		const row = listed(target());
 		const thread = !!row.parentId;
 		const root = familyRoot(row);
-		const archived = !!root?.deleteAt;
+		const restoreTarget = archivedBy(row);
+		const archived = !!restoreTarget;
 		menu.querySelector('[data-action="rename"]').hidden = archived;
 		if (!inList) menu.querySelector('[data-action="setup"]').hidden = archived;
 		menu.querySelector('[data-action="move"]').hidden = thread || archived;
-		menu.querySelector('[data-action="keep"]').hidden = !root?.ephemeralUntil;
-		menu.querySelector('[data-action="archive"]').hidden = thread || row.run || archived;
-		menu.querySelector('[data-action="restore"]').hidden = !archived;
+		menu.querySelector('[data-action="keep"]').hidden = archived || !root?.ephemeralUntil;
+		const archive = menu.querySelector('[data-action="archive"]');
+		archive.hidden = row.run || archived;
+		archive.querySelector(".option-text span").textContent = thread ? "Archive thread" : "Archive session";
+		const restore = menu.querySelector('[data-action="restore"]');
+		restore.hidden = !archived;
+		if (restoreTarget) restore.querySelector("span").textContent = restoreLabel(row, restoreTarget);
 		const remove = menu.querySelector('[data-action="delete"]');
 		remove.hidden = !thread && !row.run && !archived;
 		remove.querySelector("span").textContent = thread ? "Delete thread" : "Delete session";
@@ -831,7 +846,7 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		else if (item.dataset.action === "setup") showSetup();
 		else if (item.dataset.action === "keep") void updateRetention(familyRoot(row), { keep: true });
 		else if (item.dataset.action === "archive") void updateRetention(row, { archived: true });
-		else if (item.dataset.action === "restore") void updateRetention(familyRoot(row), { archived: false });
+		else if (item.dataset.action === "restore") void updateRetention(archivedBy(row), { archived: false });
 		else if (item.dataset.action === "delete") void deleteSession(id);
 	});
 }
@@ -857,17 +872,18 @@ function openContextMenu(event, entry, id) {
 }
 
 async function updateRetention(row, change) {
-	if (row.filing) return;
+	if (!row || row.filing) return;
 	row.filing = true;
-	if (familyRoot(listed(state.current.id)) === row) $("keep-session").disabled = $("restore-session").disabled = true;
+	const affectsOpen = () => row.id === state.current.id || familyRoot(listed(state.current.id)) === row;
+	if (affectsOpen()) $("keep-session").disabled = $("restore-session").disabled = true;
 	try {
 		const { deleteAt } = await api("PATCH", `/sessions/${row.id}`, change);
 		refreshes++;
 		delete row.ephemeralUntil;
 		if (!change.keep) row.deleteAt = deleteAt ?? undefined;
 		if (change.keep) toast("Session kept");
-		else if (familyRoot(listed(state.current.id)) !== row || state.view !== "session") {
-			toast(change.archived ? "Archived for 7 days" : "Session restored");
+		else if (!affectsOpen() || state.view !== "session") {
+			toast(change.archived ? "Archived for 7 days" : row.parentId ? "Thread restored" : "Session restored");
 		}
 	} catch (error) {
 		toast(error.message, "alert");

@@ -162,7 +162,9 @@ actor Demo: Transport {
 			}
 			if let archived = body["archived"] as? Bool {
 				let row = sessions[index]
-				if row["parentId"] is String { throw Refusal(message: "Archive the session to include its threads.", status: 409) }
+				if let parent = row["parentId"] as? String, try sessions[session(parent)]["deleteAt"] != nil {
+					throw Refusal(message: "Restore the session first.", status: 409)
+				}
 				if row["run"] as? Bool == true { throw Refusal(message: "This run belongs to its schedule.", status: 409) }
 				if archived, row["running"] as? Bool == true || sessions.contains(where: { $0["parentId"] as? String == at(1) && $0["running"] as? Bool == true }) {
 					throw Refusal(message: "Wait for the session and its threads to finish, or stop them before archiving.", status: 409)
@@ -407,7 +409,9 @@ actor Demo: Transport {
 	private func message(_ id: String, _ body: [String: Any]) throws -> [String: Any] {
 		let index = try session(id)
 		let root = try session(sessions[index]["parentId"] as? String ?? id)
-		if sessions[root]["deleteAt"] != nil { throw Refusal(message: "Restore the session before sending a message.", status: 409) }
+		if sessions[root]["deleteAt"] != nil || sessions[index]["deleteAt"] != nil {
+			throw Refusal(message: "Restore the session before sending a message.", status: 409)
+		}
 		let text = body["text"] as? String ?? ""
 		let plan = Plan(model: sessions[index]["model"] as? String)
 		if (me[plan.rawValue] as? [String: Any])?["state"] as? String != "connected" {
@@ -500,6 +504,12 @@ actor Demo: Transport {
 					return
 				}
 			}
+		}
+		if !stopped, !text.contains("fail"), text.contains("archive me"), queues[id]?.isEmpty != false,
+		   let index = try? session(id), sessions[index]["run"] as? Bool != true,
+		   !sessions.contains(where: { $0["parentId"] as? String == id && $0["running"] as? Bool == true }) {
+			sessions[index]["ephemeralUntil"] = nil
+			sessions[index]["deleteAt"] = now() + Self.week
 		}
 		finish(id, stopped: stopped, failed: text.contains("fail"))
 	}

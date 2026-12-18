@@ -797,6 +797,52 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} forks the selected repl
 	assert.equal(registry.list().length, count);
 });
 
+test("a thread archives independently, keeps its own expiry across a parent restore and expires alone", async t => {
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	const { root, registry, get, api, finish, request, restart } = await personalRunner();
+	await get(root).send(message("Start"), root);
+	const { id } = await (await api(root, "", { name: "Check", prompt: "Review" })).json();
+	const patch = (key, archived) => request(`sessions/${key}`, { archived }, "PATCH");
+	assert.equal((await api(root, "archive", "")).status, 409);
+	assert.equal((await api(id, "archive", "")).status, 202);
+	restart(id);
+	assert.equal(registry.threads(root)[0].deleteAt, undefined);
+	await finish(id, result("Reviewed"));
+	assert.equal(registry.threads(root)[0].deleteAt, now + 604_800_000);
+	assert.equal(registry.preferencesFor(root).archived, false);
+	assert.equal((await api(root, id, { prompt: "More" })).status, 409);
+	assert.equal((await request(`sessions/${id}/messages`, { text: "More" })).status, 409);
+	assert.equal((await patch(id, false)).status, 200);
+	assert.equal(registry.preferencesFor(id).archived, false);
+	assert.equal((await patch(id, true)).status, 200);
+	const deadline = now + 604_800_000;
+	now += 5000;
+	assert.equal((await api(root, "archive", "")).status, 202);
+	await finish(root, result("Done"));
+	assert.equal(registry.preferencesFor(root).archived, true);
+	assert.equal((await patch(id, false)).status, 409);
+	assert.equal((await patch(root, false)).status, 200);
+	assert.equal(registry.threads(root)[0].deleteAt, deadline);
+	now = deadline;
+	await registry.alarm();
+	assert.deepEqual(registry.list().map(row => row.id), [root]);
+});
+
+test("a failed turn or queued follow-up cancels self-archive", async () => {
+	const { root, registry, get, api, finish } = await personalRunner();
+	await get(root).send(message("Start"), root);
+	assert.equal((await api(root, "archive", "")).status, 202);
+	await finish(root, "", "1");
+	assert.equal(registry.preferencesFor(root).archived, false);
+	await get(root).send(message("Try again"), root);
+	assert.equal((await api(root, "archive", "")).status, 202);
+	await get(root).send({ ...message("More"), queue: true }, root);
+	await finish(root, result("Done"));
+	await finish(root, result("More"));
+	assert.equal(registry.preferencesFor(root).archived, false);
+});
+
 test("archiving keeps the whole conversation until seven days after archive, even across an earlier schedule alarm", async t => {
 	let now = Date.now();
 	t.mock.method(Date, "now", () => now);
@@ -807,8 +853,8 @@ test("archiving keeps the whole conversation until seven days after archive, eve
 	const { id } = await (await api(root, "", { name: "Check", prompt: "Review" })).json();
 	await finish(root, result("Done"));
 	assert.equal((await archive()).status, 409);
-	await finish(id, result("Reviewed"));
 	assert.equal((await request(`sessions/${id}`, { archived: true }, "PATCH")).status, 409);
+	await finish(id, result("Reviewed"));
 	now += 30_000;
 	const deleteAt = now + 604_800_000;
 	assert.deepEqual(await (await archive()).json(), { deleteAt });

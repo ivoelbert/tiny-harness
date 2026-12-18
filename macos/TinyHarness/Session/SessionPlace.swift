@@ -22,7 +22,7 @@ struct SessionPlace: View {
 						Text("Deletes \(Times.when(archive.deleteAt))").font(.jost(14)).foregroundStyle(Th.ink2)
 					}
 					Spacer(minLength: 0)
-					Button("Restore Session") { Task { await app.setArchived(archive.id, false) } }
+					Button(archive.restoreTitle) { Task { await app.setArchived(archive.id, false) } }
 						.buttonStyle(.paper(.act, height: Th.row, busy: restoring)).fixedSize().disabled(restoring)
 				}
 				.padding(.vertical, 16).overlay(alignment: .top) { Th.line.frame(height: 1) }

@@ -14,7 +14,7 @@ struct SessionActions: View {
 		let root = parent ?? row
 		let archive = app.archive(for: row.id)
 		if let archive {
-			Button("Restore Session") { Task { await app.setArchived(archive.id, false) } }
+			Button(archive.restoreTitle) { Task { await app.setArchived(archive.id, false) } }
 				.disabled(app.filing.contains(archive.id))
 		} else {
 			if root.ephemeralUntil != nil {
@@ -42,10 +42,11 @@ struct SessionActions: View {
 		Button("Open in Browser") { Platform.open(URL(string: "/s/\(row.id)", relativeTo: app.api.base)!.absoluteURL) }
 			.keyboardShortcut(app.shown == row.id ? KeyboardShortcut("o", modifiers: [.command, .shift]) : nil)
 		Divider()
-		if row.isActiveSession {
-			Button("Archive Session") { Task { await app.setArchived(row.id, true) } }
+		if archive == nil && !row.run {
+			Button(thread ? "Archive Thread" : "Archive Session") { Task { await app.setArchived(row.id, true) } }
 				.disabled(app.filing.contains(row.id))
-		} else {
+		}
+		if !row.isActiveSession {
 			Button(thread ? "Delete Thread…" : "Delete Session…", role: .destructive) { Task { await app.delete(row.id) } }
 		}
 	}

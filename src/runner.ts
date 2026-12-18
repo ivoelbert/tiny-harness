@@ -9,6 +9,7 @@ import { seal, unseal } from "./vault";
 type Run = { user: string; session: string; key: string };
 type Home = { connectedAt: number; savedAt: number; disk: string; ended?: boolean };
 const HOST = "workspace.internal";
+const THREADS_PROMPT_VERSION = 2;
 const IDLE = 10 * 60_000;
 const TURNS = "/var/lib/tiny-harness/turns";
 const DIR = (key: string) => `${TURNS}/${key}`;
@@ -274,7 +275,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const args = [dir, "", "node", "--input-type=module", "-e", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
 			const prompt = (codex ? CODEX_PROMPT : NEON_PROMPT) + originPrompt(origin);
 			// Codex replays the original developer instructions on resume. Teach older conversations once.
-			const update = codex && conversation && !this.kv.get(`threads:${run.session}`) ? THREADS_PROMPT : undefined;
+			const update = codex && conversation && this.kv.get(`threads:${run.session}`) !== THREADS_PROMPT_VERSION ? THREADS_PROMPT : undefined;
 			const launched = await this.run(DETACH, args, JSON.stringify({ dir, prompt, text, update, images }), 120_000);
 			if (launched.exitCode) throw new Error("The agent did not start.");
 		});
@@ -355,7 +356,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 					}
 					await this.save(home.connectedAt);
 					if (conversation) this.kv.put(`conversation:${active.session}`, conversation);
-					if (completedTurn && this.provider === "codex") this.kv.put(`threads:${active.session}`, true);
+					if (completedTurn && this.provider === "codex") this.kv.put(`threads:${active.session}`, THREADS_PROMPT_VERSION);
 					if (point) this.kv.put(`fork:${active.session}:${completedTurn}`, point);
 				}
 			}

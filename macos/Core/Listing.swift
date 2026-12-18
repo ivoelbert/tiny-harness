@@ -28,9 +28,14 @@ extension AppModel {
 		var archived: [Family] = []
 		let listed = Set(sessions.map(\.id))
 		var threads: [String: [SessionRow]] = [:]
-		for session in sessions { if let parent = session.parentId, listed.contains(parent) { threads[parent, default: []].append(session) } }
+		var roots: [SessionRow] = []
 		for session in sessions {
-			if let parent = session.parentId, listed.contains(parent) { continue }
+			// A thread with its own deadline stands alone even if its session is also archived.
+			if session.deleteAt == nil, let parent = session.parentId, listed.contains(parent) {
+				threads[parent, default: []].append(session)
+			} else { roots.append(session) }
+		}
+		for session in roots {
 			let under = (threads[session.id] ?? []).sorted { $0.createdAt < $1.createdAt }
 			let family = Family(session: session, threads: under)
 			if session.deleteAt != nil { archived.append(family); continue }
@@ -64,7 +69,7 @@ extension AppModel {
 		return (
 			projects.filter { found($0.name) },
 			sessions.filter { row in
-				!archived.contains(row.parentId ?? row.id) && found("\(projectName(row.projectId) ?? "") \(Words.title(row.title))")
+				row.deleteAt == nil && !archived.contains(row.parentId ?? row.id) && found("\(projectName(row.projectId) ?? "") \(Words.title(row.title))")
 			}
 		)
 	}

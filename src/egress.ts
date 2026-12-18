@@ -352,6 +352,10 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 		const base = await session.threadBase();
 		const parent = base.id;
 		if (!parent) return reply(503, { error: "The threads gateway does not know this session yet. It works from the session's next message." });
+		if (method === "POST" && id === "archive") {
+			const result = await session.archiveAfterTurn();
+			return reply("error" in result ? 409 : 202, result);
+		}
 		if (extra === "file") {
 			if (method === "PUT") {
 				const length = Number(request.headers.get("content-length") ?? -1);

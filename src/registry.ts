@@ -330,7 +330,7 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	// A session says when a turn starts and ends. The end of a run's first turn is how the run went.
-	setRunning(id: string, running: boolean, outcome?: { ok: boolean; stopped: boolean }): void {
+	async setRunning(id: string, running: boolean, outcome?: { ok: boolean; stopped: boolean; archive?: boolean }): Promise<void> {
 		const [row] = this.sql.exec<{ parent_id: string | null }>("UPDATE sessions SET running = ? WHERE id = ? RETURNING parent_id", Number(running), id).toArray();
 		if (running) return;
 		// A long turn, including work in a child thread, gets a full week once the family goes idle.
@@ -338,6 +338,7 @@ export class Registry extends DurableObject<Env> {
 		if (row?.parent_id) this.ctx.waitUntil(this.env.SESSION.getByName(row.parent_id).threadChanged(id));
 		const state: RunState = outcome?.stopped ? "stopped" : outcome?.ok ? "done" : "failed";
 		this.sql.exec("UPDATE runs SET state = ?, ended_at = ? WHERE session_id = ? AND state = 'running'", state, Date.now(), id);
+		if (outcome?.archive && state === "done") await this.archive(id, true);
 	}
 
 	// An older session may have no saved choices. Only a missing row means this isn't our session.
@@ -371,12 +372,12 @@ export class Registry extends DurableObject<Env> {
 		return this.sql.exec("UPDATE sessions SET title = ? WHERE id = ? AND title = ''", title, id).rowsWritten > 0;
 	}
 
-	// Only the parent carries the deadline. A repeated request must not restart the week, and once
+	// A repeated request must not restart the week, and once
 	// deletion can have begun (including a retry partway through a family), it is too late to restore.
 	async archive(id: string, archived: boolean) {
 		const row = this.sessionRow(id);
 		if (!row || (row.delete_at !== null && row.delete_at <= Date.now())) return { error: "This session has expired." };
-		if (row.parent_id) return { error: "Archive the session to include its threads." };
+		if (row.parent_id && this.sessionRow(row.parent_id)?.delete_at) return { error: "Restore the parent session first." };
 		if (row.run) return { error: "This run belongs to its schedule." };
 		if (archived === (row.delete_at !== null)) return { deleteAt: row.delete_at };
 		const threads = archived ? this.threads(id) : [];
@@ -474,7 +475,9 @@ export class Registry extends DurableObject<Env> {
 	async threadSend(user: string, parent: string, id: string, { prompt, model, effort }: ThreadMessage): Promise<{ sent: true; failed: boolean; queued: boolean } | { error: string }> {
 		const missing = await this.missingPlan(user, runnerFor(model));
 		if (missing) return { error: `Connect ${missing} in tiny-harness to continue this thread.` };
-		if (this.sessionRow(id)?.parent_id !== parent) return { error: "No such thread." };
+		const thread = this.sessionRow(id);
+		if (thread?.parent_id !== parent) return { error: "No such thread." };
+		if (thread.delete_at) return { error: "Restore the thread before sending a message." };
 		if (this.sessionRow(parent)?.delete_at) return { error: "This session is archived." };
 		const result = await this.env.SESSION.getByName(id).send({ text: prompt, model, effort, agent: true, queue: true }, id);
 		if (!result.accepted) return { error: result.reason };

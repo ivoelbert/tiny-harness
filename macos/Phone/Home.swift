@@ -176,7 +176,7 @@ extension GoRow where Detail == EmptyView {
 }
 
 // One session's row: its name, and whether it is at work or holds a draft. A long press offers what can be done
-// with it. A swipe archives a session, or offers to delete a thread, a run, or an archived session.
+// with it. A swipe archives or restores a session or thread, and offers Delete where it applies.
 private struct SessionLine: View {
 	@Environment(AppModel.self) private var app
 	let row: SessionRow
@@ -195,16 +195,18 @@ private struct SessionLine: View {
 		}
 		.contextMenu { SessionActions(app: app, row: row) }
 		.swipeActions(edge: .trailing, allowsFullSwipe: false) {
-			if row.isActiveSession {
+			if let archive = app.archive(for: row.id) {
+				Button(archive.id == row.id ? "Restore" : "Restore Session", systemImage: "arrow.uturn.backward") {
+					Task { await app.setArchived(archive.id, false) }
+				}
+			} else if !row.run {
 				Button("Archive", systemImage: "archivebox") { Task { await app.setArchived(row.id, true) } }
 				if row.ephemeralUntil != nil {
 					Button("Keep", systemImage: "bookmark") { Task { await app.keep(row.id) } }
 				}
-			} else {
+			}
+			if !row.isActiveSession {
 				Button { Task { await app.delete(row.id) } } label: { Label("Delete", systemImage: "trash") }.tint(.red)
-				if row.deleteAt != nil {
-					Button("Restore", systemImage: "arrow.uturn.backward") { Task { await app.setArchived(row.id, false) } }
-				}
 			}
 		}
 		.accessibilityIdentifier("session-\(row.id)")

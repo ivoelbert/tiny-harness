@@ -20,7 +20,7 @@ type SlackThread = { team: string; thread: string; event: string };
 export type Message = Preferences & { text: string; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; followupId?: string; fromThread?: string; context?: string; slack?: SlackThread & { history: string } };
 type Delivery = { accepted: true; turn?: number; queued?: true; failed?: true } | { accepted: false; reason: string; code?: string };
 type Watch = { ids: string[]; mode: "next" | "all" };
-type Report = { id: string; running: boolean; outcome?: { ok: boolean; stopped: boolean } };
+type Report = { id: string; running: boolean; outcome?: { ok: boolean; stopped: boolean; archive?: boolean } };
 export type Connections = { on: string[] } | { off: string[] };
 // What starts a session without the person writing its first message: a schedule's run, or a session's thread.
 export type Origin = "schedule" | "thread";
@@ -44,7 +44,7 @@ const DEFAULT_MACHINE = "standard-3";
 const recipe = (source: Source) => JSON.stringify([source.machine ?? DEFAULT_MACHINE, source.setup || "", source.setup ? source.branch : ""]);
 
 // The turn in progress. `offset` is how many bytes of its output file are already in the log.
-type Turn = { id: string; n: number; offset: number; stopping: boolean; canReport?: boolean; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true; neon?: string; conversation?: string; neonDone?: { error?: string; forkable?: boolean } };
+type Turn = { id: string; n: number; offset: number; stopping: boolean; archive?: boolean; canReport?: boolean; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true; neon?: string; conversation?: string; neonDone?: { error?: string; forkable?: boolean } };
 
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number };
 
@@ -255,6 +255,11 @@ export class Session extends DurableObject<Env> {
 		const json = JSON.stringify({ ...message, liveTurn: live ? turn.n : undefined });
 		if (new TextEncoder().encode(json).length > 7_900_000) return { accepted: false, reason: "This message is too large. Send fewer images or less text." };
 		this.sql.exec("INSERT INTO pending VALUES (?, ?)", id, json);
+		// A live follow-up can be consumed without starting a new turn.
+		if (turn.archive) {
+			delete turn.archive;
+			this.kv.put("turn", turn);
+		}
 		const entry = message.followupId ? { type: "harness.followup", followupId: message.followupId } : { type: "harness.queued", id };
 		this.append({ ...entry, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, agent: message.agent });
 		if (turn.waiting) this.ctx.waitUntil(this.exclusive(() => this.settle()));
@@ -522,6 +527,18 @@ export class Session extends DurableObject<Env> {
 		const rows = this.sql.exec<{ json: string }>(`SELECT json FROM events WHERE seq > ? AND seq <= ? AND json_extract(json, '$.type') IN ('result','harness.turn_end') ORDER BY seq DESC`, start, end);
 		const answer = replyOf(rows.toArray().map((row) => JSON.parse(row.json)), { running: turn === this.turn?.n, started: start !== null });
 		return { ...answer, turn, queued: this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM pending").one().n };
+	}
+
+	async archiveAfterTurn() {
+		const turn = this.turn;
+		if (!turn || turn.stopping || turn.waiting) return { error: "Only an active turn can request archiving." };
+		if (turn.n === 1 && this.kv.get("scheduled")) return { error: "This run belongs to its schedule." };
+		const threads = await this.env.REGISTRY.getByName(this.owner()!).threads(turn.id);
+		if (threads.some(thread => thread.running)) return { error: "Wait for your threads to finish before archiving." };
+		if (this.turn !== turn || turn.stopping || turn.watch) return { error: "Request archiving on your final turn." };
+		turn.archive = true;
+		this.kv.put("turn", turn);
+		return { message: "Will archive after this turn succeeds if no messages or threads need attention. Automatic deletion follows in seven days." };
 	}
 
 	// Only the running parent can arm a single continuation. Recheck after its CLI exits, including children
@@ -981,7 +998,7 @@ export class Session extends DurableObject<Env> {
 		this.kv.delete("turn");
 		if (!this.owner()) return; // A disposable check has no registry entry or disk to save.
 		this.kv.put("idleSince", Date.now());
-		this.kv.put<Report>("report", { id: turn.id, running: false, outcome: { ok, stopped: turn.stopping } });
+		this.kv.put<Report>("report", { id: turn.id, running: false, outcome: { ok, stopped: turn.stopping, archive: turn.archive } });
 		await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
 		await this.reportRunning();
 		if (!this.container.running || checkpoint || turn.waiting || exitCode === null) return;

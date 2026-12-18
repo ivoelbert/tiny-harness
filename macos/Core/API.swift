@@ -76,7 +76,7 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 	var run: Bool
 	// The session whose agent started this one as a thread. A thread is filed under that session.
 	var parentId: String?
-	// Only an archived parent carries the deletion time, in milliseconds, for its whole family.
+	// An independently archived thread has its own deadline. Otherwise it shares its parent's.
 	var deleteAt: Double?
 	// A Slack question expires after seven idle days. Keeping it leaves the thread linked.
 	var ephemeralUntil: Double?
