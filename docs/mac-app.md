@@ -63,7 +63,7 @@ A person can do everything without the pointer. These hold in every state:
 - In the sidebar, the arrows walk the sessions and open each one passed, and Return goes on to write in the one selected.
 - A sheet that has a field opens with the keyboard in it. Return confirms, and Esc closes.
 
-Opening a session never takes the keyboard from where the person is working: the composer takes it only when nothing else holds it, or when the person asked to write.
+Clicking a session puts the keyboard in the composer. Walking the list with the arrow keys keeps the keyboard in the sidebar.
 
 ## Widths
 

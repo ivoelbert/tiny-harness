@@ -37,6 +37,11 @@ struct MainWindow: View {
 			}
 		}
 		.sheet(item: $app.sheet) { SheetView(sheet: $0) }
+		// A click opens a session for writing. Arrow keys keep the keyboard in the list.
+		.onChange(of: app.shown) { _, id in
+			guard id != nil, let event = NSApp.currentEvent, event.type == .leftMouseDown || event.type == .leftMouseUp else { return }
+			NSApp.keyWindow?.makeFirstResponder(nil)
+		}
 		// Renaming and finding happen in the sidebar, so asking for either brings it back.
 		.onChange(of: app.renaming) { if app.renaming != nil { columns = .all } }
 		.onChange(of: shell.finding) { columns = .all }
