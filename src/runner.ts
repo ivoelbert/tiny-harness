@@ -9,7 +9,7 @@ import { seal, unseal } from "./vault";
 type Run = { user: string; session: string; key: string };
 type Home = { connectedAt: number; savedAt: number; disk: string; ended?: boolean };
 const HOST = "workspace.internal";
-const THREADS_PROMPT_VERSION = 2;
+const THREADS_PROMPT_VERSION = 3;
 const IDLE = 10 * 60_000;
 const TURNS = "/var/lib/tiny-harness/turns";
 const DIR = (key: string) => `${TURNS}/${key}`;

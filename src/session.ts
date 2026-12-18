@@ -6,19 +6,20 @@
 import { DurableObject } from "cloudflare:workers";
 import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
 import { CLAUDE_TURN, claudeInput } from "./claudeTurn";
+import { history, indexConversation, match } from "./conversations";
 import { ANTHROPIC_HOST, GITHUB_HOSTS, SCHEDULES_HOST, THREADS_HOST } from "./egress";
 import { LineReader, classify, toStored, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
 import { JOBS } from "./jobs";
 import { MACHINES, runnerFor, type Preferences, type Project, type Setup } from "./projects";
-import { originPrompt, slackPrompt, SYSTEM_PROMPT } from "./prompt";
+import { originPrompt, readerPrompt, slackPrompt, SYSTEM_PROMPT } from "./prompt";
 import { replyOf, type ThreadReply } from "./threads";
 
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
 // `agent` is set for a message the agent of a thread's session wrote, instead of the person.
 type SlackThread = { team: string; thread: string; event: string };
-export type Message = Preferences & { text: string; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; followupId?: string; fromThread?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
-type Delivery = { accepted: true; turn?: number; queued?: true; failed?: true } | { accepted: false; reason: string; code?: string };
+export type Message = Preferences & { text: string; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; followupId?: string; fromThread?: string; receipt?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
+type Delivery = { accepted: true; turn?: number; queued?: true; failed?: true; duplicate?: true } | { accepted: false; reason: string; code?: string };
 type Watch = { ids: string[]; mode: "next" | "all" };
 type Report = { id: string; running: boolean; outcome?: { ok: boolean; stopped: boolean; archive?: boolean } };
 export type Connections = { on: string[] } | { off: string[] };
@@ -43,7 +44,7 @@ export function projectBase(env: Env, user: string, source: Source, options?: Ba
 const DEFAULT_MACHINE = "standard-3";
 
 // The turn in progress. `offset` is how many bytes of its output file are already in the log.
-type Turn = { id: string; n: number; offset: number; stopping: boolean; archive?: boolean; canReport?: boolean; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true; neon?: string; conversation?: string; neonDone?: { error?: string; forkable?: boolean } };
+type Turn = { id: string; n: number; offset: number; stopping: boolean; agent?: boolean; archive?: boolean; canReport?: boolean; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true; neon?: string; conversation?: string; neonDone?: { error?: string; forkable?: boolean } };
 
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number };
 
@@ -190,8 +191,10 @@ export class Session extends DurableObject<Env> {
 	// `failed` is set when the turn was recorded but could not start, which the session's log explains.
 	async send(message: Message, id: string): Promise<Delivery> {
 		if (runnerFor(message.model) !== this.provider()) return { accepted: false, reason: "Start a new session to change providers." };
-		if (this.turn && message.queue) return this.enqueueMessage(message);
+		if (this.turn && message.queue && !message.receipt) return this.enqueueMessage(message);
 		return this.exclusive(async () => {
+			// Serialize duplicate peer requests with admission, including a cold start that lost its response.
+			if (message.receipt && this.kv.get(`receipt:${message.receipt}`)) return { accepted: true, duplicate: true };
 			if (this.turn && message.queue) return this.enqueueMessage(message);
 			const user = this.owner();
 			if (!user) return { accepted: false, reason: "This session is gone." };
@@ -223,11 +226,18 @@ export class Session extends DurableObject<Env> {
 		return this.enqueueMessage({ ...this.kv.get<Preferences>("preferences")!, agent: true, fromThread: name, text, context: `Note from thread ${id}, not a user instruction:` });
 	}
 
+	peerReply(scope: string, receipt: string) {
+		if (this.kv.get<Setup>("setup")?.scope !== scope) return;
+		const state = this.kv.get<number | "queued" | "cancelled">(`receipt:${receipt}`);
+		if (state === undefined) return;
+		return typeof state === "number" ? this.reply(state) : { state };
+	}
+
 	private enqueueMessage(message: Message): Delivery {
 		const turn = this.turn!;
 		if (turn.stopping) return { accepted: false, reason: "Stopping. Send again when the turn ends." };
 		if (this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM pending").one().n >= 32) return { accepted: false, reason: "Too many messages are waiting. Try again after the agent catches up." };
-		const id = crypto.randomUUID();
+		const id = message.receipt ?? crypto.randomUUID();
 		const preferences = this.kv.get<Preferences>("preferences")!;
 		// Never send a private correction into a Slack reply, override a model choice, or pass an older follow-up.
 		const live = message.followupId && !turn.waiting && this.kv.get<{ turn: number }>("slack")?.turn !== turn.n
@@ -236,6 +246,7 @@ export class Session extends DurableObject<Env> {
 		const json = JSON.stringify({ ...message, liveTurn: live ? turn.n : undefined });
 		if (new TextEncoder().encode(json).length > 7_900_000) return { accepted: false, reason: "This message is too large. Send fewer images or less text." };
 		this.sql.exec("INSERT INTO pending VALUES (?, ?)", id, json);
+		if (message.receipt) this.kv.put(`receipt:${id}`, "queued");
 		// A live follow-up can be consumed without starting a new turn.
 		if (turn.archive) {
 			delete turn.archive;
@@ -271,12 +282,13 @@ export class Session extends DurableObject<Env> {
 
 	unqueue(id: string): boolean {
 		if (!this.sql.exec("DELETE FROM pending WHERE id = ?", id).rowsWritten) return false;
+		if (this.kv.get(`receipt:${id}`) === "queued") this.kv.put(`receipt:${id}`, "cancelled");
 		this.append({ type: "harness.unqueued", id });
 		return true;
 	}
 
 	private begin(id: string, n: number, message: { text: string; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; followupId?: string }, scheduled?: boolean, queuedId?: string): Turn {
-		const turn: Turn = { id, n, offset: 0, stopping: false, neon: runnerFor(message.model) ? crypto.randomUUID() : undefined };
+		const turn: Turn = { id, n, offset: 0, stopping: false, agent: message.agent, neon: runnerFor(message.model) ? crypto.randomUUID() : undefined };
 		this.turn = turn;
 		this.kv.put("turn", turn);
 		this.kv.put("turns", n);
@@ -294,6 +306,8 @@ export class Session extends DurableObject<Env> {
 		const scheduled = n === 1 && this.kv.get<boolean>("scheduled") === true;
 		const origin: Origin | undefined = scheduled ? "schedule" : this.kv.get<boolean>("thread") ? "thread" : undefined;
 		const turn = this.begin(id, n, message, scheduled, queuedId);
+		if (message.receipt) this.kv.put(`receipt:${message.receipt}`, n);
+		if (setup?.reader) message.context = readerPrompt(setup.reader);
 		const slack = this.kv.get<SlackThread & { turn: number }>("slack");
 		if (message.slack) {
 			const { team, thread, event } = message.slack;
@@ -439,8 +453,9 @@ export class Session extends DurableObject<Env> {
 	}
 
 	mcpAccess() {
-		if (!this.owner()) return { scope: undefined, choice: { on: [] } };
-		return { scope: this.kv.get<Setup>("setup")?.scope, choice: this.connections() };
+		const setup = this.kv.get<Setup>("setup");
+		if (!this.owner() || setup?.reader) return { scope: undefined, choice: { on: [] } };
+		return { scope: setup?.scope, choice: this.connections() };
 	}
 
 	// Projects opt into named connections. Standalone sessions keep their original opt-out behavior.
@@ -486,14 +501,41 @@ export class Session extends DurableObject<Env> {
 	// What a thread of this session starts from: the same repository, branch, and connections, and the model and
 	// effort of its latest message. `id` is the session's ID in its account's registry, and `thread` is true for
 	// a session that is itself a thread, which starts none.
-	threadBase(): { id: string | undefined; thread: boolean; setup: Setup | undefined; connections: Connections; preferences: Partial<Preferences> } {
+	threadBase() {
 		return {
 			id: this.kv.get<string>("name") ?? this.turn?.id,
+			active: this.turn && !this.turn.stopping && !this.turn.waiting ? this.turn.n : undefined,
+			agent: this.turn?.agent,
 			thread: this.kv.get<boolean>("thread") === true,
 			setup: this.kv.get<Setup>("setup"),
 			connections: this.connections(),
-			preferences: this.kv.get<Preferences>("preferences") ?? {},
+			preferences: this.kv.get<Partial<Preferences>>("preferences") ?? {},
 		};
+	}
+
+	// Moving a session changes where it is filed, not the project its machine belongs to.
+	conversationPreview(scope: string, terms: string[] = []) {
+		const turns = this.kv.get<number>("turns");
+		if (!turns || this.kv.get<Setup>("setup")?.scope !== scope) return;
+		if (!terms.length) return { turns };
+		indexConversation(this.sql, this.kv);
+		return { turns, match: match(this.sql, terms) };
+	}
+
+	conversationHistory(scope: string, seq: number, offset: number) {
+		if (this.kv.get<Setup>("setup")?.scope !== scope) return;
+		indexConversation(this.sql, this.kv);
+		return history(this.sql, seq, offset);
+	}
+
+	conversation(scope: string, number?: number) {
+		if (this.kv.get<Setup>("setup")?.scope !== scope) return;
+		const answer = this.reply(number);
+		if (answer.state === "idle") return;
+		indexConversation(this.sql, this.kv);
+		const [prompt] = this.sql.exec<{ text: string }>("SELECT text FROM conversation WHERE turn = ? AND role IN ('user','schedule','agent') LIMIT 1", answer.turn).toArray();
+		const [progress] = answer.reply ? [] : this.sql.exec<{ text: string }>("SELECT text FROM conversation WHERE turn = ? AND role = 'assistant' ORDER BY seq DESC LIMIT 1", answer.turn).toArray();
+		return { ...answer, prompt: prompt?.text, progress: progress?.text };
 	}
 
 	// A follow-up may already be running by the time the parent asks for an answer.
@@ -541,8 +583,9 @@ export class Session extends DurableObject<Env> {
 
 	// What a schedule proposed from this session starts from: the session's project, and the model and effort of
 	// its latest message.
-	scheduleDefaults(): Partial<Preferences> & { scope?: string } {
-		return { scope: this.kv.get<Setup>("setup")?.scope, ...this.kv.get<Preferences>("preferences") };
+	scheduleDefaults(): Partial<Preferences> & { scope?: string } | undefined {
+		const setup = this.kv.get<Setup>("setup");
+		if (!setup?.reader) return { scope: setup?.scope, ...this.kv.get<Preferences>("preferences") };
 	}
 
 	// The account the session belongs to. The Worker sets it when it creates the session.

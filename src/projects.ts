@@ -12,7 +12,7 @@ export const MACHINES = {
 export type Preferences = { model: (typeof MODELS)[number] | (typeof CODEX_MODELS)[number] | "neon"; effort: (typeof EFFORTS)[number] };
 export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; defaultModel?: Preferences["model"] | null; machine?: keyof typeof MACHINES };
 // Sessions created before project connections have no scope and use their original account grants.
-export type Setup = Pick<Project, "repo" | "branch" | "accountCheckout" | "machine"> & { scope?: string; connections: string[]; instructions?: string };
+export type Setup = Pick<Project, "repo" | "branch" | "accountCheckout" | "machine"> & { scope?: string; connections: string[]; instructions?: string; reader?: string };
 export type NewSession = Partial<Preferences> & { projectId: string | null; branch?: string; connections?: string[]; off?: string[] };
 
 export function runnerFor(model?: string) {
