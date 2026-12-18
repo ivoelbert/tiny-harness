@@ -91,7 +91,7 @@ struct Sidebar: View {
 				.help(waiting == 0 ? "Schedules" : waiting == 1 ? "1 proposed schedule waits for you" : "\(waiting) proposed schedules wait for you")
 				.tag(SideItem.schedules)
 		}
-		let (groups, ephemeral, archived) = app.listing
+		let (groups, runs, ephemeral, archived) = app.listing
 		ForEach(groups) { group in
 			Section {
 				rows(group.families)
@@ -99,12 +99,15 @@ struct Sidebar: View {
 				GroupHeader(project: group.project)
 			}
 		}
+		if !runs.isEmpty {
+			Section("Scheduled Runs (\(runs.count))", isExpanded: $app.runsExpanded) { rows(runs) }
+		}
 		if !ephemeral.isEmpty {
 			Section("Ephemeral (\(ephemeral.count))", isExpanded: $app.ephemeralExpanded) { rows(ephemeral) }
 		}
 		if !archived.isEmpty {
 			Section("Archived", isExpanded: $archiveExpanded) { rows(archived) }
-		} else if groups.isEmpty && ephemeral.isEmpty {
+		} else if groups.isEmpty && runs.isEmpty && ephemeral.isEmpty {
 			Section {
 				Text("Your sessions appear here.").foregroundStyle(.secondary).selectionDisabled()
 			}
@@ -138,11 +141,7 @@ struct Sidebar: View {
 		if !found.sessions.isEmpty {
 			Section("Sessions") {
 				ForEach(found.sessions) { row in
-					VStack(alignment: .leading, spacing: 1) {
-						Text(Words.title(row.title)).lineLimit(1)
-						if let project = app.projectName(row.projectId) { Text(project).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-					}
-					.tag(SideItem.session(row.id))
+					SessionName(row: row, showProject: true).tag(SideItem.session(row.id))
 				}
 			}
 		}
@@ -192,7 +191,7 @@ private struct SessionLabel: View {
 			if app.renaming == row.id {
 				RenameField(row: row)
 			} else {
-				Text(Words.title(row.title)).lineLimit(1)
+				SessionName(row: row)
 					.help(Words.title(row.title))
 					.accessibilityIdentifier("session-\(row.id)")
 			}

@@ -17,7 +17,6 @@ final class AppTests: XCTestCase {
 		let app = await TestApp.make()
 		XCTAssertEqual(app.listing.groups.map(\.id), ["p-harness", "p-site", ""])
 		let harness = app.listing.groups[0].families
-		// r-nightly is a schedule's run, which stays out of the list.
 		XCTAssertEqual(harness.map(\.id), ["s-flaky", "s-nightly", "s-changelog"])
 		XCTAssertEqual(harness[0].threads.map(\.id), ["t-audit", "t-docs"])
 		// s-flaky itself is idle. It is at work because its thread t-docs is.
@@ -26,12 +25,27 @@ final class AppTests: XCTestCase {
 		XCTAssertFalse(harness[1].busy)
 	}
 
-	func testAScheduleRunIsListedOnlyWhileItIsOpen() async {
+	func testScheduledRunsStayTogetherUntilAReplyMovesOneToItsProject() async {
 		let app = await TestApp.make()
-		app.open("r-nightly")
-		XCTAssertTrue(app.listing.groups[0].families.contains { $0.id == "r-nightly" })
-		app.open("s-hello")
-		XCTAssertFalse(app.listing.groups[0].families.contains { $0.id == "r-nightly" })
+		XCTAssertFalse(app.runsExpanded)
+		XCTAssertEqual(app.listing.runs.map(\.id), ["r-nightly"])
+		let session = await opened("r-nightly", in: app)
+		XCTAssertTrue(app.runsExpanded)
+		XCTAssertFalse(app.listing.groups.flatMap(\.families).contains { $0.id == session.id })
+		session.draft = "Which package should I update first?"
+		await session.send()
+		XCTAssertTrue(app.listing.runs.isEmpty)
+		XCTAssertEqual(app.listing.groups.first?.families.first?.id, session.id)
+	}
+
+	func testADueScheduleAddsItsSessionWithoutOpeningTheCalendar() async {
+		let app = await TestApp.make()
+		// The Worker already has the new run. The app still knows only when it was due.
+		app.sessions.removeAll { $0.run }
+		app.schedules.all[0].next = Date.now.timeIntervalSince1970 * 1000 - 1
+		await app.schedules.load()
+		await TestApp.wait("the new run in the list") { app.listing.runs.map(\.id) == ["r-nightly"] }
+		XCTAssertFalse(app.runsExpanded)
 	}
 
 	func testFoldedThreadsStillShowTheOneThatIsOpen() async {
@@ -45,14 +59,13 @@ final class AppTests: XCTestCase {
 		XCTAssertTrue(app.isFolded(family))
 	}
 
-	func testFindReadsASessionsProjectNameAndLeavesRunsOut() async {
+	func testFindReadsASessionsProjectNameAndIncludesRuns() async {
 		let app = await TestApp.make()
 		let website = app.find("website")
 		XCTAssertEqual(website.projects.map(\.id), ["p-site"])
 		XCTAssertEqual(Set(website.sessions.map(\.id)), ["s-pricing", "s-copy"])
 		XCTAssertEqual(app.find("HELLO").sessions.map(\.id), ["s-hello"])
-		// Only the run r-nightly is called this, and runs are not found.
-		XCTAssertTrue(app.find("Check dependencies for updates").sessions.isEmpty)
+		XCTAssertEqual(app.find("Check dependencies for updates").sessions.map(\.id), ["r-nightly"])
 		XCTAssertTrue(app.find("   ").sessions.isEmpty)
 	}
 

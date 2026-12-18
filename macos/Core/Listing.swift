@@ -18,11 +18,12 @@ struct SessionGroup: Identifiable {
 }
 
 extension AppModel {
-	// Projects in the order of their newest session. A session of an archived project, and a schedule's run, stay
-	// out unless it or a thread of it is on show. Ephemeral and archived families each have their own group.
-	var listing: (groups: [SessionGroup], ephemeral: [Family], archived: [Family]) {
+	// Projects in the order of their newest session. A session of an archived project stays out unless it or a
+	// thread of it is on show. Runs, ephemeral and archived families each have their own group.
+	var listing: (groups: [SessionGroup], runs: [Family], ephemeral: [Family], archived: [Family]) {
 		var order: [String] = []
 		var families: [String: [Family]] = [:]
+		var runs: [Family] = []
 		var ephemeral: [Family] = []
 		var archived: [Family] = []
 		let listed = Set(sessions.map(\.id))
@@ -34,14 +35,15 @@ extension AppModel {
 			let family = Family(session: session, threads: under)
 			if session.deleteAt != nil { archived.append(family); continue }
 			if session.ephemeralUntil != nil { ephemeral.append(family); continue }
+			if session.run { runs.append(family); continue }
 			let project = projects.first { $0.id == session.projectId }
-			if (project?.archived == true || session.run) && session.id != shown && !under.contains(where: { $0.id == shown }) { continue }
+			if project?.archived == true && session.id != shown && !under.contains(where: { $0.id == shown }) { continue }
 			let key = project?.id ?? ""
 			if families[key] == nil { order.append(key) }
 			families[key, default: []].append(family)
 		}
 		let groups = order.map { key in SessionGroup(project: projects.first { $0.id == key }, families: families[key]!) }
-		return (groups, ephemeral, archived.sorted { $0.session.deleteAt! > $1.session.deleteAt! })
+		return (groups, runs, ephemeral, archived.sorted { $0.session.deleteAt! > $1.session.deleteAt! })
 	}
 
 	func sessions(in project: Project) -> [SessionRow] {
@@ -62,7 +64,7 @@ extension AppModel {
 		return (
 			projects.filter { found($0.name) },
 			sessions.filter { row in
-				!row.run && !archived.contains(row.parentId ?? row.id) && found("\(projectName(row.projectId) ?? "") \(Words.title(row.title))")
+				!archived.contains(row.parentId ?? row.id) && found("\(projectName(row.projectId) ?? "") \(Words.title(row.title))")
 			}
 		)
 	}

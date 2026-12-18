@@ -49,6 +49,7 @@ final class AppModel {
 	var usage: [(name: String, percent: Int)] = []
 	// The session whose name is being edited in the list.
 	var renaming: String?
+	var runsExpanded = false
 	var ephemeralExpanded = false
 	// Parent sessions waiting for the Worker to keep, archive or restore them.
 	private(set) var filing: Set<String> = []
@@ -78,8 +79,7 @@ final class AppModel {
 	// Counts each time the person asked to go somewhere, also to where the model already is. A platform whose own
 	// navigation follows the model reads it: the iPhone pushes a screen whenever it changes (Phone/PhoneApp.swift).
 	private(set) var moves = 0
-	// The list of sessions with the runs of schedules, which the Worker leaves out unless asked. The app keeps them so
-	// a run opens like any session, and leaves them out of its own lists.
+	// Include the sessions in Scheduled Runs, which the Worker leaves out unless asked.
 	private static let sessionsPath = "/sessions?runs=1"
 
 	var plans: [Plan] { me?.plans ?? [.claude] }
@@ -127,7 +127,7 @@ final class AppModel {
 
 	// The sessions whose threads the person folded away, kept for this device.
 	private(set) var folded: Set<String>
-	@ObservationIgnored private var threadsTask: Task<Void, Never>?
+	@ObservationIgnored private var listingTask: Task<Void, Never>?
 
 	func fold(_ id: String, _ fold: Bool) {
 		guard folded.contains(id) != fold else { return }
@@ -145,17 +145,26 @@ final class AppModel {
 	// names threads the list already holds, which need no request.
 	func threadsChanged(_ thread: String, live: Bool) {
 		guard live || !sessions.contains(where: { $0.id == thread }) else { return }
-		threadsTask?.cancel()
-		threadsTask = Task {
+		refreshSessionsSoon()
+	}
+
+	func refreshSessionsSoon() {
+		listingTask?.cancel()
+		listingTask = Task {
 			try? await Task.sleep(for: .milliseconds(300))
 			guard !Task.isCancelled, let listed = try? await api.get(Self.sessionsPath, as: [SessionRow].self), !Task.isCancelled else { return }
-			// Only threads leave the list here, because a session made a moment ago can be missing from it.
+			// Threads can be deleted and runs can expire. A session made here a moment ago may not be listed yet.
 			let ids = Set(listed.map(\.id))
-			let gone = Set(sessions.filter { $0.parentId != nil && !ids.contains($0.id) }.map(\.id))
+			let gone = Set(sessions.filter { ($0.parentId != nil || $0.run) && !ids.contains($0.id) }.map(\.id))
 			if !gone.isEmpty { forget(gone) }
 			var changed = false
 			for item in listed {
 				if let index = sessions.firstIndex(where: { $0.id == item.id }) {
+					if sessions[index].run && !item.run {
+						sessions[index].run = false
+						sessions[index].updatedAt = item.updatedAt
+						changed = true
+					}
 					if item.id != current.id, sessions[index].running != item.running { sessions[index].running = item.running; changed = true }
 				} else {
 					sessions.append(item)
@@ -247,6 +256,7 @@ final class AppModel {
 		opened.removeAll()
 		blanks.removeAll()
 		poller?.cancel()
+		listingTask?.cancel()
 		api.token = nil
 		if persists { SavedSignIn.delete(signInKey) }
 		me = nil
@@ -255,6 +265,7 @@ final class AppModel {
 		usage = []
 		sheet = nil
 		renaming = nil
+		runsExpanded = false
 		ephemeralExpanded = false
 		mcp.reset()
 		schedules.reset()
@@ -301,8 +312,10 @@ final class AppModel {
 		current?.unfollow()
 		renaming = nil
 		if let id, let row = sessions.first(where: { $0.id == id }) {
-			// Find, Back and a restored window can open a session or thread inside the collapsed group.
-			if (parent(of: id) ?? row).ephemeralUntil != nil {
+			// Find, Back and a restored window can open a session or thread inside a collapsed group.
+			let root = parent(of: id) ?? row
+			if root.run { runsExpanded = true }
+			if root.ephemeralUntil != nil {
 				ephemeralExpanded = true
 				// The agent might already have kept it: a turn that ended before the stream opened replays as history.
 				if row.running { Task { await refreshActivity() } }
@@ -461,9 +474,9 @@ final class AppModel {
 		if let newProjects, newProjects.map(\.id) != self.projects.map(\.id) || newProjects != self.projects { self.projects = newProjects }
 		if let newServers, newServers != self.servers { self.servers = newServers }
 		if let newSessions {
-			// An archived or ephemeral family may have expired while it was open on this device.
+			// A run, archived or ephemeral family may have expired while it was open on this device.
 			let listed = Set(newSessions.map(\.id))
-			let gone = Set(self.sessions.filter { ($0.deleteAt != nil || $0.ephemeralUntil != nil) && !listed.contains($0.id) }.map(\.id))
+			let gone = Set(self.sessions.filter { ($0.run || $0.deleteAt != nil || $0.ephemeralUntil != nil) && !listed.contains($0.id) }.map(\.id))
 			if !gone.isEmpty { forget(Set(self.sessions.filter { gone.contains($0.parentId ?? $0.id) }.map(\.id))) }
 			// The open session keeps the running state its own stream reports.
 			let merged = newSessions.map { row in
@@ -584,7 +597,7 @@ final class AppModel {
 
 	// Takes deleted sessions out of the list, whoever deleted them. When the open one is among them, an open thread
 	// goes back to its session, and anything else to a new session in the same project.
-	private func forget(_ gone: Set<String>) {
+	func forget(_ gone: Set<String>) {
 		let shown = sessions.first { $0.id == current.id }
 		sessions.removeAll { gone.contains($0.id) }
 		for each in gone {
@@ -606,8 +619,11 @@ final class AppModel {
 		poller = Task { [weak self] in
 			while !Task.isCancelled {
 				try? await Task.sleep(for: .seconds(4))
-				guard let self, self.sessions.contains(where: { $0.running && ($0.id != self.current.id || $0.ephemeralUntil != nil) }) else { continue }
-				await self.refreshActivity()
+				guard let self, !Task.isCancelled else { return }
+				if self.schedules.due { await self.schedules.load() }
+				if self.sessions.contains(where: { $0.running && ($0.id != self.current.id || $0.ephemeralUntil != nil) }) {
+					await self.refreshActivity()
+				}
 			}
 		}
 	}

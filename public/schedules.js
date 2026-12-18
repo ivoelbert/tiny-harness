@@ -6,7 +6,7 @@ import { state, newSessionModels, effortsFor, modelText } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, duration } from "./ui.js";
 
 // What the rest of the page does for schedules; app.js sets it.
-export const scheduleHooks = { openSession: () => {} };
+export const scheduleHooks = { openSession: () => {}, refreshSessions: () => {} };
 
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const DAY_NAMES = { sun: "Sunday", mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday" };
@@ -31,6 +31,7 @@ const monthOf = (date) => new Date(date.getFullYear(), date.getMonth(), 1);
 
 const byId = (id) => state.schedules.find((schedule) => schedule.id === id);
 const projectName = (id) => (id ? state.projects.find((project) => project.id === id)?.name ?? "" : "");
+export const runDetail = (session) => [whenText(session.createdAt), projectName(session.projectId)].filter(Boolean).join(" · ");
 const visible = () => state.view === "schedules";
 // What a schedule's settings hold besides `when`, which the Worker writes.
 const bodyOf = ({ when: _when, ...settings }) => settings;
@@ -44,7 +45,11 @@ export async function loadSchedules() {
 	if (loading === request) setSchedules(schedules);
 }
 
+const due = () => state.schedules.some((s) => s.next && s.next <= Date.now());
+
 export function setSchedules(schedules) {
+	// The calendar can learn that a run was due before the session list does.
+	if (due()) scheduleHooks.refreshSessions();
 	state.schedules = schedules;
 	// The list now knows every proposal, so it decides which ones still wait.
 	fresh.clear();
@@ -219,10 +224,15 @@ async function refreshCalendar() {
 // While the calendar is open it keeps up: often while a run is going, otherwise every half minute.
 let ticks = 0;
 setInterval(() => {
-	if (!visible() || document.hidden || !state.me) return;
+	if (document.hidden || !state.me) return;
+	if (!visible()) {
+		if (due()) void loadSchedules().catch(() => {});
+		return;
+	}
 	const running = cal.data.get(+cal.month)?.runs.some((run) => run.state === "running");
-	if (running || ++ticks % 6 === 0) void refreshCalendar();
-	if ($("schedule").open && $("schedule-runs").querySelector(".morph")) void loadRuns();
+	const starting = due();
+	if (starting || running || ++ticks % 6 === 0) void refreshCalendar();
+	if ($("schedule").open && (starting || $("schedule-runs").querySelector(".morph"))) void loadRuns();
 }, 5000);
 
 // How a run shows. A day's runs of one schedule share an entry, which takes the state that most needs a look.
@@ -459,6 +469,7 @@ let runsRequest = 0;
 export function openSchedule(id) {
 	if (!byId(id)?.settings) return toast("That schedule is gone.", "alert");
 	showing = id;
+	$("schedule-message").open = false;
 	paintSchedule();
 	$("schedule-runs").replaceChildren(el("p", "sessions-empty pending", "Loading runs…"));
 	if (!$("schedule").open) $("schedule").showModal();
@@ -543,6 +554,7 @@ $("schedule-run").addEventListener("click", async ({ currentTarget: button }) =>
 	button.disabled = true;
 	try {
 		await api("POST", `/schedules/${id}/run`);
+		scheduleHooks.refreshSessions();
 		toast("Run started");
 	} catch (error) {
 		toast(error.message, "alert");
@@ -566,6 +578,7 @@ $("schedule-delete").addEventListener("click", async () => {
 	}
 	$("schedule").close();
 	putSchedule(schedule.id, null);
+	scheduleHooks.refreshSessions();
 	toast("Schedule deleted");
 });
 

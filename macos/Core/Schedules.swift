@@ -186,7 +186,14 @@ final class Schedules {
 
 	// ---- Reading ----
 
+	var due: Bool {
+		let now = Date().timeIntervalSince1970 * 1000
+		return all.contains { ($0.next ?? .infinity) <= now }
+	}
+
 	func set(_ schedules: [Schedule]) {
+		// The calendar can learn that a run was due before the session list does.
+		if due { app.refreshSessionsSoon() }
 		if schedules != all { all = schedules }
 		// The list now knows every proposal, so it decides which ones still wait.
 		if !fresh.isEmpty { fresh = [] }
@@ -374,8 +381,8 @@ final class Schedules {
 	}
 
 	func run(_ id: String) async {
-		// The run that starts shows in the calendar and in the schedule's runs, which are read again below.
 		do { try await app.api.call("POST", "/schedules/\(id)/run") } catch is SignedOut { return } catch { app.report(error) }
+		app.refreshSessionsSoon()
 		if app.showingSchedules { await refresh() }
 		if shown == id { await loadRuns() }
 	}
@@ -389,7 +396,8 @@ final class Schedules {
 		guard sure else { return }
 		do { try await app.api.call("DELETE", "/schedules/\(id)") } catch { return app.report(error) }
 		if app.sheet == .schedule(id) { app.sheet = nil }
-		app.sessions.removeAll { $0.run && $0.scheduleId == id }
+		let runs = Set(app.sessions.filter { $0.run && $0.scheduleId == id }.map(\.id))
+		app.forget(Set(app.sessions.filter { runs.contains($0.parentId ?? $0.id) }.map(\.id)))
 		put(id, nil)
 	}
 

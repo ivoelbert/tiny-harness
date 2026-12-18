@@ -71,8 +71,7 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 	var running: Bool
 	var model: String?
 	var effort: String?
-	// The schedule that started the session, and whether it is still only a run of it. A run stays out of the lists of
-	// sessions until the person writes in it (SessionInfo in src/registry.ts).
+	// A run moves from Scheduled Runs to its project when the person writes in it (SessionInfo in src/registry.ts).
 	var scheduleId: String?
 	var run: Bool
 	// The session whose agent started this one as a thread. A thread is filed under that session.

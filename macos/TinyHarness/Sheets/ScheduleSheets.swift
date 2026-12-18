@@ -72,8 +72,10 @@ struct ScheduleSheet: View {
 					}
 				}
 			}
-			Section("Prompt") {
-				Text(settings.prompt).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+			Section {
+				DisclosureGroup("Prompt") {
+					Text(settings.prompt).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+				}
 			}
 			Section("Runs") { runs(schedules) }
 		}

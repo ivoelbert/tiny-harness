@@ -55,7 +55,7 @@ struct Home: View {
 				}
 			}
 		}
-		let (groups, ephemeral, archived) = app.listing
+		let (groups, runs, ephemeral, archived) = app.listing
 		ForEach(groups) { group in
 			let name = group.project?.name ?? "No Project"
 			Section {
@@ -66,6 +66,15 @@ struct Home: View {
 					Spacer(minLength: 8)
 					Button { shell.newSession(app, in: group.project?.id) } label: { Image(systemName: "plus") }
 						.accessibilityLabel("New session in \(name)")
+				}
+			}
+		}
+		if !runs.isEmpty {
+			Section {
+				DisclosureGroup(isExpanded: $app.runsExpanded) {
+					rows(runs)
+				} label: {
+					Label("Scheduled Runs", systemImage: "clock.arrow.circlepath").badge(runs.count)
 				}
 			}
 		}
@@ -86,7 +95,7 @@ struct Home: View {
 					Label("Archived", systemImage: "archivebox").badge(archived.count)
 				}
 			}
-		} else if groups.isEmpty && ephemeral.isEmpty {
+		} else if groups.isEmpty && runs.isEmpty && ephemeral.isEmpty {
 			Section {
 				Text("Your sessions appear here.").foregroundStyle(.secondary)
 			}
@@ -122,10 +131,7 @@ struct Home: View {
 			Section("Sessions") {
 				ForEach(found.sessions) { row in
 					GoRow { app.open(row.id) } title: {
-						VStack(alignment: .leading, spacing: 1) {
-							Text(Words.title(row.title)).lineLimit(1)
-							if let project = app.projectName(row.projectId) { Text(project).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-						}
+						SessionName(row: row, showProject: true)
 					}
 				}
 			}
@@ -179,7 +185,7 @@ private struct SessionLine: View {
 
 	var body: some View {
 		GoRow(chevron: chevron) { app.open(row.id) } title: {
-			Text(Words.title(row.title)).lineLimit(1)
+			SessionName(row: row)
 		} detail: {
 			if busy {
 				Morph(size: 10).accessibilityLabel("Working").accessibilityHidden(false)

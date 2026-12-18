@@ -268,6 +268,10 @@ input:read-only { color: var(--ink-2); }
 .session-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .session-title.renamed, #title.renamed { animation: fade 0.5s var(--ease); }
 .session-title.renaming { overflow: visible; }
+.session:has(.run-title) { height: 48px; }
+.run-title { display: grid; flex: 1; min-width: 0; line-height: 1.3; }
+.run-title small { font-size: 12px; font-weight: 400; }
+.session:not([aria-current]) .run-title small { color: var(--ink-3); }
 .session .morph { margin-right: 2px; }
 /* Keep a thin ink edge while the triangle and the selection are both yellow; the square and circle need none. */
 .session[aria-current] .morph { background: var(--black); animation: morph 2.4s var(--ease) infinite, morph-edge 2.4s var(--ease) infinite; }
@@ -675,8 +679,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 #project-form { display: grid; gap: 10px; padding-bottom: 16px; }
 #project-form .field { min-width: 0; gap: 4px; }
 #project-machine { min-width: 0; }
-#project-machine summary { min-height: 30px; font-weight: 500; }
-#project-machine summary:hover { color: var(--ink); }
+#project-machine summary, #schedule-message summary { min-height: 30px; font-weight: 500; }
+#project-machine summary:hover, #schedule-message summary:hover { color: var(--ink); }
 #project-machine .field { margin-top: 8px; }
 #project-machine .field-help { margin: 6px 0 0; color: var(--ink-2); }
 #project-machine textarea { height: 78px; padding: 8px 12px; resize: vertical; font: 13px/1.5 var(--mono); }
@@ -702,11 +706,14 @@ dialog:not([open])::backdrop { opacity: 0; }
 #create-project { flex: none; padding: 12px 26px; border-top: var(--hair); font-weight: 600; }
 .pending { animation: fade 0.2s 0.2s both; }
 
-/* A workspace connects once, its channels switch on per project. */
-#channels {
+/* Keep the controls in place as channels or runs load and the prompt unfolds. */
+#channels, #schedule {
 	--top: clamp(24px, (100dvh - 600px) / 2, 14dvh);
-	width: min(480px, calc(100vw - 24px)); margin-top: var(--top); max-height: min(780px, calc(100dvh - var(--top) - 24px)); overflow-wrap: anywhere;
+	margin-top: var(--top); max-height: min(780px, calc(100dvh - var(--top) - 24px));
 }
+
+/* A workspace connects once, its channels switch on per project. */
+#channels { width: min(480px, calc(100vw - 24px)); overflow-wrap: anywhere; }
 #channels-title { margin: 0; text-transform: none; }
 #channels-content > p + :is(p, .workspace) { margin-top: 8px; }
 #channels-content > .btn:not(:first-child) { margin-top: 14px; }
@@ -996,6 +1003,7 @@ select {
 	#cal-filter { margin-right: auto; }
 	#cal-waiting .proposal { grid-template-columns: minmax(0, 1fr); }
 	#cal-waiting .proposal-foot { grid-area: auto; margin-top: 10px; }
+	#schedule-message summary { min-height: 44px; }
 	.agenda-row, .run-row { min-height: 44px; }
 	/* A run's detail that does not fit beside its time goes under it, whole. */
 	.run-row { flex-wrap: wrap; padding-block: 6px; }

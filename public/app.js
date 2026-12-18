@@ -9,7 +9,7 @@ import { openPlan, planHooks } from "./claude.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, showSetup, find } from "./projects.js";
-import { scheduleHooks, setSchedules, openCalendar, calendarPath, timezone } from "./schedules.js";
+import { scheduleHooks, setSchedules, openCalendar, calendarPath, runDetail, timezone } from "./schedules.js";
 import { hooks, blankSession, show, mount, readingPosition, loader, showUserMessage, showQueued, unqueue, setRunning, paintRunning, setLive, showUsage, usageKey, setStatus, updateAct, stopTimer } from "./transcript.js";
 
 state.current = blankSession(null);
@@ -381,7 +381,12 @@ function sessionLink(session, open, busy = session.running) {
 	link.href = pathOf(session.id);
 	link.title = titleText(session.title);
 	if (session.id === open) link.setAttribute("aria-current", "page");
-	link.append(el("span", `session-title${session.id === renamed ? " renamed" : ""}`, link.title));
+	const title = el("span", `session-title${session.id === renamed ? " renamed" : ""}`, link.title);
+	if (session.run) {
+		const text = el("span", "run-title");
+		text.append(title, el("small", "cut", runDetail(session)));
+		link.append(text);
+	} else link.append(title);
 	if (busy) link.append(el("span", "morph small"));
 	else if (session.draft?.text) link.append(el("span", "draft", "draft"));
 	link.addEventListener("contextmenu", (event) => openContextMenu(event, link, session.id));
@@ -440,6 +445,7 @@ function renderSessions() {
 	for (const list of threads.values()) list.sort((a, b) => a.createdAt - b.createdAt);
 	// Sessions arrive newest first, so the first row for each project also orders the groups.
 	const groups = new Map();
+	const runs = [];
 	const ephemeral = [];
 	const archived = [];
 	const entry = (session) => threads.has(session.id) ? family(session, threads.get(session.id), open) : sessionLink(session, open);
@@ -453,9 +459,13 @@ function renderSessions() {
 			ephemeral.push(session);
 			continue;
 		}
+		if (session.run) {
+			runs.push(session);
+			continue;
+		}
 		const project = projectOf(session.projectId);
 		const under = threads.get(session.id) ?? [];
-		if ((project?.archived || session.run) && session.id !== open && !under.some((thread) => thread.id === open)) continue;
+		if (project?.archived && session.id !== open && !under.some((thread) => thread.id === open)) continue;
 		if (!groups.has(project)) {
 			const group = el("section");
 			const heading = el("h2", "group-label");
@@ -470,10 +480,10 @@ function renderSessions() {
 	}
 	const sections = [...groups.values()];
 	archived.sort((a, b) => b.deleteAt - a.deleteAt);
-	for (const [label, rows] of [["ephemeral", ephemeral], ["archived", archived]]) {
+	for (const [label, rows] of [["scheduled runs", runs], ["ephemeral", ephemeral], ["archived", archived]]) {
 		if (!rows.length) continue;
 		const group = el("details", "session-group");
-		group.id = `group-${label}`;
+		group.id = `group-${label.replaceAll(" ", "-")}`;
 		group.open = $(group.id)?.open || rows.includes(familyRoot(listed(open)));
 		const heading = el("summary", "group-label");
 		group.append(heading, ...rows.map(entry));
@@ -673,7 +683,7 @@ async function refreshSessions() {
 	const fresh = await api("GET", SESSIONS);
 	if (asked !== refreshes) return;
 	const ids = new Set(fresh.map((item) => item.id));
-	const gone = new Set(state.sessions.filter((session) => (session.parentId || session.deleteAt || session.ephemeralUntil) && !ids.has(session.id)).map((session) => session.id));
+	const gone = new Set(state.sessions.filter((session) => (session.parentId || session.run || session.deleteAt || session.ephemeralUntil) && !ids.has(session.id)).map((session) => session.id));
 	if (gone.size) forget(gone);
 	let changed = false;
 	for (const item of fresh) {
@@ -682,6 +692,11 @@ async function refreshSessions() {
 			state.sessions.push(item);
 			changed = true;
 			continue;
+		}
+		if (row.run && !item.run) {
+			row.run = false;
+			row.updatedAt = item.updatedAt;
+			changed = true;
 		}
 		for (const key of ["deleteAt", "ephemeralUntil", "slackThread"]) {
 			if (row[key] === item[key]) continue;
@@ -715,6 +730,7 @@ function refreshSoon() {
 document.addEventListener("visibilitychange", refreshSoon);
 window.addEventListener("focus", refreshSoon);
 hooks.threads = refreshSoon;
+scheduleHooks.refreshSessions = refreshSoon;
 hooks.fork = async (source, turn) => {
 	try {
 		const fork = await api("POST", `/sessions/${source.id}/fork`, { turn });

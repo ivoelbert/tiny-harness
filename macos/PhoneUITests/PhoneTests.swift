@@ -108,6 +108,26 @@ final class PhoneTests: PhoneTestCase {
 		appears(app.descendants(matching: .any)["agenda"].firstMatch, "The calendar's list")
 	}
 
+	func testScheduledRunOpensFromTheSessionsList() {
+		launch()
+		app.swipeUp()
+		XCTAssertFalse(session("r-nightly").exists)
+		button("Scheduled Runs").tap()
+		app.swipeUp()
+		appears(session("r-nightly"), "The schedule's session")
+		session("r-nightly").tap()
+		appears(bar("Check dependencies for updates"), "The run")
+	}
+
+	func testTheSchedulePromptStartsFolded() {
+		launch(more: ["TH_DEMO_SHEET": "schedule"])
+		appears(button("Prompt"), "The prompt disclosure")
+		let prompt = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "npm outdated")).firstMatch
+		XCTAssertFalse(prompt.exists)
+		button("Prompt").tap()
+		appears(prompt, "The saved prompt")
+	}
+
 	func testProjectChannelsReuseTheSlackWorkspace() {
 		launch()
 		button("Projects").tap()
