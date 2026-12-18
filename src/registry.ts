@@ -233,8 +233,8 @@ export class Registry extends DurableObject<Env> {
 	projects(): Project[] {
 		return this.sql.exec<{ settings: string }>("SELECT settings FROM projects ORDER BY rowid").toArray().map((row) => {
 			// Only projects that already opted into GitHub keep authenticated checkout on upgrade.
-			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, setup } = JSON.parse(row.settings);
-			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, setup };
+			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine } = JSON.parse(row.settings);
+			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine };
 		});
 	}
 
@@ -245,7 +245,7 @@ export class Registry extends DurableObject<Env> {
 		if (others.some((project) => project.name.toLowerCase() === settings.name.toLowerCase())) return { error: "You already have a project with that name." };
 		// Older clients omit model and machine settings even when changing only a project's name.
 		const previous = projects.find((p) => p.id === id);
-		const project = { defaultModel: previous?.defaultModel, machine: previous?.machine, setup: previous?.repo === settings.repo ? previous.setup : undefined, ...settings, id: id ?? crypto.randomUUID() };
+		const project = { defaultModel: previous?.defaultModel, machine: previous?.machine, ...settings, id: id ?? crypto.randomUUID() };
 		this.sql.exec("INSERT INTO projects VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings", project.id, JSON.stringify(project));
 		return project;
 	}

@@ -4,7 +4,7 @@
 // writes its events to a file, so the turn survives this object being evicted or redeployed. This object
 // follows that file, copies the events into its SQLite log, and forwards them to open pages.
 import { DurableObject } from "cloudflare:workers";
-import { CHECKOUT, GIT_HOST, PREBUILD, PREPARE } from "./checkout";
+import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
 import { CLAUDE_TURN, claudeInput } from "./claudeTurn";
 import { ANTHROPIC_HOST, GITHUB_HOSTS, SCHEDULES_HOST, THREADS_HOST } from "./egress";
 import { LineReader, classify, toStored, type Line } from "./events";
@@ -27,21 +27,20 @@ export type Origin = "schedule" | "thread";
 
 // Builders share the container image with sessions, but have their own machines, no session owner,
 // and no entry in the registry's session list. They never run Claude or restore a user's disk.
-type Source = Pick<Project, "id" | "repo" | "accountCheckout" | "setup" | "machine" | "branch">;
+type Source = Pick<Project, "id" | "repo" | "accountCheckout" | "machine">;
 type Build = { user: string; source: Source; image: string; at: number };
-type Base = { snapshot: string; image: string; at: number; recipe?: string };
-type BaseRequest = { maintenance?: boolean; failed?: string; stale?: string };
+type Base = { snapshot: string; image: string; at: number; machine: keyof typeof MACHINES };
+type BaseRequest = { maintenance?: boolean; failed?: string };
 const DAY_MS = 86_400_000;
 type ForkPoint = { turn: number; seq: number; disk: string; until: number };
 type HistoryRow = { seq: number; at: number; json: string };
 
 export function projectBase(env: Env, user: string, source: Source, options?: BaseRequest) {
-	const { id, repo, accountCheckout, setup, machine, branch } = source;
-	return env.SESSION.getByName(`project:${user}:${id}:${repo}:${accountCheckout}`).projectBase(user, { id, repo, accountCheckout, setup, machine, branch }, options);
+	const { id, repo, accountCheckout, machine } = source;
+	return env.SESSION.getByName(`project:${user}:${id}:${repo}:${accountCheckout}`).projectBase(user, { id, repo, accountCheckout, machine }, options);
 }
 
 const DEFAULT_MACHINE = "standard-3";
-const recipe = (source: Source) => JSON.stringify([source.machine ?? DEFAULT_MACHINE, source.setup || "", source.setup ? source.branch : ""]);
 
 // The turn in progress. `offset` is how many bytes of its output file are already in the log.
 type Turn = { id: string; n: number; offset: number; stopping: boolean; archive?: boolean; canReport?: boolean; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true; neon?: string; conversation?: string; neonDone?: { error?: string; forkable?: boolean } };
@@ -72,7 +71,7 @@ const CONTAINER_ENV = {
 	NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt",
 	CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
 	CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
-	// A cold thread can spend five minutes in project setup before the start request returns.
+	// A cold thread may need to start two machines before the start request returns.
 	BASH_DEFAULT_TIMEOUT_MS: "600000",
 	IS_SANDBOX: "1",
 };
@@ -201,38 +200,20 @@ export class Session extends DurableObject<Env> {
 
 			const n = (this.kv.get<number>("turns") ?? 0) + 1;
 			const setup = this.kv.get<Setup>("setup");
-			// A failed first setup leaves the draft in this session. Pick up a fix without changing its grants.
-			if (n === 1 && setup?.scope && this.kv.get("setupFailed")) {
-				const project = (await this.env.REGISTRY.getByName(user).projects()).find((p) => p.id === setup.scope);
-				if (project && project.repo === setup.repo && !project.archived) {
-					setup.setup = project.setup;
-					setup.machine = project.machine;
+			// If the first machine stopped before its first snapshot, the replacement needs a checkout too.
+			if (setup?.repo && (n === 1 || (!this.container.running && !this.snapshotId()))) {
+				if (n === 1 && message.branch) {
+					setup.branch = message.branch;
 					this.kv.put("setup", setup);
 				}
-			}
-			// If the first machine stopped before its first snapshot, the replacement needs a checkout too.
-			if (setup && (setup.repo || setup.setup) && (n === 1 || (!this.container.running && !this.snapshotId()))) {
-				if (n === 1 && message.branch) setup.branch = message.branch;
-				this.kv.put("setup", setup);
-				let preparing = false;
 				try {
-					if (setup.repo) await this.checkout(setup);
-					else await this.ensureContainer();
-					if (setup.setup) {
-						preparing = true;
-						await this.prepare(setup.setup, "session");
-					}
+					await this.checkout(user, setup);
 				} catch (error) {
 					this.problem("checkout", error);
 					if (this.container.running) await this.container.destroy();
-					if (preparing) {
-						if (n === 1) this.kv.put("setupFailed", true);
-						return { accepted: false, code: "checkout", reason: `Project setup failed. ${String(error).slice(-800)}` };
-					}
-					return { accepted: false, code: "checkout", reason: `Couldn’t open ${setup.repo} on ${setup.branch}. Check the branch and GitHub access.` };
+					return { accepted: false, code: "checkout", reason: `Couldn’t start the workspace for ${setup.repo} on ${setup.branch}. Try again.` };
 				}
 			}
-			if (n === 1) this.kv.delete("setupFailed");
 			return this.start(message, id, n);
 		});
 	}
@@ -1020,13 +1001,15 @@ export class Session extends DurableObject<Env> {
 		const base = this.kv.get<Base>("base");
 		const failed = base && base.snapshot === options.failed;
 		if (failed) this.kv.delete("base");
-		const current = base && !failed && base.recipe === recipe(source) && base.image === image && now - base.at < 29 * DAY_MS ? base : undefined;
-		if (current && current.snapshot !== options.stale && now - current.at < 7 * DAY_MS) return current.snapshot;
+		// Older bases lack a machine field and may contain the result of a project script.
+		const machine = source.machine ?? DEFAULT_MACHINE;
+		const current = base && !failed && base.machine === machine && base.image === image && now - base.at < 29 * DAY_MS ? base : undefined;
+		if (current && now - current.at < 7 * DAY_MS) return current.snapshot;
 
 		// Coalesce parallel requests and back off after a failed clone.
 		const last = this.kv.get<Build>("build");
 		if (last && options.maintenance) return current?.snapshot;
-		if (last && !failed && last.image === image && recipe(last.source) === recipe(source) && now - last.at < 10 * 60_000) return current?.snapshot;
+		if (last && !failed && last.image === image && (last.source.machine ?? DEFAULT_MACHINE) === machine && now - last.at < 10 * 60_000) return current?.snapshot;
 		this.kv.put<Build>("build", { user, source, image, at: now });
 		await this.ctx.storage.setAlarm(now);
 		return current?.snapshot;
@@ -1037,13 +1020,15 @@ export class Session extends DurableObject<Env> {
 		try {
 			// A queued request may have come from a session whose project has since changed.
 			const project = (await this.env.REGISTRY.getByName(user).projects()).find((p) => p.id === source.id);
-			if (!project || project.archived || project.repo !== source.repo || project.accountCheckout !== source.accountCheckout || recipe(project) !== recipe(source)) return;
+			const machine = source.machine ?? DEFAULT_MACHINE;
+			if (!project || project.archived || project.repo !== source.repo || project.accountCheckout !== source.accountCheckout || (project.machine ?? DEFAULT_MACHINE) !== machine) return;
 			if (this.container.running) await this.container.destroy();
-			await this.ensureContainer(undefined, source.machine ?? DEFAULT_MACHINE);
-			await this.git(user, source.repo, source.accountCheckout, PREBUILD, source.setup ? source.branch : undefined);
-			if (source.setup) await this.prepare(source.setup, "builder");
+			await this.ensureContainer(undefined, machine);
+			await this.container.interceptOutboundHttp(GIT_HOST, this.ctx.exports.GitEgress({ props: { user, repo: source.repo, github: source.accountCheckout } }));
+			const result = await this.run(PREBUILD, [source.repo], { cwd: "/workspace", timeoutMs: 300_000 });
+			if (result.exitCode !== 0) throw new Error(`Clone exited with ${result.exitCode}`);
 			const snapshot = await this.container.snapshotContainer({ name: `tiny-harness-project-${Date.now()}` });
-			this.kv.put<Base>("base", { at: Date.now(), image: this.container.images.base, snapshot: snapshot.id, recipe: recipe(source) });
+			this.kv.put<Base>("base", { at: Date.now(), image: this.container.images.base, snapshot: snapshot.id, machine });
 			console.log({ prebuild: source.id, ms: Date.now() - build.at, bytes: snapshot.size });
 		} catch (error) {
 			this.problem("prebuild", error);
@@ -1059,50 +1044,24 @@ export class Session extends DurableObject<Env> {
 		return this.kv.get<Setup>("setup")?.machine ?? this.kv.get<keyof typeof MACHINES>("defaultMachine") ?? "standard-1";
 	}
 
-	// Grant the Git read only during the initial checkout. Do not record a message or launch Claude
-	// until it succeeds, so the user can fix a branch and retry in the same session.
-	private async checkout({ repo, branch, scope, accountCheckout, setup }: Setup): Promise<void> {
-		const user = this.owner();
-		if (!user) throw new Error("No session owner");
-		const started = Date.now();
-		const source = scope && { id: scope, repo, accountCheckout, branch, setup, machine: this.machine() };
-		let base: string | undefined;
-		if (source && !this.container.running && !this.snapshotId()) {
+	private async checkout(user: string, { repo, branch, scope, accountCheckout }: Setup): Promise<void> {
+		if (scope && !this.container.running && !this.snapshotId()) {
+			const source = { id: scope, repo, accountCheckout, machine: this.machine() };
+			let base: string | undefined;
 			try {
 				base = await projectBase(this.env, user, source);
 				if (base) await this.ensureContainer(base);
 			} catch (error) {
-				// Only a disposable project base may fall back to a fresh clone.
+				// Only a disposable project base may fall back to an empty workspace.
 				this.problem("project base", error);
 				if (this.container.running) await this.container.destroy();
 				if (base) this.ctx.waitUntil(projectBase(this.env, user, source, { failed: base }));
-				base = undefined;
 			}
 		}
-		if (!base) await this.ensureContainer();
-		const choice = this.connections();
-		const github = scope ? accountCheckout : "on" in choice && choice.on.includes("github");
-		const output = await this.git(user, repo, github, CHECKOUT, branch);
-		if (source && base && output.includes("prepared revision changed")) {
-			this.ctx.waitUntil(projectBase(this.env, user, source, { stale: base }));
-		}
-		console.log({ checkout: base ? "fetch" : "clone", project: scope, ms: Date.now() - started });
-	}
-
-	private async prepare(script: string, mode: "builder" | "session") {
-		const result = await this.run(PREPARE, [mode], { cwd: "/workspace", stdin: script, timeoutMs: 300_000 });
-		if (result.exitCode !== 0) throw new Error(`Setup exited with ${result.exitCode}. ${result.text.slice(-700)}`);
-	}
-
-	private async git(user: string, repo: string, github: boolean, script: string, branch?: string): Promise<string> {
-		await this.container.interceptOutboundHttp(GIT_HOST, this.ctx.exports.GitEgress({ props: { user, repo, github } }));
-		try {
-			const result = await this.run(script, branch ? [repo, branch] : [repo], { cwd: "/workspace", timeoutMs: 300_000 });
-			if (result.exitCode !== 0) throw new Error(`Git exited with ${result.exitCode}`);
-			return result.text;
-		} finally {
-			await this.container.interceptOutboundHttp(GIT_HOST, this.ctx.exports.GitEgress({ props: { user, repo: "", github: false } }));
-		}
+		await this.ensureContainer();
+		// Legacy sessions without a project grant read through the regular GitHub connection.
+		const result = await this.run(CHECKOUT, scope ? [repo, branch] : [repo, branch, "account"], { cwd: "/workspace" });
+		if (result.exitCode !== 0) throw new Error(`Checkout exited with ${result.exitCode}`);
 	}
 
 	private get container(): Container {
@@ -1120,6 +1079,11 @@ export class Session extends DurableObject<Env> {
 		await this.container.interceptOutboundHttp(SCHEDULES_HOST, this.ctx.exports.SchedulesEgress({ props }));
 		await this.container.interceptOutboundHttp(THREADS_HOST, this.ctx.exports.ThreadsEgress({ props }));
 		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props }));
+		// The project's read-only origin also works after a session snapshot is restored.
+		const setup = this.kv.get<Setup>("setup");
+		if (setup?.repo && setup.scope) {
+			await this.container.interceptOutboundHttp(GIT_HOST, this.ctx.exports.GitEgress({ props: { user, repo: setup.repo, github: setup.accountCheckout } }));
+		}
 		const github = this.ctx.exports.GitHubEgress({ props });
 		for (const host of GITHUB_HOSTS) await this.container.interceptOutboundHttps(host, github);
 	}

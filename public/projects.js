@@ -113,7 +113,7 @@ $("edit-project").onclick = () => edit(browsing);
 const form = $("project-form");
 const fields = form.elements;
 const defaultMachine = fields.machine.value;
-const projectSettings = () => ({ defaultModel: fields.defaultModel.value || null, machine: fields.machine.value, setup: fields.setup.value });
+const projectSettings = () => ({ defaultModel: fields.defaultModel.value || null, machine: fields.machine.value });
 let editing, repository;
 function edit(project, name = project?.name ?? "", settings = project) {
 	editing = project;
@@ -131,10 +131,7 @@ function edit(project, name = project?.name ?? "", settings = project) {
 		fields.defaultModel.append(unavailable);
 	}
 	fields.defaultModel.value = model;
-	$("project-machine").open = false;
 	fields.machine.value = settings?.machine ?? defaultMachine;
-	fields.setup.value = settings?.setup ?? "";
-	fields.setup.scrollTop = 0;
 	selectRepo(project ?? {});
 	form.scrollTop = 0;
 	$("project-editor").showModal();
@@ -164,7 +161,7 @@ async function saveProject(project, data) {
 		if (project && project.defaultModel === data.defaultModel) delete data.defaultModel;
 		const saved = await api(project ? "PUT" : "POST", project ? `/projects/${project.id}` : "/projects", data);
 		const modelChanged = (project?.defaultModel ?? null) !== (saved.defaultModel ?? null);
-		if (project) Object.assign(project, { defaultModel: undefined, machine: undefined, setup: undefined }, saved);
+		if (project) Object.assign(project, { defaultModel: undefined, machine: undefined }, saved);
 		else state.projects.push(saved);
 		projectHooks.updated(project ?? saved, modelChanged);
 		if (dialog.open && editing === project) {

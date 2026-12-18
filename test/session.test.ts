@@ -18,7 +18,7 @@ const hooks = registerHooks({
 const { Session } = await import("../src/session.ts");
 const { Registry } = await import("../src/registry.ts");
 const { GitHubEgress, McpEgress, SchedulesEgress, ThreadsEgress } = await import("../src/egress.ts");
-const { CHECKOUT } = await import("../src/checkout.ts");
+const { CHECKOUT, GitEgress, GIT_HOST } = await import("../src/checkout.ts");
 const { catalogEntry } = await import("../src/catalog.ts");
 const { default: worker, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
 hooks.deregister();
@@ -81,6 +81,7 @@ class Machine {
 	destroy() { this.running = false; }
 	setInactivityTimeout() {}
 	interceptOutboundHttp(host, handler) {
+		if (host === GIT_HOST) this.git = handler;
 		if (host === "schedules.internal") this.schedules = handler;
 		if (host === "threads.internal") this.threads = handler;
 		if (host === "mcp.internal") this.mcp = handler;
@@ -110,9 +111,6 @@ class Machine {
 			if (this.loseReceipt) throw new Error("launch reply lost");
 		} else if (script.includes('cat >> "$1/input"')) {
 			this.followups.push(await new Response(options.stdin).json());
-		} else if (script.includes("Last setup lines")) {
-			this.prepared = await new Response(options.stdin).text();
-			if (this.setupFailure) return { output: () => ({ exitCode: 1, stdout: Buffer.from("Last setup lines: 2.") }) };
 		} else if (script.includes("state=gone")) text = this.status;
 		else if (script.includes("kill -TERM")) this.status = "143";
 		else if (script.includes("job stop --all")) this.stoppedJobs = true;
@@ -158,7 +156,7 @@ function family() {
 	const ctx = { storage: storage(), waitUntil: (p) => { void p; } };
 	ctx.storage.kv.put("claude", { expiresAt: Date.now() + 60000 });
 	function get(id) {
-		const handlers = { GitHubEgress, McpEgress, SchedulesEgress, ThreadsEgress };
+		const handlers = { GitEgress, GitHubEgress, McpEgress, SchedulesEgress, ThreadsEgress };
 		const exports = new Proxy({}, { get: (_, name) => handlers[name] ? options => new handlers[name]({ ...options, waitUntil: ctx.waitUntil }, env) : () => ({}) });
 		if (!contexts.has(id)) contexts.set(id, { ...ctx, id, storage: storage(), container: new Machine(), exports, blockConcurrencyWhile: (f) => f() });
 		if (!sessions.has(id)) sessions.set(id, new Session(contexts.get(id), env));
@@ -434,7 +432,7 @@ test("Slack waits for a thread wake and never follows a queued private turn", as
 
 test("Slack questions use the project's branch and stop when the project is archived", async t => {
 	const { one, link, tick, finish, machine, mention, registry, sessions, posts, statuses } = await slackFixture(t);
-	const settings = { ...one, repo: "acme/site", branch: "release/v2", setup: "npm ci" };
+	const settings = { ...one, repo: "acme/site", branch: "release/v2" };
 	registry.saveProject(one.id, settings);
 	await link(one);
 	const answer = "**Thread:** No contradictions.\n\n- [PR #123](https://example.com/123) changed `check.ts`.";
@@ -442,7 +440,7 @@ test("Slack questions use the project's branch and stop when the project is arch
 	await tick();
 	const [{ id }] = sessions();
 	assert.deepEqual(machine(id).checkout, ["acme/site", "release/v2"]);
-	assert.equal(machine(id).prepared, "npm ci");
+	assert.match(machine(id).prompt, /git pull --ff-only/);
 	assert.deepEqual(statuses, [{ channel_id: "C1", thread_ts: "1.0", status: "is looking into it…" }]);
 	await finish(id, result(`${answer} <!channel>`));
 	await tick();
@@ -1531,28 +1529,28 @@ test("project builders use Standard 3 by default and only reuse the snapshot at 
 	assert.equal(await builder.projectBase("owner", { ...project, machine: "standard-1" }), undefined);
 });
 
-test("a refused first message picks up a setup fix, then threads inherit that recipe even after another edit", async (t) => {
-	t.mock.method(console, "error", () => {});
-	const { get, registry, machine, api } = family();
-	const settings = { name: "Test", repo: "", branch: "main", accountCheckout: false, archived: false };
-	const project = registry.saveProject(null, { ...settings, setup: "broken" });
+test("the original read-only origin survives sleep and project edits without another checkout", async () => {
+	const { get, registry, machine, api, finish } = family();
+	const project = registry.saveProject(null, { name: "Test", repo: "acme/site", branch: "main", accountCheckout: true, archived: false });
 	const { session, setup } = registry.create({ projectId: project.id });
 	get(session.id).setOwner("owner", setup);
-	machine(session.id).setupFailure = true;
-	const refused = await get(session.id).send(message("start"), session.id);
-	assert.equal(refused.accepted, false);
-	assert.match(refused.reason, /Last setup lines: 2/);
-	assert.equal(machine(session.id).running, false);
-	assert.deepEqual(machine(session.id).launches, []);
-	machine(session.id).setupFailure = false;
-	registry.saveProject(project.id, { ...settings, machine: "standard-1", setup: "install-tools" });
-	await get(session.id).send(message("start"), session.id);
-	registry.saveProject(project.id, { ...settings, machine: "standard-2", setup: "" });
+	await get(session.id).send({ ...message("question"), branch: "release/v2" }, session.id);
+	const m = machine(session.id);
+	const grant = { user: "owner", repo: "acme/site", github: true };
+	assert.deepEqual(m.checkout, ["acme/site", "release/v2"]);
+	assert.deepEqual(m.git.ctx.props, grant);
+	await finish(session.id, result("reply"));
+	m.destroy();
+	delete m.git;
+	delete m.checkout;
+	registry.saveProject(project.id, { ...project, repo: "acme/other" });
+	await get(session.id).send(message("now use the repo"), session.id);
+	assert.equal(m.options.containerSnapshot.id, "disk");
+	assert.equal(m.checkout, undefined);
+	assert.deepEqual(m.git.ctx.props, grant);
 	const { id } = await (await api(session.id, "", batch[0])).json();
-	for (const owner of [session.id, id]) {
-		assert.equal(machine(owner).options.instance, "standard-1");
-		assert.equal(machine(owner).prepared, "install-tools");
-	}
+	assert.deepEqual(machine(id).checkout, ["acme/site", "release/v2"]);
+	assert.deepEqual(machine(id).git.ctx.props, grant);
 });
 
 test("a failed save retries the checkpoint, never the work or a continuation on stale disk", async (t) => {

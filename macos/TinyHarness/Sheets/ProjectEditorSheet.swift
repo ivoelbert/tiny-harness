@@ -1,11 +1,6 @@
 // Creating a project, changing its settings, and archiving it. Choosing a repository
 // opens a second sheet over this one, as an Open panel would. Core/Projects.swift saves the project and searches
 // GitHub.
-#if os(macOS)
-import AppKit
-#else
-import UIKit
-#endif
 import SwiftUI
 
 struct ProjectEditorSheet: View {
@@ -18,14 +13,12 @@ struct ProjectEditorSheet: View {
 	@State private var accountCheckout = false
 	@State private var defaultModel: String?
 	@State private var machine = Project.defaultMachine
-	@State private var setup = ""
 	@State private var error: String?
 	@State private var saving = false
 	@State private var picking = false
 	@FocusState private var naming: Bool
 
 	private var project: Project? { app.projects.first { $0.id == projectId } }
-	private var tooLong: Bool { setup.utf16.count > Project.setupLimit }
 
 	var body: some View {
 		SheetPage(title: projectId == nil ? "New Project" : "Project Settings", lede: projectId == nil ? "Group related sessions and give them their own repository and connections." : nil) {
@@ -77,21 +70,12 @@ struct ProjectEditorSheet: View {
 				SheetNote(text: "For new sessions and Slack. With Last used, Slack uses Opus.")
 			}
 			Section {
-				DisclosureGroup("Machine and Setup") {
-					Picker("Machine size", selection: $machine) {
-						ForEach(Project.machines, id: \.value) { Text($0.label).tag($0.value) }
-					}
-					.accessibilityIdentifier("project-machine")
-					.padding(.top, 6)
-					SheetNote(text: "Larger machines cost more. Applies to new sessions and their threads.")
-					VStack(alignment: .leading, spacing: 6) {
-						Text("Setup script (Bash)")
-						ScriptEditor(text: $setup).frame(height: 96)
-						SheetNote(text: "Optional. Runs in /workspace on fresh machines. We can reuse the result for the same revision. Don’t include secrets or change anything outside the machine.")
-					}
-					.padding(.top, 10)
+				Picker("Machine size", selection: $machine) {
+					ForEach(Project.machines, id: \.value) { Text($0.label).tag($0.value) }
 				}
-				if tooLong { SheetError(text: "Keep the setup script to 8,000 characters or fewer.") }
+				.accessibilityIdentifier("project-machine")
+			} footer: {
+				SheetNote(text: "Larger machines cost more. Applies to new sessions and their threads.")
 			}
 			if let error { Section { SheetError(text: error) } }
 		}
@@ -101,7 +85,7 @@ struct ProjectEditorSheet: View {
 			}
 			ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
 			ToolbarItem(placement: .confirmationAction) {
-				Button(projectId == nil ? "Create" : "Save", action: submit).disabled(saving || tooLong)
+				Button(projectId == nil ? "Create" : "Save", action: submit).disabled(saving)
 			}
 		}
 		.sheet(isPresented: $picking) { SheetStack { RepoPicker(search: RepoSearch(app: app), pick: choose) } }
@@ -113,7 +97,6 @@ struct ProjectEditorSheet: View {
 				accountCheckout = project.accountCheckout
 				defaultModel = project.defaultModel
 				machine = project.machine
-				setup = project.setup
 			}
 			naming = true
 		}
@@ -137,10 +120,10 @@ struct ProjectEditorSheet: View {
 	// The Worker checks every field and words what is wrong (parseProject in src/projects.ts), so the form sends what
 	// it has and shows that answer.
 	private func submit() {
-		guard !saving, !tooLong else { return }
+		guard !saving else { return }
 		save([
 			"name": name, "repo": repo, "accountCheckout": accountCheckout, "branch": branch.trimmingCharacters(in: .whitespacesAndNewlines),
-			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine, "setup": setup,
+			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine,
 		])
 	}
 
@@ -167,82 +150,6 @@ struct ProjectEditorSheet: View {
 		}
 	}
 }
-
-// Bash needs literal quotes and double hyphens. TextEditor has no switch for the system's smart substitutions.
-#if os(macOS)
-private struct ScriptEditor: NSViewRepresentable {
-	@Binding var text: String
-
-	func makeCoordinator() -> Coordinator { Coordinator($text) }
-
-	func makeNSView(context: Context) -> NSScrollView {
-		let scroll = NSTextView.scrollableTextView()
-		scroll.autohidesScrollers = true
-		let field = scroll.documentView as! NSTextView
-		field.textContainerInset = NSSize(width: 3, height: 6)
-		field.delegate = context.coordinator
-		field.isRichText = false
-		field.isAutomaticQuoteSubstitutionEnabled = false
-		field.isAutomaticDashSubstitutionEnabled = false
-		field.isAutomaticTextReplacementEnabled = false
-		field.isAutomaticSpellingCorrectionEnabled = false
-		field.allowsUndo = true
-		field.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-		field.setAccessibilityLabel("Setup script")
-		field.setAccessibilityIdentifier("project-setup")
-		return scroll
-	}
-
-	func updateNSView(_ scroll: NSScrollView, context: Context) {
-		if let field = scroll.documentView as? NSTextView, field.string != text { field.string = text }
-	}
-
-	final class Coordinator: NSObject, NSTextViewDelegate {
-		let text: Binding<String>
-		init(_ text: Binding<String>) { self.text = text }
-
-		func textDidChange(_ notification: Notification) {
-			if let field = notification.object as? NSTextView { text.wrappedValue = field.string }
-		}
-	}
-}
-
-#else
-private struct ScriptEditor: UIViewRepresentable {
-	@Binding var text: String
-
-	func makeCoordinator() -> Coordinator { Coordinator($text) }
-
-	func makeUIView(context: Context) -> UITextView {
-		let field = UITextView()
-		field.delegate = context.coordinator
-		field.backgroundColor = .clear
-		field.smartQuotesType = .no
-		field.smartDashesType = .no
-		field.autocorrectionType = .no
-		field.autocapitalizationType = .none
-		field.spellCheckingType = .no
-		field.font = .monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .regular)
-		field.textContainerInset = UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
-		field.textContainer.lineFragmentPadding = 0
-		field.text = text
-		field.accessibilityLabel = "Setup script"
-		field.accessibilityIdentifier = "project-setup"
-		return field
-	}
-
-	func updateUIView(_ field: UITextView, context: Context) {
-		if field.text != text { field.text = text }
-	}
-
-	final class Coordinator: NSObject, UITextViewDelegate {
-		let text: Binding<String>
-		init(_ text: Binding<String>) { self.text = text }
-
-		func textViewDidChange(_ field: UITextView) { text.wrappedValue = field.text }
-	}
-}
-#endif
 
 // ---- Choosing a GitHub repository ----
 

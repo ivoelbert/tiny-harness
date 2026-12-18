@@ -959,18 +959,15 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(app.current.draft, "Review the changes")
 	}
 
-	func testProjectMachineAndSetupDefaultAndSurviveArchiveAndRestore() async throws {
+	func testProjectMachineDefaultsAndSurvivesArchiveAndRestore() async throws {
 		let app = await TestApp.make()
 		let old = try XCTUnwrap(app.projects.first { $0.id == "p-harness" })
 		XCTAssertEqual(old.machine, "standard-3")
-		XCTAssertEqual(old.setup, "")
-		let script = "set -eu\nnpm ci --ignore-scripts\n"
-		let edited = try await app.saveProject(old, old.fields.merging(["machine": "standard-1", "setup": script]) { $1 })
+		let edited = try await app.saveProject(old, old.fields.merging(["machine": "standard-1"]) { $1 })
 		let archived = try await app.saveProject(edited, edited.fields.merging(["archived": true]) { $1 })
 		XCTAssertTrue(archived.archived)
 		let restored = try await app.saveProject(archived, archived.fields.merging(["archived": false]) { $1 })
 		XCTAssertEqual(restored.machine, "standard-1")
-		XCTAssertEqual(restored.setup, script)
 		XCTAssertEqual(restored, edited)
 	}
 

@@ -20,15 +20,13 @@ Choose **Channels** to [connect Tiny to Slack](docs/slack.md). Install one bot p
 
 Give the project a name and optionally pick a repository. Search public repositories or browse your own using the account GitHub connection. The Worker supplies the credential only to GitHub, never to Git in the machine. Picking a repository does not enable GitHub tools. Choose model and effort in the composer.
 
-The harness prepares a clean clone in the background. Each new session gets its own copy, fetches changes from GitHub and checks out the chosen branch with full history. If the copy isn't ready or can't be restored, the session clones directly.
+The harness prepares a clean clone in the background. A new session checks read access before using a snapshot of the chosen branch. If the snapshot or branch is unavailable, the session starts with an empty Git repository on that branch. Neither path pulls changes on startup. The agent uses Bash to run `git pull --ff-only` the first time it needs the repository. The read-only origin works independently of the session's GitHub connection. Pushing still requires that connection.
 
 On the web, Mac, or iPhone, choose **Fork** under a Claude, Codex or Gemini reply to open a separate session with the conversation and files as they were at that reply, including uncommitted changes. The button appears once the harness saves both the conversation and the workspace. Fork points last up to 30 days. Disconnecting ChatGPT or Gemini discards that provider's private history, so you can no longer fork those replies. Replies from before the harness began recording fork points have no button.
 
 The fork starts its own project machine when you send a message. Queued messages and running processes stay behind. Both sessions start on the same Git branch, so choose different branches before pushing independent changes.
 
-New sessions default to **2 vCPUs and 8 GiB of memory** (Standard 3). Under **Machine and Setup**, choose a different size for the project or add a Bash script to install tools and dependencies. Larger machines cost more. New sessions and their threads use the project's settings. If setup fails, you can fix the script and resend the first message in the same session.
-
-Setup runs in `/workspace` with a five-minute limit. The harness can run it ahead of time on a detached checkout and reuse the result for the same revision. Write a script you can run more than once, without changing tracked files or anything outside the machine. Keep secrets out of the script: the harness stores it as a project setting and saves the resulting files in snapshots.
+New sessions default to **2 vCPUs and 8 GiB of memory** (Standard 3). Choose a different **Machine size** in project settings for new sessions and their threads. Larger machines cost more.
 
 Connect services separately in each project, even when you use the same provider. A new session starts with that project's connected services, minus any you switch off. Moving a session only changes where it appears. Existing sessions keep their original connections, including account connections for sessions created before project-specific sign-ins.
 
@@ -50,7 +48,7 @@ A run uses the selected model's plan. The calendar shows a skipped run and the r
 
 A session's agent can start threads: other sessions, each with its own agent on its own machine, that work at the same time. Ask for them: "fix each of these six issues in its own thread". The agent can start up to six at a time in one request and ask the harness to resume it when the next thread finishes or when all of them finish. You can close the app while it waits.
 
-A thread appears under its session in the sidebar. It gets a fresh checkout with the same setup, repository, branch and connections. It inherits the machine size chosen for its parent or uses the current default if none was set. A thread can flag a blocker to its active parent. They can exchange a file such as a patch without pushing a branch. Neither sees the other's disk.
+A thread appears under its session in the sidebar. It gets its own workspace with the same repository, starting branch and connections. It inherits the machine size chosen for its parent or uses the current default if none was set. A thread can flag a blocker to its active parent. They can exchange a file such as a patch without pushing a branch. Neither sees the other's disk.
 
 Use **Send** even while the agent works. Your message appears in the conversation right away. The agent can read it between steps without stopping the work in progress. If the reply finishes first, your message starts the next turn. Changing the model or effort also starts a new turn after the current one, and a private message always waits for a Slack reply to finish. A new message replaces a wait for threads. **Stop** ends the current turn and cancels unread messages, leaving other threads alone. A failed turn also cancels unread messages.
 

@@ -11,17 +11,14 @@ test("a project needs only a name and grants no connections by default", () => {
 	}
 });
 
-test("projects accept only known machines and bounded Bash setup", () => {
+test("projects accept only known machines and ignore legacy setup scripts", () => {
 	for (const machine of [null, 1, "standard-5", "constructor", "__proto__"]) {
 		assert.ok("error" in parseProject({ name: "tools", machine }));
 	}
-	for (const setup of [null, {}, "echo\0", "x".repeat(8001)]) {
-		assert.ok("error" in parseProject({ name: "tools", setup }));
-	}
-	const settings = { name: "tools", machine: "standard-3", setup: "#".repeat(8000) };
+	const settings = { name: "tools", machine: "standard-3", setup: "npm ci" };
 	const data = parseProject(settings);
 	assert.ok(!("error" in data));
-	assert.equal(data.setup, settings.setup);
+	assert.ok(!("setup" in data));
 	assert.equal(data.machine, settings.machine);
 });
 

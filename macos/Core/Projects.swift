@@ -26,13 +26,12 @@ extension Project {
 		(defaultMachine, "2 vCPU · 8 GiB (Default)"),
 		("standard-4", "4 vCPU · 12 GiB"),
 	]
-	static let setupLimit = 8000
 
 	// The project as PUT /api/projects/:id takes it back whole, for archiving and restoring.
 	var fields: [String: Any] {
 		[
 			"name": name, "repo": repo, "branch": branch, "archived": archived, "accountCheckout": accountCheckout,
-			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine, "setup": setup,
+			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine,
 		]
 	}
 }

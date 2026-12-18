@@ -169,8 +169,7 @@ struct Project: Decodable, Identifiable, Hashable {
 	var branch: String
 	var defaultModel: String?
 	var machine: String
-	var setup: String
-	// New sessions clone the repository with the person's own GitHub sign-in (src/projects.ts). Archiving or restoring
+	// New sessions read the repository with the person's own GitHub sign-in (src/projects.ts). Archiving or restoring
 	// sends the whole project back, so it must keep this as it was. A fixture written before it existed has none.
 	var accountCheckout = false
 
@@ -183,11 +182,10 @@ struct Project: Decodable, Identifiable, Hashable {
 		branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? "main"
 		defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel)
 		machine = try c.decodeIfPresent(String.self, forKey: .machine) ?? Self.defaultMachine
-		setup = try c.decodeIfPresent(String.self, forKey: .setup) ?? ""
 		accountCheckout = try c.decodeIfPresent(Bool.self, forKey: .accountCheckout) ?? false
 	}
 
-	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, defaultModel, machine, setup, accountCheckout }
+	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, defaultModel, machine, accountCheckout }
 }
 struct ProviderInfo: Decodable, Identifiable { let id: String; let title: String }
 // An MCP server as GET /api/mcp lists it (McpServerInfo in src/mcp.ts). `name` is the key the agent calls it by.
@@ -278,9 +276,9 @@ final class API {
 	func request(_ method: String, _ path: String, _ body: Any? = nil) -> URLRequest {
 		var request = URLRequest(url: URL(string: path, relativeTo: base)!)
 		request.httpMethod = method
-		// The first message can spend five minutes each on checkout and project setup before admission.
+		// The first message may need to start both the workspace and the private runner.
 		if method == "POST", path.hasSuffix("/messages"), (body as? [String: Any])?["queue"] as? Bool != true {
-			request.timeoutInterval = 13 * 60
+			request.timeoutInterval = 5 * 60
 		}
 		// Starting a private machine and saving its first snapshot can take a few minutes.
 		if method == "POST", ["/api/gemini", "/api/codex", "/api/codex/check"].contains(path) { request.timeoutInterval = 5 * 60 }

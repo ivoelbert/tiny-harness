@@ -43,107 +43,47 @@ export async function repositories(env: Env, user: string, page: number, search:
 	}
 }
 
-// Only the initial Git commands use the gateway. The saved origin is the ordinary GitHub URL.
-const GIT = `
+// Only the project builder clones. Keep a populated tree and all remote branches, no local branch.
+export const PREBUILD = `
 set -eu
-origin="https://github.com/$1.git"
-export GIT_TERMINAL_PROMPT=0
-github() { git -c url.http://${GIT_HOST}/.insteadOf=https://github.com/ "$@"; }
-`;
-
-// The builder has no session. Leave the clone outside /workspace until a session has successfully
-// fetched with its own grant, even if it restarts halfway through that first fetch.
-export const PREBUILD = `${GIT}
-github clone -q -- "$origin" ../.project
+git clone -q -- "http://${GIT_HOST}/$1.git" ../.project
 cd ../.project
-# Keep the populated tree without leaving a stale local branch in sessions that pick another one.
 branch=$(git branch --show-current)
-if [ -n "\${2:-}" ]; then
-	git checkout -q --detach "refs/remotes/origin/$2" --
-else
-	git checkout -q --detach
-fi
+git checkout -q --detach
 git branch -q -D -- "$branch"
 `;
 
-// Run in /workspace with $1 owner/repo and $2 branch. Publish the finished tree in one rename, never
-// over a nonempty workspace. If the reply was lost after the rename, a retry keeps that checkout.
-export const CHECKOUT = `${GIT}
+// A protocol v2 advertisement checks current access without fetching refs or objects. If the
+// snapshot is unavailable, the same git pull --ff-only will populate an unborn branch later.
+export const CHECKOUT = `
+set -eu
+origin="http://${GIT_HOST}/$1.git"
+if [ "\${3:-}" = account ]; then origin="https://github.com/$1.git"; fi
 workspace=$PWD
 if [ -d .git ]; then
 	[ "$(git config --local remote.origin.url)" = "$origin" ]
 	[ "$(git symbolic-ref -q HEAD)" = "refs/heads/$2" ]
-	exec git rev-parse --verify -q HEAD >/dev/null
+	exit 0
 fi
 cd ..
-if [ -d .project ]; then
+if [ -d .project ] && [ "$(git -C .project config --local remote.origin.url)" = "$origin" ] &&
+	git -C .project show-ref --verify --quiet "refs/remotes/origin/$2" &&
+	curl -fsS --max-time 3 -H 'Git-Protocol: version=2' -o /dev/null "$origin/info/refs?service=git-upload-pack"; then
 	stage=.project
-	[ "$(git -C "$stage" config --local remote.origin.url)" = "$origin" ]
-	# Do not run hooks installed by setup while the checkout grant is active.
-	github -C "$stage" -c core.hooksPath=/dev/null fetch -q --force --prune --prune-tags origin
-	# Only clean the unpublished builder copy. An old generated file might now be tracked.
-	if [ -f .prepared ]; then
-		target=$(git -C "$stage" rev-parse --verify "refs/remotes/origin/$2")
-		if [ "$(cat .prepared)" != "$target" ]; then
-			git -C "$stage" clean -qffdx
-			rm -f .prepared
-			echo 'prepared revision changed'
-		fi
-	fi
-	git -C "$stage" -c core.hooksPath=/dev/null checkout -q -B "$2" --track "refs/remotes/origin/$2" --
+	git -C "$stage" checkout -q -b "$2" --track "refs/remotes/origin/$2" --
 else
+	# Never expose an inaccessible cached repository, even outside /workspace.
+	rm -rf -- .project
 	stage=$(mktemp -d .checkout.XXXXXXXX)
 	trap 'rm -rf -- "$stage"' EXIT
-	github clone -q --branch "$2" -- "$origin" "$stage"
+	git init -q -b "$2" "$stage"
+	git -C "$stage" remote add origin "$origin"
+	git -C "$stage" config "branch.$2.remote" origin
+	git -C "$stage" config "branch.$2.merge" "refs/heads/$2"
 fi
-# --branch also accepts a tag. Require a real branch with a commit, not a detached or unborn HEAD.
-[ "$(git -C "$stage" symbolic-ref -q HEAD)" = "refs/heads/$2" ]
-git -C "$stage" rev-parse --verify -q HEAD >/dev/null
+# Push still requires the session's separate GitHub connection.
+git -C "$stage" remote set-url --push origin "https://github.com/$1.git"
 mv -T -- "$stage" "$workspace"
-`;
-
-// Run separately, after revoking the Git grant. Both modes use the final path so installed
-// tools can embed it. The builder leaves an empty workspace even when setup fails.
-export const PREPARE = `
-set -euo pipefail
-script=$(cat)
-case "$1" in
-	builder)
-		workspace=$PWD
-		cd ..
-		rm -f .prepared
-		mv -T -- .project "$workspace"
-		cd "$workspace"
-		trap 'cd ..; mv -T -- "$workspace" .project; mkdir -- "$workspace"' EXIT
-		head=$(git rev-parse --verify HEAD)
-		;;
-	session)
-		if [ -f ../.prepared ]; then
-			prepared=$(cat ../.prepared)
-			rm -f ../.prepared
-			if [ -d .git ] && head=$(git rev-parse --verify HEAD) && [ "$prepared" = "$head" ]; then exit 0; fi
-		fi
-		;;
-	*) exit 2 ;;
-esac
-
-# Feed the script on fd 4, keeping it out of argv. Only line numbers on fd 3 may leave
-# the machine, never commands or their potentially private output. Offset the added trap.
-trace="trap 'echo \\$((LINENO - 1)) >&3' DEBUG"
-lines=$(bash -eo pipefail /dev/fd/4 4<<<"$trace
-$script" 3>&1 >/dev/null 2>&1 | tail -c 128 | tail -n 5 | sed -nE '/^[0-9]{1,5}$/p' | paste -sd,) || {
-	status=$?
-	if [ -n "$lines" ]; then echo "Last setup lines: $lines." >&2; fi
-	exit "$status"
-}
-
-if [ "$1" = builder ]; then
-	if [ "$(git rev-parse --verify HEAD)" != "$head" ] || ! git diff --quiet || ! git diff --cached --quiet; then
-		echo 'Setup changed the revision or tracked files. Cannot cache this checkout.' >&2
-		exit 1
-	fi
-	echo "$head" > ../.prepared
-fi
 `;
 
 // A session grants this handler one repository, not a general GitHub connection. Only Git's two

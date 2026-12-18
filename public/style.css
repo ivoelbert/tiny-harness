@@ -692,12 +692,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 #project-editor h2 { margin-bottom: 0; }
 #project-form { display: grid; gap: 10px; padding-bottom: 16px; }
 #project-form .field { min-width: 0; gap: 4px; }
-#project-machine { min-width: 0; }
-#project-machine summary, #schedule-message summary { min-height: 30px; font-weight: 500; }
-#project-machine summary:hover, #schedule-message summary:hover { color: var(--ink); }
-#project-machine .field { margin-top: 8px; }
-#project-machine .field-help { margin: 6px 0 0; color: var(--ink-2); }
-#project-machine textarea { height: 78px; padding: 8px 12px; resize: vertical; font: 13px/1.5 var(--mono); }
+#schedule-message summary { min-height: 30px; font-weight: 500; }
+#schedule-message summary:hover { color: var(--ink); }
 #repo-help { overflow-wrap: anywhere; }
 #choose-repo { flex: 1; min-width: 0; height: 38px; padding: 0 12px; background: var(--surface); border: var(--rule); font-size: 14.5px; }
 #choose-repo:hover { background: var(--fill); }
@@ -981,7 +977,7 @@ select {
 	#bar .icon-btn { width: 40px; height: 40px; justify-content: center; }
 	.side-actions .side-link, .session, .session-group summary, .choices .menu-item { min-height: 42px; }
 	.composer-row .chip { padding: 0 4px; gap: 4px; font-size: 13px; }
-	#project-form :is(input, select, textarea), #query, #repo-query, #channels input, #branch, #claude-code { font-size: 16px; }
+	#project-form :is(input, select), #query, #repo-query, #channels input, #branch, #claude-code { font-size: 16px; }
 	:is(#library, #channels, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
 	#library.directory #library-list { margin-inline: 14px; }
 	#library.directory #library-title { font-size: 26px; line-height: 34px; }

@@ -262,7 +262,7 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 				now: localLabel(Date.now(), timezone),
 				schedules: mine.map(view),
 				usage: [
-					"A schedule sends a saved prompt to a new session on a recurrence. Each run is its own session in this session's project, on a new machine with a fresh checkout and the project's connections. It sees nothing of this conversation.",
+					"A schedule sends a saved prompt to a new session on a recurrence. Each run is its own session in this session's project, on a new machine with the project's repository and connections. It sees nothing of this conversation.",
 					`POST ${SCHEDULES}/ proposes a schedule. The body is one JSON object, for example: curl -s ${SCHEDULES}/ -d '{"name": "Close stale issues", "prompt": "In owner/repo, close every open issue with no activity for two months, with a comment that says why. Reply with the issues you closed.", "repeat": {"days": ["mon", "tue", "wed", "thu", "fri"], "at": "09:00"}}'`,
 					`"repeat" is one of: {"days": [...], "at": "HH:MM"} with days from ${WEEKDAYS.join(", ")}, all seven for every day; {"hours": N, "at": "HH:MM"} for every N hours, with N of ${HOUR_STEPS.join(", ")}; or {"monthDay": D, "at": "HH:MM"} for day D of each month. No schedule runs more often than hourly.`,
 					known
@@ -406,7 +406,7 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 					`POST ${THREADS}/ starts a thread. The body is one JSON object, for example: curl -s ${THREADS}/ -d '{"name": "Fix the flaky login test", "prompt": "In owner/repo, test/login.test.ts fails about one run in five. Find why, fix it, and push the fix to the branch fix-login-test. Reply with the cause and the commit."}'. It answers with the thread's "id".`,
 					`"name" is what the user sees in their list of sessions. "prompt" is the thread's whole first message. Write it for an agent that has not seen this conversation: the goal, what you already know, what not to touch, and what to reply with.`,
 					`POST ${THREADS}/batch starts up to six in parallel. Send an array of the same objects. Check each result before retrying.`,
-					`Each starts with this project's setup, connections and a fresh checkout. Exchange unpushed work with curl -fsS -T changes.patch ${THREADS}/<id>/file or GET that URL for its upload. One file up to 1 MiB per direction, overwritten on upload.`,
+					`Each starts with its own workspace and the same repository, starting branch and connections. Exchange unpushed work with curl -fsS -T changes.patch ${THREADS}/<id>/file or GET that URL for its upload. One file up to 1 MiB per direction, overwritten on upload.`,
 					`GET ${THREADS}/<id> reads state, turn, queued count and all replies so far, even while running. Add ?turn=1 for an earlier turn or ?wait=${MAX_WAIT_SECONDS} for a short wait.`,
 					`When only threads remain, curl -s ${THREADS}/wake -d '{"mode":"all"}' and give a short progress update. After your turn ends the harness resumes you once when all currently running threads finish. Use "next" for the first completion. No polling. A queued message takes precedence and replaces the wait.`,
 					`POST ${THREADS}/<id> with {"prompt":"..."} continues a thread or queues the message if busy. New threads inherit your model and effort. Follow-ups default to the thread's settings. ${threadChoices(base.preferences.model)}`,
