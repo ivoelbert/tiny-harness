@@ -23,6 +23,7 @@ struct SheetView: View {
 			case .settings: SessionSettingsSheet(session: app.current)
 			case .connections(let project): ConnectionsSheet(projectId: project)
 			case .channels(let project, let team): ChannelsSheet(model: ProjectChannels(app: app, project: project), team: team)
+			case .secrets(let project, let adding): SecretsSheet(projectId: project, adding: adding)
 			case .billing: BillingSheet()
 			case .projectEditor(let id): ProjectEditorSheet(projectId: id)
 			case .schedule(let id): ScheduleSheet(id: id)
@@ -183,6 +184,20 @@ struct SheetNote: View {
 			if let symbol { Label(text, systemImage: symbol) } else { Text(text) }
 		}
 		.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+	}
+}
+
+struct SheetProgress: View {
+	let title: String
+	@State private var slow = false
+
+	var body: some View {
+		ProgressView(title).controlSize(.small).frame(maxWidth: .infinity).opacity(slow ? 1 : 0)
+			.listRowBackground(Color.clear)
+			.task {
+				try? await Task.sleep(for: .milliseconds(250))
+				if !Task.isCancelled { slow = true }
+			}
 	}
 }
 

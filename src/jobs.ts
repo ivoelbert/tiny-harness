@@ -1,7 +1,7 @@
 // Installed at launch, not baked into the image: a session can restore a much older disk.
 // One detached parent per command. Only that parent ever signals processes, never a PID from disk.
 export const JOBS = String.raw`#!/usr/bin/python3 -I
-import fcntl, os, re, secrets, select, shutil, signal, subprocess, sys, time
+import fcntl, json, os, re, secrets, select, shutil, signal, subprocess, sys, time
 from pathlib import Path
 
 root = Path('/var/lib/tiny-harness/jobs')
@@ -27,9 +27,26 @@ def live(job):
 
 def run(job, command, limit):
     tail = b''
+    values = [os.environ[k] for k in os.getenv('TINY_INTERNAL_SECRET_NAMES', '').split(',') if os.getenv(k)]
+    forms = {s.encode() for v in values for s in (v, json.dumps(v, ensure_ascii=False)[1:-1])}
+    keep = 8192 + max(map(len, forms), default=0)
+    mask = re.compile(b'|'.join(map(re.escape, sorted(forms, key=len, reverse=True)))) if forms else None
+
     def save(state):
+        # Don't publish half a value split across two reads, or truncate before masking.
+        output = tail
+        if mask:
+            start = max(0, len(tail) - 8192)
+            if state == 'running':
+                output = output[:output.rfind(b'\n') + 1]
+            # Don't expose an earlier partial value when replacements shrink the tail.
+            for match in mask.finditer(output):
+                if match.start() >= start:
+                    break
+                start = max(start, match.end())
+            output = mask.sub(b'[redacted]', output[start:])
         tmp = job / 'tmp'
-        tmp.write_bytes(state.encode() + b'\n' + tail)
+        tmp.write_bytes(state.encode() + b'\n' + output[-8192:])
         tmp.replace(job / 'output')
 
     end = time.monotonic() + limit
@@ -50,7 +67,7 @@ def run(job, command, limit):
                 chunk = p.stdout.read1(65536)
                 if not chunk:
                     time.sleep(0.1)
-                tail = (tail + chunk)[-8192:]
+                tail = (tail + chunk)[-keep:]
             if now >= update and tail != published:
                 save('running')
                 published = tail
@@ -59,7 +76,7 @@ def run(job, command, limit):
         os.killpg(p.pid, signal.SIGKILL)
     code = p.wait(timeout=2)
     os.set_blocking(p.stdout.fileno(), False)
-    tail = (tail + (p.stdout.read(1 << 20) or b''))[-8192:]
+    tail = (tail + (p.stdout.read(1 << 20) or b''))[-keep:]
     save(reason or f'exit {code if code >= 0 else 128 - code}')
 
 def start(command, jobs):

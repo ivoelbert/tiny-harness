@@ -666,9 +666,9 @@ dialog:not([open])::backdrop { opacity: 0; }
 .sheet-body { overflow-y: auto; padding: 4px 24px 24px; outline: none; }
 
 /* Keep the return sheet mounted for focus and scroll, with just one frame and one backdrop visible. */
-:is(#library, #channels, #project-editor, #repo-picker, #schedule)[open]:has(~ dialog[open]) { opacity: 0; }
-:is(#library, #channels, #project-editor, #repo-picker, #schedule)[open] ~ dialog::backdrop { background: transparent; }
-#library { width: min(580px, calc(100vw - 24px)); }
+:is(#library, #channels, #secrets, #project-editor, #repo-picker, #schedule)[open]:has(~ dialog[open]) { opacity: 0; }
+:is(#library, #channels, #secrets, #project-editor, #repo-picker, #schedule)[open] ~ dialog::backdrop { background: transparent; }
+#library { width: min(640px, calc(100vw - 24px)); }
 #library.directory .sheet-head { padding-right: 164px; }
 #library.directory .sheet-head .icon-btn { position: absolute; right: 16px; top: 21px; margin: 0; }
 #library.directory .library-actions { position: absolute; top: 20px; right: 56px; padding: 0; }
@@ -716,11 +716,21 @@ dialog:not([open])::backdrop { opacity: 0; }
 #create-project { flex: none; padding: 12px 26px; border-top: var(--hair); font-weight: 600; }
 .pending { animation: fade 0.2s 0.2s both; }
 
-/* Keep the controls in place as channels or runs load and the prompt unfolds. */
-#channels, #schedule {
+/* Keep the controls in place as lists load and the prompt unfolds. */
+#channels, #secrets, #schedule {
 	--top: clamp(24px, (100dvh - 600px) / 2, 14dvh);
 	margin-top: var(--top); max-height: min(780px, calc(100dvh - var(--top) - 24px));
 }
+
+/* Project secrets. Long names stay whole so two keys with the same prefix are distinct. */
+#secrets, #secret-editor, .secret-request { overflow-wrap: anywhere; }
+#secrets-title, #secret-title { text-transform: none; }
+.secret-row { display: flex; align-items: center; gap: 6px; padding-block: 4px; border-top: var(--hair); }
+.secret-row code { font-size: 13px; }
+.secret-row .icon-btn:hover { color: var(--danger); background: var(--danger-soft); }
+#add-secret, #secrets-list .secret-row + p, #secret-form .field, #secret-key { margin-top: 14px; }
+#secret-key { display: block; font-size: 14px; font-weight: 600; }
+#secret-name, .secret-request .proposal-name { font-family: var(--mono); }
 
 /* A workspace connects once, its channels switch on per project. */
 #channels { width: min(480px, calc(100vw - 24px)); overflow-wrap: anywhere; }
@@ -977,8 +987,8 @@ select {
 	#bar .icon-btn { width: 40px; height: 40px; justify-content: center; }
 	.side-actions .side-link, .session, .session-group summary, .choices .menu-item { min-height: 42px; }
 	.composer-row .chip { padding: 0 4px; gap: 4px; font-size: 13px; }
-	#project-form :is(input, select), #query, #repo-query, #channels input, #branch, #claude-code { font-size: 16px; }
-	:is(#library, #channels, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
+	#project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #claude-code { font-size: 16px; }
+	:is(#library, #channels, #secrets, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
 	#library.directory #library-list { margin-inline: 14px; }
 	#library.directory #library-title { font-size: 26px; line-height: 34px; }
 	.library-actions .btn { padding-inline: 6px; gap: 4px; }
@@ -1026,10 +1036,13 @@ select {
 	.schedule-actions .grow { flex-basis: 100%; }
 }
 
-@media (max-width: 540px) {
+@media (max-width: 640px) {
 	.library-actions { justify-content: space-between; }
 	#library:not(.directory) .library-actions::before { content: ""; flex-basis: 100%; order: 1; }
 	.library-actions .chip:not(#edit-project) { order: 2; height: 38px; }
+}
+@media (max-width: 440px) {
+	.library-actions .chip:not(#edit-project) .icon { display: none; }
 }
 
 /* Leave room for Stop beside longer model names. The plug still opens the full list. */
@@ -1038,7 +1051,7 @@ select {
 	.long-model + #mcp-button:has(~ #stop:not([hidden])) :is(#mcp-label, .icon-sm) { position: absolute; width: 1px; clip-path: inset(50%); }
 }
 @media (max-width: 360px) {
-	.library-actions .chip:not(#edit-project) .icon { display: none; }
+	.library-actions .chip:not(#edit-project) { padding-inline: 0; }
 	.long-model:has(~ #stop:not([hidden])) #effort-label { position: absolute; clip-path: inset(50%); }
 	#claude-form .sheet-actions { gap: 4px; }
 	#claude-form .sheet-actions .btn { padding-inline: 6px; }

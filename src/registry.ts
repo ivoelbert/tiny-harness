@@ -8,6 +8,7 @@ import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch
 import { connectionRegistry, runnerFor, startingPoint, type Project, type NewSession, type Preferences, type Setup } from "./projects";
 import { codexFor, geminiFor } from "./runner";
 import { describe, nextAfter, occurrences, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
+import type { SecretChange, SecretInfo, SecretProposal, StoredSecret } from "./secrets";
 import type { Connections } from "./session";
 import { SESSION_MS, mayJoin, randomToken, sha256, type Identity } from "./signin";
 import type { NewThread, ThreadMessage } from "./threads";
@@ -42,6 +43,7 @@ export type ScheduleInfo = { id: string; createdAt: number; settings: Shown | nu
 type ScheduleRow = { id: string; settings: string | null; proposal: string | null; next: number | null; created_at: number };
 // A proposal as stored. `session` is the Durable Object ID of the session whose agent made it, which is told the answer.
 type Proposal = { id: string; at: number; session: string; settings: ScheduleSettings };
+type SecretRequest = { request: string; projectId: string; projectName: string; version: string | null; remove: boolean; at: number };
 type RunRow = { id: number; schedule_id: string; at: number; state: RunState; session_id: string | null; reason: string | null; started_at: number | null; ended_at: number | null; live: string | null };
 
 const HOUR_MS = 3_600_000;
@@ -254,6 +256,74 @@ export class Registry extends DurableObject<Env> {
 		return this.projects().find((project) => project.id === id && !project.archived);
 	}
 
+	// Keep the ciphertext, versions and outstanding approvals in the account registry so a
+	// project move, a replacement and an answer on another device cannot race a write.
+	secretList(project: string): SecretInfo[] {
+		return Array.from(this.ctx.storage.kv.list<StoredSecret>({ prefix: `secret:${project}:` }),
+			([, { name, version }]) => ({ name, version }));
+	}
+
+	private interactiveProject(project: string, session: string) {
+		const row = this.sessionRow(session);
+		if (row?.project_id === project && !row.delete_at && !row.parent_id && !row.schedule_id && !row.slack_thread) return this.activeProject(project);
+	}
+
+	// A turn can lose a secret but never gain a new value halfway through a command sequence.
+	shellSecrets(project: string, session: string, versions: SecretInfo[]) {
+		if (!this.interactiveProject(project, session)) return [];
+		const records: StoredSecret[] = [];
+		for (const { name, version } of versions) {
+			const record = this.ctx.storage.kv.get<StoredSecret>(`secret:${project}:${name}`);
+			if (record?.version === version && record.name === name) records.push(record);
+		}
+		return records;
+	}
+
+	secretAccess(project: string, session: string, proposal?: SecretProposal) {
+		const active = this.interactiveProject(project, session);
+		if (!active) return { error: "Secrets require an interactive session in its original project." };
+		const secrets = this.secretList(project);
+		if (!proposal) return { secrets };
+		const { name, remove } = proposal;
+		const version = secrets.find(s => s.name === name)?.version ?? null;
+		if (remove && !version) return { error: "No such project secret." };
+		const kv = this.ctx.storage.kv;
+		const prefix = `secret-request:${session}:`;
+		let count = 0;
+		for (const [key, card] of kv.list<SecretRequest>({ prefix })) {
+			if (Date.now() - card.at >= DAY_MS) kv.delete(key);
+			else if (key === prefix + name) return { error: "A request for that name already waits for the user." };
+			else count++;
+		}
+		if (count >= MAX_WAITING) return { error: "Too many secret requests are waiting for an answer." };
+		const card = { request: crypto.randomUUID(), projectId: project, projectName: active.name, version, remove };
+		kv.put(prefix + name, { ...card, at: Date.now() });
+		return { card: { ...card, name, reason: proposal.reason } };
+	}
+
+	changeSecret(project: string, change: SecretChange) {
+		const kv = this.ctx.storage.kv;
+		const { action, name, version, session, request } = change;
+		const key = `secret:${project}:${name}`;
+		const pending = `secret-request:${session}:${name}`;
+		if (request && session) {
+			const card = kv.get<SecretRequest>(pending);
+			if (!card || card.request !== request || card.projectId !== project || card.version !== version) return { error: "This request is no longer pending." };
+			if (action !== "dismiss" && (card.remove !== (action === "delete") || Date.now() - card.at >= DAY_MS
+				|| this.interactiveProject(project, session)?.name !== card.projectName)) return { error: "This request is out of date. Open the project’s secrets instead." };
+		}
+		if (action !== "dismiss") {
+			if (!this.activeProject(project)) return { error: "Restore the project to change secrets." };
+			if ((kv.get<StoredSecret>(key)?.version ?? null) !== version) return { error: "This secret changed. Reopen the project’s secrets to see the latest version." };
+			if (action === "save") {
+				if (!version && this.secretList(project).length >= 32) return { error: "A project can have up to 32 secrets." };
+				kv.put(key, change.secret);
+			} else kv.delete(key);
+		}
+		if (request) kv.delete(pending);
+		return { ok: true };
+	}
+
 	// A session's threads are filed with it, so they move with it, and a thread does not move by itself.
 	move(id: string, projectId: string | null): { moved: true } | { error: string } {
 		if (projectId !== null && !this.activeProject(projectId)) return { error: "This project is no longer available." };
@@ -412,6 +482,7 @@ export class Registry extends DurableObject<Env> {
 
 	// A run whose session is deleted is over, so its schedule is free to run again.
 	private remove(id: string): void {
+		for (const [key] of this.ctx.storage.kv.list({ prefix: `secret-request:${id}:` })) this.ctx.storage.kv.delete(key);
 		this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
 		this.sql.exec("UPDATE runs SET state = 'stopped', ended_at = ? WHERE session_id = ? AND state = 'running'", Date.now(), id);
 	}

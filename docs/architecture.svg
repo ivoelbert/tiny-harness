@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1096 596" width="1096" height="596" role="img" aria-labelledby="t d">
 <title id="t">tiny-harness architecture</title>
-<desc id="d">Your browser talks to a Cloudflare Worker. The Worker holds every credential. Each session has a Durable Object and a Linux container that runs Claude Code with one tool, the shell. The container sends model requests without a token to a gateway in the Worker, which adds your Claude subscription token and forwards them to Anthropic. The shell calls MCP servers through a second gateway in the Worker, which adds your credential or OAuth token. OAuth sign-ins run between your browser, the Worker's registry, and the provider. The container reaches the open internet directly, without any credential.</desc>
+<desc id="d">Your browser talks to a Cloudflare Worker. Each session has a Durable Object and a Linux container that runs Claude Code with one tool, the shell. The container sends model requests without a token to a gateway in the Worker, which adds your Claude subscription token and forwards them to Anthropic. The shell calls MCP servers through a second gateway in the Worker, which adds your credential or OAuth token. OAuth sign-ins run between your browser, the Worker's registry, and the provider. Shell commands can receive project secrets and reach the open internet directly.</desc>
 <style>
 	svg { --bg: #fbfaf8; --line: #dedbd4; --text: #1d1c1a; --muted: #6f6c66; --hot: #b4532a; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
 	@media (prefers-color-scheme: dark) { svg { --bg: #17181a; --line: #34373b; --text: #e7e5e1; --muted: #9a9892; --hot: #e58a5f; } }
@@ -23,7 +23,7 @@
 </defs>
 <rect class="bg" width="1096" height="596" rx="10"/>
 <g class="cap">
-<text class="title" x="16" y="36">Every credential stays in the Worker. The container holds none.</text>
+<text class="title" x="16" y="36">Plan and MCP credentials stay outside the shell.</text>
 <path class="edge hot" d="M16,60H44" marker-end="url(#m-hot)"/>
 <text class="sub" x="54" y="64">A request the Worker adds a credential to, outside the container</text>
 </g>
@@ -50,7 +50,7 @@
 <rect class="node" x="542.5" y="264.5" width="169" height="53" rx="6"/><text x="554" y="287">Session object</text><text class="sub" x="554" y="304">event log, snapshot ID</text>
 <rect class="node" x="542.5" y="376.5" width="169" height="53" rx="6"/><text x="554" y="399">MCP gateway</text><text class="sub" x="554" y="416">http://mcp.internal</text>
 <rect class="node" x="866.5" y="152.5" width="193" height="165" rx="6"/><text x="878" y="175">Claude Code</text><text class="sub" x="878" y="192">the stock CLI;</text><text class="sub" x="878" y="207">its only tool is the shell</text>
-<rect class="node" x="866.5" y="376.5" width="193" height="53" rx="6"/><text x="878" y="399">Shell and files</text><text class="sub" x="878" y="416">no credential in here</text>
+<rect class="node" x="866.5" y="376.5" width="193" height="53" rx="6"/><text x="878" y="399">Shell and files</text><text class="sub" x="878" y="416">optional project secrets</text>
 <rect class="node" x="542.5" y="16.5" width="169" height="53" rx="6"/><text x="554" y="39">Anthropic API</text><text class="sub" x="554" y="56">billed to your Claude plan</text>
 <rect class="node" x="542.5" y="526.5" width="169" height="53" rx="6"/><text x="554" y="549">MCP servers</text><text class="sub" x="554" y="566">Slack, Linear, your own</text>
 <rect class="node" x="866.5" y="526.5" width="193" height="53" rx="6"/><text x="878" y="549">Open internet</text><text class="sub" x="878" y="566">anything the agent fetches</text>
@@ -67,8 +67,7 @@
 <text class="lbl" x="227" y="395" text-anchor="middle">code exchange,</text>
 <text class="lbl" x="227" y="417" text-anchor="middle">token renewal</text>
 <text class="lbl" x="972" y="351" text-anchor="start">runs commands</text>
-<text class="lbl" x="972" y="492" text-anchor="start">direct, without</text>
-<text class="lbl" x="972" y="506" text-anchor="start">any credential</text>
+<text class="lbl" x="972" y="499" text-anchor="start">direct access</text>
 <text class="lbl" x="789" y="171" text-anchor="middle">model requests,</text>
 <text class="lbl" x="789" y="193" text-anchor="middle">no token</text>
 <text class="lbl" x="637" y="87" text-anchor="start">same requests, with your</text>

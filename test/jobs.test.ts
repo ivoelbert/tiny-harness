@@ -22,8 +22,16 @@ function fixture(t: TestContext, timeout?: number) {
 	t.after(() => {
 		try { run(0, "stop", "--all"); } finally { rmSync(cwd, { recursive: true, force: true }); }
 	});
-	return { cwd, root, run, start: (command: string) => run(0, "start", command) };
+	return { cwd, root, env, run, start: (command: string) => run(0, "start", command) };
 }
+
+test("a job masks a split project secret in its saved tail, even after rotation", (t) => {
+	const { env, start, run } = fixture(t);
+	env.TINY_INTERNAL_SECRET_NAMES = "EXAMPLE";
+	const id = start('printf "%s" "${EXAMPLE:0:4}"; sleep 0.4; echo "${EXAMPLE:4}" >&2');
+	env.EXAMPLE = "replacement";
+	assert.equal(run(0, "wait", id), `${id}: exit 0\n[redacted]`);
+});
 
 test("a job inherits cwd and environment, combines output and saves its actual exit code", (t) => {
 	const { cwd, start, run } = fixture(t);

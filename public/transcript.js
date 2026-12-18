@@ -5,6 +5,7 @@ import { state, modelText, readyToSend } from "./state.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { sessionServers, titleOf, MARKS } from "./connections.js";
 import { showProposal, settleProposal } from "./schedules.js";
+import { secretCard, settleSecret } from "./secrets.js";
 
 // What the rest of the page does when the transcript learns something; app.js sets them.
 export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {}, threads: () => {}, openThread: () => {}, fork: () => {} };
@@ -634,6 +635,12 @@ export function show(event) {
 			break;
 		case "harness.schedule_answer":
 			settleProposal(event.proposal, event.started, current.ready);
+			break;
+		case "harness.secret":
+			append(current.log, secretCard(event, current.id));
+			break;
+		case "harness.secret_answer":
+			settleSecret(current.log, event);
 			break;
 		case "harness.title":
 			hooks.title(event.title);

@@ -32,6 +32,8 @@ test("classify keeps messages, forwards partial output and progress, and drops t
 	assert.equal(classify({ type: "stream_event" }), "live");
 	assert.equal(classify({ type: "system", subtype: "status" }), "live");
 	assert.equal(classify({ type: "system", subtype: "thinking_tokens" }), "skip");
+	assert.equal(classify({ type: "harness.secret" }), "skip");
+	assert.equal(classify({ type: "harness.secret_answer" }), "skip");
 	assert.equal(classify({ type: "system", subtype: "init" }), "store");
 	assert.equal(classify({ type: "system", subtype: "compact_boundary" }), "store");
 	for (const type of ["assistant", "user", "result", "rate_limit_event"]) assert.equal(classify({ type }), "store");

@@ -16,6 +16,7 @@ actor Demo: Transport {
 	private var projects: [[String: Any]]
 	private var servers: [[String: Any]]
 	private var projectServers: [String: [[String: Any]]] = [:]
+	private var secretVersions: [String: [String: String]] = [:]
 	private let channels: [[String: Any]]
 	// The demo's one Slack workspace, with its channel IDs by project. Nil until Tiny is installed.
 	private var slack: [String: Set<String>]?
@@ -56,6 +57,12 @@ actor Demo: Transport {
 		}
 		self.bill = bill
 		sessions = empty ? [] : read("sessions.json") as? [[String: Any]] ?? []
+		if !empty && !state.contains("secrets-empty") {
+			secretVersions["p-harness"] = ["LEGACY_API_TOKEN": "v1", "RELEASE_SIGNING_KEY": "v2"]
+		}
+		if !empty && state.contains("secret-request") {
+			sessions.insert(["id": "s-secrets", "title": "Switch to the operator API", "projectId": "p-harness", "updatedAt": Date().timeIntervalSince1970 * 1000], at: 0)
+		}
 		if state.contains("archived"), let index = sessions.firstIndex(where: { $0["id"] as? String == "s-hello" }) {
 			sessions[index]["deleteAt"] = Date().timeIntervalSince1970 * 1000 + Self.week
 		}
@@ -145,6 +152,10 @@ actor Demo: Transport {
 		case ("GET", "projects", 1): return projects
 		case ("POST", "projects", 1): return try save(project: nil, body)
 		case ("PUT", "projects", 2): return try save(project: at(1), body)
+		case ("GET", "projects", 3) where at(2) == "secrets":
+			let versions = secretVersions[at(1)!] ?? [:]
+			return ["secrets": versions.keys.sorted().map { ["name": $0, "version": versions[$0]!] }]
+		case ("POST", "projects", 3) where at(2) == "secrets": return try changeSecret(at(1)!, body)
 		case ("GET", "repositories", 1): return try repositories(page: Int(query["page"] ?? "") ?? 1, search: query["q"] ?? "")
 
 		case ("GET", "sessions", 1):
@@ -349,7 +360,8 @@ actor Demo: Transport {
 		let id = create(row)["id"] as! String
 		sessions[0]["title"] = "Fork of \(row["title"] as? String ?? "Untitled session")"
 		choices[id] = choices[source]
-		logs[id] = history[...end].filter { !["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer"].contains($0.event["type"] as? String ?? "") }
+		let omitted = ["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.secret", "harness.secret_answer"]
+		logs[id] = history[...end].filter { !omitted.contains($0.event["type"] as? String ?? "") }
 		return sessions[0]
 	}
 
@@ -563,6 +575,29 @@ actor Demo: Transport {
 	private func forget(_ id: String, _ key: UUID) { listeners[id]?[key] = nil }
 
 	// ---- Projects ----
+
+	// Remember only the version, never a value or a copy of the request body.
+	private func changeSecret(_ project: String, _ body: [String: Any]) throws -> [String: Bool] {
+		let invalid = Refusal(message: "Invalid secret change.")
+		guard let name = body["name"] as? String, let action = body["action"] as? String,
+			body["version"] is String || body["version"] is NSNull,
+			action == "save" ? body["value"] is String : body["value"] == nil else { throw invalid }
+		let version = body["version"] as? String
+		let request = body["request"] as? String
+		let session = body["session"] as? String
+		if let request, let session {
+			guard let event = log(session).last(where: { $0.event["request"] as? String == request })?.event,
+				let info = SecretRequest(event), info.projectId == project, info.secret.name == name, info.secret.version == version,
+				action == "dismiss" || info.remove == (action == "delete") else { throw invalid }
+		} else if request != nil || session != nil || action == "dismiss" { throw invalid }
+		if action != "dismiss" {
+			guard secretVersions[project]?[name] == version else { throw Refusal(message: "This secret has changed. Check the project’s secrets.", status: 409) }
+			let next = action == "save" ? id("version") : nil
+			secretVersions[project, default: [:]][name] = next
+		}
+		if let request, let session { emit(session, ["type": "harness.secret_answer", "request": request, "action": action]) }
+		return ["ok": true]
+	}
 
 	private func save(project id: String?, _ body: [String: Any]) throws -> [String: Any] {
 		let name = (body["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

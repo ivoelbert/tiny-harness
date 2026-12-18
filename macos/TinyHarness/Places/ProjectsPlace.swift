@@ -118,7 +118,7 @@ struct ProjectPlace: View {
 					.padding(.top, 2)
 					.help("\(project.repo) · \(project.branch)")
 				}
-				// On a phone, keep Settings beside New session so the three pages fit on the next line.
+				// On a phone, keep Secrets and Settings beside New session so the three pages fit on the next line.
 				ViewThatFits(in: .horizontal) {
 					HStack(spacing: 4) {
 						act(project)
@@ -127,9 +127,9 @@ struct ProjectPlace: View {
 						settings(project)
 					}
 					VStack(alignment: .leading, spacing: 12) {
-						HStack {
+						HStack(spacing: 4) {
 							act(project)
-							Spacer()
+							Spacer(minLength: 0)
 							settings(project)
 						}
 						HStack(spacing: 4) { pages(project) }.padding(.leading, -8)
@@ -190,6 +190,7 @@ struct ProjectPlace: View {
 	}
 
 	@ViewBuilder private func settings(_ project: Project) -> some View {
+		chip("Secrets", "padlock") { app.sheet = .secrets(project.id) }
 		if !project.archived { chip("Settings", "settings") { app.sheet = .projectEditor(project.id) } }
 	}
 

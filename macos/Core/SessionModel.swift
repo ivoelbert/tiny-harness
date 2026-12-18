@@ -56,7 +56,7 @@ struct Step: Identifiable, Equatable {
 
 // Items and what they hold are Equatable so the transcript can tell which rows changed and draw only those.
 struct Item: Identifiable, Equatable {
-	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal }
+	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal, secret }
 	let id: Int
 	var kind: Kind
 	var text = ""
@@ -70,6 +70,7 @@ struct Item: Identifiable, Equatable {
 	var forkTurn: Int? { if let savedUntil, savedUntil > Date() { turn } else { nil } }
 	// The schedule the agent proposed here, which the person answers on its card (Schedules.swift).
 	var proposal: ProposalInfo?
+	var secret: SecretRequest?
 	// Messages between a session and a thread are not the person's, so they are not set in their blue.
 	var fromAgent = false
 	// Arrived while the person watched, so it animates in. History drawn while the session loads appears whole.
@@ -436,6 +437,15 @@ final class SessionModel {
 			app?.schedules.proposed(proposal, live: ready)
 		case "harness.schedule_answer":
 			if let proposal = event["proposal"] as? String { app?.schedules.settle(proposal, started: event["started"] as? Bool ?? false, live: ready) }
+		case "harness.secret":
+			guard let info = SecretRequest(event), !items.contains(where: { $0.secret?.request == info.request }) else { break }
+			var item = make(.secret)
+			item.secret = info
+			items.append(item)
+		case "harness.secret_answer":
+			if let request = event["request"] as? String, let action = event["action"] as? String, let answer = SecretAction(rawValue: action) {
+				settleSecret(request, action: answer)
+			}
 		case "harness.notice":
 			items.append(make(.note, text: event["message"] as? String ?? ""))
 		case "harness.turn_end":

@@ -1,15 +1,15 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { CODEX_ENDPOINT, CODEX_SERVER, CODEX_TURN, START_CODEX } from "./privateCodex";
 import { PRIVATE_FORK } from "./privateFork";
-import { CODEX_PROMPT, NEON_PROMPT, originPrompt, THREADS_PROMPT } from "./prompt";
+import { CODEX_PROMPT, NEON_PROMPT, originPrompt, SECRETS_PROMPT, THREADS_PROMPT } from "./prompt";
 import { plansFor, runnerFor, type Preferences } from "./projects";
-import { DETACH, FOLLOW, READ_REST, STATUS, STOP, type Origin } from "./session";
+import { DETACH, FOLLOW, READ_REST, STATUS, STOP, type Origin, type Session } from "./session";
 import { seal, unseal } from "./vault";
 
 type Run = { user: string; session: string; key: string };
 type Home = { connectedAt: number; savedAt: number; disk: string; ended?: boolean };
 const HOST = "workspace.internal";
-const THREADS_PROMPT_VERSION = 3;
+const PROMPT_VERSION = 4;
 const IDLE = 10 * 60_000;
 const TURNS = "/var/lib/tiny-harness/turns";
 const DIR = (key: string) => `${TURNS}/${key}`;
@@ -275,7 +275,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const args = [dir, "", "node", "--input-type=module", "-e", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
 			const prompt = (codex ? CODEX_PROMPT : NEON_PROMPT) + originPrompt(origin);
 			// Codex replays the original developer instructions on resume. Teach older conversations once.
-			const update = codex && conversation && this.kv.get(`threads:${run.session}`) !== THREADS_PROMPT_VERSION ? THREADS_PROMPT : undefined;
+			const update = codex && conversation && this.kv.get(`threads:${run.session}`) !== PROMPT_VERSION ? SECRETS_PROMPT + THREADS_PROMPT : undefined;
 			const launched = await this.run(DETACH, args, JSON.stringify({ dir, prompt, text, update, images }), 120_000);
 			if (launched.exitCode) throw new Error("The agent did not start.");
 		});
@@ -356,7 +356,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 					}
 					await this.save(home.connectedAt);
 					if (conversation) this.kv.put(`conversation:${active.session}`, conversation);
-					if (completedTurn && this.provider === "codex") this.kv.put(`threads:${active.session}`, THREADS_PROMPT_VERSION);
+					if (completedTurn && this.provider === "codex") this.kv.put(`threads:${active.session}`, PROMPT_VERSION);
 					if (point) this.kv.put(`fork:${active.session}:${completedTurn}`, point);
 				}
 			}
@@ -440,21 +440,25 @@ export class WorkspaceEgress extends WorkerEntrypoint<Env, { runner: string; pro
 		const runner = binding.get(binding.idFromString(this.ctx.props.runner));
 		const run = await runner.workspace(url.pathname.slice(1));
 		if (!run || !plansFor(this.env, run.user)[this.ctx.props.provider]) return new Response(null, { status: 404 });
-		const { method, id, params } = await request.json<{ method: string; id?: number | string; params?: { name?: string; arguments?: { command?: unknown } } }>();
-		if (id === undefined) return new Response(null, { status: 202 });
-		const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
-		if (method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tiny", version: "1" } });
-		if (method === "ping") return reply({});
-		if (method === "tools/list") return reply({ tools: [{ name: "bash", description: "Run Bash in the remote /workspace. Use job for work longer than 110 seconds.",
-			inputSchema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } }] });
-		if (method === "tools/call" && params?.name === "bash") {
-			const command = params.arguments?.command;
-			if (typeof command !== "string" || !command || command.includes("\0") || new TextEncoder().encode(command).length > 100_000) {
-				return reply({ isError: true, content: [{ type: "text", text: "Send a command up to 100,000 bytes." }] });
-			}
-			const result = await this.env.SESSION.getByName(run.session).workspaceShell(run.user, run.key, command);
-			return reply(result ?? { isError: true, content: [{ type: "text", text: "This turn has ended." }] });
-		}
-		return Response.json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });
+		return workspaceTool(request, this.env.SESSION.getByName(run.session), run.user, run.key);
 	}
+}
+
+export async function workspaceTool(request: Request, session: DurableObjectStub<Session>, user: string, key: string) {
+	const { method, id, params } = await request.json<{ method: string; id?: number | string; params?: { name?: string; arguments?: { command?: unknown } } }>();
+	if (id === undefined) return new Response(null, { status: 202 });
+	const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
+	if (method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tiny", version: "1" } });
+	if (method === "ping") return reply({});
+	if (method === "tools/list") return reply({ tools: [{ name: "bash", description: "Run Bash in the remote /workspace. Use job for work longer than 110 seconds.",
+		inputSchema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } }] });
+	if (method === "tools/call" && params?.name === "bash") {
+		const command = params.arguments?.command;
+		if (typeof command !== "string" || !command || command.includes("\0") || new TextEncoder().encode(command).length > 100_000) {
+			return reply({ isError: true, content: [{ type: "text", text: "Send a command up to 100,000 bytes." }] });
+		}
+		const result = await session.workspaceShell(user, key, command);
+		return reply(result ?? { isError: true, content: [{ type: "text", text: "This turn has ended." }] });
+	}
+	return Response.json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });
 }

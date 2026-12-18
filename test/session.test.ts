@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
@@ -17,7 +18,7 @@ const hooks = registerHooks({
 });
 const { Session } = await import("../src/session.ts");
 const { Registry } = await import("../src/registry.ts");
-const { GitHubEgress, McpEgress, SchedulesEgress, ThreadsEgress } = await import("../src/egress.ts");
+const { GitHubEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } = await import("../src/egress.ts");
 const { CHECKOUT, GitEgress, GIT_HOST } = await import("../src/checkout.ts");
 const { catalogEntry } = await import("../src/catalog.ts");
 const { default: worker, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
@@ -82,6 +83,7 @@ class Machine {
 	setInactivityTimeout() {}
 	interceptOutboundHttp(host, handler) {
 		if (host === GIT_HOST) this.git = handler;
+		if (host === "secrets.internal") this.secrets = handler;
 		if (host === "schedules.internal") this.schedules = handler;
 		if (host === "threads.internal") this.threads = handler;
 		if (host === "mcp.internal") this.mcp = handler;
@@ -156,7 +158,7 @@ function family() {
 	const ctx = { storage: storage(), waitUntil: (p) => { void p; } };
 	ctx.storage.kv.put("claude", { expiresAt: Date.now() + 60000 });
 	function get(id) {
-		const handlers = { GitEgress, GitHubEgress, McpEgress, SchedulesEgress, ThreadsEgress };
+		const handlers = { GitEgress, GitHubEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress };
 		const exports = new Proxy({}, { get: (_, name) => handlers[name] ? options => new handlers[name]({ ...options, waitUntil: ctx.waitUntil }, env) : () => ({}) });
 		if (!contexts.has(id)) contexts.set(id, { ...ctx, id, storage: storage(), container: new Machine(), exports, blockConcurrencyWhile: (f) => f() });
 		if (!sessions.has(id)) sessions.set(id, new Session(contexts.get(id), env));
@@ -539,7 +541,7 @@ async function personalRunner(Agent = Gemini, familyState = family()) {
 	const pending = [];
 	const request = async (path, data?, method = data ? "POST" : "GET") => {
 		const response = await worker.fetch(new Request(`https://h.example/api/${path}`, {
-			method, headers: { cookie: `__Host-th-session=${user}.${secret}` }, body: JSON.stringify(data),
+			method, headers: { cookie: `__Host-th-session=${user}.${secret}`, "content-type": "application/json" }, body: JSON.stringify(data),
 		}), env, { waitUntil: p => pending.push(p) });
 		await Promise.all(pending.splice(0));
 		return response;
@@ -642,6 +644,113 @@ test("Gemini can read pasted images only through the current turn's MCP binding"
 });
 
 const daily = { name: "Daily review", prompt: "Read the digest.", repeat: { days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], at: "10:00" } };
+
+test("a secret card binds the owner’s decision to one session, project, operation and version", async () => {
+	const { request, registry, registryStore, machine, events, get, root } = await personalRunner();
+	const { id: projectId } = await (await request("projects", { name: "Tools" })).json();
+	const other = await (await request("projects", { name: "Other" })).json();
+	const path = `projects/${projectId}/secrets`;
+	const { id: session } = await (await request("sessions", { projectId })).json();
+	await get(session).send(message("Check status"), session);
+	const agent = (data?) => machine(session).secrets.fetch(new Request("http://secrets.internal/", { method: data ? "POST" : "GET", body: JSON.stringify(data) }));
+	const name = "TINY_HARNESS_OPERATOR_KEY", value = crypto.randomUUID(), reason = "Check status";
+	for (const invalid of ["BASH_ENV", "LD_PRELOAD", "PATH", "GH_TOKEN", "NODE_OPTIONS", "A=B", "X".repeat(65)]) {
+		assert.equal((await request(path, { name: invalid, value, action: "save" })).status, 400);
+		assert.equal((await agent({ name: invalid, reason })).status, 400);
+	}
+	for (const invalid of ["", "a\0b", "a\nb", "é".repeat(2049)]) assert.equal((await request(path, { name, action: "save", value: invalid })).status, 400);
+	assert.equal((await agent({ name, reason, value })).status, 400);
+	assert.equal((await agent({ name, reason, projectId: other.id })).status, 400);
+	assert.equal((await agent({ name, reason })).status, 202);
+	assert.equal((await agent({ name, reason })).status, 409);
+	assert.deepEqual((await (await agent()).json()).names, []);
+	const card = events(session).at(-1);
+	assert.equal(card.type, "harness.secret");
+	const save = { name, value, action: "save", version: null, request: card.request, session };
+	assert.equal((await request(path, { ...save, session: root })).status, 409);
+	assert.equal((await request(`projects/${other.id}/secrets`, save)).status, 409);
+	assert.deepEqual(await (await request(path, save)).json(), { ok: true });
+	assert.equal((await request(path, save)).status, 409);
+	assert.deepEqual(events(session).at(-1), { type: "harness.secret_answer", request: card.request, action: "save" });
+	const listing = await request(path);
+	assert.equal(listing.headers.get("cache-control"), "no-store");
+	const { secrets: [listed] } = await listing.json();
+	assert.deepEqual(listed, { name, version: listed.version });
+	assert.deepEqual((await (await agent()).json()).names, [name]);
+	assert.equal((await agent({ name, reason, remove: true })).status, 202);
+	const deletion = { ...listed, action: "delete", session, request: events(session).at(-1).request };
+	assert.equal((await request(path, { ...deletion, action: "save", value })).status, 409);
+	assert.equal((await request(path, { ...listed, action: "save", value: crypto.randomUUID() })).status, 200);
+	assert.equal((await request(path, deletion)).status, 409);
+	assert.equal((await request(path, { ...deletion, action: "dismiss" })).status, 200);
+	assert.ok(!JSON.stringify([events(session), registryStore.kv.list({ prefix: "secret" }), await get(session).view()]).includes(value));
+	registry.move(session, other.id);
+	assert.equal((await agent()).status, 409);
+});
+
+test("project secrets stay out of scheduled, Slack and agent turns", async () => {
+	const { request, registry, get, machine } = await personalRunner();
+	const { id: projectId } = await (await request("projects", { name: "Tools" })).json();
+	await request(`projects/${projectId}/secrets`, { action: "save", name: "TOKEN", value: crypto.randomUUID() });
+	for (const source of [{ schedule: "daily", title: "Run" }, { slackThread: "channel", title: "Slack" }, undefined]) {
+		const { session: { id }, setup } = registry.create({ projectId }, source);
+		get(id).setOwner("owner", setup);
+		await get(id).send({ ...message("Check"), agent: !source }, id);
+		assert.equal((await machine(id).secrets.fetch(new Request("http://secrets.internal/"))).status, 409);
+		assert.equal(get(id).diagnosis().turn.secrets, undefined);
+	}
+});
+
+for (const model of ["opus", "neon", "gpt-6.3-astra"]) test(`${model}: only project commands inherit secrets, and output is masked before replay or model delivery`, async () => {
+	const { request, registry, get, machine, restart, events, connect, call, launches, runner } = await personalRunner(model === "neon" ? Gemini : Codex);
+	if (model === "neon") await connect();
+	if (model === "gpt-6.3-astra") {
+		await request("codex", {});
+		runner.signedIn = true;
+		await request("codex/check", {});
+	}
+	const { id: projectId } = await (await request("projects", { name: "Tools" })).json();
+	const path = `projects/${projectId}/secrets`;
+	const value = `quoted ' $HOME ${crypto.randomUUID()}`;
+	assert.equal((await request(path, { name: "SERVICE_KEY", value, action: "save" })).status, 200);
+	const created = await request("sessions", { projectId, model, effort: "high" });
+	assert.equal(created.status, 201);
+	const { id } = await created.json();
+	const workspace = machine(id), exec = workspace.exec.bind(workspace);
+	let url;
+	workspace.exec = async (args, options) => {
+		if (args[0] === "timeout") {
+			const command = spawnSync("bash", ["-c", args.at(-1)], { env: options.env });
+			const bytes = command.stdout;
+			return { exitCode: command.status, stdout: [bytes.subarray(0, 18), bytes.subarray(18)] };
+		}
+		if (args.includes("--mcp-config")) url = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.tiny.url;
+		assert.ok(!JSON.stringify([args, options.env]).includes(value));
+		return exec(args, options);
+	};
+	await get(id).send({ ...message("Status"), model }, id);
+	restart(id);
+	const shell = async (command) => {
+		const response = model !== "opus" ? await call(launches[0].at(-2), command) : await workspace.secrets.fetch(new Request(url, {
+			method: "POST", body: JSON.stringify({ method: "tools/call", id: 1, params: { name: "bash", arguments: { command } } }),
+		}));
+		return (await response.json()).result.content[0].text;
+	};
+	assert.equal(await shell('printf "%s:%s" "${#SERVICE_KEY}" "$SERVICE_KEY"; exit 3'), `${value.length}:[redacted]\nExit code 3`);
+	const leaked = await workspace.secrets.fetch(new Request("http://secrets.internal/", {
+		method: "POST", body: JSON.stringify({ name: "OTHER", reason: `Replace ${value}` }),
+	}));
+	assert.equal(leaked.status, 409);
+	await get(id).recordMcp({ server: "demo", tool: "check", ok: false, ms: 10, arguments: JSON.stringify({ value }), error: value });
+	assert.equal(events(id).at(-1).error, "[redacted]");
+	assert.ok(!JSON.stringify([events(id), workspace.launches, runner.launches, await get(id).view()]).includes(value));
+	const { secrets: [listed] } = await (await request(path)).json();
+	assert.equal((await request(path, { ...listed, action: "save", value: crypto.randomUUID() })).status, 200);
+	assert.equal(await shell('echo "${SERVICE_KEY-absent}"'), "absent\n");
+	const { secrets: [newer] } = await (await request(path)).json();
+	assert.equal((await request(path, { ...newer, action: "delete" })).status, 200);
+	assert.deepEqual(registry.secretList(projectId), []);
+});
 
 test("the project default survives old clients, yields to explicit choices and can be cleared", async () => {
 	const { request } = await personalRunner(Codex);

@@ -3,6 +3,7 @@ import { state, listed, archivedBy, hasDraft, newSessionModels, modelText } from
 import { $, el, icon, plural, toast, titleText } from "./ui.js";
 import { enabledServers, openConnections, startOAuth, titleOf } from "./connections.js";
 import { openChannels } from "./channels.js";
+import { openSecrets } from "./secrets.js";
 import { runDetail } from "./schedules.js";
 
 export const projectHooks = {};
@@ -55,7 +56,7 @@ export function showProjects(project = null) {
 	$("library-repo").replaceChildren(icon("github"), el("span", "cut", project?.repo), icon("branch"), el("span", "cut", project?.branch));
 	library.classList.toggle("directory", !project);
 	$("edit-project").hidden = !project || project.archived;
-	$("project-services").hidden = $("project-schedules").hidden = $("project-channels").hidden = !project;
+	$("project-services").hidden = $("project-schedules").hidden = $("project-secrets").hidden = $("project-channels").hidden = !project;
 	const start = $("project-start");
 	start.replaceChildren(...(project?.archived ? ["Restore project"] : [icon("plus"), project ? "New session" : "New project"]));
 	start.onclick = () => {
@@ -101,6 +102,7 @@ export function showProjects(project = null) {
 $("projects").onclick = $("all-projects").onclick = () => showProjects();
 $("parent").onclick = () => (above() ? projectHooks.open(above().id) : showProjects(state.project));
 $("project-services").onclick = () => openConnections(null, browsing);
+$("project-secrets").onclick = () => openSecrets(browsing);
 $("project-channels").onclick = () => openChannels(browsing);
 $("project-schedules").onclick = () => {
 	library.close();

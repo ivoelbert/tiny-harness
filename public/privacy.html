@@ -24,7 +24,7 @@
 </header>
 <main class="doc-body">
 	<h1>Privacy</h1>
-	<p class="doc-date">Updated December 17, 2026</p>
+	<p class="doc-date">Updated December 18, 2026</p>
 	<p><span class="nowrap">tiny-harness</span> runs agents in the cloud on your own subscription. This page lists what it keeps, who else sees it, and how to remove it. Ivo Elbert runs <span class="nowrap">tiny-harness</span>; write to <a href="mailto:ivo.elbert1@gmail.com">ivo.elbert1@gmail.com</a> with any question.</p>
 
 	<h2>What <span class="nowrap">tiny-harness</span> keeps</h2>
@@ -34,6 +34,7 @@
 		<li><strong>Your Gemini connection, if available:</strong> signing in to Google for Antigravity is separate from signing in to <span class="nowrap">tiny-harness</span>. Antigravity keeps your Google AI credentials and conversation memory on a separate machine, outside your sessions.</li>
 		<li><strong>ChatGPT, for the deployment owner only:</strong> Codex keeps its login in a Linux keyring and saves conversation history on a private Cloudflare machine, separate from the project files. Anyone with Cloudflare write access to that machine can open a shell on it.</li>
 		<li><strong>Your projects:</strong> names, repository and branch choices, and project connections. Older projects may also have saved instructions and session defaults. Archiving a project hides it without deleting it.</li>
+		<li><strong>Project secrets:</strong> the names and encrypted values you add. The agent can request a secret by name. The value you enter in the form stays out of chat.</li>
 		<li><strong>Your sessions:</strong> the messages you send, what the agent does and answers, and the session's files, which are saved after every turn so they are there when you come back.</li>
 		<li><strong>Your connections:</strong> the MCP servers you add, with their addresses and the credentials or sign-ins you give them, stored encrypted.</li>
 		<li><strong>Slack channels:</strong> if you add Tiny, it keeps an encrypted bot token, your Slack member and workspace IDs, channel choices and thread links. It temporarily queues requests and reads the surrounding thread for context, including messages by other people. Context sent to a work session can stay in that session.</li>
@@ -48,15 +49,17 @@
 		<li><strong>The MCP servers you connect</strong> receive the calls the agent makes to them.</li>
 		<li><strong>Slack</strong> receives Tiny’s answers and session links. Everyone who can read the thread can see those replies, including anything they say about your repository. The session itself stays private.</li>
 		<li><strong>GitHub</strong> receives public repository searches and requests to list or clone repositories. Browsing your repositories and cloning one you picked from that list use your account’s GitHub connection. Sessions you let use GitHub act there as you: what the agent does with GitHub’s own tools reaches it through your connection.</li>
-		<li><strong>Ivo Elbert</strong>, who runs <span class="nowrap">tiny-harness</span>, can open a session, its log, and its files to find and fix a problem in it. Your plan and MCP credentials are never in a session, so this never shows them.</li>
+		<li><strong>Code in your project</strong> receives project secrets as environment variables in interactive sessions. It can save them in files or send them elsewhere, including to a model. Only add secrets to projects you trust.</li>
+		<li><strong>Ivo Elbert</strong>, who runs <span class="nowrap">tiny-harness</span>, can open a session, its log, and its files to find and fix a problem in it. This access can reveal project secrets in running processes or files. Plan and MCP credentials stay outside the session.</li>
 		<li><strong>Cloudflare</strong> hosts <span class="nowrap">tiny-harness</span>. Its machines run your sessions and store everything above, and it keeps request logs for a few days.</li>
 	</ul>
-	<p>Nobody else. <span class="nowrap">tiny-harness</span> does not sell or share your data, and uses it only to run your sessions and fix problems in them.</p>
+	<p><span class="nowrap">tiny-harness</span> does not sell your data and uses it only to run your sessions and fix problems in them.</p>
 
 	<h2>Removing it</h2>
 	<ul>
 		<li>Archiving a session moves it and its threads to Archived. You have seven days to restore it or delete it yourself. After that, <span class="nowrap">tiny-harness</span> automatically deletes the messages and machines. Cloudflare may keep saved copies of the files for up to 30 days from each save.</li>
 		<li>Disconnect Claude to delete its token, and remove an MCP server to delete its credentials.</li>
+		<li>Delete a project secret in Secrets to stop giving it to new commands. Running processes and saved files may keep copies. Revoke the old value with the service that issued it.</li>
 		<li>Choose Forget workspace in Channels to remove Tiny’s Slack token and links across all projects. Existing sessions and Slack messages remain.</li>
 		<li>Disconnecting Gemini or resetting an expired connection removes the Antigravity machine and its keyring password. Gemini starts fresh next time. Your visible messages and project files stay. Cloudflare may keep older copies of the Antigravity disk for up to 30 days.</li>
 		<li>Disconnecting ChatGPT removes the Codex machine and its keyring password. Visible messages and project files stay. Cloudflare may keep earlier copies of the Codex disk for up to 30 days.</li>

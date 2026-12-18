@@ -7,12 +7,13 @@ import { DurableObject } from "cloudflare:workers";
 import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
 import { CLAUDE_TURN, claudeInput } from "./claudeTurn";
 import { history, indexConversation, match } from "./conversations";
-import { ANTHROPIC_HOST, GITHUB_HOSTS, SCHEDULES_HOST, THREADS_HOST } from "./egress";
+import { ANTHROPIC_HOST, GITHUB_HOSTS, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST } from "./egress";
 import { LineReader, classify, toStored, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
 import { JOBS } from "./jobs";
 import { MACHINES, runnerFor, type Preferences, type Project, type Setup } from "./projects";
-import { originPrompt, readerPrompt, slackPrompt, SYSTEM_PROMPT } from "./prompt";
+import { originPrompt, readerPrompt, SECRETS_PROMPT, slackPrompt, SYSTEM_PROMPT } from "./prompt";
+import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal } from "./secrets";
 import { replyOf, type ThreadReply } from "./threads";
 
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
@@ -44,7 +45,11 @@ export function projectBase(env: Env, user: string, source: Source, options?: Ba
 const DEFAULT_MACHINE = "standard-3";
 
 // The turn in progress. `offset` is how many bytes of its output file are already in the log.
-type Turn = { id: string; n: number; offset: number; stopping: boolean; agent?: boolean; archive?: boolean; canReport?: boolean; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true; neon?: string; conversation?: string; neonDone?: { error?: string; forkable?: boolean } };
+type Turn = {
+	id: string; n: number; offset: number; stopping: boolean; agent?: boolean; archive?: boolean; canReport?: boolean;
+	watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true; neon?: string; conversation?: string; neonDone?: { error?: string; forkable?: boolean };
+	secrets?: { scope: string; versions: SecretInfo[]; shell?: string };
+};
 
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number };
 
@@ -334,6 +339,15 @@ export class Session extends DurableObject<Env> {
 		}
 		try {
 			if (turn.stopping) return { accepted: true, turn: n };
+			// Only pin metadata. The CLI, checkout, supervisor and saved turn never get values.
+			if (setup?.scope && !setup.reader && !origin && !message.agent && !message.slack && !slack) {
+				const access = await this.env.REGISTRY.getByName(this.owner()!).secretAccess(setup.scope, id);
+				if (access.secrets) {
+					turn.secrets = { scope: setup.scope, versions: access.secrets,
+						shell: !turn.neon && access.secrets.length ? crypto.randomUUID() : undefined };
+					this.kv.put("turn", turn);
+				}
+			}
 			let stdin = message.context ? `${message.context}\n${message.text}` : message.text;
 			const images = message.images?.map(image => image.data);
 			if (turn.neon) {
@@ -348,7 +362,10 @@ export class Session extends DurableObject<Env> {
 					return { accepted: true, turn: n, failed: true };
 				}
 			} else {
-				await this.launch(turn, claudeInput(stdin, images), [this.claudeSession(), "node", "--input-type=module", "-e", CLAUDE_TURN, `${turnDir(n)}/input`, ...claudeCommand(message, this.machine(), setup, origin)]);
+				// A resumed Claude conversation can still say that no environment variable is sensitive.
+				if (turn.secrets && n > 1 && !this.kv.get("secretsPrompt")) stdin = `Updated harness instructions:\n${SECRETS_PROMPT}\nCurrent request:\n${stdin}`;
+				await this.launch(turn, claudeInput(stdin, images), [this.claudeSession(), "node", "--input-type=module", "-e", CLAUDE_TURN, `${turnDir(n)}/input`, ...claudeCommand(message, this.machine(), setup, origin, turn.secrets?.shell)]);
+				if (turn.secrets) this.kv.put("secretsPrompt", true);
 			}
 			this.follow();
 		} catch (error) {
@@ -434,8 +451,8 @@ export class Session extends DurableObject<Env> {
 	importHistory(rows: HistoryRow[]) {
 		for (const { seq, at, json } of rows) {
 			const event = JSON.parse(json);
-			// A fork owns neither the original queue nor its name or actionable schedule proposals.
-			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer"].includes(event.type)) continue;
+			// A fork owns neither the original queue nor its name or actionable proposals.
+			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.secret", "harness.secret_answer"].includes(event.type)) continue;
 			if (event.type === "harness.turn_end") delete event.continuing;
 			this.sql.exec("INSERT INTO events VALUES (?, ?, ?)", seq, at, JSON.stringify(event));
 		}
@@ -478,7 +495,36 @@ export class Session extends DurableObject<Env> {
 	// Called by the MCP gateway for every tool call, so the log shows what was called even when the
 	// command that made the call hid it.
 	async recordMcp(call: { server: string; tool: string; ok: boolean; ms: number; arguments: string; error?: string }): Promise<void> {
-		if (this.owner()) this.append({ type: "harness.mcp", ...call });
+		const user = this.owner();
+		if (!user) return;
+		const secrets = await this.commandSecrets(user, this.turn);
+		this.append({ type: "harness.mcp", ...call, arguments: scrubOutput(call.arguments, secrets, 2000).slice(0, 2000),
+			error: call.error && scrubOutput(call.error, secrets, 300).slice(0, 300) });
+	}
+
+	private async commandSecrets(user: string, turn?: Turn): Promise<Record<string, string>> {
+		if (!turn?.secrets?.versions.length) return {};
+		const { scope, versions } = turn.secrets;
+		const records = await this.env.REGISTRY.getByName(user).shellSecrets(scope, turn.id, versions);
+		return secretEnvironment(this.env.MCP_KEY, user, scope, records);
+	}
+
+	async requestSecret(user: string, proposal?: SecretProposal) {
+		const turn = this.turn;
+		if (user !== this.owner() || !turn?.secrets || turn.stopping || turn.waiting) return { error: "Only an interactive project turn can request secrets." };
+		if (proposal && turn.secrets.versions.length) {
+			const secrets = await this.commandSecrets(user, turn);
+			if (scrubOutput(proposal.reason, secrets) !== proposal.reason) return { error: "Keep values out of the reason." };
+			if (this.turn !== turn || turn.stopping || turn.waiting) return { error: "This turn has ended." };
+		}
+		const result = await this.env.REGISTRY.getByName(user).secretAccess(turn.secrets.scope, turn.id, proposal);
+		if (result.error) return { error: result.error };
+		if (result.card) this.append({ type: "harness.secret", ...result.card });
+		return { names: result.secrets?.map(s => s.name) };
+	}
+
+	recordSecretAnswer(request: string, action: SecretChange["action"]) {
+		if (this.owner()) this.append({ type: "harness.secret_answer", request, action });
 	}
 
 	// Called by the schedules gateway when the agent proposes a schedule or a change to one, so the conversation
@@ -704,10 +750,11 @@ export class Session extends DurableObject<Env> {
 	private runner() {
 		return (this.provider() === "codex" ? this.env.CODEX : this.env.GEMINI).getByName(this.owner()!);
 	}
-	// Only the private runner's outbound binding can call this, for this exact turn.
+	// Run the shell outside the provider CLI so it only receives scrubbed results, even
+	// when it saves its own transcript. A turn key works only for its originating session.
 	async workspaceShell(user: string, key: string, command: string) {
 		const turn = this.turn;
-		if (!key || !this.container.running || !turn || turn.neon !== key || turn.stopping || turn.neonDone || this.owner() !== user) return;
+		if (!key || !this.container.running || !turn || (turn.neon ?? turn.secrets?.shell) !== key || turn.stopping || turn.waiting || turn.neonDone || this.owner() !== user) return;
 		const attachment = /^view-(attachments(?: [0-9a-f-]{36})?)$/.exec(command.trim());
 		if (attachment && this.provider() === "gemini") {
 			const images = this.kv.get<string[]>(attachment[1]);
@@ -715,22 +762,38 @@ export class Session extends DurableObject<Env> {
 			return { isError: true, content: [{ type: "text", text: "No images attached to this turn." }] };
 		}
 		const id = crypto.randomUUID();
-		this.append({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", id, input: { command } }] } });
+		// Claude's stream already includes the tool call and result.
+		if (turn.neon) this.append({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", id, input: { command } }] } });
 		const controller = new AbortController();
 		this.commands.add(controller);
 		let text: string, exitCode: number;
 		try {
+			const secrets = await this.commandSecrets(user, turn);
+			if (this.turn !== turn || turn.stopping || turn.waiting) return;
+			const env = Object.keys(secrets).length ? { ...CONTAINER_ENV, ...secrets, TINY_INTERNAL_SECRET_NAMES: Object.keys(secrets).join(",") } : CONTAINER_ENV;
 			// Drain the pipe even beyond the display limit: closing it early can change the command's result.
 			const process = await this.container.exec(["timeout", "-k", "5", "110", "bash", "-c", command], {
-				cwd: "/workspace", env: CONTAINER_ENV, stderr: "combined", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(125_000)]),
+				cwd: "/workspace", env, stderr: "combined", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(125_000)]),
 			});
 			const decoder = new TextDecoder();
 			text = "";
+			// Keep enough lookahead to mask a value spanning the truncation boundary.
+			// Claude's built-in Bash also accepts a picture printed as a single data URL.
+			const picture = "data:image/png;base64,";
 			for await (const chunk of process.stdout as ReadableStream<Uint8Array>) {
-				if (text.length <= 100_000) text += decoder.decode(chunk, { stream: true });
+				if (text.length <= 100_000 + SECRET_LOOKAHEAD || (!turn.neon && text.startsWith(picture) && text.length <= 4_000_000)) text += decoder.decode(chunk, { stream: true });
 			}
-			text = text.length > 100_000 ? text.slice(0, 100_000) + "\nOutput truncated." : text + decoder.decode();
+			text += decoder.decode();
 			exitCode = await process.exitCode;
+			if (!turn.neon && !exitCode && text.startsWith(picture) && text.length <= 4_000_000 && this.turn === turn && !turn.stopping) {
+				const data = text.slice(picture.length).trimEnd();
+				if (/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(data) && !Object.values(secrets).some(value => data.includes(value))) {
+					return { content: [{ type: "image", mimeType: "image/png", data }] };
+				}
+			}
+			const truncated = text.length > 100_000;
+			text = scrubOutput(text, secrets, 100_000);
+			if (truncated || text.length > 100_000) text = text.slice(0, 100_000) + "\nOutput truncated.";
 		} catch {
 			text = "The shell was interrupted. Check the workspace before retrying.";
 			exitCode = 1;
@@ -739,7 +802,7 @@ export class Session extends DurableObject<Env> {
 		}
 		if (this.turn !== turn || turn.stopping) return;
 		const content = exitCode === 0 ? text : `${text}\nExit code ${exitCode}`;
-		this.append({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: exitCode !== 0 }] } });
+		if (turn.neon) this.append({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: exitCode !== 0 }] } });
 		return { content: [{ type: "text", text: content || "Exited successfully with no output." }], isError: exitCode !== 0 };
 	}
 
@@ -758,8 +821,8 @@ export class Session extends DurableObject<Env> {
 
 	async erase(): Promise<void> {
 		await this.exclusive(async () => {
+			for (const command of this.commands) command.abort();
 			if (this.provider()) {
-				for (const command of this.commands) command.abort();
 				await this.runner().forget(this.kv.get<string>("name"));
 			}
 			for (const client of this.clients) client.controller.close();
@@ -922,8 +985,8 @@ export class Session extends DurableObject<Env> {
 			if (turn.neon) await this.runner().release(turn.neon, true);
 			return this.finish(turn, null, "The machine stopped during this turn. Check the last saved work before retrying.", true);
 		}
+		if (turn.stopping) for (const command of this.commands) command.abort();
 		if (turn.neon) {
-			if (turn.stopping) for (const command of this.commands) command.abort();
 			if (!turn.neonDone) {
 				const state = await this.runner().status(turn.neon, turn.stopping);
 				if (state.size > turn.offset || !state.running) await this.read(turn, READ_REST);
@@ -1119,6 +1182,7 @@ export class Session extends DurableObject<Env> {
 		const claude = this.provider() ? undefined : user;
 		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user: claude } }));
 		const props = { session: this.ctx.id.toString(), user };
+		await this.container.interceptOutboundHttp(SECRETS_HOST, this.ctx.exports.SecretsEgress({ props }));
 		await this.container.interceptOutboundHttp(SCHEDULES_HOST, this.ctx.exports.SchedulesEgress({ props }));
 		await this.container.interceptOutboundHttp(THREADS_HOST, this.ctx.exports.ThreadsEgress({ props }));
 		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props }));
@@ -1276,14 +1340,15 @@ const turnDir = (n: number) => `${TURNS_DIR}/${n}`;
 const roomIn = (client: Client) => (client.controller.desiredSize ?? 0) > 0;
 
 // Stock Claude Code, the shell as its only tool, messages and events as JSON lines.
-function claudeCommand(message: Message, machine: keyof typeof MACHINES, setup?: Setup, origin?: Origin): string[] {
+function claudeCommand(message: Message, machine: keyof typeof MACHINES, setup?: Setup, origin?: Origin, shell?: string): string[] {
 	const { cpu, memory } = MACHINES[machine];
 	const capacity = `\nThis machine has ${cpu} vCPU and ${memory} GiB RAM. Limit test workers and parallel builds to fit, even if the host reports more cores.\n`;
-	const prompt = SYSTEM_PROMPT + capacity + originPrompt(origin);
+	const prompt = SYSTEM_PROMPT + capacity + originPrompt(origin) + (shell ? "\nUse mcp__tiny__bash for Bash. Each call starts in /workspace and has 110 seconds." : "");
 	return [
 		"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--input-format", "stream-json", "--replay-user-messages",
-		"--tools", "Bash",
+		"--tools", shell ? "" : "Bash",
+		...(shell ? ["--mcp-config", JSON.stringify({ mcpServers: { tiny: { type: "http", url: `http://${SECRETS_HOST}/bash/${shell}` } } })] : []),
 		"--system-prompt", setup?.instructions ? `${prompt}\n# Project instructions\n\n${setup.instructions}` : prompt,
 		"--setting-sources", "",
 		"--strict-mcp-config",

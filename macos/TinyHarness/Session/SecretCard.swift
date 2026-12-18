@@ -1,0 +1,71 @@
+// A request stays in the conversation after the person answers. The secure field never lives in the transcript.
+import SwiftUI
+
+struct SecretCard: View {
+	@Environment(AppModel.self) private var app
+	let info: SecretRequest
+	let session: SessionModel
+	@State private var editing = false
+	@State private var busy = false
+
+	private var heading: String { info.remove ? "secret deletion requested" : "secret requested" }
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 12) {
+			VStack(alignment: .leading, spacing: 4) {
+				HStack(spacing: 6) {
+					Icon(name: "padlock", size: 15)
+					Text(verbatim: "\(heading) · \(info.projectName)").font(.jost(13.5, 600))
+				}
+				.foregroundStyle(Th.ink2)
+				Text(verbatim: info.secret.name).font(.mono(Th.text, 600))
+				if !info.reason.isEmpty {
+					Text(verbatim: info.reason).font(.geist(Th.text)).lineSpacing(4).foregroundStyle(Th.ink2)
+						.padding(.leading, 12).padding(.vertical, 2)
+						.overlay(alignment: .leading) { Th.line.frame(width: 2) }.padding(.top, 6)
+				}
+			}
+			.fixedSize(horizontal: false, vertical: true)
+			.frame(maxWidth: .infinity, alignment: .leading)
+			HStack(spacing: 8) {
+				if let answer = info.answer {
+					if answer == .dismiss {
+						Text("Dismissed").font(.jost(13.5)).foregroundStyle(Th.ink3)
+					} else {
+						Circle().fill(Th.blueMark).frame(width: 7, height: 7)
+						Text(answer == .delete ? "Deleted" : "Saved").font(.jost(13.5, 500)).foregroundStyle(Th.blueMark)
+					}
+				} else {
+					if info.remove {
+						Button("Delete secret…") { respond(.delete) }.buttonStyle(.paper(.danger, height: Th.row))
+					} else {
+						Button(info.secret.version == nil ? "Add secret…" : "Replace secret…") { editing = true }
+							.buttonStyle(.paper(.act, height: Th.row))
+					}
+					Button("Dismiss") { respond(.dismiss) }.buttonStyle(.paper(.quiet, height: Th.row))
+				}
+			}
+			.frame(minHeight: Th.row).disabled(busy)
+		}
+		.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
+		.background(Th.surface).edge()
+		.accessibilityElement(children: .contain)
+		.accessibilityIdentifier("secret-request-\(info.request)")
+		.sheet(isPresented: $editing) {
+			SheetStack {
+				SecretEditorSheet(project: info.projectName, secret: info.secret) { _, value in
+					try await session.answer(info, action: .save, value: value)
+				}
+			}
+		}
+		.onChange(of: info.answer) { editing = false }
+	}
+
+	private func respond(_ action: SecretAction) {
+		busy = true
+		Task {
+			defer { busy = false }
+			do { try await session.answer(info, action: action) } catch { app.report(error) }
+		}
+	}
+}

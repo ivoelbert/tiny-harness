@@ -24,7 +24,7 @@ struct ChannelsSheet: View {
 						Link("Slack Setup Guide", destination: URL(string: "https://github.com/ivoelbert/tiny-harness/blob/main/docs/slack.md")!)
 					}
 				}
-			} else if error == nil { ChannelProgress(title: "Loading Slack workspaces…") }
+			} else if error == nil { SheetProgress(title: "Loading Slack workspaces…") }
 		}
 		.toolbar {
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(opening) }
@@ -130,7 +130,7 @@ private struct ChannelPicker: View {
 					SheetError(text: pageError)
 					Button("Try Again") { Task { await load() } }
 				} else if loading && directory.cursor.isEmpty {
-					ChannelProgress(title: "Loading channels…")
+					SheetProgress(title: "Loading channels…")
 				} else {
 					if matches.isEmpty {
 						SheetNote(text: !directory.cursor.isEmpty ? "No matches on these pages." : query.isEmpty ? "No channels found." : "No matching channels.")
@@ -190,19 +190,5 @@ private struct ChannelPicker: View {
 			do { if try await model.forget(workspace) { dismiss() } }
 			catch is SignedOut {} catch { self.error = error.localizedDescription }
 		}
-	}
-}
-
-private struct ChannelProgress: View {
-	let title: String
-	@State private var slow = false
-
-	var body: some View {
-		ProgressView(title).controlSize(.small).frame(maxWidth: .infinity).opacity(slow ? 1 : 0)
-			.listRowBackground(Color.clear)
-			.task {
-				try? await Task.sleep(for: .milliseconds(250))
-				if !Task.isCancelled { slow = true }
-			}
 	}
 }

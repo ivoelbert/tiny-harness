@@ -240,6 +240,10 @@ private struct ItemView: View, Equatable {
 			if let proposal = item.proposal {
 				ProposalCard(info: proposal).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)
 			}
+		case .secret:
+			if let info = item.secret {
+				SecretCard(info: info, session: session).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)
+			}
 		case .end, .stopped:
 			// How a turn ended: a black square and its time, or a red square when it was stopped.
 			HStack(spacing: 8) {

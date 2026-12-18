@@ -9,6 +9,7 @@ import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { connectionRegistry, EFFORTS, MODELS, parseProject, parseSession, preferences, runnerFor, serverNames, sessionPreferences, validBranch, type Preferences, type Project } from "./projects";
 import { parseSchedule, validTimezone } from "./schedules";
+import { secretChange } from "./secrets";
 import { projectBase, type Message } from "./session";
 import { slackApi, slackNative, slackWebhook } from "./slack";
 import {
@@ -35,7 +36,7 @@ import { TITLE_LENGTH, fallbackTitle, nameFor } from "./title";
 
 export { Accounts } from "./accounts";
 export { GitEgress } from "./checkout";
-export { AnthropicEgress, GitHubEgress, McpEgress, SchedulesEgress, ThreadsEgress } from "./egress";
+export { AnthropicEgress, GitHubEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } from "./egress";
 export { Codex, Gemini, WorkspaceEgress } from "./runner";
 export { ClaudeLogin } from "./login";
 export { Registry } from "./registry";
@@ -387,6 +388,21 @@ export default {
 			const { query } = ((await request.json().catch(() => null)) ?? {}) as { query?: unknown };
 			const finished = await registry.oauthFinish(typeof query === "string" ? query.slice(0, 8192) : "", appsOf(env));
 			return json(finished, "server" in finished ? 200 : 400);
+		}
+		if (collection === "projects" && id && action === "secrets" && !extra) {
+			if (!(await registry.projects()).some(project => project.id === id)) return json({ error: "No such project." }, 404);
+			if (method === "GET") return json({ secrets: await registry.secretList(id) });
+			if (method !== "POST") return json({ error: "Method not allowed" }, 405);
+			if (!/^application\/json(?:;|$)/i.test(request.headers.get("content-type") ?? "")) return json({ error: "Send JSON." }, 415);
+			if (Number(request.headers.get("content-length")) > 32_768) return json({ error: "Secret too large." }, 413);
+			const change = await secretChange(env.MCP_KEY, user, id, await request.json().catch(() => null));
+			if ("error" in change) return json(change, 400);
+			const result = await registry.changeSecret(id, change);
+			if ("error" in result) return json(result, 409);
+			if (change.session && change.request) {
+				await env.SESSION.getByName(change.session).recordSecretAnswer(change.request, change.action);
+			}
+			return json(result);
 		}
 		if (collection === "projects" && !action) {
 			if (!id && method === "GET") {

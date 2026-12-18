@@ -276,6 +276,10 @@ final class API {
 	func request(_ method: String, _ path: String, _ body: Any? = nil) -> URLRequest {
 		var request = URLRequest(url: URL(string: path, relativeTo: base)!)
 		request.httpMethod = method
+		if path.hasSuffix("/secrets") {
+			request.cachePolicy = .reloadIgnoringLocalCacheData
+			request.setValue("no-store", forHTTPHeaderField: "cache-control")
+		}
 		// The first message may need to start both the workspace and the private runner.
 		if method == "POST", path.hasSuffix("/messages"), (body as? [String: Any])?["queue"] as? Bool != true {
 			request.timeoutInterval = 5 * 60

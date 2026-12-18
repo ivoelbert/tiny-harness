@@ -30,6 +30,14 @@ New sessions default to **2 vCPUs and 8 GiB of memory** (Standard 3). Choose a d
 
 Connect services separately in each project, even when you use the same provider. A new session starts with that project's connected services, minus any you switch off. Moving a session only changes where it appears. Existing sessions keep their original connections, including account connections for sessions created before project-specific sign-ins.
 
+## Project secrets
+
+Open **Secrets** on a project to add, replace or delete a shell variable such as `SERVICE_TOKEN`. You can also ask the agent to request one. Review the project, name and reason on its card, then enter the value in the masked field, never in chat. The agent can list names and propose changes through `http://secrets.internal/`. Only you can save or delete a value. Each request expires after one day.
+
+New values reach commands on your next turn in that project. Scheduled runs, Slack sessions, child threads, agent-initiated turns and sessions outside their original project get no variables. Replacing or deleting a value stops the harness from giving the old value to later commands. Running processes can keep it. Revoke the old credential at its issuer too.
+
+**Only use secrets with code you trust.** Every command in an eligible turn inherits every project secret. Dependencies can read them, save them to files that end up in snapshots or send them over the internet. The harness masks literal values in shell output, including JSON escapes, but transformations such as base64 can bypass masking. Prefer a connection when one is available.
+
 ## Schedules
 
 A schedule runs a saved message at set times, such as "close issues with no activity for two months" every weekday at 9. Each run is a new session in the schedule's project, with that project's repository and connected services. A run sees nothing of earlier runs, and nobody has to have the page open.
@@ -64,7 +72,7 @@ Keep unrelated work in separate projects. Agents can read other unarchived conve
 
 ## How it works
 
-![tiny-harness architecture: your browser talks to a Cloudflare Worker that holds every credential; each session's container runs Claude Code and reaches Anthropic and MCP servers only through gateways in the Worker](docs/architecture.svg)
+![tiny-harness architecture: the Worker keeps plan and MCP credentials outside the session container. Project secrets reach shell commands.](docs/architecture.svg)
 
 - **Worker** (`src/index.ts`): signs people in (`src/signin.ts`) and routes requests.
 - **Accounts** (`src/accounts.ts`): one Durable Object that maps Google and GitHub sign-ins to accounts. A sign-in with the same verified email reaches the same account from either provider.
@@ -72,7 +80,7 @@ Keep unrelated work in separate projects. Agents can read other unarchived conve
 - **Registry** (`src/registry.ts`): one Durable Object per account for its profile, browser sign-ins, Claude connection, sessions, projects and account MCP servers. Each project stores its own MCP servers in a separate Registry named for the account and project.
 - **Session** (`src/session.ts`): one Durable Object per session. It owns the session's container and its event log (SQLite), and streams events to the page.
 - **Container** (`Dockerfile`): Debian with Node, Python, git, GitHub's `gh`, Claude Code, and Playwright with Chromium. Bash commands run in the foreground by default. Each turn installs `job` (`src/jobs.ts`) for explicit background work: start, wait, check status or stop. A job keeps the last 8 KiB of output and runs for at most an hour while the machine is awake.
-- **Turn**: one run of `claude -p --tools Bash` in the container, detached, writing JSON events to a file. The Session follows that file and checks the process and file size every 15 seconds. After a disconnect it reads from the last saved byte rather than running the command again.
+- **Turn**: one run of `claude -p` in the container, detached, writing JSON events to a file. Claude uses built-in Bash unless a turn has project secrets. Then it uses the same Worker-mediated Bash tool as Codex and Gemini so the Worker can mask output before the CLI records it. The Session follows the event file and checks the process and file size every 15 seconds. After a disconnect it reads from the last saved byte rather than running the command again.
 - **Persistence**: after every turn the container's disk is saved as a snapshot. A container with no turn for 10 minutes is stopped, and the next message restores the snapshot. Files and the conversation come back; processes do not. Cloudflare keeps every snapshot for 30 days. Every 30 minutes the Worker deletes snapshots that no session or project needs, if you gave it a token for that (see Set up).
 - **Schedules** (`src/schedules.ts`): the Registry stores each account's schedules and wakes on a Durable Object alarm at the next time one is due. It then creates a session and sends it the saved message, as the page would. `src/schedules.ts` works out the times, in the schedule's timezone, for the alarm and the calendar alike. The agent proposes a schedule at `http://schedules.internal`, a handler in the Worker like `mcp.internal`.
 - **Threads** (`src/threads.ts`): the agent starts and reads threads at `http://threads.internal` (`ThreadsEgress`). The parent can read every result in a turn as it arrives, including earlier turns with `?turn=1`. A wait saves the parent's disk and a list of running threads. The Registry signals completion and a Session alarm checks for missed signals. Waiting holds no agent process open.
@@ -81,7 +89,9 @@ Keep unrelated work in separate projects. Agents can read other unarchived conve
 
 ## Security model
 
-The container is treated as untrusted: the agent runs any command in it and it has open internet access, so anything in it could be read and sent elsewhere. Therefore it holds no credential.
+The agent runs arbitrary commands with open internet access. The Worker keeps plan and connection credentials outside the session container. Project secrets are the explicit exception.
+
+- **Project secrets** (`src/secrets.ts`): the Worker derives a key per account and project from `MCP_KEY` with HKDF-SHA-256 and encrypts each value with AES-256-GCM, authenticating its name and version. The registry stores ciphertext and metadata. The settings API never returns a value. The Session checks the project and version for each command and passes values as environment variables only to that command.
 
 - **Claude plan**: connecting runs Claude Code's own sign-in, `claude setup-token`, unmodified. The person approves on claude.ai and pastes back the code it shows; tiny-harness never sees their password. The year-long token Claude Code prints is sealed like an MCP credential, no route returns it, and the login machine is deleted right after. If Anthropic stops accepting it, the page asks the person to reconnect. Claude Code in the container talks to `http://anthropic.internal`, which exists only as a handler in the Worker (`AnthropicEgress`). The handler adds the plan token of the session's owner and forwards to `api.anthropic.com`. It allows only `POST /v1/messages`, and refuses requests that would make Anthropic's servers contact an address the container picks: `mcp_servers`, server-side tools such as web fetch, and content sourced from a URL (`src/policy.ts`).
 - **GitHub**: `gh` and `git` in the container talk to `github.com`, `api.github.com` and `uploads.github.com` as usual, and the Worker intercepts that HTTPS (`GitHubEgress`). When the session may use the account's or project's GitHub connection, under the same rule as every connection, the handler adds its token and forwards the request to the same host; otherwise it forwards it with no credential. The container holds only a placeholder `GH_TOKEN`, and it trusts the certificate authority Cloudflare makes for each container to sign that intercepted HTTPS. Redirects go back to the container, so the token never reaches another host. GitHub is not offered as an MCP server: `gh` reaches the whole API, and the sign-in only borrows the OAuth setup of GitHub's MCP server.
@@ -96,7 +106,7 @@ The container is treated as untrusted: the agent runs any command in it and it h
 
 Anthropic's terms ([authentication and credential use](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)) allow a platform to host the unmodified Claude Code binary for people who sign in with their own plan, and require that sign-in to go through Anthropic's own flow. tiny-harness offers no Claude sign-in of its own, runs only stock Claude Code against the token, and sends that token only to `api.anthropic.com`. Read the terms yourself before you run a deployment for other people.
 
-What this does not protect: the files in a session. The agent can send anything in its container anywhere, so do not put secrets there.
+Keep credentials out of session files. Anything in a file can reach a future session snapshot or fork.
 
 ## MCP servers, without tools
 
@@ -249,6 +259,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `POST /api/claude/code` | Hand over the code claude.ai showed (`{"code"}`). Answers `{"step": "connected"}`, or `{"step": "refused", "reason", "again"}` with a fresh address |
 | `DELETE /api/claude` | Disconnect the plan |
 | `GET /api/projects`, `POST /api/projects`, `PUT /api/projects/<id>` | List projects, create one by name, or replace its settings, including `archived` |
+| `GET /api/projects/<id>/secrets`, `POST /api/projects/<id>/secrets` | List names and versions, save or delete a secret, or dismiss a request. Supply the version you saw, or `null` to create. |
 | `GET /api/repositories?page=1` | List your GitHub repositories. Add `&q=<name>` to search public repositories instead |
 | `GET /api/sessions`, `POST /api/sessions` | List sessions, or create one with an optional `projectId`. Supply `connections` to choose a subset of the project's services. The list leaves out the sessions of scheduled runs unless you add `?runs=1` |
 | `GET /api/sessions/<id>`, `DELETE /api/sessions/<id>` | A session's state; delete it with its container |
@@ -274,7 +285,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 
 ### Operator API
 
-Whoever runs the harness reads any session under `/ops`, with `Authorization: Bearer <OPERATOR_KEY>`, a Worker secret. Without the secret, or with another key, `/ops` answers 404. It lists sessions, shows one session's state and stored log, and runs a command in its machine; AGENTS.md lists the routes. It returns no credential, because none is in a session's log or machine. Each request is logged.
+Whoever runs the harness reads any session under `/ops`, with `Authorization: Bearer <OPERATOR_KEY>`, a Worker secret. Without the secret, or with another key, `/ops` answers 404. It lists sessions, shows one session's state and stored log, and runs a command in its machine; AGENTS.md lists the routes. An operator with root access can read project secrets from running processes or files. Each request is logged.
 
 ## Mac app
 

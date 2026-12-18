@@ -1,5 +1,5 @@
 // Outbound handlers: code in the Worker that receives requests a session container sends to a placeholder host.
-// They hold the credentials, so the container never does.
+// They keep plan and connection credentials outside the container.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { Client, SdkHttpError, StreamableHTTPClientTransport, UnauthorizedError, type AuthProvider } from "@modelcontextprotocol/client";
 import { appsOf, catalogEntry } from "./catalog";
@@ -9,7 +9,9 @@ import { MCP_HOST, parseRoute, redact, summary, toKey } from "./mcp";
 import { connectionRegistry, plansFor } from "./projects";
 import { checkModelRequest } from "./policy";
 import type { ScheduleInfo } from "./registry";
+import { workspaceTool } from "./runner";
 import { HOUR_STEPS, MAX_PROMPT_CHARS, WEEKDAYS, choiceHelp, localLabel, nextAfter, parseSchedule } from "./schedules";
+import { SECRET_LOOKAHEAD, parseSecretProposal } from "./secrets";
 import type { Session } from "./session";
 import { MAX_THREAD_PROMPT_CHARS, MAX_WAIT_SECONDS, parseThread, parseThreadMessage, threadChoices, waitSeconds, type NewThread } from "./threads";
 import { fallbackTitle } from "./title";
@@ -190,13 +192,14 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 			const record = (ok: boolean, error?: string) =>
 				this.ctx.waitUntil(
 					session
-						.recordMcp({ server: name, tool: toolName, ok, ms: Date.now() - started, arguments: redact(text, secrets).slice(0, 2000), error: error && redact(error, secrets) })
+						.recordMcp({ server: name, tool: toolName, ok, ms: Date.now() - started,
+							arguments: redact(text, secrets).slice(0, 2000 + SECRET_LOOKAHEAD), error: error && redact(error, secrets).slice(0, 300 + SECRET_LOOKAHEAD) })
 						.catch((failure: unknown) => console.error("recording an MCP call failed", String(failure))),
 				);
 			try {
 				const result = await withClient(server, (client) => client.callTool({ name: toolName, arguments: args as Record<string, unknown> }, { timeout: CALL_TIMEOUT_MS }));
 				// A tool that failed says why in its text, such as a 502 from the API behind it. The transcript shows the first line.
-				const why = result.isError ? (result.content as { type?: string; text?: string }[] | undefined)?.find((block) => block.type === "text")?.text?.split("\n")[0].slice(0, 300) : undefined;
+				const why = result.isError ? (result.content as { type?: string; text?: string }[] | undefined)?.find((block) => block.type === "text")?.text?.split("\n")[0] : undefined;
 				record(!result.isError, why);
 				return reply(result.isError ? 422 : 200, { isError: Boolean(result.isError), content: result.content, structuredContent: result.structuredContent }, secrets);
 			} catch (error) {
@@ -205,7 +208,7 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 				throw error;
 			}
 		} catch (error) {
-			console.error(JSON.stringify({ egress: "mcp", server: name, failed: redact(String(error), secrets) }));
+			console.error(JSON.stringify({ egress: "mcp", server: name, failed: error instanceof Error ? error.name : "unknown" }));
 			if (refusedSignIn(error)) {
 				const entry = catalogEntry(name);
 				const how = entry ? `press Connect next to ${entry.title}` : `sign in to ${name}`;
@@ -213,6 +216,29 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 			}
 			return reply(502, { error: `The MCP server ${name} did not answer the request: ${String(error)}` }, secrets);
 		}
+	}
+}
+
+export const SECRETS_HOST = "secrets.internal";
+
+export class SecretsEgress extends WorkerEntrypoint<Env, { session: string; user: string }> {
+	async fetch(request: Request) {
+		const url = new URL(request.url);
+		const { session: id, user } = this.ctx.props;
+		if (!id || !user || url.host !== SECRETS_HOST || url.protocol !== "http:") return new Response(null, { status: 404 });
+		const session = this.env.SESSION.get(this.env.SESSION.idFromString(id));
+		// Claude only. The session checks the per-turn key before executing a command.
+		if (/^\/bash\/[a-f0-9-]{36}$/.test(url.pathname)) {
+			if (request.method !== "POST") return new Response(null, { status: 405 });
+			return workspaceTool(request, session, user, url.pathname.slice(6));
+		}
+		if (url.pathname !== "/" || !["GET", "POST"].includes(request.method)) return new Response(null, { status: 404 });
+		const proposal = request.method === "POST" ? parseSecretProposal(await request.json().catch(() => null)) : undefined;
+		if (proposal && "error" in proposal) return reply(400, proposal);
+		const result = await session.requestSecret(user, proposal);
+		if ("error" in result) return reply(409, result);
+		if (proposal) return reply(202, { message: "The user can answer on the card. No change yet. Continue after their next message." });
+		return reply(200, { names: result.names, usage: 'POST / with {"name":"SERVICE_KEY","reason":"Why this task needs it"} to request a value, or include "remove":true to request deletion. Never send a value. Changes apply next turn.' });
 	}
 }
 

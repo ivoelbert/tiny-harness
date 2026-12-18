@@ -38,6 +38,8 @@ export class LineReader {
 export type Disposition = "store" | "live" | "skip";
 
 export function classify(event: { type?: unknown; subtype?: unknown }): Disposition {
+	// Only the authenticated gateways issue and settle cards. Never replay one from CLI output.
+	if (event.type === "harness.secret" || event.type === "harness.secret_answer") return "skip";
 	if (event.type === "stream_event") return "live";
 	// Progress reports. "status" says when Claude Code is summarizing a long conversation, which the page shows.
 	if (event.type === "system" && event.subtype === "status") return "live";
