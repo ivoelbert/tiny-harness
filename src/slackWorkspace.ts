@@ -15,7 +15,7 @@ type Channel = { id: string; name: string; is_private?: boolean; is_archived?: b
 type Link = { project: string; channel: string; name: string; locked: number };
 type SlackMessage = { ts: string; thread_ts?: string; text?: string; user: string; bot_id?: string; files?: { name?: string; permalink?: string }[] };
 type Event = SlackMessage & { type: string; subtype?: string; channel: string; channel_type?: string; inviter?: string };
-type Request = { channel: string; root: string; ts: string; text: string; invite?: boolean; choice?: string; connect?: boolean };
+type Request = { channel: string; root: string; ts: string; text: string; invite?: boolean; choice?: string; connect?: boolean; reply?: { member: string; session: string } };
 type Pin = { project: string; session?: string };
 type Delivery = { project: string; session: string; progress?: string; turn?: number };
 type Job = { id: string; thread: string; data: string; state: string; created: number };
@@ -153,12 +153,19 @@ export class Slack extends DurableObject<Env> {
 		}
 		const invite = event.type === "member_joined_channel" && user === current.bot && event.inviter === current.member;
 		if (!invite) {
-			if (user !== current.member || event.bot_id || (event.subtype && event.subtype !== "file_share") || !ts) return;
+			if (!user || user === current.bot || event.bot_id || (event.subtype && event.subtype !== "file_share") || !ts) return;
 			if (direct(channel) ? event.type !== "message" || event.channel_type !== "im" : event.type !== "app_mention") return;
 		}
 		const root = invite ? id : event.thread_ts ?? ts;
 		const text = (event.text ?? "").replaceAll(`<@${current.bot}>`, "").trim();
 		const data: Request = { channel, root, ts, text, invite };
+		if (!invite && user !== current.member) {
+			if (direct(channel) || root === ts || !text) return;
+			// A queued reply belongs only to the session that was linked when it arrived.
+			const session = this.pin(`${channel}:${root}`)?.session;
+			if (!session) return;
+			data.reply = { member: user, session };
+		}
 		if (this.sql.exec("INSERT OR IGNORE INTO inbox (id, thread, data, state, created) VALUES (?, ?, ?, 'ready', ?)", id, `${channel}:${root}`, JSON.stringify(data), Date.now()).rowsWritten) {
 			await this.ctx.storage.setAlarm(Date.now());
 		}
@@ -254,6 +261,7 @@ export class Slack extends DurableObject<Env> {
 			if (request.invite && !setup) return done();
 			const choices = dm || setup ? projects : projects.filter(p => linked.includes(p.id));
 			const pin = this.pin(thread);
+			if (request.reply && (setup || pin?.session !== request.reply.session)) return done();
 			const chosen = pin?.project ?? request.choice;
 			if (pin && (setup || (request.choice && request.choice !== pin.project))) {
 				await post("This thread was linked to a different project. Start a new thread to choose another.", true);
@@ -265,7 +273,7 @@ export class Slack extends DurableObject<Env> {
 					await post("That project isn’t available. Open Channels in an active project to connect it.", true);
 					return done();
 				}
-				const text = setup ? "Which project should I connect here? Only you can ask me to work. Everyone here can read my replies." : "Which project should I use for this thread?";
+				const text = setup ? "Which project should I connect here? Only you can start a session. Anyone can then mention me in that thread to request changes." : "Which project should I use for this thread?";
 				this.sql.exec("UPDATE inbox SET state = 'pick', data = ? WHERE id = ?", JSON.stringify({ ...request, connect: setup }), id);
 				await post(text, true, [{ type: "section", text: plain(text) }, { type: "actions", block_id: id, elements: [{
 					type: "static_select", action_id: "tiny_project", placeholder: plain("Choose a project"),
@@ -282,6 +290,7 @@ export class Slack extends DurableObject<Env> {
 			this.sql.exec("INSERT OR IGNORE INTO pins VALUES (?, ?, NULL)", thread, project.id);
 			let session: SessionInfo | undefined = pin?.session ? await registry.projectSession(project.id, pin.session) : undefined;
 			if (session?.deleteAt) session = undefined;
+			if (request.reply && !session) return done();
 			if (session?.running) {
 				// Wait behind a private turn without ever mistaking its answer for a Slack reply.
 				this.sql.exec("UPDATE inbox SET retry = ? WHERE id = ?", Date.now() + 5000, id);
@@ -320,7 +329,7 @@ export class Slack extends DurableObject<Env> {
 			const progress = await post(`I’m looking into it. <${link}|Follow along ↗>`);
 			if (!active()) return;
 			this.sql.exec("UPDATE inbox SET state = 'sent', data = ? WHERE id = ?", JSON.stringify({ project: project.id, session: session.id, progress }), id);
-			const result = await this.env.SESSION.getByName(session.id).send({ text: request.text, slack: { team: current.id, thread, event: id, history }, ...choice }, session.id);
+			const result = await this.env.SESSION.getByName(session.id).send({ text: request.text, slack: { team: current.id, thread, event: id, history, member: request.reply?.member }, ...choice }, session.id);
 			if (!active()) return;
 			if (!result.accepted || !result.turn) {
 				await complete(progress, `I couldn’t start this request. [Check the session](${link}) and try again.`);

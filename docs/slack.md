@@ -18,7 +18,9 @@ If a channel has several projects, name one or choose from Tiny’s private menu
 
 ## Who can use it
 
-Each workspace is linked to one tiny-harness account and the Slack member who authorized it. Only that member can ask Tiny to act. Questions and new work sessions use the same project connections, including any write permissions. **Everyone who can see the thread can read Tiny’s answers**, including information from private repositories and connected services. Only connect channels where that is appropriate. Opening a session link still requires the owner’s tiny-harness sign-in.
+Only the member who connected Slack can start or restart a session. Once it’s linked, **anyone who replies in that thread and mentions @Tiny can ask questions or request changes**. Their requests use the owner’s plan and the same project connections, including write permissions. A reply without a mention doesn’t start work.
+
+Everyone who can see the thread can read Tiny’s answers, including information from private repositories and connected services. Only connect channels where that is appropriate. Opening a session link still requires the owner’s tiny-harness sign-in.
 
 Tiny reads the thread when asked, including other people's messages. It sends thread context to the selected model, including the linked session's model when you continue work there. It doesn't listen to ordinary channel conversations. Describe screenshots in words because Tiny doesn't download Slack attachments. Very long threads may be incomplete, and Slack can delay access to history for apps installed outside their home organization.
 
@@ -32,4 +34,4 @@ Turn off a channel to unlink just that project. **Forget workspace** removes the
 4. In **Event Subscriptions**, check that the request URL is verified. Retry after saving the secrets if Slack checked too early. Events and interactivity both use `/slack/events`. The OAuth redirect is `/api/slack/callback`.
 5. To install this same bot outside its home workspace, enable distribution in Slack under **Manage Distribution**. Your workspace may require admin approval. Now use **Add to Slack** in Channels.
 
-For a smoke test, invite Tiny to a test channel and ask a question about a recent change. Check that the link opens an ephemeral session. Ask a private follow-up in the app, then ask Tiny to report back. Only the requested update should appear in Slack. Request a small edit without publishing and check that the same session appears in the project. Confirm another member's mention cannot start work.
+For a smoke test, invite Tiny to a test channel and ask a question about a recent change. Check that the link opens an ephemeral session. Ask a private follow-up in the app, then ask Tiny to report back. Only the requested update should appear in Slack. Have another member mention @Tiny in the thread to request a small edit without publishing. Check that the same session appears in the project and that their mention in a new thread gets no reply.

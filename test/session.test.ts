@@ -268,7 +268,7 @@ async function slackFixture(t, native = false) {
 	return { ...f, user, one, two, link, tick, send, hook, mention, pick, posts, sessions, messages, history, statuses, alarm: () => ctx.storage.alarm };
 }
 
-test("only the Slack installer can route a signed mention; project choices are private and single-use", async t => {
+test("only the Slack installer can start a session; project choices are private and single-use", async t => {
 	const { one, two, link, tick, hook, posts, sessions, mention, pick, send, statuses } = await slackFixture(t, true);
 	const verify = { type: "url_verification", challenge: "hello" };
 	assert.equal((await hook(verify, 301)).status, 401);
@@ -302,6 +302,38 @@ test("only the Slack installer can route a signed mention; project choices are p
 	await tick();
 	assert.equal(sessions().length, 1);
 	assert.match(posts.at(-1).text, /isn’t available/);
+});
+
+test("Slack teammates can request work only in the session linked when they replied", async t => {
+	const { one, link, tick, mention, sessions, machine, finish, registry, posts } = await slackFixture(t);
+	await link(one);
+	await mention("2.0", "Check the PR");
+	await tick();
+	const [{ id }] = sessions();
+	const teammate = { user: "U2" };
+	await mention("2.1", "New thread", { ...teammate, thread_ts: undefined });
+	await mention("2.2", "Just chatting", { ...teammate, type: "message" });
+	await mention("2.3", "Revert the PR", teammate);
+	await finish(id, result("Found it"));
+	await tick();
+	await tick();
+	assert.equal(sessions().length, 1);
+	assert.match(machine(id).launches[1], /Slack member U2.*Revert the PR/s);
+	await finish(id, result("Reverted"));
+	await tick();
+	assert.match(posts.at(-1).markdown_text, /^Reverted/);
+	await registry.archive(id, true);
+	await mention("3.0", "Restart", teammate);
+	await tick();
+	assert.equal(posts.length, 4);
+	await mention("4.0", "Start over");
+	await mention("4.1", "Old session only", teammate);
+	await tick();
+	const replacement = sessions().find(s => s.id !== id);
+	await finish(replacement.id, result("Started over"));
+	await tick();
+	await tick();
+	assert.equal(machine(replacement.id).launches.length, 1);
 });
 
 test("Slack invites link a project without starting work; DMs can use another project until disconnect", async t => {
@@ -681,6 +713,14 @@ test("ephemeral Slack families expire a week after the last activity, never duri
 	assert.deepEqual(sessions(), []);
 	assert.equal(registry.preferencesFor(child.id), undefined);
 	assert.equal(machine(id).running || machine(child.id).running, false);
+	registryStore.kv.put("claude", { expiresAt: now + 60000 });
+	await mention("3.0", "Check again", { user: "U2" });
+	await tick();
+	assert.deepEqual(sessions(), []);
+	await mention("4.0", "Check again");
+	await tick();
+	assert.equal(sessions().length, 1);
+	assert.notEqual(sessions()[0].id, id);
 });
 
 test("Slack never falls back to Claude for a disconnected project model", async t => {

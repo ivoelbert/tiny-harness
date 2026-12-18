@@ -17,7 +17,7 @@ import { replyOf, type ThreadReply } from "./threads";
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
 // `agent` is set for a message the agent of a thread's session wrote, instead of the person.
 type SlackThread = { team: string; thread: string; event: string };
-export type Message = Preferences & { text: string; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; followupId?: string; fromThread?: string; context?: string; slack?: SlackThread & { history: string } };
+export type Message = Preferences & { text: string; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; followupId?: string; fromThread?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
 type Delivery = { accepted: true; turn?: number; queued?: true; failed?: true } | { accepted: false; reason: string; code?: string };
 type Watch = { ids: string[]; mode: "next" | "all" };
 type Report = { id: string; running: boolean; outcome?: { ok: boolean; stopped: boolean; archive?: boolean } };
@@ -317,7 +317,7 @@ export class Session extends DurableObject<Env> {
 		if (message.slack) {
 			const { team, thread, event } = message.slack;
 			this.kv.put("slack", { team, thread, event, turn: n });
-			message.context = slackPrompt(message.slack.history);
+			message.context = slackPrompt(message.slack.history, message.slack.member);
 		} else if (message.agent && slack?.turn === n - 1) {
 			// Follow a wake or thread note through to the answer, but never cross a private message.
 			this.kv.put("slack", { ...slack, turn: n });
