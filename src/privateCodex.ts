@@ -18,15 +18,38 @@ fi`;
 // Send this client with the turn, including to homes restored from older images. Never forward
 // raw notifications: the server can announce other conversations on the same account.
 export const CODEX_TURN = String.raw`
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, watch } from "node:fs";
 
 const [endpoint, model, effort, url, conversation] = process.argv.slice(1);
-const { prompt, text, update, images = [] } = JSON.parse(readFileSync(0, "utf8"));
+const { prompt, text, update, images, dir } = JSON.parse(readFileSync(0, "utf8"));
 const socket = new WebSocket(endpoint);
 const send = (method, params) => socket.send(JSON.stringify({ id: method, method, params }));
 const emit = event => console.log(JSON.stringify(event));
 let thread, turn, answer, stopping = false;
+let watcher, pending, completed, delivered = 0;
 process.exitCode = 1;
+
+function input(text, images = []) {
+  const items = images.map(data => ({ type: "image", url: "data:image/jpeg;base64," + data }));
+  if (text.trim()) items.push({ type: "text", text });
+  return items;
+}
+
+function steer() {
+  if (pending || completed || stopping || socket.readyState !== WebSocket.OPEN) return;
+  const name = readdirSync(dir).filter(name => name.startsWith("steer-")).sort()[delivered];
+  if (!name) return;
+  pending = JSON.parse(readFileSync(dir + "/" + name, "utf8"));
+  send("turn/steer", { threadId: thread, expectedTurnId: turn, input: input(pending.text, pending.images) });
+}
+
+// Completion can beat the response to an in-flight steer. Drain it before releasing the thread.
+function finish() {
+  if (completed.status !== "completed" || !answer) return fail(completed.error?.message);
+  emit({ type: "result", result: answer, duration_ms: completed.durationMs });
+  process.exitCode = 0;
+  send("thread/unsubscribe", { threadId: thread });
+}
 
 function fail(message) {
   if (/usage limit|quota|rate limit/i.test(message)) process.exitCode = 10;
@@ -44,6 +67,17 @@ process.once("SIGTERM", stop);
 socket.onopen = () => send("initialize", { clientInfo: { name: "tiny_harness", version: "1" } });
 socket.onmessage = ({ data }) => {
   const { method, id, result, error, params } = JSON.parse(data);
+  if (!method && id === "turn/steer" && pending) {
+    const accepted = !error && result?.turnId === turn;
+    if (accepted) {
+      emit({ type: "tiny.delivered", id: pending.id });
+      delivered++;
+    } else watcher.close(); // Leave this message and its successors queued, in order.
+    pending = undefined;
+    if (completed) finish();
+    else if (accepted) steer();
+    return;
+  }
   if (error) return fail(error.message);
   if (method && id != null) return socket.send(JSON.stringify({ id, error: { code: -32601, message: "Unsupported request" } }));
   if (id === "initialize") {
@@ -65,12 +99,14 @@ socket.onmessage = ({ data }) => {
   }
   if (opened || id === "thread/inject_items") {
     if (stopping) return socket.close();
-    const input = images.map(data => ({ type: "image", url: "data:image/jpeg;base64," + data }));
-    if (text.trim()) input.push({ type: "text", text });
-    send("turn/start", { threadId: thread, effort, input });
+    send("turn/start", { threadId: thread, effort, input: input(text, images) });
   } else if (id === "turn/start") {
     turn = result.turn.id;
     if (stopping) stop();
+    else if (dir) {
+      watcher = watch(dir, { persistent: false }, steer);
+      steer();
+    }
   } else if (id === "thread/unsubscribe") {
     socket.close();
   } else if (turn && params?.threadId === thread && (params.turnId ?? params.turn?.id) === turn) {
@@ -79,11 +115,9 @@ socket.onmessage = ({ data }) => {
       if (!phase || phase === "final_answer") answer = text;
       emit({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
     } else if (method === "turn/completed") {
-      if (params.turn.status !== "completed" || !answer) return fail(params.turn.error?.message);
-      emit({ type: "result", result: answer, duration_ms: params.turn.durationMs });
-      process.exitCode = 0;
-      // Unload the turn's workspace binding before a queued follow-up resumes with a new one.
-      send("thread/unsubscribe", { threadId: thread });
+      watcher?.close();
+      completed = params.turn;
+      if (!pending) finish();
     }
   }
 };

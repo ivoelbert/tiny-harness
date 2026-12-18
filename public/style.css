@@ -89,7 +89,7 @@ code, pre, kbd { font-family: var(--mono); }
 .logo-tile { fill: var(--red); }
 .logo-prompt { fill: none; stroke: var(--white); stroke-width: 2.2; stroke-linecap: square; stroke-linejoin: miter; }
 .logo-cursor { fill: none; stroke: var(--yellow); stroke-width: 2.2; }
-#app:has(#act.running) .brand .logo-cursor { animation: blink 1.1s steps(1) infinite; }
+#app:has(#stop:not([hidden])) .brand .logo-cursor { animation: blink 1.1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 
 /* The agent at work: one shape that turns from a yellow triangle into a red square into a blue circle, and back. Each
@@ -519,7 +519,6 @@ button.thread-link:hover { background: var(--fill); }
 #queue button:focus-visible { outline-offset: -2px; }
 #queue button:hover { color: var(--danger); background: var(--danger-soft); }
 #queue button:disabled { opacity: 0.5; }
-#enqueue { padding-inline: 10px; margin-right: 4px; }
 #session-notice {
 	display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 10px;
 	max-width: var(--column); margin: 0 auto; padding: 10px 12px 10px 16px;
@@ -567,22 +566,20 @@ button.thread-link:hover { background: var(--fill); }
 #model-button { flex: none; }
 #checkout-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 auto 12px; max-width: var(--column); border-left: 4px solid var(--red); padding-left: 12px; font-size: 14px; }
 #checkout-error span { flex: 1 1 260px; overflow-wrap: anywhere; }
-/* Send and Stop are one button: a blue circle with an arrow, which becomes a red square while a turn runs. */
+/* Send stays put when Stop appears beside it. */
 .act {
 	position: relative; display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 50%;
 	background: var(--blue-mark); color: var(--white);
-	transition: border-radius 0.35s var(--spring), background-color 0.25s var(--ease), transform 0.1s;
+	transition: background-color 0.25s var(--ease), transform 0.1s;
 }
-.act .icon { grid-area: 1 / 1; width: 17px; height: 17px; stroke-width: 2.4; transition: opacity 0.2s, transform 0.35s var(--spring); }
-.act .act-stop { width: 12px; height: 12px; opacity: 0; transform: scale(0.4); }
+.act .icon { width: 17px; height: 17px; stroke-width: 2.4; }
 .act:hover:not(:disabled) { background: color-mix(in oklch, var(--blue-mark) 86%, var(--black)); }
 .act:active:not(:disabled) { transform: scale(0.94); }
 .act:disabled { background: var(--fill-strong); color: var(--ink-3); }
-.act.running { border-radius: 0; background: var(--red); color: var(--white); }
-.act.running:hover:not(:disabled) { background: color-mix(in oklch, var(--red) 86%, var(--black)); }
-.act.running .act-send { opacity: 0; transform: translateY(-6px); }
-.act.running .act-stop { opacity: 1; transform: none; }
-.act.running:disabled { opacity: 0.6; }
+#stop { border-radius: 0; background: var(--red); color: var(--white); }
+#stop .icon { width: 12px; height: 12px; }
+#stop:hover:not(:disabled) { background: color-mix(in oklch, var(--red) 86%, var(--black)); }
+#stop:disabled { opacity: 0.6; }
 
 /* ---- Menus ---- */
 
@@ -1039,14 +1036,14 @@ select {
 	.library-actions .chip:not(#edit-project) { order: 2; height: 38px; }
 }
 
-/* Leave room for Queue beside longer model names. The plug still opens the full list. */
+/* Leave room for Stop beside longer model names. The plug still opens the full list. */
 @media (max-width: 420px) {
-	.long-model + #mcp-button:has(~ #enqueue:not([hidden])) { min-width: 30px; justify-content: center; }
-	.long-model + #mcp-button:has(~ #enqueue:not([hidden])) :is(#mcp-label, .icon-sm) { position: absolute; width: 1px; clip-path: inset(50%); }
+	.long-model + #mcp-button:has(~ #stop:not([hidden])) { min-width: 30px; justify-content: center; }
+	.long-model + #mcp-button:has(~ #stop:not([hidden])) :is(#mcp-label, .icon-sm) { position: absolute; width: 1px; clip-path: inset(50%); }
 }
 @media (max-width: 360px) {
 	.library-actions .chip:not(#edit-project) .icon { display: none; }
-	.long-model:has(~ #enqueue:not([hidden])) #effort-label { position: absolute; clip-path: inset(50%); }
+	.long-model:has(~ #stop:not([hidden])) #effort-label { position: absolute; clip-path: inset(50%); }
 	#claude-form .sheet-actions { gap: 4px; }
 	#claude-form .sheet-actions .btn { padding-inline: 6px; }
 }

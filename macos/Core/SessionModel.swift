@@ -62,6 +62,7 @@ struct Item: Identifiable, Equatable {
 	var text = ""
 	var meta = ""
 	var previews: [Picture] = []
+	var followupId: String?
 	var steps: [Step] = []
 	// A successful turn ends before its disk necessarily finishes saving.
 	var turn: Int?
@@ -103,7 +104,6 @@ struct QueuedMessage: Identifiable {
 	let previews: [Picture]
 	let meta: String
 	let fromAgent: Bool
-	var submitting = false
 	var cancelling = false
 }
 
@@ -155,9 +155,7 @@ final class SessionModel {
 	var projectId: String?
 	var items: [Item] = []
 	private(set) var queued: [QueuedMessage] = []
-	// Show a follow-up immediately, but only a row confirmed by the stream has an id we can cancel.
-	private var submissions: [QueuedMessage] = []
-	var queueRows: [QueuedMessage] { queued + submissions }
+	@ObservationIgnored private var submittingFollowup: String?
 	// The reply being written, as the transcript shows it. Words arrive faster than the screen draws, and each change
 	// here lays the reply out again, so `written` takes every word and `live` follows it about 30 times a second.
 	var live = ""
@@ -362,35 +360,16 @@ final class SessionModel {
 		case "harness.queued":
 			guard let id = event["id"] as? String, let text = event["text"] as? String, !queued.contains(where: { $0.id == id }) else { break }
 			let previews = Self.previews(event)
-			if event["agent"] as? Bool != true { confirmSubmission(text, previews) }
 			let meta = Self.meta(event["model"] as? String, event["effort"] as? String)
 			queued.append(QueuedMessage(id: id, text: text, previews: previews, meta: meta, fromAgent: event["agent"] as? Bool == true))
 		case "harness.unqueued":
 			if let id = event["id"] as? String { queued.removeAll { $0.id == id } }
+		case "harness.followup":
+			if let id = event["followupId"] as? String { showMessage(event, followupId: id) }
 		case "harness.user":
-			let text = event["text"] as? String ?? ""
-			let previews = Self.previews(event)
-			let agent = event["agent"] as? Bool == true
 			if let id = event["queuedId"] as? String { queued.removeAll { $0.id == id } }
-			else if !agent, event["scheduled"] as? Bool != true { confirmSubmission(text, previews) }
-			// The message the person just sent is already on screen.
-			if sent?.text != text || sent?.previews.map(\.data) != previews.map(\.data) || agent || event["queuedId"] != nil {
-				if let shown = sent { items.removeAll { $0.id == shown.id } }
-				var sender = ""
-				if let title = event["fromThread"] as? String { sender = "From thread “\(title)”" }
-				else if agent {
-					let thread = app?.sessions.first { $0.id == self.id }?.parentId != nil
-					sender = thread ? "Sent by its session’s agent" : "Resumed after waiting for threads"
-				}
-				else if event["scheduled"] as? Bool == true { sender = "Sent by its schedule" }
-				let meta = Self.meta(event["model"] as? String, event["effort"] as? String)
-				var item = make(.user, text: text, meta: [sender, meta].filter { !$0.isEmpty }.joined(separator: " · "))
-				item.previews = previews
-				item.fromAgent = agent
-				items.append(item)
-				status = "Starting"
-			}
-			sent = nil
+			// The turn starts even if its message was already shown by harness.followup.
+			showMessage(event, followupId: event["followupId"] as? String)
 			started = true
 			startedAt = at.map { Date(timeIntervalSince1970: $0 / 1000) } ?? (ready ? Date() : nil)
 			setRunning(true)
@@ -696,39 +675,71 @@ final class SessionModel {
 		}
 	}
 
-	// Before a queue id arrives, two identical submissions are distinguished by their order.
-	private func confirmSubmission(_ text: String, _ previews: [Picture]) {
-		if let index = submissions.firstIndex(where: { $0.text == text && $0.previews.map(\.data) == previews.map(\.data) }) { submissions.remove(at: index) }
+	private func showMessage(_ event: [String: Any], followupId: String?) {
+		// The optimistic send, the stored follow-up and a possible next turn all share one row.
+		if let followupId {
+			if submittingFollowup == followupId { submittingFollowup = nil }
+			if event["type"] as? String == "harness.user" { status = "Starting" }
+			if items.contains(where: { $0.followupId == followupId }) { return }
+		}
+		let text = event["text"] as? String ?? ""
+		let previews = Self.previews(event)
+		let agent = event["agent"] as? Bool == true
+		if followupId == nil, let shown = sent {
+			sent = nil
+			if shown.text == text && shown.previews.map(\.data) == previews.map(\.data) && !agent && event["queuedId"] == nil { return }
+			removeMessage(shown.id)
+		}
+		var sender = ""
+		if let title = event["fromThread"] as? String { sender = "From thread “\(title)”" }
+		else if agent {
+			let thread = app?.sessions.first { $0.id == self.id }?.parentId != nil
+			sender = thread ? "Sent by its session’s agent" : "Resumed after waiting for threads"
+		}
+		else if event["scheduled"] as? Bool == true { sender = "Sent by its schedule" }
+		let meta = Self.meta(event["model"] as? String, event["effort"] as? String)
+		var item = make(.user, text: text, meta: [sender, meta].filter { !$0.isEmpty }.joined(separator: " · "))
+		item.previews = previews
+		item.followupId = followupId
+		item.fromAgent = agent
+		items.append(item)
+		if followupId == nil { status = "Starting" }
 	}
 
-	// An idle session shows the message at once. While busy only the stream knows whether the new message
-	// queued or started a turn straight away, and we must not disturb the turn already on screen.
+	private func removeMessage(_ id: Int) {
+		guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+		items.remove(at: index)
+		// A command may have started after the optimistic message but before the refusal.
+		for (tool, location) in pending where location.item > index {
+			pending[tool] = (location.item - 1, location.step)
+		}
+	}
+
 	func send() async {
 		guard let app, hasDraft, ready, !sending, !stopping, !planUnavailable, app.archive(for: id) == nil else { return }
 		if plan != .claude && app.me?[plan]?.state != "connected" { app.sheet = .plan(plan); return }
-		let queue = running
+		let followupId = running ? UUID().uuidString : nil
 		let text = draft
 		let images = draftImages
 		let previews = images.map(\.preview)
 		let model = self.model, effort = self.effort
-		let submission = UUID().uuidString
 		let branch = !started ? setup.flatMap { $0.branch.isEmpty ? nil : $0.branch } : nil
 		sending = true
 		sendingImages = images.count
-		defer { sending = false; sendingImages = 0 }
+		submittingFollowup = followupId
+		defer { sending = false; sendingImages = 0; submittingFollowup = nil }
 		error = nil
 		checkoutError = nil
 		draft = ""
 		draftImages = []
-		if queue {
-			submissions.append(QueuedMessage(id: submission, text: text, previews: previews, meta: Self.meta(model, effort), fromAgent: false, submitting: true))
-		} else {
+		var shown = make(.user, text: text, meta: Self.meta(model, effort))
+		shown.previews = previews
+		shown.followupId = followupId
+		items.append(shown)
+		if followupId == nil {
 			status = branch.map { "Checking out \($0)" } ?? "Starting"
 			startedAt = Date()
 			setRunning(true)
-			var shown = make(.user, text: text, meta: Self.meta(model, effort))
-			shown.previews = previews
-			items.append(shown)
 			sent = shown
 		}
 		app.askToNotify()
@@ -757,7 +768,10 @@ final class SessionModel {
 			var body: [String: Any] = ["text": text, "model": model, "effort": effort, "timezone": TimeZone.current.identifier]
 			if !attachments.isEmpty { body["images"] = attachments }
 			if let branch { body["branch"] = branch }
-			if queue { body["queue"] = true }
+			if let followupId {
+				body["queue"] = true
+				body["followupId"] = followupId
+			}
 			let answer = try await app.api.object("POST", "/sessions/\(id!)/messages", body)
 			if answer["accepted"] as? Bool != true { throw APIError(message: answer["reason"] as? String ?? "The message was not accepted.", code: answer["code"] as? String) }
 			started = true
@@ -765,15 +779,14 @@ final class SessionModel {
 		} catch is SignedOut {
 		} catch {
 			// A lost HTTP reply must not restore a draft the stream already confirmed.
-			if queue {
-				guard let index = submissions.firstIndex(where: { $0.id == submission }) else { return }
-				submissions.remove(at: index)
+			if let followupId {
+				guard submittingFollowup == followupId else { return }
 			} else {
-				guard let shown = sent else { return }
+				guard sent != nil else { return }
 				setRunning(false)
-				items.removeAll { $0.id == shown.id }
 				sent = nil
 			}
+			removeMessage(shown.id)
 			if !text.isEmpty { draft = draft.isEmpty ? text : text + "\n" + draft }
 			draftImages.insert(contentsOf: images, at: 0)
 			let code = (error as? APIError)?.code

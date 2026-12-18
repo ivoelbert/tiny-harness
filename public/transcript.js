@@ -1,5 +1,5 @@
-// The open session's transcript: how each stored event is drawn, the status of the turn that runs, the button that
-// sends or stops, scrolling with the newest output, and the plan's usage the events report.
+// The open session's transcript: how each stored event is drawn, the status of the turn that runs, Send and
+// Stop, scrolling with the newest output, and the plan's usage the events report.
 import { render } from "./markdown.js";
 import { state, modelText, readyToSend } from "./state.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
@@ -19,12 +19,12 @@ export function blankSession(id) {
 	const log = el("div", "transcript");
 	// A finished entrance animation is removed, so it does not play again when the transcript is shown again.
 	log.addEventListener("animationend", (event) => event.target.classList.remove("enter", "reveal"));
-	return { id, lastSeq: 0, stream: null, running: false, connections: { off: [] }, loadingSetup: !!id, log, pending: new Map(), queued: new Map(), startedAt: 0, ready: !id, usage: null, sent: null };
+	return { id, lastSeq: 0, stream: null, running: false, connections: { off: [] }, loadingSetup: !!id, log, pending: new Map(), queued: new Map(), followups: new Map(), startedAt: 0, ready: !id, usage: null, sent: null };
 }
 
 let timer;
 
-// ---- Running, and the button that sends or stops ----
+// ---- Running, Send and Stop ----
 
 export function setStatus(text) {
 	const { stopping, waiting } = state.current;
@@ -32,18 +32,13 @@ export function setStatus(text) {
 	if ($("status-text").textContent !== label) $("status-text").textContent = label;
 }
 
-// Stop stays where Send was. A follow-up gets its own button beside it.
 export function updateAct() {
 	const { current } = state;
-	const act = $("act");
-	const running = current.running && current.ready;
 	const empty = !readyToSend(current.draft);
 	$("retry").disabled = empty;
-	act.classList.toggle("running", running);
-	act.setAttribute("aria-label", running ? "Stop" : "Send");
-	act.disabled = running ? !current.id || (current.sending && !current.started) || current.stopping : !current.ready || current.sending || empty;
-	$("enqueue").hidden = !running || empty;
-	$("enqueue").disabled = current.sending || current.stopping;
+	$("act").disabled = !current.ready || current.sending || current.stopping || empty;
+	$("stop").hidden = !current.running || !current.ready;
+	$("stop").disabled = !current.id || (current.sending && !current.started) || current.stopping;
 }
 
 export function setRunning(running, label = "Working") {
@@ -57,7 +52,7 @@ export function setRunning(running, label = "Working") {
 	if (changed) hooks.runningChanged();
 }
 
-// Shows whether the open session is running: the button, the mark by the title, and the status line with its timer.
+// Shows whether the open session is running: Stop, the mark by the title, and the status line with its timer.
 export function paintRunning(label = "Working") {
 	const { current } = state;
 	const running = current.running && current.ready;
@@ -248,9 +243,8 @@ function updateActivity(card) {
 	summary.querySelector(".failures").textContent = failed ? `${failed} failed` : "";
 }
 
-// A follow-up waits by the composer, not in the conversation. Until the stream gives it an ID, only the
-// local submission identifies its row. The Worker may have started it straight away instead.
-export function showQueued(message) {
+// Older sessions and agent messages can still have removable queue entries.
+function showQueued(message) {
 	const { current } = state;
 	const { id, text, agent } = message;
 	if (id && current.queued.has(id)) return;
@@ -268,16 +262,13 @@ export function showQueued(message) {
 		cancel.append(icon("x"));
 		row.append(cancel);
 	}
-	current.queued.set(id ?? message, row);
-	if (current.ready) {
-		$("queue").append(row);
-		if (!id) $("queue").scrollTop = $("queue").scrollHeight;
-	}
+	current.queued.set(id, row);
+	if (current.ready) $("queue").append(row);
 }
 
-export function unqueue(session, key) {
+function unqueue(session, key) {
 	session.queued.get(key)?.remove();
-	return session.queued.delete(key);
+	session.queued.delete(key);
 }
 
 // Different image-only messages have the same empty text.
@@ -285,13 +276,13 @@ function sameMessage(sent, event) {
 	return sent?.text === event.text && (sent.previews ?? []).join() === (event.previews ?? []).join();
 }
 
-// Only a direct send or a new queue entry can confirm a local submission, never delivery of an older one.
-function confirmQueued(event) {
-	if (event.agent || event.scheduled) return;
-	const { current } = state;
-	for (const key of current.queued.keys()) {
-		if (sameMessage(key, event) && key.model === event.model && key.effort === event.effort) return unqueue(current, key);
-	}
+// Either event can arrive first. Keep just the ID once the stream confirms the optimistic message.
+function showFollowup(event) {
+	const { followups } = state.current;
+	const sent = followups.get(event.followupId);
+	if (sent) sent.confirmed = true;
+	else if (!followups.has(event.followupId)) showUserMessage(event);
+	followups.set(event.followupId, null);
 }
 
 // A schedule sends the person's saved words. Messages between agents aren't the person's, in either direction.
@@ -570,8 +561,10 @@ export function show(event) {
 		setStatus("Working");
 	}
 	switch (event.type) {
+		case "harness.followup":
+			showFollowup(event);
+			break;
 		case "harness.queued":
-			confirmQueued(event);
 			showQueued(event);
 			break;
 		case "harness.unqueued":
@@ -579,14 +572,15 @@ export function show(event) {
 			break;
 		case "harness.user": {
 			if (event.queuedId) unqueue(current, event.queuedId);
-			else confirmQueued(event);
-			// The message the person just sent is already on the page.
-			const shown = current.sent;
-			current.sent = null;
-			if (!sameMessage(shown, event) || event.agent || event.queuedId) {
-				shown?.node.remove();
-				showUserMessage(event);
-			} else shown.confirmed = true;
+			if (event.followupId) showFollowup(event);
+			else {
+				const shown = current.sent;
+				current.sent = null;
+				if (!sameMessage(shown, event) || event.agent || event.queuedId) {
+					shown?.node.remove();
+					showUserMessage(event);
+				} else shown.confirmed = true;
+			}
 			// A turn runs from the user's message to its turn_end event.
 			current.started = true;
 			current.startedAt = current.ready ? Date.now() : -1;

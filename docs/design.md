@@ -29,7 +29,7 @@ How to apply it:
 
 These are the places where the system shows its character. Keep them, and keep them working:
 
-- **One button sends and stops.** The blue circle with an arrow becomes a red square while a turn runs, so the control never moves (`.act`).
+- **Send stays put.** The blue circle with an arrow sends even while the agent works. A separate red square to its left stops the turn.
 - **A running turn is one shape changing.** It goes from triangle to square to circle and back, next to what the agent is doing and a timer. The marks by the title, in the list, and beside the timer share one clock (`.morph`). The polygons are generated with matching points so they melt into each other; regenerate them rather than editing them by hand.
 - **Effort is a stair of five steps**, lit up to the one chosen, with the chosen step in red.
 - **The welcome is a small poster** of the three shapes on a black bar. It composes itself once when it appears.

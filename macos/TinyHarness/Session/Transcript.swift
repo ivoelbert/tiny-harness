@@ -160,7 +160,7 @@ private struct Growth: View {
 
 	private var mark: String {
 		let last = session.items.last
-		return "\(session.items.count) \(last?.steps.count ?? 0) \(last?.steps.last?.output != nil) \(last?.steps.last?.calls.count ?? 0) \(last?.steps.last?.threads.count ?? 0) \(session.live.count) \(session.showStatus) \(session.queueRows.count) \(session.draftImages.isEmpty)"
+		return "\(session.items.count) \(last?.steps.count ?? 0) \(last?.steps.last?.output != nil) \(last?.steps.last?.calls.count ?? 0) \(last?.steps.last?.threads.count ?? 0) \(session.live.count) \(session.showStatus) \(session.queued.count) \(session.draftImages.isEmpty)"
 	}
 
 	var body: some View {

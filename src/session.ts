@@ -5,6 +5,7 @@
 // follows that file, copies the events into its SQLite log, and forwards them to open pages.
 import { DurableObject } from "cloudflare:workers";
 import { CHECKOUT, GIT_HOST, PREBUILD, PREPARE } from "./checkout";
+import { CLAUDE_TURN, claudeInput } from "./claudeTurn";
 import { ANTHROPIC_HOST, GITHUB_HOSTS, SCHEDULES_HOST, THREADS_HOST } from "./egress";
 import { LineReader, classify, toStored, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
@@ -16,7 +17,7 @@ import { replyOf, type ThreadReply } from "./threads";
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
 // `agent` is set for a message the agent of a thread's session wrote, instead of the person.
 type SlackThread = { team: string; thread: string; event: string };
-export type Message = Preferences & { text: string; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; fromThread?: string; context?: string; slack?: SlackThread & { history: string } };
+export type Message = Preferences & { text: string; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; followupId?: string; fromThread?: string; context?: string; slack?: SlackThread & { history: string } };
 type Delivery = { accepted: true; turn?: number; queued?: true; failed?: true } | { accepted: false; reason: string; code?: string };
 type Watch = { ids: string[]; mode: "next" | "all" };
 type Report = { id: string; running: boolean; outcome?: { ok: boolean; stopped: boolean } };
@@ -242,15 +243,44 @@ export class Session extends DurableObject<Env> {
 	}
 
 	private enqueueMessage(message: Message): Delivery {
-		if (this.turn?.stopping) return { accepted: false, reason: "Stopping. Send again when the turn ends." };
-		if (this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM pending").one().n >= 32) return { accepted: false, reason: "The queue is full. Remove a message or wait for one to run." };
+		const turn = this.turn!;
+		if (turn.stopping) return { accepted: false, reason: "Stopping. Send again when the turn ends." };
+		if (this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM pending").one().n >= 32) return { accepted: false, reason: "Too many messages are waiting. Try again after the agent catches up." };
 		const id = crypto.randomUUID();
-		const json = JSON.stringify(message);
-		if (new TextEncoder().encode(json).length > 7_900_000) return { accepted: false, reason: "This message is too large to queue. Send fewer images or less text." };
+		const preferences = this.kv.get<Preferences>("preferences")!;
+		// Never send a private correction into a Slack reply, override a model choice, or pass an older follow-up.
+		const live = message.followupId && !turn.waiting && this.kv.get<{ turn: number }>("slack")?.turn !== turn.n
+			&& preferences.model === message.model && preferences.effort === message.effort
+			&& !this.sql.exec("SELECT 1 FROM pending WHERE json_extract(message, '$.followupId') IS NOT NULL AND json_extract(message, '$.liveTurn') IS NOT ? LIMIT 1", turn.n).toArray().length;
+		const json = JSON.stringify({ ...message, liveTurn: live ? turn.n : undefined });
+		if (new TextEncoder().encode(json).length > 7_900_000) return { accepted: false, reason: "This message is too large. Send fewer images or less text." };
 		this.sql.exec("INSERT INTO pending VALUES (?, ?)", id, json);
-		this.append({ type: "harness.queued", id, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, agent: message.agent });
-		if (this.turn?.waiting) this.ctx.waitUntil(this.exclusive(() => this.settle()));
-		return { accepted: true, queued: true };
+		const entry = message.followupId ? { type: "harness.followup", followupId: message.followupId } : { type: "harness.queued", id };
+		this.append({ ...entry, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, agent: message.agent });
+		if (turn.waiting) this.ctx.waitUntil(this.exclusive(() => this.settle()));
+		else if (live) this.ctx.waitUntil(this.exclusive(() => this.steer(turn, id, message)).catch(error => this.problem("follow-up", error)));
+		return message.followupId ? { accepted: true } : { accepted: true, queued: true };
+	}
+
+	// A successful write might still race the last model call. Only a receipt in the turn's
+	// output retires the pending message, so finish() picks up anything the CLI missed.
+	private async steer(turn: Turn, id: string, message: Message) {
+		if (this.turn !== turn || turn.stopping || turn.neonDone || !this.container.running) return;
+		const images = message.images?.map(image => image.data);
+		if (turn.neon) {
+			const gemini = this.provider() === "gemini";
+			const text = gemini && images ? this.attach(message.text, images, id) : message.text;
+			await this.runner().steer(turn.neon, id, text, gemini ? [] : images ?? []);
+		} else {
+			const result = await this.run('cat >> "$1/input"', [turnDir(turn.n)], { stdin: claudeInput(message.text, images, id) });
+			if (result.exitCode) throw new Error("Couldn’t send the follow-up.");
+		}
+	}
+
+	private attach(text: string, images: string[], id = "") {
+		const suffix = id && ` ${id}`;
+		this.kv.put(`attachments${suffix}`, images);
+		return `The user attached ${images.length} image(s). Call mcp_tiny_bash with the exact command "view-attachments${suffix}" to see them before answering.\n${text}`;
 	}
 
 	unqueue(id: string): boolean {
@@ -259,7 +289,7 @@ export class Session extends DurableObject<Env> {
 		return true;
 	}
 
-	private begin(id: string, n: number, message: { text: string; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string }, scheduled?: boolean, queuedId?: string): Turn {
+	private begin(id: string, n: number, message: { text: string; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; followupId?: string }, scheduled?: boolean, queuedId?: string): Turn {
 		const turn: Turn = { id, n, offset: 0, stopping: false, neon: runnerFor(message.model) ? crypto.randomUUID() : undefined };
 		this.turn = turn;
 		this.kv.put("turn", turn);
@@ -267,7 +297,7 @@ export class Session extends DurableObject<Env> {
 		this.kv.put(`before:${n}`, this.lastSeq());
 		this.kv.put("name", id);
 		this.kv.delete("inspectOnly");
-		this.append({ type: "harness.user", turn: n, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, queuedId });
+		this.append({ type: "harness.user", turn: n, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, followupId: message.followupId, queuedId: message.followupId ? undefined : queuedId });
 		return turn;
 	}
 
@@ -311,22 +341,14 @@ export class Session extends DurableObject<Env> {
 				if (installed.exitCode !== 0) throw new Error("Couldn’t install the job command.");
 				// Antigravity's stream input accepts only text, but its MCP results support images.
 				const gemini = this.provider() === "gemini";
-				if (gemini && images) {
-					this.kv.put("attachments", images);
-					stdin = `The user attached ${images.length} image(s). Call mcp_tiny_bash with the exact command "view-attachments" to see them before answering.\n${stdin}`;
-				}
+				if (gemini && images) stdin = this.attach(stdin, images);
 				const error = await this.runner().launch({ session: id, key: turn.neon, user: this.owner()! }, { model: message.model, effort: message.effort }, stdin, origin, gemini ? undefined : images);
 				if (error) {
 					await this.finish(turn, 1, error);
 					return { accepted: true, turn: n, failed: true };
 				}
 			} else {
-				if (images) {
-					const content: unknown[] = images.map(data => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } }));
-					if (stdin.trim()) content.push({ type: "text", text: stdin });
-					stdin = JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n";
-				}
-				await this.launch(turn, stdin, [this.claudeSession(), ...claudeCommand(message, this.machine(), setup, origin)]);
+				await this.launch(turn, claudeInput(stdin, images), [this.claudeSession(), "node", "--input-type=module", "-e", CLAUDE_TURN, `${turnDir(n)}/input`, ...claudeCommand(message, this.machine(), setup, origin)]);
 			}
 			this.follow();
 		} catch (error) {
@@ -384,6 +406,11 @@ export class Session extends DurableObject<Env> {
 			const point = points.at(-1);
 			if (this.owner() !== user || point?.turn !== turn) return false;
 			const target = this.env.SESSION.getByName(destination);
+			// An inline message can be visible before the reply but belong to a later turn.
+			const later = new Set(this.sql.exec<{ followup: string }>(`
+				SELECT json_extract(json, '$.followupId') AS followup FROM events
+				WHERE seq > ? AND json_extract(json, '$.type') = 'harness.user' AND followup IS NOT NULL
+				UNION SELECT json_extract(message, '$.followupId') AS followup FROM pending WHERE followup IS NOT NULL`, point.seq).toArray().map(row => row.followup));
 			let after = 0;
 			while (after < point.seq) {
 				// Bound each RPC even when an event contains a large tool result.
@@ -394,7 +421,7 @@ export class Session extends DurableObject<Env> {
 					size += row.json.length;
 					if (size >= STREAM_BUFFER_BYTES) break;
 				}
-				await target.importHistory(rows);
+				await target.importHistory(later.size ? rows.filter(row => !later.has(JSON.parse(row.json).followupId)) : rows);
 				after = rows.at(-1)!.seq;
 			}
 			const provider = this.provider();
@@ -640,8 +667,9 @@ export class Session extends DurableObject<Env> {
 	async workspaceShell(user: string, key: string, command: string) {
 		const turn = this.turn;
 		if (!key || !this.container.running || !turn || turn.neon !== key || turn.stopping || turn.neonDone || this.owner() !== user) return;
-		if (command.trim() === "view-attachments" && this.provider() === "gemini") {
-			const images = this.kv.get<string[]>("attachments");
+		const attachment = /^view-(attachments(?: [0-9a-f-]{36})?)$/.exec(command.trim());
+		if (attachment && this.provider() === "gemini") {
+			const images = this.kv.get<string[]>(attachment[1]);
 			if (images) return { content: images.map(data => ({ type: "image", mimeType: "image/jpeg", data })) };
 			return { isError: true, content: [{ type: "text", text: "No images attached to this turn." }] };
 		}
@@ -834,7 +862,9 @@ export class Session extends DurableObject<Env> {
 				const stored = event as Record<string, unknown>;
 				if (turn.neon && stored.subtype === "init" && typeof stored.session_id === "string") turn.conversation = stored.session_id;
 				if (stored.type === "result" && stored.is_error === true) turn.failed = true;
-				if (disposition === "store") this.appendJson(toStored(stored));
+				if (stored.type === "tiny.delivered" && typeof stored.id === "string") {
+					this.sql.exec("DELETE FROM pending WHERE id = ? AND json_extract(message, '$.liveTurn') = ?", stored.id, turn.n);
+				} else if (disposition === "store") this.appendJson(toStored(stored));
 				else if (disposition === "live") this.publish(frame(line.text));
 			}
 			turn.offset = line.end;
@@ -887,7 +917,7 @@ export class Session extends DurableObject<Env> {
 	}
 
 	private async finish(turn: Turn, exitCode: number | null, error?: string, lost?: true): Promise<void> {
-		if (turn.neon) this.kv.delete("attachments");
+		if (turn.neon) for (const [key] of this.kv.list({ prefix: "attachments" })) this.kv.delete(key);
 		let resume: Message | undefined;
 		if (exitCode === 0 && !turn.stopping && turn.watch) {
 			const { ids, mode } = turn.watch;
@@ -936,7 +966,7 @@ export class Session extends DurableObject<Env> {
 		if (!ok) {
 			const cancelled = this.sql.exec<{ id: string }>("SELECT id FROM pending").toArray();
 			for (const row of cancelled) this.unqueue(row.id);
-			if (cancelled.length) this.append({ type: "harness.notice", message: "The turn stopped. Queued messages were cancelled." });
+			if (cancelled.length) this.append({ type: "harness.notice", message: "The agent stopped before it could read all your messages." });
 		}
 		const message: Message | undefined = next ? JSON.parse(next.message) : ok ? resume : undefined;
 		this.append({ type: "harness.turn_end", turn: turn.n, exitCode, stopped: turn.stopping || undefined, lost, error: turn.stopping ? undefined : error, continuing: message ? true : undefined });
@@ -1221,14 +1251,14 @@ const turnDir = (n: number) => `${TURNS_DIR}/${n}`;
 
 const roomIn = (client: Client) => (client.controller.desiredSize ?? 0) > 0;
 
-// Stock Claude Code, one prompt, the shell as its only tool, events as JSON lines.
+// Stock Claude Code, the shell as its only tool, messages and events as JSON lines.
 function claudeCommand(message: Message, machine: keyof typeof MACHINES, setup?: Setup, origin?: Origin): string[] {
 	const { cpu, memory } = MACHINES[machine];
 	const capacity = `\nThis machine has ${cpu} vCPU and ${memory} GiB RAM. Limit test workers and parallel builds to fit, even if the host reports more cores.\n`;
 	const prompt = SYSTEM_PROMPT + capacity + originPrompt(origin);
 	return [
-		"claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-		...(message.images ? ["--input-format", "stream-json"] : []),
+		"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+		"--input-format", "stream-json", "--replay-user-messages",
 		"--tools", "Bash",
 		"--system-prompt", setup?.instructions ? `${prompt}\n# Project instructions\n\n${setup.instructions}` : prompt,
 		"--setting-sources", "",

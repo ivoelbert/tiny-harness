@@ -32,7 +32,7 @@ struct SessionPlace: View {
 					SlackContext(root: root, link: row?.slackThread)
 				}
 				if let error = session.checkoutError { CheckoutError(session: session, text: error) }
-				if session.ready && !session.queueRows.isEmpty { QueuedMessages(session: session) }
+				if session.ready && !session.queued.isEmpty { QueuedMessages(session: session) }
 				if session.models.isEmpty {
 					Text("\(session.plan.name) is no longer available. This session is read-only.")
 						.font(.jost(14)).foregroundStyle(Th.ink2).padding(16)

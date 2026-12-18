@@ -76,13 +76,17 @@ function jpeg(value: unknown, limit: number): value is string {
 
 function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | undefined {
 	if (typeof body !== "object" || body === null) return undefined;
-	const { text, images, model = defaults.model ?? "opus", effort = defaults.effort ?? "high", branch, timezone, queue } = body as Record<string, unknown>;
+	const { text, images, model = defaults.model ?? "opus", effort = defaults.effort ?? "high", branch, timezone, queue, followupId } = body as Record<string, unknown>;
 	if (images !== undefined && (!Array.isArray(images) || images.length > 4 || images.some(image => !jpeg(image?.data, 1_000_000) || !jpeg(image?.preview, 24_000)))) return undefined;
 	if (typeof text !== "string" || (!text.trim() && !images?.length) || text.length > MAX_MESSAGE_CHARS) return undefined;
 	if (branch !== undefined && !validBranch(branch)) return undefined;
 	const choice = { model, effort };
 	if (!sessionPreferences(choice, defaults.model)) return undefined;
 	const message: Message = { text, ...choice, branch, timezone: validTimezone(timezone) ? timezone : undefined, queue: queue === true };
+	if (followupId !== undefined) {
+		if (typeof followupId !== "string" || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(followupId)) return undefined;
+		message.followupId = followupId;
+	}
 	if (images?.length) message.images = images.map(({ data, preview }) => ({ data, preview }));
 	return message;
 }

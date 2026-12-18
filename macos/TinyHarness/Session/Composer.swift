@@ -54,7 +54,7 @@ struct Composer: View {
 			ZStack(alignment: .topLeading) {
 				if session.draft.isEmpty {
 					// A phone has room for fewer words, and the composer must not grow to hold its own hint.
-					Text(session.running && session.ready ? "Queue a follow-up" : Th.phone ? "Ask the agent to build or fix something" : "Ask the agent to build, fix, or explore something")
+					Text(session.running && session.ready ? "Send a follow-up" : Th.phone ? "Ask the agent to build or fix something" : "Ask the agent to build, fix, or explore something")
 						.font(.geist(Th.text)).foregroundStyle(Th.ink3).lineLimit(1).frame(height: Th.messageLine).padding(.top, 2)
 						.allowsHitTesting(false).accessibilityHidden(true)
 				}
@@ -67,15 +67,23 @@ struct Composer: View {
 				// It gives way first when the composer is narrow.
 				ConnectionsChip(session: session)
 				Spacer(minLength: 0)
-				if session.ready && session.running && session.hasDraft {
-					Button("Queue") { Task { await session.send() } }
-						.buttonStyle(.paper(.plain))
-						.fixedSize()
-						.disabled(session.sending || session.stopping)
-						.help("Queue after the current turn (Return)")
-						.padding(.trailing, 4)
+				if session.ready && session.running {
+					Button { Task { await session.stop() } } label: {
+						RoundedRectangle(cornerRadius: 2.5).frame(width: 12, height: 12)
+					}
+					.buttonStyle(ActStyle(stop: true))
+					.disabled(session.id == nil || (session.sending && !session.started) || session.stopping)
+					.help(session.queued.isEmpty ? "Stop (⌘.)" : "Stop and clear the queue (⌘.)")
+					.accessibilityLabel("Stop")
+					.accessibilityIdentifier("stop")
+					.padding(.trailing, 4)
 				}
-				ActButton(session: session)
+				Button { Task { await session.send() } } label: { Icon(name: "arrow-up", size: 17, weight: 2.4) }
+					.buttonStyle(ActStyle(stop: false))
+					.disabled(!session.ready || session.sending || session.stopping || !session.hasDraft || session.planUnavailable)
+					.help("Send (Return)")
+					.accessibilityLabel("Send")
+					.accessibilityIdentifier("act")
 			}
 			.padding(.leading, -6)
 			// A project's servers load the first time one of its sessions needs them.
@@ -101,7 +109,7 @@ struct QueuedMessages: View {
 	var body: some View {
 		ScrollView {
 			VStack(spacing: 0) {
-				ForEach(session.queueRows) { message in
+				ForEach(session.queued) { message in
 					HStack(spacing: 10) {
 						Text(message.fromAgent ? "Queued by agent" : "Queued")
 							.font(.jost(12.5, 600)).foregroundStyle(Th.ink2).fixedSize()
@@ -116,8 +124,7 @@ struct QueuedMessages: View {
 							.help("\(message.text)\n\(message.meta)")
 						Button { Task { await session.cancelQueued(message.id) } } label: { Icon(name: "x") }
 							.buttonStyle(.mark(size: 26))
-							.disabled(message.submitting || message.cancelling || session.stopping)
-							.opacity(message.submitting ? 0 : 1)
+							.disabled(message.cancelling || session.stopping)
 							.help("Remove from queue")
 							.accessibilityLabel("Remove from queue: \(message.text.isEmpty ? Words.plural(message.previews.count, "image") : message.text)")
 							.accessibilityIdentifier("cancel-queued-\(message.id)")
@@ -128,14 +135,14 @@ struct QueuedMessages: View {
 		}
 		.scrollBounceBehavior(.basedOnSize)
 		.defaultScrollAnchor(.bottom)
-		.frame(height: 34 * CGFloat(min(session.queueRows.count, 3)))
+		.frame(height: 34 * CGFloat(min(session.queued.count, 3)))
 		.background(Th.fill)
 		.frame(maxWidth: Th.column)
 		.padding(.horizontal, Th.phone ? 10 : 28)
 	}
 }
 
-// The composer's text. Return sends or queues and Shift-Return starts a new line. It grows up to a limit, then
+// The composer's text. Return sends and Shift-Return starts a new line. It grows up to a limit, then
 // scrolls.
 #if os(macOS)
 struct ComposerText: NSViewRepresentable {
@@ -696,47 +703,19 @@ private struct ConnectionsMenu: View {
 
 // ---- Send and Stop ----
 
-// One button: a blue circle with an arrow, which becomes a red square while a turn runs, so the control never moves.
-private struct ActButton: View {
-	let session: SessionModel
-
-	var body: some View {
-		let running = session.running && session.ready
-		let disabled = running
-			? session.id == nil || (session.sending && !session.started) || session.stopping
-			: !session.ready || session.sending || !session.hasDraft || session.planUnavailable
-		Button {
-			Task { if running { await session.stop() } else { await session.send() } }
-		} label: {
-			ZStack {
-				Icon(name: "arrow-up", size: 17, weight: 2.4)
-					.opacity(running ? 0 : 1).offset(y: running ? -6 : 0)
-				RoundedRectangle(cornerRadius: 2.5).frame(width: 12, height: 12)
-					.opacity(running ? 1 : 0).scaleEffect(running ? 1 : 0.4)
-			}
-		}
-		.buttonStyle(ActStyle(running: running))
-		.disabled(disabled)
-		.animation(Th.spring(0.35), value: running)
-		.help(!running ? "Send (Return)" : session.queueRows.isEmpty ? "Stop (⌘.)" : "Stop and clear the queue (⌘.)")
-		.accessibilityLabel(running ? "Stop" : "Send")
-		.accessibilityIdentifier("act")
-	}
-}
-
 private struct ActStyle: ButtonStyle {
-	let running: Bool
+	let stop: Bool
 
 	func makeBody(configuration: Configuration) -> some View {
 		ControlStyle { label, state in
-			let color: Color = running ? Th.red : state.enabled ? Th.blueMark : Th.fillStrong
+			let color: Color = stop ? Th.red : state.enabled ? Th.blueMark : Th.fillStrong
 			label
-				.foregroundStyle(state.enabled || running ? Th.white : Th.ink3)
+				.foregroundStyle(state.enabled || stop ? Th.white : Th.ink3)
 				.frame(width: 34, height: 34)
-				.background(RoundedRectangle(cornerRadius: running ? 0 : 17).fill(state.down ? color.mix(with: Th.black, by: 0.28) : state.lit ? color.mix(with: Th.black, by: 0.14) : color))
-				.opacity(running && !state.enabled ? 0.6 : 1)
+				.background(RoundedRectangle(cornerRadius: stop ? 0 : 17).fill(state.down ? color.mix(with: Th.black, by: 0.28) : state.lit ? color.mix(with: Th.black, by: 0.14) : color))
+				.opacity(stop && !state.enabled ? 0.6 : 1)
 				.scaleEffect(state.down ? 0.94 : 1)
-				.focusShape(RoundedRectangle(cornerRadius: running ? 0 : 17))
+				.focusShape(RoundedRectangle(cornerRadius: stop ? 0 : 17))
 		}
 		.makeBody(configuration: configuration)
 	}

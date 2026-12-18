@@ -72,6 +72,7 @@ class Machine {
 	running = false;
 	images = { base: "image" };
 	launches: string[] = [];
+	followups: { uuid: string; message: { content: unknown } }[] = [];
 	followers: ReadableStreamDefaultController[] = [];
 	status = "running";
 	log = "";
@@ -101,10 +102,14 @@ class Machine {
 			this.streamInput = args.includes("--input-format") && args[args.indexOf("--input-format") + 1] === "stream-json";
 			this.toolMemory = options.env.CLAUDE_CODE_TOOL_MEMORY_LIMIT;
 			this.prompt = args[args.indexOf("--system-prompt") + 1];
-			this.launches.push(await new Response(options.stdin).text());
+			const input = await new Response(options.stdin).text();
+			const content = this.streamInput ? JSON.parse(input).message.content : input;
+			this.launches.push(typeof content === "string" ? content : input);
 			this.status = "running";
 			this.log = "";
 			if (this.loseReceipt) throw new Error("launch reply lost");
+		} else if (script.includes('cat >> "$1/input"')) {
+			this.followups.push(await new Response(options.stdin).json());
 		} else if (script.includes("Last setup lines")) {
 			this.prepared = await new Response(options.stdin).text();
 			if (this.setupFailure) return { output: () => ({ exitCode: 1, stdout: Buffer.from("Last setup lines: 2.") }) };
@@ -457,8 +462,9 @@ test("Slack investigation, private follow-up and work use one live session and o
 	assert.equal(posts[0].method, "chat.postMessage");
 	assert.equal(posts[0].thread_ts, "1.0");
 	assert.ok(posts[0].text.includes(`/s/${session.id}|Follow along`));
-	await get(session.id).send(message("Something private in the app"), session.id);
+	await get(session.id).send({ ...message("Something private in the app"), model: session.model, effort: session.effort, followupId: crypto.randomUUID() }, session.id);
 	await finish(session.id, result("PR #123 changed it."));
+	assert.deepEqual(m.followups, []);
 	assert.match(m.launches[1], /private in tiny-harness/);
 	await finish(session.id, result("Private answer"));
 	await tick();
@@ -581,11 +587,28 @@ test("Gemini can read pasted images only through the current turn's MCP binding"
 	restart(id);
 	const view = index => call(launches[index][1], "view-attachments");
 	assert.deepEqual((await (await view(0)).json()).result.content, [{ type: "image", mimeType: "image/jpeg", data: picture.data }]);
+	let delivered;
+	const exec = turns[0].exec.bind(turns[0]);
+	turns[0].exec = async (args, options) => {
+		if (options.stdin) delivered = await new Response(options.stdin).json();
+		return exec(args, options);
+	};
+	const extra = { data: jpeg("more"), preview: jpeg("thumb") };
+	await request(`sessions/${id}/messages`, { text: "Compare", images: [extra], queue: true, followupId: crypto.randomUUID() });
+	await new Promise(resolve => setImmediate(resolve));
+	const command = `view-attachments ${delivered.id}`;
+	assert.ok(delivered.text.includes(command));
+	assert.deepEqual(delivered.images, []);
+	assert.equal((await (await call(launches[0][1], command)).json()).result.content[0].data, extra.data);
+	assert.equal((await (await view(0)).json()).result.content[0].data, picture.data);
+	turns[0].log = JSON.stringify({ type: "tiny.delivered", id: delivered.id }) + "\n" + result("compared");
 	turns[0].status = "0";
 	await get(id).alarm();
+	assert.equal(runner.launches.length, 1);
 	await request(`sessions/${id}/messages`, { text: "Next" });
 	assert.equal((await view(0)).status, 404);
 	assert.equal((await (await view(1)).json()).result.isError, true);
+	assert.equal((await (await call(launches[1][1], command)).json()).result.isError, true);
 });
 
 const daily = { name: "Daily review", prompt: "Read the digest.", repeat: { days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], at: "10:00" } };
@@ -1010,7 +1033,7 @@ test("Codex keeps the conversation on a queued model change, never uses Claude a
 	const { id } = await (await request("sessions", { model: "gpt-6.3-astra", effort: "max" })).json();
 	const send = `sessions/${id}/messages`;
 	assert.equal((await (await request(send, { text: "private work" })).json()).accepted, true);
-	await request(send, { text: "next", queue: true, model: "gpt-6.2-sol", effort: "medium" });
+	await request(send, { text: "next", queue: true, followupId: crypto.randomUUID(), model: "gpt-6.2-sol", effort: "medium" });
 	assert.deepEqual(launches[0].slice(0, 2), ["gpt-6.3-astra", "max"]);
 	assert.equal(launches[0][3], "");
 	assert.equal((await call(launches[0][2])).status, 200);
@@ -1234,6 +1257,37 @@ test("Codex transcript lines replay once after a restart and only the final answ
 	assert.equal(replay[3].subtype, "compact_boundary");
 	assert.equal(session.reply().state, "done");
 	assert.equal(session.reply().reply, "Install dependencies first.");
+});
+
+test("follow-ups reach active work in order and only unacknowledged input starts another turn after eviction", async () => {
+	const { request, root, registry, machine, restart, events, finish } = await personalRunner();
+	registry.rename(root, "Example");
+	registry.claudeToken = async () => "fixture";
+	const send = body => request(`sessions/${root}/messages`, body);
+	await send({ text: "start" });
+	const first = crypto.randomUUID(), last = crypto.randomUUID();
+	for (const followupId of [first, last]) {
+		const answer = await send({ text: "Here’s the example", queue: true, followupId, images: [picture] });
+		assert.deepEqual(await answer.json(), { accepted: true });
+	}
+	await new Promise(resolve => setImmediate(resolve));
+	const inputs = machine().followups;
+	assert.equal(inputs.length, 2);
+	assert.notEqual(inputs[0].uuid, inputs[1].uuid);
+	assert.equal(inputs[0].message.content[0].source.data, picture.data);
+	assert.deepEqual(events().filter(e => e.type === "harness.followup").map(e => e.followupId), [first, last]);
+	assert.equal(machine().launches.length, 1);
+	const receipt = JSON.stringify({ type: "tiny.delivered", id: inputs[0].uuid }) + "\n";
+	await finish(root, receipt, `running ${receipt.length}`);
+	restart();
+	await finish(root, receipt + result("got the first"));
+	await finish(root, result("got the second"));
+	assert.deepEqual(events().filter(e => e.type === "harness.user").map(e => e.followupId), [undefined, last]);
+	assert.ok(!events().some(e => ["tiny.delivered", "harness.queued"].includes(e.type)));
+	assert.ok(!JSON.stringify(events()).includes(picture.data));
+	assert.equal(machine().launches.length, 2);
+	const fork = await registry.fork("owner", root, 1);
+	assert.deepEqual(events(fork.id).filter(e => e.type === "harness.followup").map(e => e.followupId), [first]);
 });
 
 test("FIFO queue survives object replacement, cancels by ID, and never notifies idle between turns", async () => {

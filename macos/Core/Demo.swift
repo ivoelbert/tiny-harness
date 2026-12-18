@@ -421,9 +421,15 @@ actor Demo: Transport {
 		if sessions[root]["ephemeralUntil"] != nil { sessions[root]["ephemeralUntil"] = now() + Self.week }
 		var message: [String: Any] = ["text": text, "model": body["model"] ?? "opus", "effort": body["effort"] ?? "high"]
 		if let images = body["images"] as? [[String: String]] { message["previews"] = images.compactMap { $0["preview"] } }
+		message["followupId"] = body["followupId"]
 		if busy {
-			message["type"] = "harness.queued"
-			message["id"] = self.id("queued")
+			// The demo answers follow-ups in a new turn, but shows them immediately.
+			if message["followupId"] != nil {
+				message["type"] = "harness.followup"
+			} else {
+				message["type"] = "harness.queued"
+				message["id"] = self.id("queued")
+			}
 			queues[id, default: []].append(message)
 			emit(id, message)
 			if waiting.contains(id) { finish(id) }
@@ -501,7 +507,9 @@ actor Demo: Transport {
 	private func finish(_ id: String, stopped: Bool = false, failed: Bool = false) {
 		waiting.remove(id)
 		if stopped || failed {
-			for row in queues.removeValue(forKey: id) ?? [] { emit(id, ["type": "harness.unqueued", "id": row["id"]!]) }
+			for row in queues.removeValue(forKey: id) ?? [] {
+				if let queued = row["id"] { emit(id, ["type": "harness.unqueued", "id": queued]) }
+			}
 		}
 		let turn = log(id).count { $0.event["type"] as? String == "harness.user" }
 		var end: [String: Any] = ["type": "harness.turn_end", "turn": turn, "exitCode": 0]

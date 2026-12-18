@@ -10,7 +10,7 @@ import { enabledServers, loadSessionServers, renderSessionMcp, openConnections }
 import { openChannels } from "./channels.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, showSetup, find } from "./projects.js";
 import { scheduleHooks, setSchedules, openCalendar, calendarPath, runDetail, timezone } from "./schedules.js";
-import { hooks, blankSession, show, mount, readingPosition, loader, pictureButton, showUserMessage, showQueued, unqueue, setRunning, paintRunning, setLive, showUsage, usageKey, setStatus, updateAct, stopTimer } from "./transcript.js";
+import { hooks, blankSession, show, mount, readingPosition, loader, pictureButton, showUserMessage, setRunning, paintRunning, setLive, showUsage, usageKey, setStatus, updateAct, stopTimer } from "./transcript.js";
 
 state.current = blankSession(null);
 // Sessions opened in this tab, most recent last, so going back to one shows it at once and reads only newer events.
@@ -1168,7 +1168,7 @@ $("composer").addEventListener("submit", async (event) => {
 	const plan = planFor(current.model);
 	if (state.me[plan] === undefined) return toast("This model is no longer available. Choose another model to send this draft.", "alert");
 	if (plan !== "claude" && state.me[plan]?.state !== "connected") return openPlan(plan);
-	const queue = current.running;
+	const followupId = current.running ? crypto.randomUUID() : undefined;
 	const { projectId, model, effort, connections } = current;
 	const branch = !current.started && current.setup?.repo ? current.setup.branch : undefined;
 	current.sending = true;
@@ -1177,20 +1177,18 @@ $("composer").addEventListener("submit", async (event) => {
 	renderProjectHeader();
 	renderSessionMcp();
 	renderModelMenu();
-	if (!queue) setRunning(true, branch ? `Checking out ${branch}` : "Starting");
+	if (!followupId) setRunning(true, branch ? `Checking out ${branch}` : "Starting");
 	// A follow-up leaves the running turn, its status and its clock alone, even if the request fails.
 	delete current.draft.images;
 	renderImages();
 	input.value = "";
 	input.dispatchEvent(new Event("input"));
 	const sent = { text, model, effort, previews: images?.map(image => image.preview) };
-	if (queue) {
-		showQueued(sent);
+	sent.node = showUserMessage(sent);
+	if (followupId) {
+		current.followups.set(followupId, sent);
 		input.focus({ preventScroll: true });
-	} else {
-		sent.node = showUserMessage(sent);
-		current.sent = sent;
-	}
+	} else current.sent = sent;
 	try {
 		if (current.saving && !(await current.saving)) {
 			current.saving = null;
@@ -1218,7 +1216,7 @@ $("composer").addEventListener("submit", async (event) => {
 			}
 			renderSessions();
 		}
-		const answer = await api("POST", `/sessions/${current.id}/messages`, { text, images, model, effort, branch, timezone, queue: queue || undefined });
+		const answer = await api("POST", `/sessions/${current.id}/messages`, { text, images, model, effort, branch, timezone, queue: followupId ? true : undefined, followupId });
 		if (!answer.accepted) throw Object.assign(new Error(answer.reason), { code: answer.code });
 		current.started = true;
 		const session = listed(current.id);
@@ -1229,8 +1227,11 @@ $("composer").addEventListener("submit", async (event) => {
 	} catch (error) {
 		if (!state.me) return;
 		// The stream may already have confirmed this message even if its HTTP response was lost.
-		if (queue ? !unqueue(current, sent) : sent.confirmed) return;
-		if (current.sent === sent) {
+		if (sent.confirmed) return;
+		if (followupId) {
+			current.followups.delete(followupId);
+			sent.node.remove();
+		} else if (current.sent === sent) {
 			sent.node.remove();
 			current.sent = null;
 			if (state.current === current) setRunning(false);
@@ -1266,7 +1267,7 @@ $("composer").addEventListener("submit", async (event) => {
 		current.sendingImages = 0;
 		if (state.current === current) {
 			renderWorkspace();
-			if (queue) updateAct();
+			if (followupId) updateAct();
 			else paintRunning();
 		}
 	}
@@ -1285,10 +1286,9 @@ $("queue").addEventListener("click", async (event) => {
 	}
 });
 
-// The one button sends, or while a turn runs, stops it.
-$("act").addEventListener("click", async () => {
+$("stop").addEventListener("click", async () => {
 	const { current } = state;
-	if (!current.running) return $("composer").requestSubmit();
+	if (!current.running) return;
 	current.stopping = true;
 	updateAct();
 	setStatus("Stopping");

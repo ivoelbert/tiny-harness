@@ -50,6 +50,60 @@ for _ in $(seq 300); do
 done
 exit 1`;
 
+// Keep the numbered files until release: a retried delivery with the same id is a no-op.
+export const STEER = `
+set -e
+cd "$1"
+shopt -s nullglob
+existing=(steer-*-"$2")
+if [ -f exit ] || [ "\${#existing[@]}" != 0 ]; then exit 0; fi
+files=(steer-*)
+printf -v name 'steer-%010d-%s' "\${#files[@]}" "$2"
+cat > incoming
+mv incoming "$name"`;
+
+// Install the workspace hook alongside the existing wrapper, even in restored homes. agy
+// waits for the hook to exit before invoking the model; only mark what we handed it on stdout.
+const NEON_HOOK = String.raw`
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+const { conversationId, rootConversationId } = JSON.parse(readFileSync(0, "utf8"));
+if (rootConversationId && rootConversationId !== conversationId) {
+  writeFileSync(1, "{}");
+  process.exit(0);
+}
+process.chdir(import.meta.dirname + "/..");
+const files = readdirSync(".").filter(name => name.startsWith("steer-") && !existsSync("sent-" + name)).sort();
+const injectSteps = files.map(name => ({ userMessage: JSON.parse(readFileSync(name, "utf8")).text }));
+writeFileSync(1, JSON.stringify({ injectSteps }));
+for (const name of files) writeFileSync("sent-" + name, "");
+`;
+
+export const NEON_TURN = String.raw`
+import { mkdirSync, readdirSync, watch, writeFileSync } from "node:fs";
+const [, wrapper, dir] = process.argv;
+const config = dir + "/.agents";
+mkdirSync(config, { recursive: true });
+writeFileSync(config + "/steer.mjs", ${JSON.stringify(NEON_HOOK)});
+writeFileSync(config + "/hooks.json", JSON.stringify({ tiny: {
+  PreInvocation: [{ type: "command", command: "node " + config + "/steer.mjs" }],
+} }));
+let delivered = 0;
+function receipts() {
+  const files = readdirSync(dir).filter(name => name.startsWith("sent-steer-")).sort();
+  for (const name of files.slice(delivered)) {
+    console.log(JSON.stringify({ type: "tiny.delivered", id: name.replace(/^sent-steer-\d+-/, "") }));
+    delivered++;
+  }
+}
+const watcher = watch(dir, receipts);
+try {
+  await import(wrapper);
+} finally {
+  watcher.close();
+  receipts();
+}
+`;
+
 abstract class PrivateRunner extends DurableObject<Env> {
 	protected abstract get provider(): Provider;
 	private get reconnect() {
@@ -216,13 +270,21 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			this.kv.put(`run:${run.key}`, run);
 			const conversation = this.kv.get<string>(`conversation:${run.session}`);
 			const dir = DIR(run.key);
-			const command = codex ? ["--input-type=module", "-e", CODEX_TURN, CODEX_ENDPOINT, model] : ["/opt/neon-turn.mjs", dir];
-			const args = [dir, "", "node", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
+			const command = codex ? [CODEX_TURN, CODEX_ENDPOINT, model] : [NEON_TURN, "/opt/neon-turn.mjs", dir];
+			const args = [dir, "", "node", "--input-type=module", "-e", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
 			const prompt = (codex ? CODEX_PROMPT : NEON_PROMPT) + originPrompt(origin);
 			// Codex replays the original developer instructions on resume. Teach older conversations once.
 			const update = codex && conversation && !this.kv.get(`threads:${run.session}`) ? THREADS_PROMPT : undefined;
-			const launched = await this.run(DETACH, args, JSON.stringify({ prompt, text, update, images }), 120_000);
+			const launched = await this.run(DETACH, args, JSON.stringify({ dir, prompt, text, update, images }), 120_000);
 			if (launched.exitCode) throw new Error("The agent did not start.");
+		});
+	}
+
+	async steer(key: string, id: string, text: string, images: string[]): Promise<void> {
+		await this.exclusive(async () => {
+			if (!this.workspace(key) || (this.provider === "gemini" && images.length)) return;
+			const result = await this.run(STEER, [DIR(key), id], JSON.stringify({ id, text, images }));
+			if (result.exitCode) throw new Error("Couldn’t send the follow-up.");
 		});
 	}
 
