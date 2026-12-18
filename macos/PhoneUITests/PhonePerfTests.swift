@@ -4,22 +4,30 @@
 // about a fifth of a second, so nothing is asked between two marks but the one tap that sends.
 import XCTest
 
-final class PhonePerfTests: PhoneTestCase {
+@MainActor
+final class PhonePerfTests: XCTestCase {
 	func testAStreamedReplyAndScrolling() {
-		launch(open: "s-long", more: ["TH_DEMO_FRAMES": "/tmp/th-frames-phone.log"])
-		appears(composer, "The composer")
+		continueAfterFailure = false
+		let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Fixtures")
+		let app = XCUIApplication()
+		app.launchEnvironment = ["TH_DEMO": fixtures.path, "TH_DEMO_OPEN": "s-long", "TH_DEMO_FRAMES": "/tmp/th-frames-phone.log"]
+		app.launch()
+		let composer = app.textViews["composer"]
+		XCTAssertTrue(composer.waitForExistence(timeout: 8))
 		composer.tap()
 		composer.typeText("long reply")
-		holds(composer, "long reply")
+		let typed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "long reply"), object: composer)
+		XCTAssertEqual(XCTWaiter().wait(for: [typed], timeout: 8), .completed)
 		// Both ends of a swipe are above the keyboard.
 		let high = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)), low = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
 		sleep(3)
 
 		mark("stream-start")
-		act.tap()
+		app.buttons["act"].tap()
 		sleep(9)
 		mark("stream-end")
-		appears(transcript("Paragraph 8."), "The end of the long reply")
+		let end = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Paragraph 8.")).firstMatch
+		XCTAssertTrue(end.waitForExistence(timeout: 8))
 
 		mark("scroll-start")
 		for (from, to) in [(high, low), (low, high)] {

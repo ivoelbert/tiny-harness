@@ -26,7 +26,7 @@ The Mac and iPhone apps share views in `macos/`. See `macos/AGENTS.md` for the n
 # Development
 
 - Exercise the feature while you build it. Use the smallest check that would catch a mistake in the changed behavior. For example, `node --test test/schedules.test.ts` checks scheduling without starting a browser or a Mac.
-- For UI, try the interaction in the app or run the matching UI test. Keep a regression test when it catches something the existing tests miss. Full suites and benchmarks are for investigating broader problems or when requested.
+- Try UI changes in the app during development. Keep regression tests at the logic layer so the suite runs in seconds. The full test suite is `npm test` and `macos/check.sh`. Benchmarks are for performance investigations only.
 - Fix failures caused by your change. Report unrelated problems separately rather than turning the task into a second investigation.
 
 # Shipping

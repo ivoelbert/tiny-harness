@@ -9,7 +9,7 @@ enum TestApp {
 	// A signed-in app, or one in a state TH_DEMO_STATE names. Each has its own memory, so tests do not see each other.
 	static func make(_ state: Set<String> = []) async -> AppModel {
 		let defaults = UserDefaults(suiteName: "tiny-harness-tests-\(UUID().uuidString)")!
-		let demo = Demo(directory: fixtures, state: state)
+		let demo = Demo(directory: fixtures, state: state, paced: false)
 		let app = AppModel(transport: demo, web: Demo.web, defaults: defaults, token: .some(state.contains("signed-out") ? nil : "demo"))
 		await app.start()
 		return app
@@ -20,7 +20,7 @@ enum TestApp {
 		let limit = Date().addingTimeInterval(seconds)
 		while !done() {
 			if Date() > limit { return XCTFail("Waited \(seconds)s for \(what)", file: file, line: line) }
-			try? await Task.sleep(for: .milliseconds(20))
+			try? await Task.sleep(for: .milliseconds(1))
 		}
 	}
 }

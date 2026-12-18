@@ -1,21 +1,24 @@
 #!/bin/zsh
-# `macos/check.sh` runs the unit tests (CoreTests) on the Mac. `macos/check.sh ui`
-# also runs the tests that click and type in the real Mac app on the demo's saved answers (UITests), which take a few
-# minutes and need a Mac whose screen can be driven. `macos/check.sh phone` runs the tests that tap and type in the
-# iPhone app (PhoneUITests) in a simulator, TH_PHONE or an iPhone 17 Pro, which take about four minutes.
+# `macos/check.sh` runs the shared CoreTests without building either app or booting a simulator.
 # `macos/check.sh perf` counts the frames both apps miss while a reply is written and while a long transcript
 # scrolls, on builds with the optimizer on, and fails when either misses more than TH_PERF_LIMIT percent, 25 unless
 # set; `perf mac` and `perf phone` measure one. The limit is far above what a cloud Mac measures from run to run (the
 # same build missed 8% and 14%) and far below what a real mistake costs (37 to 80% before the transcript was made
 # lazy), so it says nothing about a small change. Other arguments go to xcodebuild, such as
-# -only-testing:UITests/SessionTests. macos/AGENTS.md says when to run which.
+# -only-testing:CoreTests/AppTests. macos/AGENTS.md says when to run which.
 set -e
 cd "${0:A:h}"
 show() {
 	grep -E "^/.*(error|warning):|^(Core|TinyHarness|Phone|CoreTests|UITests|PhoneUITests)/.*(error|warning):|^error:|Test Case .*(passed|failed|exceeded)|^\s+Executed|\*\* (TEST|BUILD)" | sed "s|$PWD/||" || true
 }
-phone=(-project TinyHarness.xcodeproj -scheme Phone CODE_SIGNING_ALLOWED=NO)
-mac=(-project TinyHarness.xcodeproj -scheme TinyHarness -destination 'platform=macOS' CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=)
+mac=(-project TinyHarness.xcodeproj -destination 'platform=macOS' CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=)
+if [[ $1 != perf ]]; then
+	if [[ -n $1 && $1 != -* ]]; then echo 'Usage: macos/check.sh [perf [mac|phone]] [xcodebuild options]' >&2; exit 2; fi
+	xcodebuild test $mac -scheme TinyHarness -derivedDataPath ${TH_BUILD:-/tmp/th-build} -collect-test-diagnostics never "$@" 2>&1 | show
+	exit ${pipestatus[1]}
+fi
+
+phone=(-project TinyHarness.xcodeproj -scheme PhonePerf CODE_SIGNING_ALLOWED=NO)
 simulator=(-destination "platform=iOS Simulator,name=${TH_PHONE:-iPhone 17 Pro}")
 # What keeps a run that fails short. After a failed test, xcodebuild collects a sysdiagnose unless told not to, which
 # nobody here reads and which takes about ten minutes on a cloud Mac: a failing iPhone run took 684 seconds with it
@@ -47,31 +50,18 @@ measured() {
 	return $bad
 }
 
-if [[ $1 == perf ]]; then
-	shift
-	which=(mac phone)
-	if [[ $1 == mac || $1 == phone ]]; then which=($1); shift; fi
-	fast=(SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule)
-	failed=0
-	for app in $which; do
-		rm -f /tmp/th-frames-$app.log
-		if [[ $app == mac ]]; then
-			xcodebuild test $mac -derivedDataPath ${TH_PERF_BUILD:-/tmp/th-perf}-mac $fast $quick -only-testing:UITests/PerfTests "$@" > /tmp/th-perf-mac.log 2>&1 || failed=1
-		else
-			xcodebuild test $phone $simulator -derivedDataPath ${TH_PERF_BUILD:-/tmp/th-perf}-phone $fast $quick -only-testing:PhoneUITests/PhonePerfTests "$@" > /tmp/th-perf-phone.log 2>&1 || failed=1
-		fi
-		measured $app /tmp/th-perf-$app.log /tmp/th-frames-$app.log || failed=1
-	done
-	exit $failed
-fi
-if [[ $1 == phone ]]; then
-	shift
-	echo "The iPhone app's tests"
-	xcodebuild test $phone $simulator -derivedDataPath ${TH_PHONE_BUILD:-/tmp/th-phone} $quick -skip-testing:PhoneUITests/PhonePerfTests "$@" 2>&1 | show
-	exit ${pipestatus[1]}
-fi
-only=(-only-testing:CoreTests)
-if [[ $1 == ui ]]; then only=(-skip-testing:UITests/PerfTests); shift; fi
-echo "The Mac app and its tests"
-xcodebuild test $mac -derivedDataPath ${TH_BUILD:-/tmp/th-build} $quick $only "$@" 2>&1 | show
-exit ${pipestatus[1]}
+shift
+which=(mac phone)
+if [[ $1 == mac || $1 == phone ]]; then which=($1); shift; fi
+fast=(SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule)
+failed=0
+for app in $which; do
+	rm -f /tmp/th-frames-$app.log
+	if [[ $app == mac ]]; then
+		xcodebuild test $mac -scheme MacPerf -derivedDataPath ${TH_PERF_BUILD:-/tmp/th-perf}-mac $fast $quick "$@" > /tmp/th-perf-mac.log 2>&1 || failed=1
+	else
+		xcodebuild test $phone $simulator -derivedDataPath ${TH_PERF_BUILD:-/tmp/th-perf}-phone $fast $quick "$@" > /tmp/th-perf-phone.log 2>&1 || failed=1
+	fi
+	measured $app /tmp/th-perf-$app.log /tmp/th-frames-$app.log || failed=1
+done
+exit $failed

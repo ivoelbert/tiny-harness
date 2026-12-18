@@ -2,7 +2,7 @@
 // without signing in. It answers the same /api routes from the saved answers in macos/Fixtures and keeps what the
 // person changes in memory: sessions can be renamed, moved, archived, and deleted, a message gets a scripted turn back,
 // and schedules, projects, and connections save. Nothing reaches the network. Run the app with TH_DEMO=<the Fixtures
-// directory>; macos/AGENTS.md lists what TH_DEMO_STATE can set up. The UI tests run on it (macos/UITests).
+// directory>; macos/AGENTS.md lists what TH_DEMO_STATE can set up.
 #if DEBUG
 import Foundation
 
@@ -29,10 +29,12 @@ actor Demo: Transport {
 	private var waiting: Set<String> = []
 	private var choices: [String: [String: Any]] = [:]
 	private var counter = 0
+	private let paced: Bool
 
-	init(directory: URL, state: Set<String> = []) {
+	init(directory: URL, state: Set<String> = [], paced: Bool = true) {
 		func read(_ name: String) -> Any? { (try? Data(contentsOf: directory.appending(path: name))).flatMap { try? JSONSerialization.jsonObject(with: $0) } }
 		dir = directory
+		self.paced = paced
 		self.state = state
 		let empty = state.contains("empty")
 		var me = read("me.json") as? [String: Any] ?? [:]
@@ -99,8 +101,8 @@ actor Demo: Transport {
 	private struct Refusal: Error { let message: String; var code: String?; var status = 400 }
 
 	func data(for request: URLRequest) async throws -> (Data, Int) {
-		// Long enough that a view which shows too early would flash, short enough that tests stay quick.
-		try? await Task.sleep(for: .milliseconds(30))
+		// Give views time to show a flash in the interactive demo. Model tests need no fake latency.
+		if paced { try? await Task.sleep(for: .milliseconds(30)) }
 		do {
 			let value = try answer(request)
 			return (try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]), 200)
@@ -444,7 +446,10 @@ actor Demo: Transport {
 	private func stamp() -> String { ISO8601DateFormatter().string(from: Date()) }
 
 	private func turn(_ id: String, _ text: String, first: Bool) async {
-		let pause = { (ms: Int) async -> Bool in (try? await Task.sleep(for: .milliseconds(ms))) != nil }
+		func pause(_ ms: Int, required: Bool = false) async -> Bool {
+			guard paced || required else { return !Task.isCancelled }
+			return (try? await Task.sleep(for: .milliseconds(ms))) != nil
+		}
 		let tool = self.id("toolu")
 		var stopped = !(await pause(200))
 		if !stopped {
@@ -454,7 +459,8 @@ actor Demo: Transport {
 				emit(id, ["type": "harness.title", "title": String(title)])
 			}
 			emit(id, ["type": "assistant", "timestamp": stamp(), "message": ["content": [["type": "tool_use", "id": tool, "name": "Bash", "input": ["command": "ls -la", "description": "List the workspace"]]]]])
-			stopped = !(await pause(text.contains("slow") ? 120_000 : 350))
+			let slow = text.contains("slow")
+			stopped = !(await pause(slow ? 120_000 : 350, required: slow))
 		}
 		if !stopped {
 			emit(id, ["type": "user", "timestamp": stamp(), "message": ["content": [["type": "tool_result", "tool_use_id": tool, "content": "README.md\nsrc\ntest"]]]])
@@ -477,7 +483,7 @@ actor Demo: Transport {
 				emit(id, ["type": "assistant", "timestamp": stamp(), "message": ["content": [["type": "text", "text": reply]]]])
 				if !text.contains("fail") { emit(id, ["type": "result", "duration_ms": 1400.0, "num_turns": 2]) }
 				if text.contains("background work") {
-					stopped = !(await pause(3000))
+					stopped = !(await pause(3000, required: true))
 					if !stopped { emit(id, ["type": "result", "duration_ms": 4400.0, "num_turns": 3]) }
 				} else if text.contains("wait for threads"), queues[id]?.isEmpty != false {
 					emit(id, ["type": "harness.waiting", "count": 1])

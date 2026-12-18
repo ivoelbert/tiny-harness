@@ -7,7 +7,7 @@
 - `Core/` is everything that is not a view: the Worker's API, the models, and the rules. It imports no AppKit, no UIKit, and no SwiftUI, because both apps build it. When Core needs something from the platform, such as an alert or opening a URL, add a closure to `Core/Platform.swift` and set it in each app's `Launch.platform()`.
 - `TinyHarness/` is the views: `Design/` (tokens, control styles, shapes, prose), `Window/` (the split view, sidebar, sign-in), `Session/`, `Sheets/`, and `Places/` (projects and the calendar). The iPhone app builds all of it except the Mac's frame: `TinyHarnessApp.swift`, `Updater.swift`, `Window/MainWindow.swift`, and `Window/Sidebar.swift`, which the project file lists as the `Phone` target's exceptions. So a change to any other file here is a change to both apps.
 - `Phone/` is the iPhone's frame: `PhoneApp.swift` (the stack of screens, the alerts, and what Core asks of the iPhone) and `Home.swift` (the list of sessions).
-- `Fixtures/` holds the demo's saved answers. `CoreTests/`, `UITests/` (the Mac), and `PhoneUITests/` (the iPhone) are the tests.
+- `Fixtures/` holds the demo's saved answers. `CoreTests/` covers both apps. `UITests/` and `PhoneUITests/` hold only the frame-rate benchmarks.
 - Xcode picks up new files in these folders by itself. Two files in one target cannot share a file name, even in different folders.
 
 ## Who draws what
@@ -68,7 +68,6 @@ What the iPhone gets wrong, each checked on iOS 26.1:
 - A view that ignores the safe area reads its insets as zero. Sign-in's `GeometryReader` stays inside the safe area to learn the height of the clock, and what it holds runs out to the edges.
 - The bar is glass, and words that scroll behind it show through. A place whose words pass under the bar takes `.paperBar()`.
 - The keyboard takes room from the transcript without moving it, which leaves the end of a conversation under the composer. `TranscriptView` returns a reader who was at the end to the end when its height changes.
-- `xcodebuild test` runs `PhoneUITests` in a simulator of its own, not the one `simctl` booted, so `simctl ui booted appearance dark` does not reach it. Pass `-destination "platform=iOS Simulator,id=<the booted one's id>"` to test in that one.
 
 ## Run it and look at it
 
@@ -101,7 +100,7 @@ open -n /tmp/th-opt/Build/Products/Debug/tiny-harness.app --stderr /tmp/app.log 
   --env TH_DEMO="$PWD/Fixtures" --env TH_DEMO_OPEN=s-long --env TH_DEMO_FRAMES=1
 ```
 
-In an Amp orb use a `macos-26` satellite with `sync_paths: ["macos"]`. For screenshots or UI tests, run `macos/setup.sh mac` once for Mac only, or `macos/setup.sh` to also boot the iPhone simulator. No setup is needed for builds or Core tests.
+In an Amp orb use a `macos-26` satellite with `sync_paths: ["macos"]`. For screenshots or frame-rate benchmarks, run `macos/setup.sh mac` once for Mac only, or `macos/setup.sh` to also boot the iPhone simulator. No setup is needed for builds or Core tests.
 
 Name just the states you changed: `macos/shots.sh mac session` or `macos/shots.sh phone connections` saves both themes to `/tmp/th-shots`. `WINDOW=760x620` narrows the Mac window. Omitting state names captures the entire demo.
 
@@ -119,12 +118,9 @@ xcrun simctl io booted screenshot /tmp/phone.png
 
 ## Tests
 
-- Choose the affected platform. Check both when a shared change affects both layouts or interactions. Run UI tests one platform at a time because they compete for keyboard focus.
-- `macos/check.sh` runs Core tests on Mac. Test shared rules through `AppModel` on the demo (`TestApp.make()`).
-- To exercise a single flow, use `macos/check.sh ui -only-testing:UITests/PlacesTests/testUpdatingShowsDownloadProgressThenInstallation` or `macos/check.sh phone -only-testing:PhoneUITests/PhoneTests/testSigningInOpensTheList`. Without a filter these run the whole suite.
+- `macos/check.sh` runs the whole native suite on Mac without building the apps or starting a simulator. To check one flow, pass `-only-testing:CoreTests/AppTests/testScheduledRunsStayTogetherUntilAReplyMovesOneToItsProject`.
+- Test shared rules through `AppModel` with `TestApp.make()`. It uses the demo without simulated network and typing delays. Check layout and interaction in the affected apps on the demo, including both platforms for shared views. Keep app launches out of the test suite.
 - For a scrolling or streaming performance investigation, use `macos/check.sh perf mac` or `macos/check.sh perf phone`. Small differences between cloud runs are noise.
-
-In UI tests, use the helpers in `UITests/Support.swift`: `titled()` because the window's title carries its subtitle, and `toolbar()` because the toolbar draws each button twice. On the iPhone (`PhoneUITests/PhoneSupport.swift`), a row's label goes on to say everything the row shows, so find it with `button()`, which matches how the label starts. The test runner is sandboxed and cannot write files; to see what the app exposes, `print(app.debugDescription)` and read the xcodebuild log.
 
 ## Shipping
 

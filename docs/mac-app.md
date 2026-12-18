@@ -56,7 +56,7 @@ The composer's placeholder stands on the line the typed text takes: both center 
 
 ## The keyboard
 
-A person can do everything without the pointer. These hold in every state, and `macos/UITests` checks most of them:
+A person can do everything without the pointer. These hold in every state:
 
 - ⌘N starts a new session with the keyboard in the composer. Return sends, and Shift-Return starts a new line. ⌘. stops a turn.
 - ⌘K finds. ⌘[ and ⌘] go back and forward. ⇧⌘P shows projects, and ⇧⌘S shows schedules.

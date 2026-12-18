@@ -29,6 +29,7 @@ final class AppTests: XCTestCase {
 		let app = await TestApp.make()
 		XCTAssertFalse(app.runsExpanded)
 		XCTAssertEqual(app.listing.runs.map(\.id), ["r-nightly"])
+		app.showSchedules()
 		let session = await opened("r-nightly", in: app)
 		XCTAssertTrue(app.runsExpanded)
 		XCTAssertFalse(app.listing.groups.flatMap(\.families).contains { $0.id == session.id })
@@ -36,6 +37,8 @@ final class AppTests: XCTestCase {
 		await session.send()
 		XCTAssertTrue(app.listing.runs.isEmpty)
 		XCTAssertEqual(app.listing.groups.first?.families.first?.id, session.id)
+		app.goBack()
+		XCTAssertTrue(app.showingSchedules)
 	}
 
 	func testADueScheduleAddsItsSessionWithoutOpeningTheCalendar() async {
@@ -125,6 +128,17 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(updated.settings?.effort, "xhigh")
 	}
 
+	func testStartingAProposalReplacesItWithTheProposedSchedule() async throws {
+		let app = await TestApp.make()
+		let schedule = try XCTUnwrap(app.schedules.byId("sch-proposed"))
+		let info = try XCTUnwrap(schedule.info)
+		XCTAssertEqual(app.schedules.status(of: info), .waiting)
+		await app.schedules.answer(info, start: true)
+		XCTAssertEqual(app.schedules.status(of: info), .started)
+		XCTAssertNil(app.schedules.byId(schedule.id)?.proposal)
+		XCTAssertEqual(app.schedules.byId(schedule.id)?.settings, schedule.proposal?.settings)
+	}
+
 	func testScheduleProposalsShowTheProposedModelWhenRecorded() async {
 		let app = await TestApp.make(["gemini"])
 		XCTAssertEqual(app.schedules.byId("sch-proposed")?.info?.meta, "Opus · High effort")
@@ -153,8 +167,10 @@ final class AppTests: XCTestCase {
 		let app = await TestApp.make()
 		let original = await opened("s-changelog", in: app)
 		XCTAssertEqual(original.items.compactMap(\.forkTurn), [1, 2])
+		original.draft = "Work on the PR"
 		await original.fork(1)
 		let fork = app.current!
+		XCTAssertEqual(fork.draft, "")
 		XCTAssertNotEqual(fork.id, original.id)
 		XCTAssertEqual(fork.projectId, "p-harness")
 		XCTAssertEqual(fork.model, original.model)
@@ -168,6 +184,7 @@ final class AppTests: XCTestCase {
 		await TestApp.wait("the fork’s next save") { fork.items.last?.forkTurn == 2 }
 		app.goBack()
 		XCTAssertTrue(app.current === original)
+		XCTAssertEqual(original.draft, "Work on the PR")
 		XCTAssertFalse(original.items.contains { $0.text.contains("Investigate the other bug") })
 	}
 
@@ -415,6 +432,9 @@ final class AppTests: XCTestCase {
 		connect.code = "a"
 		await connect.edited(from: "", to: "a")
 		XCTAssertNil(connect.error)
+		connect.code = "abc123"
+		await connect.submit()
+		XCTAssertEqual(app.me?.claude?.state, "connected")
 	}
 
 	func testCodexRequiresAnOfferAndTerminalSignInBeforeSending() async {

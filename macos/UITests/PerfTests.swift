@@ -4,19 +4,27 @@
 // about a fifth of a second, so nothing is asked between two marks.
 import XCTest
 
-final class PerfTests: AppTestCase {
+@MainActor
+final class PerfTests: XCTestCase {
 	func testAStreamedReplyAndScrolling() {
-		launch(open: "s-long", more: ["TH_DEMO_FRAMES": "/tmp/th-frames-mac.log"])
+		continueAfterFailure = false
+		let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Fixtures")
+		let app = XCUIApplication()
+		app.launchEnvironment = ["TH_DEMO": fixtures.path, "TH_DEMO_OPEN": "s-long", "TH_DEMO_WINDOW": "1180x720", "TH_DEMO_FRAMES": "/tmp/th-frames-mac.log"]
+		app.launch()
+		let composer = app.textViews["composer"]
+		XCTAssertTrue(composer.waitForExistence(timeout: 10))
 		composer.click()
 		app.typeText("long reply")
-		let wheel = window.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.45))
+		let wheel = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.45))
 		sleep(3)
 
 		mark("stream-start")
 		app.typeKey(.return, modifierFlags: [])
 		sleep(9)
 		mark("stream-end")
-		appears(transcript("Paragraph 8."), "The end of the long reply")
+		let end = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Paragraph 8.")).firstMatch
+		XCTAssertTrue(end.waitForExistence(timeout: 5))
 
 		mark("scroll-start")
 		for distance in [CGFloat(700), -700] { for _ in 0 ..< 25 { wheel.scroll(byDeltaX: 0, deltaY: distance) } }
