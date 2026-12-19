@@ -104,8 +104,10 @@ final class ScheduleRulesTests: XCTestCase {
 		XCTAssertNil(Times.time(""))
 	}
 
-	private func form() -> ScheduleForm {
-		var form = ScheduleForm(schedule: nil, project: "p-site", model: "sonnet", effort: "low")
+	private func form() async -> ScheduleForm {
+		let app = await TestApp.make()
+		app.choose(model: "sonnet", effort: "low")
+		var form = ScheduleForm(app: app, project: "p-site")
 		form.name = "  Close stale issues "
 		form.prompt = "Close issues older than two months."
 		return form
@@ -115,8 +117,8 @@ final class ScheduleRulesTests: XCTestCase {
 		do { _ = try form.body(); return nil } catch { return error.localizedDescription }
 	}
 
-	func testANewScheduleRunsOnWeekdaysAtNineInItsProject() throws {
-		let body = try form().body()
+	func testANewScheduleRunsOnWeekdaysAtNineInItsProject() async throws {
+		let body = try await form().body()
 		XCTAssertEqual(body["name"] as? String, "Close stale issues")
 		XCTAssertEqual(body["projectId"] as? String, "p-site")
 		XCTAssertEqual(body["model"] as? String, "sonnet")
@@ -127,8 +129,8 @@ final class ScheduleRulesTests: XCTestCase {
 		XCTAssertNil(rule?["hours"])
 	}
 
-	func testDaysAreSentInTheWeeksOrderWhateverOrderTheyWereChosenIn() throws {
-		var form = form()
+	func testDaysAreSentInTheWeeksOrderWhateverOrderTheyWereChosenIn() async throws {
+		var form = await form()
 		form.days = ["sat", "mon", "sun"]
 		form.at = "1830"
 		let rule = try form.body()["repeat"] as? [String: Any]
@@ -136,8 +138,8 @@ final class ScheduleRulesTests: XCTestCase {
 		XCTAssertEqual(rule?["at"] as? String, "18:30")
 	}
 
-	func testEachWayToRepeatSendsOnlyItsOwnRule() throws {
-		var form = form()
+	func testEachWayToRepeatSendsOnlyItsOwnRule() async throws {
+		var form = await form()
 		form.kind = .hours
 		form.hours = 4
 		var rule = try form.body()["repeat"] as? [String: Any]
@@ -152,17 +154,18 @@ final class ScheduleRulesTests: XCTestCase {
 		XCTAssertTrue(try form.body()["projectId"] is NSNull)
 	}
 
-	func testWhatIsWrongIsSaidInWords() {
-		var form = form()
+	func testWhatIsWrongIsSaidInWords() async {
+		let valid = await form()
+		var form = valid
 		form.name = "   "
 		XCTAssertEqual(message(form), "Give the schedule a name.")
-		form = self.form()
+		form = valid
 		form.prompt = "\n"
 		XCTAssertEqual(message(form), "Write what each run should do.")
-		form = self.form()
+		form = valid
 		form.at = "25:00"
 		XCTAssertEqual(message(form), "Enter the time on a 24-hour clock, such as 09:00.")
-		form = self.form()
+		form = valid
 		form.days = []
 		XCTAssertEqual(message(form), "Choose at least one day.")
 		form.kind = .month

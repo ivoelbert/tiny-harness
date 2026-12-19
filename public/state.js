@@ -15,17 +15,31 @@ export function readyToSend({ text, images = [] } = {}) {
 	return !!(text?.trim() || images.length) && images.length <= 4 && images.every(image => image.data);
 }
 
-const CLAUDE = [
-	{ value: "opus", label: "Opus", hint: "Strong all-rounder for long tasks" },
-	{ value: "fable", label: "Fable", hint: "Deepest reasoning, slower" },
-	{ value: "sonnet", label: "Sonnet", hint: "Faster, for everyday work" },
-];
-export const NEON = { value: "neon", label: "Gemini 4 Neon", hint: "Google AI Pro or Ultra · Antigravity" };
-export const CODEX = [
-	{ value: "gpt-6.3-astra", label: "GPT-6.3 Astra", hint: "ChatGPT · Complex, long-running work" },
-	{ value: "gpt-6.2-astra", label: "GPT-6.2 Astra", hint: "ChatGPT · Deep reasoning" },
-	{ value: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "ChatGPT · Faster everyday coding" },
-];
+// /me lists eligible plans in picker order, whether or not they're connected. A saved session
+// can only change models within its own plan. Without access its history stays read-only.
+export const providers = () => state.me?.providers ?? [];
+export const planFor = (model) => providers().find(plan => plan.models.some(option => option.value === model));
+export const modelsFor = (session) => session?.id ? planFor(sessionModel(session))?.models ?? [] : providers().flatMap(plan => plan.models);
+export const connected = (plan) => !!plan && state.me[plan.id]?.state === "connected";
+
+export function startingModel(project, last) {
+	if (planFor(project?.defaultModel)) return project.defaultModel;
+	const previous = planFor(last);
+	if (connected(previous)) return last;
+	const firstConnected = providers().find(connected);
+	if (firstConnected) return firstConnected.models[0].value;
+	return previous ? last : providers()[0]?.models[0].value;
+}
+
+// A background refresh never redirects a draft. Deliberately changing projects applies the
+// new default unless the person chose a model or the draft's plan has since gone away.
+export function sessionModel(session, project, last, { projectChanged = false } = {}) {
+	if (session.id) return session.model ?? "opus";
+	if (session.draft?.model) return session.draft.model;
+	if (session.sending || (hasDraft(session) && (!projectChanged || !connected(planFor(session.model))))) return session.model;
+	return startingModel(project, last);
+}
+
 const EFFORTS = [
 	{ value: "low", label: "Low", name: "Low", hint: "Quick answers with little thinking." },
 	{ value: "medium", label: "Med", name: "Medium", hint: "Some thinking before each step." },
@@ -33,20 +47,34 @@ const EFFORTS = [
 	{ value: "xhigh", label: "XHigh", name: "Extra high", hint: "More thinking for hard problems." },
 	{ value: "max", label: "Max", name: "Max", hint: "As much thinking as it needs. Slowest." },
 ];
-
-const models = [...CLAUDE, NEON, ...CODEX];
-export function planFor(model) {
-	if (model === NEON.value) return "gemini";
-	return CODEX.some(option => option.value === model) ? "codex" : "claude";
+const effortOption = (value) => EFFORTS.find(option => option.value === value) ?? { value, label: value, name: value, hint: "" };
+export const effortsFor = (model) => planFor(model)?.efforts.map(effortOption) ?? [];
+export function chosenEffort(efforts, value) {
+	const match = efforts.find(option => option.value === value);
+	if (match) return match;
+	if (value === "max") return efforts.at(-1);
+	return efforts.find(option => option.value === "high") ?? efforts[0];
 }
 
-export const newSessionModels = () => models.filter(({ value }) => state.me[planFor(value)] !== undefined);
-export const effortsFor = (model) => model === NEON.value ? EFFORTS.filter((option) => option.value !== "max") : EFFORTS;
-
-const MODEL_NAMES = Object.fromEntries(models.map((option) => [option.value, option.label]));
-const EFFORT_NAMES = Object.fromEntries(EFFORTS.map((option) => [option.value, option.name]));
 export function modelText({ model, effort }) {
 	if (!model) return "";
-	const name = MODEL_NAMES[model] ?? model;
-	return effort ? `${name} · ${EFFORT_NAMES[effort] ?? effort} effort` : name;
+	const name = modelsFor().find(option => option.value === model)?.label ?? model;
+	return effort ? `${name} · ${effortOption(effort).name} effort` : name;
+}
+
+// Old rate limit events didn't name the provider. Their session still does.
+export const usageKey = (id) => `usage:${id}:${state.me.profile?.email ?? ""}`;
+export function usagePlan(event, model) {
+	return event.provider == null ? planFor(model) : providers().find(plan => plan.id === event.provider);
+}
+export function usageWindows(plan, info) {
+	const reported = info?.unifiedWindows ?? {};
+	const labels = Object.entries(plan.usageWindows);
+	if (plan.showOtherUsageWindows) {
+		for (const key of Object.keys(reported).sort()) if (!Object.hasOwn(plan.usageWindows, key)) labels.push([key, key]);
+	}
+	return labels.flatMap(([key, label]) => {
+		const used = reported[key]?.utilization;
+		return Number.isFinite(used) ? [{ label, percent: Math.round(used * 100) }] : [];
+	});
 }

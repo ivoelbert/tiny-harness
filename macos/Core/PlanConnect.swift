@@ -49,7 +49,7 @@ final class PlanConnect {
 
 	// The address takes a few seconds to prepare, so it is asked for as soon as the person is about to need it.
 	func prepare(reset: Double? = nil, check: Bool = false) async {
-		guard !preparing else { return }
+		guard !preparing, app.plans.contains(plan) else { return }
 		preparing = true
 		defer { preparing = false }
 		link = nil
@@ -71,7 +71,7 @@ final class PlanConnect {
 			} else if step["step"] as? String == "open", let url = (step["url"] as? String).flatMap(URL.init(string:)),
 				plan != .gemini || (url.scheme == "https" && url.host == "accounts.google.com" && (url.port ?? 443) == 443) {
 				link = url
-				if plan == .gemini { app.me?.gemini = nil }
+				if plan == .gemini { app.me?[plan] = nil }
 			} else { show(step["reason"] as? String) }
 		} catch {
 			show("failed")

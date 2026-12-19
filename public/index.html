@@ -70,7 +70,7 @@
 	<div class="gate-card">
 		<svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
 		<h1>sign in to tiny-harness</h1>
-		<p class="gate-lede">Claude Code from any browser, on your own Claude plan.</p>
+		<p class="gate-lede">Coding agents in the cloud, on your own plan.</p>
 		<p id="signin-error" class="gate-note" role="alert"></p>
 		<div id="providers" class="providers"></div>
 		<p class="gate-foot"><a href="/privacy">Privacy</a><a href="https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness-arm64.dmg" data-mac hidden>Mac app</a></p>
@@ -194,13 +194,13 @@
 					</div>
 					<h2 id="poster">what should we work on?</h2>
 					<button id="starting-point" class="chip" hidden></button>
-					<div id="connect-claude" class="connect-card" hidden>
-						<span class="claude-mark" aria-hidden="true"><svg class="icon"><use href="#i-spark"/></svg></span>
+					<div id="connect-plan" class="connect-card" hidden>
+						<span class="connect-mark" aria-hidden="true"><svg class="icon"><use href="#i-spark"/></svg></span>
 						<span class="connect-text">
-							<strong id="connect-claude-title">Connect your Claude plan</strong>
-							<span id="connect-claude-text">Sessions run on your Pro or Max plan. It takes a minute, once.</span>
+							<strong id="connect-plan-title"></strong>
+							<span id="connect-plan-text"></span>
 						</span>
-						<button type="button" id="connect-claude-button" class="btn btn-primary">Connect</button>
+						<button type="button" id="connect-plan-button" class="btn btn-primary">Connect</button>
 					</div>
 				</section>
 				<div class="transcript"></div>
@@ -240,8 +240,8 @@
 				<textarea id="input" rows="1" placeholder="Ask the agent to build, fix, or explore something" aria-label="Message"></textarea>
 				<div class="composer-row">
 					<button id="model-button" type="button" class="chip" popovertarget="model-menu" aria-haspopup="menu">
-						<span id="model-label">Opus</span>
-						<span id="effort-label" class="chip-dim">High</span>
+						<span id="model-label" class="cut"></span>
+						<span id="effort-label" class="chip-dim"></span>
 						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
 					</button>
 					<button id="mcp-button" type="button" class="chip" popovertarget="mcp-menu" aria-haspopup="menu" hidden>
@@ -271,8 +271,10 @@
 		<div id="model-options" role="radiogroup" aria-label="Model"></div>
 		<div class="menu-sep"></div>
 	</div>
-	<p class="menu-label">Effort</p>
-	<div id="effort-options" class="effort" role="radiogroup" aria-label="Effort"></div>
+	<div id="effort-choices">
+		<p class="menu-label">Effort</p>
+		<div id="effort-options" class="effort" role="radiogroup" aria-label="Effort"></div>
+	</div>
 	<p id="effort-hint" class="menu-hint"></p>
 </div>
 
@@ -360,7 +362,7 @@
 		<label class="field"><span class="field-label">Starting branch</span><input name="branch" required maxlength="200" spellcheck="false" autocapitalize="off"></label>
 		<p class="field-help" id="repo-help"></p>
 		<label class="field"><span class="field-label">Default model</span><select name="defaultModel" aria-describedby="project-model-help"></select></label>
-		<p class="field-help" id="project-model-help">For new sessions and Slack. With Last used, Slack uses Opus.</p>
+		<p class="field-help" id="project-model-help">For new sessions and Slack. With Last used, Slack picks a connected plan.</p>
 		<label class="field">
 			<span class="field-label">Machine size <span class="field-optional">Larger machines cost more.</span></span>
 			<select name="machine">
@@ -468,9 +470,9 @@
 	<div id="plan-list" class="sheet-body" tabindex="-1" autofocus></div>
 </dialog>
 
-<dialog id="claude" class="sheet sheet-small" aria-labelledby="claude-title">
+<dialog id="plan" class="sheet sheet-small" aria-labelledby="plan-title">
 	<div class="sheet-pad" tabindex="-1" autofocus>
-		<div class="claude-top">
+		<div class="plan-top">
 			<span id="plan-mark" aria-hidden="true"></span>
 			<button type="button" class="icon-btn" data-close aria-label="Close">
 				<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
@@ -483,7 +485,7 @@
 				<li>
 					<label class="how-title" for="codex-command">Run this command in Terminal</label>
 					<textarea id="codex-command" readonly spellcheck="false" placeholder="Starting your machine…"></textarea>
-					<button type="button" id="codex-copy" class="btn btn-secondary claude-open">Copy command</button>
+					<button type="button" id="codex-copy" class="btn btn-secondary plan-open">Copy command</button>
 				</li>
 				<li>
 					<span class="how-title">Sign in with ChatGPT</span>
@@ -498,43 +500,43 @@
 				<button type="button" id="codex-check" class="btn btn-primary">Check connection</button>
 			</div>
 		</div>
-		<form id="claude-form">
-			<h2 id="claude-title"></h2>
-			<p id="claude-lede" class="sheet-lede"></p>
+		<form id="plan-form">
+			<h2 id="plan-title"></h2>
+			<p id="plan-lede" class="sheet-lede"></p>
 			<ol class="how">
-				<li id="claude-step-open">
+				<li id="plan-step-open">
 					<span id="plan-signin" class="how-title"></span>
-					<a id="claude-open" class="btn btn-secondary claude-open busy" target="_blank" rel="noopener noreferrer" aria-disabled="true">
-						<span id="claude-open-label">Preparing sign-in</span>
+					<a id="plan-open" class="btn btn-secondary plan-open busy" target="_blank" rel="noopener noreferrer" aria-disabled="true">
+						<span id="plan-open-label">Preparing sign-in</span>
 						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-external"/></svg>
 					</a>
-					<button type="button" id="plan-retry" class="btn btn-secondary claude-open" hidden>Try again</button>
+					<button type="button" id="plan-retry" class="btn btn-secondary plan-open" hidden>Try again</button>
 				</li>
 				<li>
-					<label id="plan-paste" class="how-title" for="claude-code"></label>
-					<input id="claude-code" name="code" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+					<label id="plan-paste" class="how-title" for="plan-code"></label>
+					<input id="plan-code" name="code" autocomplete="off" autocapitalize="off" spellcheck="false" required>
 				</li>
 			</ol>
-			<p id="claude-error" class="field-error" role="alert"></p>
+			<p id="plan-error" class="field-error" role="alert"></p>
 			<p class="assurance"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-lock"/></svg><span id="plan-assurance"></span></p>
 			<div class="sheet-actions">
 				<button type="button" id="plan-forget" class="btn btn-ghost btn-ghost-danger" hidden>Disconnect</button>
 				<span class="grow"></span>
 				<button type="button" class="btn btn-ghost" data-close>Not now</button>
-				<button id="claude-submit" class="btn btn-primary"><span>Connect</span></button>
+				<button id="plan-submit" class="btn btn-primary"><span>Connect</span></button>
 			</div>
 		</form>
-		<div id="claude-done" hidden>
+		<div id="plan-done" hidden>
 			<h2 id="plan-connected"></h2>
 			<p id="plan-summary" class="sheet-lede"></p>
-			<div id="plan-usage"><div id="usage" hidden></div></div>
+			<div id="usage" hidden></div>
 			<dl class="key-card">
 				<dt>Plan</dt><dd id="plan-name"></dd>
-				<dt>Connected</dt><dd id="claude-when"></dd>
-				<dt id="plan-expiry">Good until</dt><dd id="claude-until"></dd>
+				<dt>Connected</dt><dd id="plan-when"></dd>
+				<dt id="plan-expiry">Good until</dt><dd id="plan-until"></dd>
 			</dl>
 			<div class="sheet-actions">
-				<button type="button" id="claude-remove" class="btn btn-ghost btn-ghost-danger">Disconnect</button>
+				<button type="button" id="plan-remove" class="btn btn-ghost btn-ghost-danger">Disconnect</button>
 				<span class="grow"></span>
 				<button type="button" class="btn btn-primary" data-close>Done</button>
 			</div>

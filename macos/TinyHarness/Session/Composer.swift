@@ -441,17 +441,17 @@ private struct ModelChip: View {
 	@State private var open = false
 
 	var body: some View {
-		let effort = EFFORTS.first { $0.value == session.effort }
+		let effort = effortOption(session.effort)
 		Button { open.toggle() } label: {
 			HStack(spacing: 6) {
 				ViewThatFits(in: .horizontal) {
 					HStack(spacing: 6) {
 						Text(session.modelName)
-						Text(effort?.name ?? session.effort).font(.jost(13.5)).foregroundStyle(Th.ink2)
+						Text(effort.name).font(.jost(13.5)).foregroundStyle(Th.ink2)
 					}
 					HStack(spacing: 6) {
-						Text(session.plan == .gemini ? "Neon" : session.modelName)
-						Text(effort?.label ?? session.effort).font(.jost(13.5)).foregroundStyle(Th.ink2)
+						Text(session.modelName).lineLimit(1)
+						Text(effort.label).font(.jost(13.5)).foregroundStyle(Th.ink2).fixedSize()
 					}
 				}
 				Icon(name: "chevron-down", size: 14).foregroundStyle(Th.ink3)
@@ -459,7 +459,7 @@ private struct ModelChip: View {
 		}
 		.buttonStyle(.chip(active: open))
 		.layoutPriority(1)
-		.accessibilityLabel("\(session.modelName), \(effort?.name ?? session.effort)")
+		.accessibilityLabel("\(session.modelName), \(effort.name)")
 		.disabled(session.sending && session.id == nil)
 		.popover(isPresented: $open, attachmentAnchor: .chipStart, arrowEdge: .chipMenu) { ModelMenu(session: session).paperMenu() }
 		.help("Model and effort")
@@ -467,7 +467,7 @@ private struct ModelChip: View {
 	}
 }
 
-// A session keeps its provider. Neon has one model and four effort levels.
+// A session keeps its provider. A draft can choose any of the account's models.
 private struct ModelMenu: View {
 	@Environment(AppModel.self) private var app
 	let session: SessionModel
@@ -495,10 +495,10 @@ private struct ModelMenu: View {
 
 	var body: some View {
 		let models = session.models
-		let efforts = session.plan.efforts
-		let level = efforts.firstIndex { $0.value == session.effort } ?? 2
+		let efforts = session.provider?.efforts.map(effortOption) ?? []
+		let level = efforts.firstIndex { $0.value == session.effort } ?? 0
 		VStack(alignment: .leading, spacing: 0) {
-			if models.count > 1 {
+			if models.count > 1 || session.planUnavailable {
 				MenuLabel(text: "model")
 				// Keep every choice and the effort scale above the phone keyboard.
 				if Th.phone && models.count > 4 {
@@ -510,20 +510,22 @@ private struct ModelMenu: View {
 				} else {
 					choices(models[...])
 				}
-				MenuRule()
+				if !efforts.isEmpty { MenuRule() }
 			}
-			MenuLabel(text: "effort")
-			HStack(spacing: 4) {
-				ForEach(Array(efforts.enumerated()), id: \.element.value) { index, option in
-					Button { app.choose(effort: option.value) } label: { Text(option.label) }
-						.buttonStyle(EffortStepStyle(index: index, chosen: index == level, below: index < level))
-						.help(option.name)
-						.accessibilityLabel(option.name)
-						.accessibilityAddTraits(index == level ? .isSelected : [])
+			if !efforts.isEmpty {
+				MenuLabel(text: "effort")
+				HStack(spacing: 4) {
+					ForEach(Array(efforts.enumerated()), id: \.element.value) { index, option in
+						Button { app.choose(effort: option.value) } label: { Text(option.label) }
+							.buttonStyle(EffortStepStyle(index: index, chosen: index == level, below: index < level))
+							.help(option.name)
+							.accessibilityLabel(option.name)
+							.accessibilityAddTraits(index == level ? .isSelected : [])
+					}
 				}
+				.padding(.horizontal, 4).padding(.top, 2)
+				Text(efforts[level].hint).font(.jost(12.5)).foregroundStyle(Th.ink3).padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
 			}
-			.padding(.horizontal, 4).padding(.top, 2)
-			Text(efforts[level].hint).font(.jost(12.5)).foregroundStyle(Th.ink3).padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
 		}
 	}
 }

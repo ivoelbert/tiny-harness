@@ -9,7 +9,7 @@
 //   { monthDay: 31, at: "09:00" }          on that day of each month, or on the last day of a shorter month
 
 // With its extension, so that Node can load this file in the tests.
-import { CODEX_MODELS, EFFORTS, MODELS, preferences, type Plans, type Preferences } from "./projects.ts";
+import { PUBLIC_PLANS, modelChoices, preferences, type Plans, type Preferences } from "./providers.ts";
 
 export const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 export type Weekday = (typeof WEEKDAYS)[number];
@@ -63,16 +63,11 @@ export function validTimezone(timezone: unknown): timezone is string {
 	}
 }
 
-export function choiceHelp(plans: Plans) {
-	const models = [...MODELS, ...(plans.gemini ? ["neon"] : []), ...(plans.codex ? CODEX_MODELS : [])];
-	return `"model": ${models.join(", ")}. "effort": ${EFFORTS.join(", ")}.${plans.gemini ? " Neon supports up to xhigh." : ""}`;
-}
-
 // Checks what the page or the agent sent for a schedule. Each refusal says what to send instead, because the
 // agent reads it too.
-export function parseSchedule(input: unknown, plans: Plans = {}): ScheduleSettings | { error: string } {
+export function parseSchedule(input: unknown, plans: Plans = PUBLIC_PLANS, defaultModel: Preferences["model"] = plans[0].models[0].value): ScheduleSettings | { error: string } {
 	if (typeof input !== "object" || input === null || Array.isArray(input)) return { error: `Send one JSON object with "name", "prompt", and "repeat".` };
-	const { name, prompt, repeat, timezone, projectId = null, model = "opus", effort = "high", on = true } = input as Record<string, unknown>;
+	const { name, prompt, repeat, timezone, projectId = null, model = defaultModel, effort = "high", on = true } = input as Record<string, unknown>;
 	const title = typeof name === "string" ? name.trim().replace(/\s+/g, " ") : "";
 	if (!title || title.length > 64 || /\p{Cc}/u.test(title)) return { error: `"name" is a name of 1 to 64 characters, such as "Close stale issues".` };
 	if (typeof prompt !== "string" || prompt.trim() === "" || prompt.length > MAX_PROMPT_CHARS) return { error: `"prompt" is the message each run starts with, up to ${MAX_PROMPT_CHARS} characters.` };
@@ -81,7 +76,7 @@ export function parseSchedule(input: unknown, plans: Plans = {}): ScheduleSettin
 	if (!validTimezone(timezone)) return { error: `"timezone" is an IANA timezone, such as "America/Argentina/Cordoba".` };
 	if (projectId !== null && (typeof projectId !== "string" || !projectId)) return { error: "No such project." };
 	const choice = { model, effort };
-	if (!preferences(choice, plans)) return { error: choiceHelp(plans) };
+	if (!preferences(choice, plans)) return { error: modelChoices(plans) };
 	if (typeof on !== "boolean") return { error: `"on" is true or false.` };
 	return { projectId: projectId as string | null, name: title, prompt: prompt.trim(), repeat: rule, timezone, ...choice, on };
 }

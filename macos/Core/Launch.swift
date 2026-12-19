@@ -39,9 +39,6 @@ enum Launch {
 		}
 		switch env["TH_DEMO_SHEET"] {
 		case "plans": app.sheet = .plans
-		case "claude": app.sheet = .plan(.claude)
-		case "gemini" where app.plans.contains(.gemini): app.sheet = .plan(.gemini)
-		case "codex" where app.plans.contains(.codex): app.sheet = .plan(.codex)
 		case "settings": app.sheet = .settings
 		case "connections": app.sheet = .connections(nil)
 		case "billing": if app.me?.billing == true { app.sheet = .billing }
@@ -54,6 +51,7 @@ enum Launch {
 		case "new-project": app.sheet = .projectEditor(nil)
 		case "schedule": if let id = app.schedules.all.first(where: { $0.settings != nil })?.id { app.sheet = .schedule(id) }
 		case "new-schedule": app.sheet = .scheduleEditor
+		case let id?: if let plan = app.plans.first(where: { $0.rawValue == id }) { app.sheet = .plan(plan) }
 		default: break
 		}
 		#endif

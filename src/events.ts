@@ -1,4 +1,6 @@
-// Reads Claude Code's stream-json output, one JSON event per line, from a byte stream.
+// All runners write one JSON object per line. Only this boundary needs to know the
+// transcript format shared by old disks, the event log and installed clients.
+import type { Provider } from "./providers";
 
 export type Line = { text: string; end: number };
 
@@ -31,6 +33,63 @@ export class LineReader {
 		this.offset += start;
 		return lines;
 	}
+}
+
+type Output =
+	| { kind: "skip" }
+	| { kind: "receipt"; id: string }
+	| { kind: "live"; json: string }
+	| { kind: "store"; json: string; conversation?: string; failed?: boolean };
+
+// Private clients report just their own conversation, never raw notifications from the
+// shared account. Older clients embedded in snapshots already write the replay format.
+function transcript(event: Record<string, unknown>): Record<string, unknown> {
+	switch (event.type) {
+		case "tiny.open": return { type: "system", subtype: "init", session_id: event.conversation, model: event.model };
+		case "tiny.start": return { type: "stream_event", event: { type: "content_block_start", content_block: { type: "text" } } };
+		case "tiny.delta": return { type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: event.text } } };
+		case "tiny.text": return { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: event.text }] } };
+		case "tiny.result": return { type: "result", result: event.result, duration_ms: event.durationMs };
+		case "tiny.compacted": return { type: "system", subtype: "compact_boundary" };
+		case "tiny.usage": return { type: "harness.usage", rate_limit_info: { unifiedWindows: event.windows } };
+		default: return event;
+	}
+}
+
+export function shellCall(id: string, command: string) {
+	return { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", id, input: { command } }] } };
+}
+
+export function shellResult(id: string, content: string, failed: boolean) {
+	return { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: failed }] } };
+}
+
+export function turnOutput(line: string, provider: Provider): Output {
+	if (!line.trim()) return { kind: "skip" };
+	let raw;
+	try {
+		raw = JSON.parse(line);
+	} catch {
+		// Some CLI startup failures are plain text.
+	}
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		return { kind: "store", json: JSON.stringify({ type: "harness.notice", message: line.slice(0, 2000) }) };
+	}
+	if (raw.type === "tiny.delivered" && typeof raw.id === "string") return { kind: "receipt", id: raw.id };
+	const event = transcript(raw);
+	switch (classify(event)) {
+		case "skip": return { kind: "skip" };
+		case "live": return { kind: "live", json: event === raw ? line : JSON.stringify(event) };
+	}
+	if (event.type === "rate_limit_event" || event.type === "harness.usage") {
+		event.provider = provider;
+		// A replay of an older session must not replace a more recent plan reading.
+		event.written_at ??= new Date().toISOString();
+	}
+	const output: Output = { kind: "store", json: toStored(event) };
+	if (event.type === "system" && event.subtype === "init" && typeof event.session_id === "string") output.conversation = event.session_id;
+	if (event.type === "result" && event.is_error === true) output.failed = true;
+	return output;
 }
 
 // What the session does with an event:

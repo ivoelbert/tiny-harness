@@ -3,6 +3,7 @@
 import { render } from "./markdown.js";
 import { state, modelText, readyToSend } from "./state.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
+import { recordUsage } from "./plans.js";
 import { sessionServers, titleOf, MARKS } from "./connections.js";
 import { showProposal, settleProposal } from "./schedules.js";
 import { secretCard, settleSecret } from "./secrets.js";
@@ -152,7 +153,7 @@ async function reveal(session) {
 	session.log.classList.add("reveal");
 	paintRunning();
 	hooks.runningChanged();
-	if (session.usage) showUsage(session.usage);
+	if (session.usage) recordUsage(session.usage, session.model);
 }
 
 // ---- Drawing events ----
@@ -449,7 +450,7 @@ function showThread(event) {
 	hooks.threads();
 }
 
-// A picture a command returned to the agent. Only the formats Claude Code produces are drawn, as data in the page.
+// A picture a command returned to the agent. Only these formats are drawn, as data in the page.
 const PICTURE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const isPicture = (part) =>
 	part?.type === "image" && part.source?.type === "base64" && PICTURE_TYPES.includes(part.source.media_type) && typeof part.source.data === "string" && /^[A-Za-z0-9+/]+=*$/.test(part.source.data);
@@ -521,35 +522,6 @@ function settlePending() {
 	state.current.pending.clear();
 }
 
-// ---- The plan's usage ----
-
-const WINDOW_NAMES = { five_hour: "5-hour limit", seven_day: "Weekly limit", seven_day_opus: "Weekly, Opus", seven_day_sonnet: "Weekly, Sonnet" };
-// The last reading is kept per account, so a browser two people use never shows one the other's plan.
-export const usageKey = () => `usage:${state.me?.profile?.email ?? ""}`;
-export function showUsage(info) {
-	const windows = Object.entries(info?.unifiedWindows ?? {}).filter(([, window]) => typeof window.utilization === "number");
-	if (windows.length === 0 || state.me?.claude?.state !== "connected") return;
-	localStorage.setItem(usageKey(), JSON.stringify({ unifiedWindows: info.unifiedWindows }));
-	const usage = $("usage");
-	usage.hidden = false;
-	usage.title = "How much of your Claude plan's limits is used";
-	usage.replaceChildren(
-		...windows.map(([name, window]) => {
-			const percent = Math.round(window.utilization * 100);
-			const meter = el("div", `meter${percent >= 95 ? " full" : percent >= 75 ? " warn" : ""}`);
-			const track = el("div", "meter-track");
-			const fill = el("div", "meter-fill");
-			track.append(fill);
-			track.setAttribute("role", "meter");
-			track.setAttribute("aria-valuenow", String(percent));
-			track.setAttribute("aria-label", WINDOW_NAMES[name] ?? name);
-			meter.append(el("span", "", WINDOW_NAMES[name] ?? name), el("span", "meter-value", `${percent}%`), track);
-			requestAnimationFrame(() => fill.style.setProperty("--used", String(Math.min(100, percent) / 100)));
-			return meter;
-		}),
-	);
-}
-
 // ---- One stored event ----
 
 export function show(event) {
@@ -604,9 +576,10 @@ export function show(event) {
 			else if (inner.type === "content_block_delta" && inner.delta?.type === "text_delta") setLive("text", current.liveText + inner.delta.text);
 			break;
 		}
+		case "harness.usage":
 		case "rate_limit_event":
-			if (current.ready) showUsage(event.rate_limit_info);
-			else current.usage = event.rate_limit_info;
+			if (current.ready) recordUsage(event, current.model);
+			else current.usage = event;
 			break;
 		case "system":
 			if (event.subtype === "compact_boundary") note("Earlier conversation summarized to save room", "", "divider");
@@ -668,7 +641,7 @@ export function show(event) {
 				append(current.log, end);
 				current.footer = end;
 			}
-			// A turn can fail because Anthropic stopped accepting the plan. The account menu then says so.
+			// A turn can fail because the plan's connection ended. The account menu then says so.
 			if (event.error || event.exitCode !== 0) hooks.turnFailed();
 			break;
 		}

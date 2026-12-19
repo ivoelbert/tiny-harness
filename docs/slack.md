@@ -4,7 +4,7 @@ Open **Projects → your project → Channels → Add to Slack** on the web, Mac
 
 If Channels says Slack needs setup, the person running tiny-harness must [enable Tiny](#enable-tiny-once-per-deployment) first. You do not need a Slack MCP connection.
 
-Choose **Project settings → Default model** on the web, Mac or iPhone. Tiny uses that model for Slack conversations and new sessions. With **Last used**, new sessions use the last model you chose on that device and Slack uses Opus. Slack starts at high effort. Existing sessions keep their own model and effort.
+Choose **Project settings → Default model** on the web, Mac or iPhone. Tiny uses that model for new Slack conversations and asks you to reconnect if its plan ends. With **Last used**, the apps prefer the last model you chose on that device when its plan is connected. Slack has no device preference, so it uses the first model of the first connected plan in **AI Providers**. Slack starts at high effort. Existing sessions keep their own model and effort.
 
 ## Try it in a thread
 

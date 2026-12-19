@@ -41,22 +41,22 @@ for await (const line of createInterface({ input: cli.stdout })) {
 			cli.kill();
 			break;
 		}
-		emit({ type: "system", subtype: "init", model: "neon", session_id: conversation_id });
+		emit({ type: "tiny.open", model: "neon", conversation: conversation_id });
 	} else if (event === "step_update" && step.step_type === "agent_response") {
 		if (!partial && step.text_delta && step.state !== "DONE") {
-			emit({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "text" } } });
+			emit({ type: "tiny.start" });
 		}
 		partial += step.text_delta ?? "";
 		if (step.state === "DONE") {
-			if (partial.trim()) emit({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: partial }] } });
+			if (partial.trim()) emit({ type: "tiny.text", text: partial });
 			partial = "";
 		} else if (step.text_delta) {
-			emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: step.text_delta } } });
+			emit({ type: "tiny.delta", text: step.text_delta });
 		}
 	} else if (event === "result") {
 		if (result.status === "SUCCESS") {
 			complete = true;
-			emit({ type: "result", result: result.response, duration_ms: Math.round(result.duration_seconds * 1000) });
+			emit({ type: "tiny.result", result: result.response, durationMs: Math.round(result.duration_seconds * 1000) });
 		} else if (/quota|resource.exhausted|rate limit/i.test(result.error)) process.exitCode = 10;
 		else if (/unauthenticated|authentication|sign in|invalid.grant/i.test(result.error)) process.exitCode = 11;
 		else if (/model.*(unavailable|unknown|not found|not available)|unknown model/i.test(result.error)) process.exitCode = 12;

@@ -1,9 +1,13 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { turnOutput } from "./events";
 import { CODEX_ENDPOINT, CODEX_SERVER, CODEX_TURN, START_CODEX } from "./privateCodex";
 import { PRIVATE_FORK } from "./privateFork";
+import { GEMINI_TITLE, LOGIN, NEON_TURN, PASTE } from "./privateGemini";
 import { CODEX_PROMPT, NEON_PROMPT, originPrompt, SECRETS_PROMPT, THREADS_PROMPT } from "./prompt";
-import { plansFor, runnerFor, type Preferences } from "./projects";
-import { DETACH, FOLLOW, READ_REST, STATUS, STOP, type Origin, type Session } from "./session";
+import { enabled, planFor, type Preferences, type Provider } from "./providers";
+import { DETACH, FOLLOW, READ_REST, STATUS, STEER, STOP, TURNS_DIR } from "./process";
+import type { Origin, Session } from "./session";
+import { TITLE_PROMPT } from "./title";
 import { seal, unseal } from "./vault";
 
 type Run = { user: string; session: string; key: string };
@@ -11,102 +15,28 @@ type Home = { connectedAt: number; savedAt: number; disk: string; ended?: boolea
 const HOST = "workspace.internal";
 const PROMPT_VERSION = 4;
 const IDLE = 10 * 60_000;
-const TURNS = "/var/lib/tiny-harness/turns";
-const DIR = (key: string) => `${TURNS}/${key}`;
+const DIR = (key: string) => `${TURNS_DIR}/${key}`;
 const REFUSED = { step: "refused", reason: "failed" };
 const CODEX_STATUS = 'codex login status 2>&1 | grep -q "Logged in using ChatGPT"';
-type Provider = "gemini" | "codex";
-export const geminiFor = (env: Env, user: string) => plansFor(env, user).gemini ? env.GEMINI.getByName(user) : undefined;
-export const codexFor = (env: Env, user: string) => plansFor(env, user).codex ? env.CODEX.getByName(user) : undefined;
+type PrivateProvider = Exclude<Provider, "claude">;
+export function privateHome(env: Env, provider: PrivateProvider) {
+	switch (provider) {
+		case "gemini": return env.GEMINI;
+		case "codex": return env.CODEX;
+	}
+}
 
 // Give the unmodified CLI Linux's Secret Service. Only the keyring password crosses this boundary.
 const UNLOCK = `
 set -e
-rm -rf -- "${TURNS}"
+rm -rf -- "${TURNS_DIR}"
 mkdir -p -m 700 "$XDG_RUNTIME_DIR"
 rm -f "$XDG_RUNTIME_DIR/bus" "$XDG_RUNTIME_DIR/signed-in"
 dbus-daemon --session --fork --address="$DBUS_SESSION_BUS_ADDRESS" </dev/null
 gnome-keyring-daemon --unlock --components=secrets >/dev/null`;
 
-// No project, operator shell or third-party extensions run in this machine. Only agy reads its profile.
-// The pipe takes a single code, never written to disk. Save the home only after removing login output.
-const LOGIN = `
-set -e
-bash /opt/install-agy.sh >/dev/null
-mkdir -m 700 /tmp/login
-cd /tmp/login
-mkfifo code
-setsid bash -c 'exec 3<>code; agy login --no-browser <&3 && touch ok; touch done' </dev/null >out 2>&1 &
-for _ in $(seq 100); do
-  if grep -q 'https://accounts.google.com/' out; then grep -o 'https://accounts.google.com/[^[:space:]]*' out | head -1; exit 0; fi
-  sleep 0.1
-done
-exit 1`;
-const PASTE = `
-cd /tmp/login || exit 1
-timeout 5 bash -c 'cat >code' || exit 1
-for _ in $(seq 300); do
-  if [ -f done ]; then test -f ok && agy login --status >/dev/null && rm -rf /tmp/login; exit $?; fi
-  sleep 0.1
-done
-exit 1`;
-
-// Keep the numbered files until release: a retried delivery with the same id is a no-op.
-export const STEER = `
-set -e
-cd "$1"
-shopt -s nullglob
-existing=(steer-*-"$2")
-if [ -f exit ] || [ "\${#existing[@]}" != 0 ]; then exit 0; fi
-files=(steer-*)
-printf -v name 'steer-%010d-%s' "\${#files[@]}" "$2"
-cat > incoming
-mv incoming "$name"`;
-
-// Install the workspace hook alongside the existing wrapper, even in restored homes. agy
-// waits for the hook to exit before invoking the model; only mark what we handed it on stdout.
-const NEON_HOOK = String.raw`
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-const { conversationId, rootConversationId } = JSON.parse(readFileSync(0, "utf8"));
-if (rootConversationId && rootConversationId !== conversationId) {
-  writeFileSync(1, "{}");
-  process.exit(0);
-}
-process.chdir(import.meta.dirname + "/..");
-const files = readdirSync(".").filter(name => name.startsWith("steer-") && !existsSync("sent-" + name)).sort();
-const injectSteps = files.map(name => ({ userMessage: JSON.parse(readFileSync(name, "utf8")).text }));
-writeFileSync(1, JSON.stringify({ injectSteps }));
-for (const name of files) writeFileSync("sent-" + name, "");
-`;
-
-export const NEON_TURN = String.raw`
-import { mkdirSync, readdirSync, watch, writeFileSync } from "node:fs";
-const [, wrapper, dir] = process.argv;
-const config = dir + "/.agents";
-mkdirSync(config, { recursive: true });
-writeFileSync(config + "/steer.mjs", ${JSON.stringify(NEON_HOOK)});
-writeFileSync(config + "/hooks.json", JSON.stringify({ tiny: {
-  PreInvocation: [{ type: "command", command: "node " + config + "/steer.mjs" }],
-} }));
-let delivered = 0;
-function receipts() {
-  const files = readdirSync(dir).filter(name => name.startsWith("sent-steer-")).sort();
-  for (const name of files.slice(delivered)) {
-    console.log(JSON.stringify({ type: "tiny.delivered", id: name.replace(/^sent-steer-\d+-/, "") }));
-    delivered++;
-  }
-}
-const watcher = watch(dir, receipts);
-try {
-  await import(wrapper);
-} finally {
-  watcher.close();
-  receipts();
-}
-`;
-
 abstract class PrivateRunner extends DurableObject<Env> {
-	protected abstract get provider(): Provider;
+	protected abstract get provider(): PrivateProvider;
 	private get reconnect() {
 		return `Reconnect ${this.provider === "codex" ? "ChatGPT" : "Gemini"} in the account menu, then send your message again.`;
 	}
@@ -263,7 +193,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	// Serialize changes to the shared home, not the lifetime of the detached CLI processes.
 	launch(run: Run, { model, effort }: Preferences, text: string, origin?: Origin, images?: string[]) {
 		return this.exclusive(async () => {
-			if (runnerFor(model) !== this.provider || !plansFor(this.env, run.user)[this.provider] || this.info()?.state !== "connected") return this.reconnect;
+			if (planFor(model)?.id !== this.provider || !enabled(this.env, run.user, this.provider) || this.info()?.state !== "connected") return this.reconnect;
 			if (!this.machine.running) await this.start(this.snapshotId());
 			else await this.keepAlive();
 			const codex = this.provider === "codex";
@@ -272,13 +202,21 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const conversation = this.kv.get<string>(`conversation:${run.session}`);
 			const dir = DIR(run.key);
 			const command = codex ? [CODEX_TURN, CODEX_ENDPOINT, model] : [NEON_TURN, "/opt/neon-turn.mjs", dir];
-			const args = [dir, "", "node", "--input-type=module", "-e", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
+			const args = [dir, "node", "--input-type=module", "-e", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
 			const prompt = (codex ? CODEX_PROMPT : NEON_PROMPT) + originPrompt(origin);
 			// Codex replays the original developer instructions on resume. Teach older conversations once.
 			const update = codex && conversation && this.kv.get(`threads:${run.session}`) !== PROMPT_VERSION ? SECRETS_PROMPT + THREADS_PROMPT : undefined;
 			const launched = await this.run(DETACH, args, JSON.stringify({ dir, prompt, text, update, images }), 120_000);
 			if (launched.exitCode) throw new Error("The agent did not start.");
 		});
+	}
+
+	async suggestTitle(user: string, model: Preferences["model"], text: string) {
+		if (!this.machine.running || !enabled(this.env, user, this.provider) || planFor(model)?.id !== this.provider || this.info()?.state !== "connected") return;
+		const args = this.provider === "codex" ? [CODEX_TURN, CODEX_ENDPOINT, model, "low"] : [GEMINI_TITLE];
+		const input = JSON.stringify({ title: true, prompt: TITLE_PROMPT, text });
+		const reply = await this.run('exec timeout -k 2 15 node --input-type=module -e "$@"', args, input, 18_000);
+		if (!reply.exitCode) return reply.text;
 	}
 
 	async steer(key: string, id: string, text: string, images: string[]): Promise<void> {
@@ -328,8 +266,8 @@ abstract class PrivateRunner extends DurableObject<Env> {
 		if (abort) {
 			// On a first turn the CLI may have created history before the session read its init event.
 			const { text } = await this.run('head -n 1 "$1/out.jsonl"', args);
-			const init = text && JSON.parse(text);
-			if (init?.subtype === "init") this.kv.put(`conversation:${run.session}`, init.session_id);
+			const init = turnOutput(text, this.provider);
+			if (init.kind === "store" && init.conversation) this.kv.put(`conversation:${run.session}`, init.conversation);
 		}
 		await this.run('rm -rf -- "$1"', args);
 	}
@@ -372,7 +310,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const conversation = this.kv.get<string>(`conversation:${source}`);
 			const point = this.kv.get<string>(`fork:${source}:${turns.at(-1)}`);
 			const home = this.info();
-			if (!plansFor(this.env, user)[this.provider] || !conversation || !point || home?.state !== "connected") return false;
+			if (!enabled(this.env, user, this.provider) || !conversation || !point || home?.state !== "connected") return false;
 			if (!this.machine.running) await this.start(this.snapshotId());
 			else await this.keepAlive();
 			const child = await this.history(conversation, point);
@@ -431,15 +369,15 @@ export class Codex extends PrivateRunner {
 }
 
 // Stateless Streamable HTTP MCP. Only the private runner can resolve a turn key to a project.
-export class WorkspaceEgress extends WorkerEntrypoint<Env, { runner: string; provider: Provider }> {
+export class WorkspaceEgress extends WorkerEntrypoint<Env, { runner: string; provider: PrivateProvider }> {
 	async fetch(request: Request) {
 		const url = new URL(request.url);
 		if (!this.ctx.props?.runner || url.hostname !== HOST || !/^\/[a-f0-9-]{36}$/.test(url.pathname)) return new Response(null, { status: 404 });
 		if (request.method !== "POST") return new Response(null, { status: 405 });
-		const binding = this.ctx.props.provider === "codex" ? this.env.CODEX : this.env.GEMINI;
+		const binding = privateHome(this.env, this.ctx.props.provider);
 		const runner = binding.get(binding.idFromString(this.ctx.props.runner));
 		const run = await runner.workspace(url.pathname.slice(1));
-		if (!run || !plansFor(this.env, run.user)[this.ctx.props.provider]) return new Response(null, { status: 404 });
+		if (!run || !enabled(this.env, run.user, this.ctx.props.provider)) return new Response(null, { status: 404 });
 		return workspaceTool(request, this.env.SESSION.getByName(run.session), run.user, run.key);
 	}
 }

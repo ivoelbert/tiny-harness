@@ -2,8 +2,9 @@
 // runs, the form that makes or changes one, and the card that asks the person about a schedule the agent proposed.
 // The Worker works out when runs happen (src/schedules.ts), so the page only draws what it is told.
 import { api } from "./api.js";
-import { state, newSessionModels, effortsFor, modelText } from "./state.js";
-import { $, el, icon, toast, confirmAction, anchorPopover, duration } from "./ui.js";
+import { state, startingModel, effortsFor, chosenEffort, modelText, planFor, connected } from "./state.js";
+import { $, el, icon, toast, confirmAction, anchorPopover, duration, fillModels } from "./ui.js";
+import { openPlan } from "./plans.js";
 
 // What the rest of the page does for schedules; app.js sets it.
 export const scheduleHooks = { openSession: () => {}, refreshSessions: () => {} };
@@ -483,6 +484,10 @@ function paintSchedule() {
 	$("schedule-title").textContent = settings.name;
 	// The timezone is named only when the schedule keeps another one than the person is in.
 	const facts = [settings.when, elsewhere(settings.timezone) && zoneName(settings.timezone), projectName(settings.projectId), modelText(settings)];
+	const plan = planFor(settings.model);
+	if (!plan) facts.push("Model unavailable");
+	else if (!connected(plan)) facts.push(`${plan.name} not connected`);
+	$("schedule-run").hidden = !plan;
 	$("schedule-when").textContent = facts.filter(Boolean).join(" · ");
 	$("schedule-switch").setAttribute("aria-checked", String(settings.on));
 	$("schedule-state").textContent = settings.on && schedule.next ? `Next run ${whenText(schedule.next)}` : nextText(schedule);
@@ -551,6 +556,9 @@ $("schedule-switch").addEventListener("click", () => {
 
 $("schedule-run").addEventListener("click", async ({ currentTarget: button }) => {
 	const id = showing;
+	const plan = planFor(byId(id)?.settings?.model);
+	if (!plan) return;
+	if (!connected(plan)) return openPlan(plan.id);
 	button.disabled = true;
 	try {
 		await api("POST", `/schedules/${id}/run`);
@@ -597,12 +605,35 @@ const option = (value, label) => {
 	return node;
 };
 fields.hours.replaceChildren(...HOUR_STEPS.map((hours) => option(String(hours), hours === 1 ? "Hour" : `${hours} hours`)));
-function paintEffort(value) {
-	const efforts = effortsFor(fields.model.value);
-	fields.effort.replaceChildren(...efforts.map((effort) => option(effort.value, effort.name)));
-	fields.effort.value = efforts.find((effort) => effort.value === value)?.value ?? (value === "max" ? "xhigh" : "high");
+
+// Only an automatic choice follows a change of project or plan connections.
+let pinnedModel, preferredEffort;
+export function refreshScheduleModels() {
+	if ($("schedule").open) paintSchedule();
+	// A background refresh must not move a prompt in progress to another plan.
+	if ($("schedule-editor").open) paintModels(fields.prompt.value ? fields.model.value : undefined);
 }
-fields.model.addEventListener("change", () => paintEffort(fields.effort.value));
+function paintModels(model = pinnedModel) {
+	const project = state.projects.find(item => item.id === fields.project.value);
+	fillModels(fields.model, model || startingModel(project, localStorage.getItem("model")));
+	paintEffort();
+}
+function paintEffort() {
+	const efforts = effortsFor(fields.model.value);
+	fields.effort.disabled = !efforts.length;
+	if (!efforts.length) return fields.effort.replaceChildren(option("", "Unavailable"));
+	fields.effort.replaceChildren(...efforts.map((effort) => option(effort.value, effort.name)));
+	fields.effort.value = chosenEffort(efforts, preferredEffort).value;
+}
+fields.project.addEventListener("change", () => paintModels());
+fields.model.addEventListener("change", () => {
+	pinnedModel = fields.model.value;
+	paintEffort();
+});
+fields.effort.addEventListener("change", () => {
+	preferredEffort = fields.effort.value;
+});
+
 $("repeat-kind").replaceChildren(
 	...KINDS.map(([value, label]) => {
 		const button = el("button", "", label);
@@ -659,15 +690,9 @@ function edit(schedule) {
 	fields.hours.value = String(repeat.hours ?? 6);
 	fields.monthDay.value = String(repeat.monthDay ?? 1);
 	fields.at.value = repeat.at;
-	const models = newSessionModels();
-	fields.model.replaceChildren(...models.map((model) => option(model.value, model.label)));
-	if (settings && !models.some(({ value }) => value === settings.model)) {
-		const unavailable = option(settings.model, `${modelText({ model: settings.model })} (unavailable)`);
-		unavailable.disabled = true;
-		fields.model.prepend(unavailable);
-	}
-	fields.model.value = settings?.model ?? models.find((model) => model.value === localStorage.getItem("model"))?.value ?? "opus";
-	paintEffort(settings?.effort ?? localStorage.getItem("effort"));
+	pinnedModel = settings?.model;
+	preferredEffort = settings?.effort ?? localStorage.getItem("effort");
+	paintModels();
 	$("schedule-zone").textContent = `Times are in ${settings && elsewhere(settings.timezone) ? zoneName(settings.timezone) : "your timezone"}. A schedule runs once an hour at most.`;
 	paintRepeat();
 	form.scrollTop = 0;
@@ -678,6 +703,7 @@ form.addEventListener("submit", async (event) => {
 	event.preventDefault();
 	const at = fields.at.value.slice(0, 5);
 	if (kind === "days" && !days.size) return void ($("schedule-error").textContent = "Choose at least one day.");
+	if (!fields.effort.value) return void ($("schedule-error").textContent = "Choose an available model for this schedule.");
 	const repeat = kind === "hours" ? { hours: Number(fields.hours.value), at } : kind === "month" ? { monthDay: Number(fields.monthDay.value), at } : { days: WEEKDAYS.filter((day) => days.has(day)), at };
 	const schedule = editing;
 	const settings = {

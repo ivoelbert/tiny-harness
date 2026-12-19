@@ -10,47 +10,54 @@ import ImageIO
 let DEFAULT_SERVER = URL(string: "https://tiny-harness.ivo-elbert1.workers.dev")!
 
 struct Profile: Decodable { var name: String; var email: String; var avatar: String? }
-enum Plan: String {
-	case claude, gemini, codex
-	var name: String { self == .codex ? "ChatGPT" : rawValue.capitalized }
+
+// The sign-in flows this client knows. The Worker supplies the offers, in order, and everything about their models.
+enum Plan: String, CodingKey { case claude, gemini, codex }
+
+struct ModelOption: Decodable {
+	let value: String
+	let label: String
+	let hint: String
+}
+
+struct ModelProvider: Decodable, Identifiable {
+	let id: String
+	let name: String
+	let models: [ModelOption]
+	let efforts: [String]
+	let usageWindows: [String: String]
+	let showOtherUsageWindows: Bool?
+	let images: Bool
+	let forks: Bool
+	var plan: Plan? { Plan(rawValue: id) }
+
+	func offers(_ model: String) -> Bool { models.contains { $0.value == model } }
 }
 
 struct PlanInfo: Decodable { var state: String; var connectedAt: Double?; var expiresAt: Double? }
 struct Me: Decodable {
 	var profile: Profile?
-	var claude: PlanInfo?
-	var gemini: PlanInfo?
-	var codex: PlanInfo?
-	let plans: [Plan]
+	let providers: [ModelProvider]
+	private var connections: [Plan: PlanInfo] = [:]
 	let billing: Bool?
 
-	private enum CodingKeys: CodingKey { case profile, claude, gemini, codex, billing }
+	private enum CodingKeys: CodingKey { case profile, providers, billing }
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)
 		profile = try c.decodeIfPresent(Profile.self, forKey: .profile)
 		billing = try c.decodeIfPresent(Bool.self, forKey: .billing)
-		claude = try c.decodeIfPresent(PlanInfo.self, forKey: .claude)
-		// A missing key hides the personal preview. An explicit null offers sign-in.
-		plans = [.claude] + (c.contains(.gemini) ? [.gemini] : []) + (c.contains(.codex) ? [.codex] : [])
-		gemini = try c.decodeIfPresent(PlanInfo.self, forKey: .gemini)
-		codex = try c.decodeIfPresent(PlanInfo.self, forKey: .codex)
+		let catalog = try c.decodeIfPresent([ModelProvider].self, forKey: .providers) ?? []
+		// A null connection offers sign-in. A missing key or an unfamiliar sign-in flow does not.
+		let plans = try decoder.container(keyedBy: Plan.self)
+		providers = catalog.filter { $0.plan.map(plans.contains) == true }
+		for plan in providers.compactMap(\.plan) {
+			connections[plan] = try plans.decodeIfPresent(PlanInfo.self, forKey: plan)
+		}
 	}
 
 	subscript(plan: Plan) -> PlanInfo? {
-		get {
-			switch plan {
-			case .claude: claude
-			case .gemini: gemini
-			case .codex: codex
-			}
-		}
-		set {
-			switch plan {
-			case .claude: claude = newValue
-			case .gemini: gemini = newValue
-			case .codex: codex = newValue
-			}
-		}
+		get { connections[plan] }
+		set { connections[plan] = newValue }
 	}
 }
 struct Bill: Decodable {
@@ -82,6 +89,8 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 	var ephemeralUntil: Double?
 	let slackThread: URL?
 	var isActiveSession: Bool { parentId == nil && !run && deleteAt == nil }
+	// Only sessions from before the model was recorded have an implicit model.
+	static let legacyModel = "opus"
 
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)

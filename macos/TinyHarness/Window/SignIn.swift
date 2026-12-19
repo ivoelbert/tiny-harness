@@ -46,7 +46,7 @@ struct SignInView: View {
 		VStack(alignment: .leading, spacing: 14) {
 			Logo(size: 32).padding(.bottom, 10)
 			Headline(text: "sign in to tiny-harness", size: Th.phone ? 34 : 40)
-			Text("Claude Code in the cloud, on your own Claude plan.")
+			Text("Coding agents in the cloud, on your own plan.")
 				.font(.jost(15)).foregroundStyle(Th.ink2)
 				.padding(.top, -2).padding(.bottom, 14)
 			if let error = app.signInError {

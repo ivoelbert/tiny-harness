@@ -355,7 +355,7 @@ input:read-only { color: var(--ink-2); }
 #welcome h2 { margin: 0 0 12px; font: 700 46px/1 var(--sans); letter-spacing: -0.04em; text-wrap: balance; }
 #starting-point[hidden] + .connect-card { margin-top: 28px; }
 .connect-card { display: flex; align-items: center; gap: 14px; padding: 16px; box-shadow: inset 0 0 0 2px var(--ink); background: var(--surface); }
-.claude-mark { display: grid; place-items: center; width: 36px; height: 36px; flex: none; background: var(--red); color: var(--white); }
+.connect-mark { display: grid; place-items: center; width: 36px; height: 36px; flex: none; background: var(--red); color: var(--white); }
 .connect-text { display: grid; flex: 1; min-width: 0; gap: 2px; font-size: 13.5px; color: var(--ink-2); }
 .connect-text strong { font-size: 15px; font-weight: 600; color: var(--ink); }
 
@@ -414,6 +414,7 @@ input:read-only { color: var(--ink-2); }
 .copy, .fork { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; font-size: 12.5px; font-weight: 500; color: var(--ink-2); transition: background-color 0.15s, color 0.15s; }
 .copy:hover, .fork:hover { background: var(--fill); color: var(--ink); }
 .copy .icon, .fork .icon { width: 13px; height: 13px; }
+.no-forks .fork { display: none; }
 .copy.done { color: var(--blue-mark); }
 .assistant pre { margin: 0; padding: 2px 14px 12px; overflow-x: auto; font-size: 12.75px; line-height: 1.6; tab-size: 4; }
 #live:empty { display: none; }
@@ -563,7 +564,8 @@ button.thread-link:hover { background: var(--fill); }
 .chip-dim { font-weight: 400; color: var(--ink-2); }
 .chip.none { color: var(--ink-3); }
 #mcp-button, #add-connection { min-width: 0; }
-#model-button { flex: none; }
+#model-button { flex: none; max-width: calc(100% - 84px); }
+#model-button:has(~ #stop:not([hidden])) { max-width: calc(100% - 122px); }
 #checkout-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 auto 12px; max-width: var(--column); border-left: 4px solid var(--red); padding-left: 12px; font-size: 14px; }
 #checkout-error span { flex: 1 1 260px; overflow-wrap: anywhere; }
 /* Send stays put when Stop appears beside it. */
@@ -661,7 +663,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 .sheet-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 22px; }
 .sheet-head { display: flex; align-items: flex-start; gap: 16px; padding: 20px 14px 16px 24px; }
 .sheet-head > div { flex: 1; min-width: 0; }
-.sheet-head .icon-btn, .claude-top .icon-btn { margin: -4px -2px 0 0; }
+.sheet-head .icon-btn, .plan-top .icon-btn { margin: -4px -2px 0 0; }
 .sheet-body { overflow-y: auto; padding: 4px 24px 24px; outline: none; }
 
 /* Keep the return sheet mounted for focus and scroll, with just one frame and one backdrop visible. */
@@ -750,10 +752,10 @@ dialog:not([open])::backdrop { opacity: 0; }
 #channels-guide p:not(:first-child) { font-size: 13px; }
 #confirm-text { overflow-wrap: anywhere; }
 
-/* Keep one sheet and one scrim in view while moving from the list to a plan and back. */
-#plans:has(~ #claude[open]), #claude:has(~ #confirm[open]) { opacity: 0; }
-#plans[open] ~ #claude::backdrop, #claude[open] ~ #confirm::backdrop { background: none; }
-#plans-title, #claude h2, #claude[open] ~ #confirm h2 { text-transform: none; }
+/* Keep one sheet and one scrim in view when opening a plan from the list or a scheduled run. */
+#plans:has(~ #plan[open]), #plan[open] ~ #schedule, #plan:has(~ #confirm[open]) { opacity: 0; }
+#plans[open] ~ #plan::backdrop, #plan:has(~ #schedule[open])::backdrop, #plan[open] ~ #confirm::backdrop { background: none; }
+#plans-title, #plan h2, #plan[open] ~ #confirm h2 { text-transform: none; }
 #plans .sheet-head { padding-bottom: 12px; }
 #plan-list { padding: 4px 12px 12px; }
 .plan-row {
@@ -772,7 +774,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 .plan-action { font-size: 14px; font-weight: 550; }
 
 /* Connecting a plan: two numbered steps on blue circles, and a step that is done turns yellow. */
-.claude-top { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 18px; }
+.plan-top { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 18px; }
 .how { display: grid; gap: 16px; margin: 20px 0 0; padding: 0; list-style: none; counter-reset: how; }
 .how li { display: grid; grid-template-columns: 24px 1fr; gap: 8px 12px; align-items: center; counter-increment: how; }
 .how li::before {
@@ -782,15 +784,15 @@ dialog:not([open])::backdrop { opacity: 0; }
 .how li.done::before { content: "✓"; background: var(--yellow); color: var(--black); }
 .how-title { font-size: 14.5px; font-weight: 600; }
 .how li > :not(.how-title) { grid-column: 2; }
-.claude-open { justify-self: stretch; height: 38px; }
-.claude-open.busy { color: var(--ink-3); pointer-events: none; }
-.claude-open.busy .icon { display: none; }
+.plan-open { justify-self: stretch; height: 38px; }
+.plan-open.busy { color: var(--ink-3); pointer-events: none; }
+.plan-open.busy .icon { display: none; }
 #codex-setup #codex-command {
 	min-width: 0; height: 6lh; padding: 0.5lh 12px; resize: none; font: 12px/1.5 var(--mono); overflow-wrap: anywhere;
 }
-#claude-submit { position: relative; }
-#claude-submit.busy span { visibility: hidden; }
-#claude-submit.busy::after { position: absolute; }
+#plan-submit { position: relative; }
+#plan-submit.busy span { visibility: hidden; }
+#plan-submit.busy::after { position: absolute; }
 #plan-forget, #codex-forget { padding-inline: 4px; }
 #codex-forget:not([hidden]) ~ [data-close] { display: none; }
 .field-error { margin: 12px 0 0; font-size: 13.5px; color: var(--danger); }
@@ -1008,7 +1010,7 @@ select {
 	#bar .icon-btn { width: 40px; height: 40px; justify-content: center; }
 	.side-actions .side-link, .session, .session-group summary, .choices .menu-item { min-height: 42px; }
 	.composer-row .chip { padding: 0 4px; gap: 4px; font-size: 13px; }
-	#project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #claude-code { font-size: 16px; }
+	#project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #plan-code { font-size: 16px; }
 	:is(#library, #channels, #secrets, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
 	#library.directory #library-list { margin-inline: 14px; }
 	#library.directory #library-title { font-size: 26px; line-height: 34px; }
@@ -1074,12 +1076,12 @@ select {
 @media (max-width: 360px) {
 	.library-actions .chip:not(#edit-project) { padding-inline: 0; }
 	.long-model:has(~ #stop:not([hidden])) #effort-label { position: absolute; clip-path: inset(50%); }
-	#plans .sheet-head, #claude .sheet-pad { padding-inline: 14px; }
+	#plans .sheet-head, #plan .sheet-pad { padding-inline: 14px; }
 	#plan-list { padding-inline: 6px; }
 	.plan-row { padding-inline: 8px; }
 	#codex-setup #codex-command { height: 7lh; }
-	#claude .sheet-actions { gap: 4px; }
-	#claude .sheet-actions .btn { padding-inline: 6px; }
+	#plan .sheet-actions { gap: 4px; }
+	#plan .sheet-actions .btn { padding-inline: 6px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

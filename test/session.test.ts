@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { CodexTranscript } from "../src/codex.ts";
 import { CODEX_TURN } from "../src/privateCodex.ts";
+import { GEMINI_TITLE } from "../src/privateGemini.ts";
 
 // Run the actual gateway, registry and session against SQLite. Only the Worker runtime and machine are
 // stand-ins. The machine can hold a follower open indefinitely and deliver late bytes after an alarm.
@@ -100,9 +102,9 @@ class Machine {
 		}
 		let text = "";
 		if (script === CHECKOUT) this.checkout = [first, from];
-		if (script.includes("--session-id")) {
-			assert.equal(options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1");
+		if (script.includes("setsid bash")) {
 			this.streamInput = args.includes("--input-format") && args[args.indexOf("--input-format") + 1] === "stream-json";
+			assert.equal(options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, this.streamInput ? "1" : undefined);
 			this.toolMemory = options.env.CLAUDE_CODE_TOOL_MEMORY_LIMIT;
 			this.prompt = args[args.indexOf("--system-prompt") + 1];
 			const input = await new Response(options.stdin).text();
@@ -167,7 +169,7 @@ function family() {
 	const env = { REGISTRY: { getByName: () => registry }, SESSION: { get, getByName: get, idFromString: String } };
 	const registry = new Registry(ctx, env);
 	const root = registry.create({ projectId: null }).session.id;
-	get(root).setOwner("owner");
+	get(root).setOwner("owner", { provider: "claude" });
 	const machine = (id = root): Machine => contexts.get(id).container;
 	const events = (id = root) => get(id).events(0, 1000).map((row) => row.event);
 	const finish = async (id = root, log = "", status = "0") => {
@@ -179,7 +181,8 @@ function family() {
 		const body = method === "PUT" || typeof data === "string" ? data : JSON.stringify(data);
 		return gateway.fetch(new Request(`http://threads.internal/${path}`, { method, body, headers: method === "PUT" ? { "content-length": String(body.length) } : {} }));
 	};
-	return { env, get, root, machine, events, registry, finish, api, registryStore: ctx.storage, rootStore: contexts.get(root).storage.kv, restart(id = root) { sessions.delete(id); return get(id); } };
+	const store = (id = root) => contexts.get(id).storage.kv;
+	return { env, get, root, machine, events, registry, finish, api, store, registryStore: ctx.storage, rootStore: store(), restart(id = root) { sessions.delete(id); return get(id); } };
 }
 
 // Slack's API and the stock CLI are the only extra stand-ins. Drive both clients' authorization paths,
@@ -556,7 +559,7 @@ async function personalRunner(Agent = Gemini, familyState = family()) {
 		if (args[2].includes("agy login --no-browser")) return { output: () => ({ exitCode: 0, stdout: Buffer.from("https://accounts.google.com/example") }) };
 		if (args[2].includes("cat >code")) assert.equal(await new Response(options.stdin).text(), "one-time-example\n");
 		if (args[2].includes("codex login status")) return { output: () => ({ exitCode: runner.signedIn ? 0 : 1, stdout: Buffer.alloc(0) }) };
-		if (args.includes(Agent === Gemini ? "/opt/neon-turn.mjs" : CODEX_TURN)) {
+		if (args[2].includes("setsid bash") && args.includes(Agent === Gemini ? "/opt/neon-turn.mjs" : CODEX_TURN)) {
 			launches.push(args.slice(Agent === Gemini ? -3 : -4));
 			const { prompt, text } = JSON.parse(await new Response(options.stdin).text());
 			runner.prompt = prompt;
@@ -588,6 +591,96 @@ async function personalRunner(Agent = Gemini, familyState = family()) {
 const jpeg = (label: string) => btoa(`\xff\xd8\xff${label}\xff\xd9`);
 const picture = { data: jpeg("full"), preview: jpeg("small") };
 
+test("/me offers only eligible models, in the same order and with the same capabilities as the native demo", async () => {
+	const { env, request } = await personalRunner();
+	const fixture = JSON.parse(readFileSync(new URL("../macos/Fixtures/providers.json", import.meta.url), "utf8"));
+	const me = async () => (await request("me")).json();
+	env.CODEX_USER_ID = env.GEMINI_USER_ID;
+	env.CODEX = { getByName: () => ({ info: () => null }) };
+	const all = await me();
+	assert.deepEqual(all.providers, fixture);
+	assert.equal(all.claude.state, "connected");
+	assert.equal(all.codex, null);
+	assert.equal(all.gemini, null);
+	assert.equal(new Set(fixture.flatMap(p => p.models.map(m => m.value))).size, fixture.flatMap(p => p.models).length);
+	delete env.GEMINI_USER_ID;
+	delete env.CODEX_USER_ID;
+	const other = await me();
+	assert.deepEqual(other.providers.map(p => p.id), ["claude"]);
+	assert.equal("codex" in other || "gemini" in other, false);
+});
+
+for (const Agent of [Gemini, Codex]) test(`${Agent.name} alone can start sessions and schedules, and names only on its private machine`, async t => {
+	const { request, registry, connect, runner, get, machine, events, turns, launches, store, restart } = await personalRunner(Agent);
+	registry.claudeRemove();
+	const codex = Agent === Codex;
+	if (codex) {
+		await request("codex", {});
+		runner.signedIn = true;
+		await request("codex/check", {});
+	} else await connect();
+	const model = codex ? "gpt-6.3-astra" : "neon";
+	const schedule = await (await request("schedules", { ...daily, timezone: "UTC" })).json();
+	assert.equal(schedule.settings.model, model);
+	const session = await (await request("sessions", {})).json();
+	assert.equal(session.model, model);
+	const { id } = session;
+	assert.equal(get(id).diagnosis().provider, codex ? "codex" : "gemini");
+	const exec = runner.exec.bind(runner);
+	const names = [];
+	runner.exec = async (args, options) => {
+		if (!args[2].startsWith("exec timeout -k")) return exec(args, options);
+		names.push({ args, input: await new Response(options.stdin).json() });
+		return { output: () => ({ exitCode: 0, stdout: Buffer.from('“Review the digest.”\nIgnore this') }) };
+	};
+	const token = t.mock.method(registry, "claudeToken");
+	const send = text => request(`sessions/${id}/messages`, { text });
+	assert.equal((await send("Check for new posts")).status, 202);
+	assert.equal(names.length, 1);
+	assert.ok(names[0].args.includes(codex ? CODEX_TURN : GEMINI_TITLE));
+	assert.equal(names[0].input.title, true);
+	assert.match(names[0].input.text, /Check for new posts/);
+	assert.equal(events(id).at(-1).title, "Review the digest");
+	assert.equal(token.mock.callCount(), 0);
+	assert.equal(machine(id).launches.length, 0);
+	assert.equal(await get(id).suggestTitle("opus", "Wrong plan"), undefined);
+
+	// Redeploy in the middle of an old-format turn. Do not relaunch or lose the conversation.
+	const kv = store(id);
+	const { runnerKey, ...turn } = kv.get("turn");
+	kv.put("turn", { ...turn, neon: runnerKey });
+	if (!codex) { kv.delete("provider"); kv.put("neon", true); }
+	turns[0].log = '{"type":"system","subtype":"init","session_id":"original"}\n' + result("done");
+	turns[0].status = "0";
+	await restart(id).alarm();
+	assert.equal(get(id).reply().reply, "done");
+	assert.equal((await send("Continue")).status, 202);
+	assert.equal(launches.length, 2);
+	assert.equal(launches[1].at(-1), "original");
+	assert.equal(names.length, 1);
+});
+
+test("a session predating model selection still names through stock Claude Code without touching its conversation", async () => {
+	const { root, rootStore, restart, machine, request, events } = await personalRunner();
+	rootStore.delete("provider");
+	const session = restart();
+	assert.equal(await session.suggestTitle("opus", "Before launch"), undefined);
+	const workspace = machine(), exec = workspace.exec.bind(workspace);
+	const calls = [];
+	workspace.exec = async (args, options) => {
+		if (!args.includes("--no-session-persistence")) return exec(args, options);
+		calls.push(args);
+		return { output: () => ({ exitCode: 0, stdout: Buffer.from('{"result":"Fix account selection"}') }) };
+	};
+	await request(`sessions/${root}/messages`, { text: "Please check this" });
+	assert.equal(events()[0].model, "opus");
+	assert.equal(events().at(-1).title, "Fix account selection");
+	assert.equal(calls.length, 1);
+	assert.ok(calls[0].includes("claude"));
+	assert.equal(calls[0][calls[0].indexOf("--tools") + 1], "");
+	assert.ok(!calls[0].includes("--resume"));
+});
+
 test("a pasted image can start a turn or wait in the queue, and only previews enter the replay", async () => {
 	const { request, registry, machine, finish, restart, events, root } = await personalRunner();
 	registry.claudeToken = async () => "fixture";
@@ -596,6 +689,7 @@ test("a pasted image can start a turn or wait in the queue, and only previews en
 		assert.equal((await send(images)).status, 400);
 	}
 	assert.equal((await send([picture])).status, 202);
+	assert.equal(events().at(-1).title, "Shared images");
 	assert.equal(machine().streamInput, true);
 	const block = { type: "image", source: { type: "base64", media_type: "image/jpeg", data: picture.data } };
 	assert.deepEqual(JSON.parse(machine().launches[0]), { type: "user", message: { role: "user", content: [block] } });
@@ -694,7 +788,7 @@ test("project secrets stay out of scheduled, Slack and agent turns", async () =>
 	await request(`projects/${projectId}/secrets`, { action: "save", name: "TOKEN", value: crypto.randomUUID() });
 	for (const source of [{ schedule: "daily", title: "Run" }, { slackThread: "channel", title: "Slack" }, undefined]) {
 		const { session: { id }, setup } = registry.create({ projectId }, source);
-		get(id).setOwner("owner", setup);
+		get(id).setOwner("owner", { provider: "claude", setup });
 		await get(id).send({ ...message("Check"), agent: !source }, id);
 		assert.equal((await machine(id).secrets.fetch(new Request("http://secrets.internal/"))).status, 409);
 		assert.equal(get(id).diagnosis().turn.secrets, undefined);
@@ -771,7 +865,7 @@ test("the project default survives old clients, yields to explicit choices and c
 	assert.equal(override.model, "sonnet");
 	assert.equal(override.effort, "low");
 	await request(path, { name: "Website", defaultModel: null }, "PUT");
-	assert.equal((await create()).model, undefined);
+	assert.equal((await create()).model, "opus");
 	assert.equal((await (await request("sessions")).json()).find(s => s.id === session.id).model, defaultModel);
 });
 
@@ -851,11 +945,12 @@ for (const Agent of [Codex, Gemini]) test(`Slack resumes the same ${Agent.name} 
 	} else await connect();
 	f.registryStore.kv.delete("claude");
 	const model = Agent === Codex ? "gpt-6.3-astra" : "neon";
-	f.registry.saveProject(f.one.id, { ...f.one, defaultModel: model });
 	await f.link(f.one);
 	await f.mention("1.0", "What changed?", { thread_ts: undefined });
 	await f.tick();
 	const [{ id }] = f.sessions();
+	assert.equal(f.sessions()[0].model, model);
+	f.registry.saveProject(f.one.id, { ...f.one, defaultModel: "sonnet" });
 	assert.equal(f.posts[0].thread_ts, "1.0");
 	const workspace = f.machine(id);
 	const run = workspace.exec.bind(workspace);
@@ -1057,7 +1152,7 @@ function projectFamily() {
 	const { id: projectId } = registry.saveProject(null, { name: "Review", repo: "", branch: "main", archived: false, accountCheckout: false });
 	const start = async (source?) => {
 		const { session: { id }, setup } = registry.create({ projectId }, source);
-		get(id).setOwner("owner", setup);
+		get(id).setOwner("owner", { provider: "claude", setup });
 		await get(id).send(message("Check issues"), id);
 		return id;
 	};
@@ -1101,7 +1196,7 @@ test("moving a session cannot grant its old project access to new conversations 
 	const caller = await start();
 	const other = registry.saveProject(null, { name: "Other", repo: "", branch: "main", archived: false, accountCheckout: false });
 	const { session: { id }, setup } = registry.create({ projectId: other.id });
-	get(id).setOwner("owner", setup);
+	get(id).setOwner("owner", { provider: "claude", setup });
 	await get(id).send(message("Unrelated task"), id);
 	for (const moved of [false, true]) {
 		if (moved) registry.move(id, projectId);
@@ -1780,7 +1875,7 @@ test("new sessions and threads get Standard 3 and tell Claude the same limits", 
 	const { get, root, machine, api, registry } = family();
 	const project = registry.saveProject(null, { name: "Tools", repo: "", branch: "main", accountCheckout: false, archived: false });
 	const { session, setup } = registry.create({ projectId: project.id });
-	get(session.id).setOwner("owner", setup);
+	get(session.id).setOwner("owner", { provider: "claude", setup });
 	for (const parent of [root, session.id]) {
 		await get(parent).send(message("start"), parent);
 		const { id } = await (await api(parent, "", batch[0])).json();
@@ -1821,7 +1916,7 @@ test("the original read-only origin survives sleep and project edits without ano
 	const { get, registry, machine, api, finish } = family();
 	const project = registry.saveProject(null, { name: "Test", repo: "acme/site", branch: "main", accountCheckout: true, archived: false });
 	const { session, setup } = registry.create({ projectId: project.id });
-	get(session.id).setOwner("owner", setup);
+	get(session.id).setOwner("owner", { provider: "claude", setup });
 	await get(session.id).send({ ...message("question"), branch: "release/v2" }, session.id);
 	const m = machine(session.id);
 	const grant = { user: "owner", repo: "acme/site", github: true };

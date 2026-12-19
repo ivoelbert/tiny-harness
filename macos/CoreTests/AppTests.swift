@@ -111,18 +111,19 @@ final class AppTests: XCTestCase {
 	func testSchedulesKeepTheChosenModelAndLimitNeonEffortLikeTheComposer() async throws {
 		let app = await TestApp.make(["gemini", "codex"])
 		app.choose(model: "gpt-6.2-sol", effort: "max")
-		var form = ScheduleForm(schedule: nil, project: nil, model: app.model, effort: app.effort)
+		var form = ScheduleForm(app: app)
 		form.name = "Daily digest"
 		form.prompt = "Summarize new issues."
 		let saved = try await app.schedules.save(nil, form.body())
 		XCTAssertEqual(saved.settings?.model, "gpt-6.2-sol")
 		XCTAssertEqual(saved.settings?.effort, "max")
 
-		var edit = ScheduleForm(schedule: saved, project: nil, model: "opus", effort: "low")
+		app.choose(model: "opus", effort: "low")
+		var edit = ScheduleForm(app: app, schedule: saved)
 		XCTAssertEqual(edit.model, "gpt-6.2-sol")
 		edit.model = "neon"
 		XCTAssertEqual(edit.effort, "xhigh")
-		XCTAssertEqual(Plan.gemini.efforts.map(\.value), ["low", "medium", "high", "xhigh"])
+		XCTAssertEqual(app.provider(for: edit.model)?.efforts, ["low", "medium", "high", "xhigh"])
 		let updated = try await app.schedules.save(saved.id, edit.body())
 		XCTAssertEqual(updated.settings?.model, "neon")
 		XCTAssertEqual(updated.settings?.effort, "xhigh")
@@ -141,17 +142,17 @@ final class AppTests: XCTestCase {
 
 	func testScheduleProposalsShowTheProposedModelWhenRecorded() async {
 		let app = await TestApp.make(["gemini"])
-		XCTAssertEqual(app.schedules.byId("sch-proposed")?.info?.meta, "Opus · High effort")
+		XCTAssertEqual(app.schedules.byId("sch-proposed")?.info?.meta(in: app), "Opus · High effort")
 		let session = SessionModel(id: "replay", projectId: nil, model: "opus", effort: "low", app: app)
 		var event = ["type": "harness.schedule", "schedule": "daily", "proposal": "first"]
 		session.apply(event)
-		XCTAssertEqual(session.items.last?.proposal?.meta, "")
+		XCTAssertEqual(session.items.last?.proposal?.meta(in: app), "")
 		event["model"] = "neon"
 		session.apply(event)
-		XCTAssertEqual(session.items.last?.proposal?.meta, "Gemini 4 Neon")
+		XCTAssertEqual(session.items.last?.proposal?.meta(in: app), "Gemini 4 Neon")
 		event["effort"] = "xhigh"
 		session.apply(event)
-		XCTAssertEqual(session.items.last?.proposal?.meta, "Gemini 4 Neon · Extra high effort")
+		XCTAssertEqual(session.items.last?.proposal?.meta(in: app), "Gemini 4 Neon · Extra high effort")
 	}
 
 	// ---- A turn ----
@@ -427,9 +428,11 @@ final class AppTests: XCTestCase {
 		XCTAssertFalse(session.showStatus)
 	}
 
-	func testARefusedFollowUpRestoresTheDraftWithoutEndingTheTurn() async {
-		let app = await TestApp.make(["no-claude"])
+	func testARefusedFollowUpRestoresTheDraftWithoutEndingTheTurn() async throws {
+		let app = await TestApp.make()
 		let session = await opened("t-docs", in: app)
+		// Another device disconnected while this one still believes the plan is connected.
+		try await app.api.call("DELETE", "/claude")
 		let status = session.status
 		session.draft = "Add an example"
 		await session.send()
@@ -485,12 +488,200 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(session.items.last?.text, "The demo turn failed, as the message asked.")
 	}
 
-	func testWithoutAPlanTheWordsComeBackAndClaudeOpens() async {
+	// ---- Plans and the model catalog ----
+
+	func testTheWorkerChoosesModelOrderLabelsEffortsAndCapabilities() async throws {
+		let app = await TestApp.make(["codex"])
+		var answer = try await app.api.object("GET", "/me")
+		let catalog = try XCTUnwrap(answer["providers"] as? [[String: Any]])
+		var changed = try XCTUnwrap(catalog.first { $0["id"] as? String == "codex" })
+		changed["name"] = "Test plan"
+		changed["models"] = [["value": "next", "label": "Next model", "hint": "A new choice"]]
+		changed["efforts"] = ["low", "medium"]
+		changed["images"] = false
+		changed["forks"] = false
+		changed["usageWindows"] = ["short": "Hourly"]
+		answer["providers"] = [changed] + catalog.filter { $0["id"] as? String != "codex" }
+		app.effort = "max"
+		app.me = try JSONDecoder().decode(Me.self, from: JSONSerialization.data(withJSONObject: answer))
+		XCTAssertEqual(app.plans, [.codex, .claude])
+		XCTAssertEqual(app.planName(.codex), "Test plan")
+		XCTAssertEqual(app.current.model, "next")
+		XCTAssertEqual(app.current.models.first?.hint, "A new choice")
+		XCTAssertEqual(app.current.effort, "medium")
+		XCTAssertEqual(ScheduleForm(app: app).effort, "medium")
+		XCTAssertEqual(app.meta("next", "low"), "Next model · Low effort")
+		XCTAssertNil(app.provider(for: "gpt-6.3-astra"))
+		app.current.paste([try sampleImage()])
+		XCTAssertTrue(app.current.draftImages.isEmpty)
+		XCTAssertEqual(reported, ["This model doesn’t accept images."])
+		let session = SessionModel(id: "s-hello", projectId: nil, model: "next", effort: "high", app: app)
+		await session.fork(1)
+		XCTAssertNil(app.current.id)
+		session.apply(["type": "rate_limit_event", "rate_limit_info": ["unifiedWindows": ["short": ["utilization": 0.23]]]])
+		XCTAssertEqual(app.usage[.codex]?.first?.name, "Hourly")
+		XCTAssertEqual(app.usage[.codex]?.first?.percent, 23)
+		let other = await opened("s-flaky", in: app)
+		other.apply(["type": "rate_limit_event", "provider": "codex", "rate_limit_info": ["unifiedWindows": ["short": ["utilization": 0.45]]]])
+		XCTAssertEqual(app.usage[.codex]?.first?.percent, 45)
+		await app.disconnect(.claude)
+		XCTAssertNil(app.usage[.claude])
+		XCTAssertEqual(app.usage[.codex]?.first?.percent, 45)
+	}
+
+	func testNewSessionsAndSchedulesPreferAConnectedPlanUnlessTheProjectChoseOne() async throws {
+		let app = await TestApp.make(["claude-ended", "gemini", "codex"])
+		XCTAssertEqual(app.current.model, "neon")
+		app.model = "sonnet"
+		app.effort = "max"
+		app.fresh(nil, carry: false)
+		XCTAssertEqual(app.current.model, "neon")
+		XCTAssertEqual(app.current.effort, "xhigh")
+		XCTAssertEqual(ScheduleForm(app: app).model, "neon")
+		app.model = "gpt-6.2-sol"
+		let project = try await app.saveProject(nil, ["name": "Review", "defaultModel": "sonnet"])
+		app.fresh(project.id, carry: false)
+		XCTAssertEqual(app.current.model, "sonnet")
+		XCTAssertEqual(ScheduleForm(app: app, project: project.id).model, "sonnet")
+		var form = ScheduleForm(app: app)
+		XCTAssertEqual(form.model, "gpt-6.2-sol")
+		form.projectId = project.id
+		XCTAssertEqual(form.model, "sonnet")
+		form.model = "neon"
+		form.projectId = ""
+		XCTAssertEqual(form.model, "neon")
+		XCTAssertEqual(form.effort, "xhigh")
+		app.current.draft = "Check this"
+		await app.current.send()
+		XCTAssertEqual(app.sheet, .plan(.claude))
+		XCTAssertNil(app.current.id)
+		app.fresh(nil, carry: false)
+		XCTAssertEqual(app.current.model, "gpt-6.2-sol")
+	}
+
+	func testConnectingRefreshesOnlyAutomaticChoices() async {
+		let app = await TestApp.make(["hide-claude", "no-gemini", "no-codex"])
+		XCTAssertEqual(app.plans, [.gemini, .codex])
+		XCTAssertEqual(app.current.model, "neon")
+		app.model = "gpt-6.2-sol"
+		app.fresh(nil, carry: false)
+		XCTAssertEqual(app.current.model, "gpt-6.2-sol", "A saved offer wins when nothing is connected.")
+		let connect = PlanConnect(app: app, plan: .gemini)
+		await connect.prepare()
+		connect.code = "demo-code"
+		await connect.submit()
+		XCTAssertEqual(app.current.model, "neon")
+		var form = ScheduleForm(app: app)
+		XCTAssertEqual(form.model, "neon")
+		form.prompt = "Keep this schedule on Gemini"
+		app.current.draft = "Keep this on Gemini"
+		await app.disconnect(.gemini)
+		XCTAssertEqual(app.current.model, "neon")
+		XCTAssertEqual(form.model, "neon")
+		XCTAssertEqual(ScheduleForm(app: app).model, "gpt-6.2-sol")
+		await PlanConnect(app: app, plan: .codex).prepare(check: true)
+		await app.refresh()
+		XCTAssertEqual(form.model, "neon")
+		form.prompt = ""
+		XCTAssertEqual(form.model, "gpt-6.2-sol")
+		await app.current.send()
+		XCTAssertEqual(app.sheet, .plan(.gemini))
+		XCTAssertEqual(app.current.draft, "Keep this on Gemini")
+		app.current.draft = ""
+		app.choose(model: "neon", effort: "high")
+		await app.refresh()
+		XCTAssertEqual(app.current.model, "neon", "An explicit choice also survives a refresh without a draft.")
+	}
+
+	func testUnknownModelsStayReadOnlyAndOnlyAnAbsentLegacyModelMeansOpus() async throws {
+		let app = await TestApp.make(["codex", "no-claude"])
+		let index = try XCTUnwrap(app.sessions.firstIndex { $0.id == "s-hello" })
+		app.sessions[index].model = "retired"
+		let retired = await opened("s-hello", in: app)
+		XCTAssertNil(retired.plan)
+		XCTAssertTrue(retired.models.isEmpty)
+		app.choose(model: "sonnet", effort: "high")
+		retired.draft = "Do not redirect"
+		await retired.send()
+		XCTAssertEqual(retired.model, "retired")
+		XCTAssertEqual(retired.draft, "Do not redirect")
+		XCTAssertNil(app.sheet)
+		let legacy = try XCTUnwrap(app.sessions.firstIndex { $0.id == "s-copy" })
+		app.sessions[legacy].model = nil
+		let old = await opened("s-copy", in: app)
+		XCTAssertEqual(old.model, "opus")
+		XCTAssertEqual(old.plan, .claude)
+		old.draft = "Keep going"
+		await old.send()
+		XCTAssertEqual(app.sheet, .plan(.claude))
+	}
+
+	func testNoOffersNeverCreatesASessionOrScheduleFromAnOldPreference() async {
+		let app = await TestApp.make(["hide-claude"])
+		app.model = "opus"
+		app.fresh(nil, carry: false)
+		XCTAssertTrue(app.current.models.isEmpty)
+		XCTAssertNil(app.current.plan)
+		app.current.draft = "Keep this"
+		await app.current.send()
+		XCTAssertNil(app.current.id)
+		XCTAssertNil(app.sheet)
+		XCTAssertEqual(app.current.draft, "Keep this")
+		var form = ScheduleForm(app: app)
+		form.name = "Review"
+		form.prompt = "Check the latest changes"
+		XCTAssertThrowsError(try form.body())
+	}
+
+	func testOldUsageMigratesOnlyToClaudeAndExpiresOnReconnect() async throws {
+		let app = await TestApp.make(["codex"])
+		let legacy = "usage:ada@example.com"
+		let info = ["unifiedWindows": ["five_hour": ["utilization": 0.49], "day": ["utilization": 0.76]]]
+		app.defaults.set(try JSONSerialization.data(withJSONObject: info), forKey: legacy)
+		await app.refresh()
+		XCTAssertNil(app.defaults.object(forKey: legacy))
+		XCTAssertEqual(app.usage[.claude]?.first?.percent, 49)
+		XCTAssertEqual(app.usage[.claude]?.last?.name, "day")
+		XCTAssertEqual(app.usage[.claude]?.last?.percent, 76)
+		XCTAssertNil(app.usage[.codex])
+		app.me?[.claude]?.connectedAt = 1_800_000_000_000
+		app.current.apply(["type": "rate_limit_event", "rate_limit_info": info], at: 1_799_999_999_999)
+		XCTAssertNil(app.usage[.claude])
+		app.current.apply(["type": "rate_limit_event", "rate_limit_info": info], at: 1_800_000_000_100)
+		let older = ["unifiedWindows": ["five_hour": ["utilization": 0.12]]]
+		app.current.apply(["type": "rate_limit_event", "rate_limit_info": older], at: 1_800_000_000_010)
+		XCTAssertEqual(app.usage[.claude]?.first?.percent, 49)
+	}
+
+	func testUsageFollowsTheReportedProviderAndOnlyLegacyEventsInheritTheSession() async {
+		let app = await TestApp.make(["codex"])
+		let session = await opened("s-flaky", in: app)
+		XCTAssertEqual(app.usage[.claude]?.first?.name, "5-hour limit")
+		XCTAssertEqual(app.usage[.claude]?.first?.percent, 31)
+		let unsupported = ["unifiedWindows": ["seven_day_opus": ["utilization": 0.68]]]
+		session.apply(["type": "harness.usage", "provider": "codex", "rate_limit_info": unsupported])
+		XCTAssertNil(app.usage[.codex], "The catalog didn't advertise this window for ChatGPT.")
+		let info = ["unifiedWindows": ["five_hour": ["utilization": 0.12]]]
+		session.apply(["type": "harness.usage", "provider": "codex", "rate_limit_info": info])
+		session.apply(["type": "rate_limit_event", "provider": "unknown", "rate_limit_info": info])
+		XCTAssertEqual(app.usage[.codex]?.first?.percent, 12)
+		XCTAssertEqual(app.usage[.claude]?.first?.percent, 31)
+		app.me?.profile?.email = "another@example.com"
+		XCTAssertTrue(app.usage.isEmpty)
+		await app.refresh()
+		XCTAssertEqual(app.usage[.claude]?.first?.percent, 31)
+		await app.disconnect(.claude)
+		session.apply(["type": "rate_limit_event", "rate_limit_info": info])
+		XCTAssertNil(app.usage[.claude])
+	}
+
+	func testWithoutAPlanTheWordsStayAndTheSelectedPlanOpensBeforeCreation() async {
 		let app = await TestApp.make(["no-claude"])
 		let session = app.current!
 		XCTAssertNil(session.id)
 		session.draft = "Hello there"
 		await session.send()
+		XCTAssertNil(session.id)
 		XCTAssertEqual(session.draft, "Hello there")
 		XCTAssertFalse(session.running)
 		XCTAssertFalse(session.items.contains { $0.kind == .user })
@@ -520,7 +711,7 @@ final class AppTests: XCTestCase {
 		await connect.prepare()
 		connect.code = "wrong"
 		await connect.submit()
-		XCTAssertNil(app.me?.claude)
+		XCTAssertNil(app.me?[.claude])
 		// The field is emptied for the next code, which the sheet reports as an edit like any other.
 		XCTAssertEqual(connect.code, "")
 		await connect.edited(from: "wrong", to: "")
@@ -530,7 +721,7 @@ final class AppTests: XCTestCase {
 		XCTAssertNil(connect.error)
 		connect.code = "abc123"
 		await connect.submit()
-		XCTAssertEqual(app.me?.claude?.state, "connected")
+		XCTAssertEqual(app.me?[.claude]?.state, "connected")
 	}
 
 	func testCodexRequiresAnOfferAndTerminalSignInBeforeSending() async {
@@ -551,7 +742,7 @@ final class AppTests: XCTestCase {
 		XCTAssertNil(connect.link)
 		await connect.prepare(check: true)
 		XCTAssertNotNil(connect.error)
-		XCTAssertNil(app.me?.codex)
+		XCTAssertNil(app.me?[.codex])
 		app.me = ordinary.me
 		app.sheet = nil
 		await session.send()
@@ -560,7 +751,8 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(session.draft, "Keep this draft")
 		app.fresh("p-harness", carry: true)
 		await app.current.send()
-		XCTAssertEqual(app.current.plan, .codex)
+		XCTAssertEqual(app.current.model, "gpt-6.3-astra")
+		XCTAssertNil(app.current.plan, "An unavailable model has no plan in this account’s catalog.")
 		XCTAssertNil(app.current.id)
 		XCTAssertEqual(app.current.draft, "Keep this draft")
 	}
@@ -581,13 +773,13 @@ final class AppTests: XCTestCase {
 		}
 		await connect.signInCodex()
 		XCTAssertEqual(connect.codexIssue, .cloudflare)
-		XCTAssertNil(app.me?.codex)
+		XCTAssertNil(app.me?[.codex])
 		await connect.signInCodex()
 		XCTAssertEqual(attempts, 2)
 		XCTAssertNil(connect.link)
 		XCTAssertFalse(connect.sending)
 		XCTAssertNotNil(connect.error)
-		XCTAssertNil(app.me?.codex)
+		XCTAssertNil(app.me?[.codex])
 	}
 
 	func testChatGPTIsSharedAcrossDevicesAndOnlyGPTModelsCanContinueTheSession() async throws {
@@ -600,12 +792,12 @@ final class AppTests: XCTestCase {
 		Platform.signInCodex = { _, _, _ in signIns += 1 }
 		await connect.signInCodex()
 		await phone.refresh()
-		XCTAssertEqual(phone.me?.codex?.state, "connected")
+		XCTAssertEqual(phone.me?[.codex]?.state, "connected")
 		// A stale sheet on another device must not replace an existing connection.
 		await PlanConnect(app: phone, plan: .codex).signInCodex()
 		XCTAssertEqual(signIns, 1)
 		phone.choose(model: "gpt-6.3-astra", effort: "max")
-		XCTAssertEqual(ScheduleForm(schedule: nil, project: nil, model: phone.model, effort: phone.effort).model, "gpt-6.3-astra")
+		XCTAssertEqual(ScheduleForm(app: phone).model, "gpt-6.3-astra")
 		phone.current.draft = "slow task"
 		await phone.current.send()
 		let id = try XCTUnwrap(phone.current.id)
@@ -656,12 +848,12 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(connect.link?.host, "accounts.google.com")
 		connect.code = "demo-code"
 		await connect.edited(from: "", to: connect.code)
-		XCTAssertEqual(app.me?.gemini?.state, "connected")
+		XCTAssertEqual(app.me?[.gemini]?.state, "connected")
 		XCTAssertEqual(session.draft, "Write a song")
 		await app.disconnect(.gemini)
 		XCTAssertTrue(app.plans.contains(.gemini))
-		XCTAssertNil(app.me?.gemini)
-		XCTAssertEqual(app.me?.claude?.state, "connected")
+		XCTAssertNil(app.me?[.gemini])
+		XCTAssertEqual(app.me?[.claude]?.state, "connected")
 
 		// Losing access while writing must not silently send the draft to another provider.
 		app.me = ordinary.me
@@ -686,9 +878,9 @@ final class AppTests: XCTestCase {
 		let stale = PlanConnect(app: other, plan: .gemini)
 		await stale.prepare()
 		XCTAssertNil(stale.link)
-		XCTAssertEqual(other.me?.gemini?.state, "connected")
+		XCTAssertEqual(other.me?[.gemini]?.state, "connected")
 		await other.refresh()
-		XCTAssertEqual(other.me?.gemini?.state, "connected")
+		XCTAssertEqual(other.me?[.gemini]?.state, "connected")
 		other.choose(model: "neon", effort: "high")
 		let a = other.current!
 		a.draft = "slow task"
@@ -708,14 +900,14 @@ final class AppTests: XCTestCase {
 		other.fresh(nil, carry: false)
 		let b = other.current!
 		XCTAssertEqual(b.model, "neon")
-		XCTAssertEqual(ScheduleForm(schedule: nil, project: nil, model: other.model, effort: other.effort).model, "neon")
+		XCTAssertEqual(ScheduleForm(app: other).model, "neon")
 		b.draft = "another task"
 		await b.send()
 		await reopened.stop()
 		await TestApp.wait("one stopped, the other completed") { !reopened.running && !b.running }
 		XCTAssertEqual(reopened.items.last?.kind, .stopped)
 		XCTAssertEqual(b.items.last?.kind, .end)
-		XCTAssertNil(b.items.last?.forkTurn)
+		await TestApp.wait("the Gemini workspace to save") { b.items.last?.forkTurn == 1 }
 		await app.disconnect(.gemini)
 		b.draft = "keep me"
 		await b.send()

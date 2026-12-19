@@ -3,11 +3,12 @@
 import { billingFor, readBilling } from "./billing";
 import { appsOf } from "./catalog";
 import { repositories } from "./checkout";
-import { claudeFor, looksLikeCode } from "./claude";
-import { codexFor, geminiFor } from "./runner";
+import { looksLikeCode } from "./claude";
+import { privateHome } from "./runner";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
-import { connectionRegistry, EFFORTS, MODELS, parseProject, parseSession, preferences, runnerFor, serverNames, sessionPreferences, validBranch, type Preferences, type Project } from "./projects";
+import { connectionRegistry, parseProject, parseSession, serverNames, validBranch, type Project } from "./projects";
+import { LEGACY_MODEL, enabled, modelChoices, planFor, plansFor, preferences, sessionPreferences, type Preferences } from "./providers";
 import { parseSchedule, validTimezone } from "./schedules";
 import { secretChange } from "./secrets";
 import { projectBase, type Message } from "./session";
@@ -32,7 +33,7 @@ import {
 	type Refusal,
 } from "./signin";
 import { cleanUp, type CleanupReport } from "./snapshots";
-import { TITLE_LENGTH, fallbackTitle, nameFor } from "./title";
+import { TITLE_LENGTH, nameFor } from "./title";
 
 export { Accounts } from "./accounts";
 export { GitEgress } from "./checkout";
@@ -77,7 +78,7 @@ function jpeg(value: unknown, limit: number): value is string {
 
 function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | undefined {
 	if (typeof body !== "object" || body === null) return undefined;
-	const { text, images, model = defaults.model ?? "opus", effort = defaults.effort ?? "high", branch, timezone, queue, followupId } = body as Record<string, unknown>;
+	const { text, images, model = defaults.model ?? LEGACY_MODEL, effort = defaults.effort ?? "high", branch, timezone, queue, followupId } = body as Record<string, unknown>;
 	if (images !== undefined && (!Array.isArray(images) || images.length > 4 || images.some(image => !jpeg(image?.data, 1_000_000) || !jpeg(image?.preview, 24_000)))) return undefined;
 	if (typeof text !== "string" || (!text.trim() && !images?.length) || text.length > MAX_MESSAGE_CHARS) return undefined;
 	if (branch !== undefined && !validBranch(branch)) return undefined;
@@ -109,7 +110,7 @@ async function cleanUpSnapshots(env: Env): Promise<CleanupReport | undefined> {
 			const [sessions, projects] = await Promise.all([registry.list(), registry.projects()]);
 			// A session that cannot answer stops the cleanup: deleting without knowing its snapshot could delete its disk.
 			const current = await Promise.all(sessions.map((session) => env.SESSION.getByName(session.id).savedDisks()));
-			const homes = await Promise.all([geminiFor(env, user)?.snapshotId(), codexFor(env, user)?.snapshotId()]);
+			const homes = await Promise.all(plansFor(env, user).map(({ id }) => id === "claude" ? undefined : privateHome(env, id).getByName(user).snapshotId()));
 			return [...current.flat(), ...homes, ...await prepareProjects(env, user, projects, true)];
 		}));
 		return lists.flat().filter((id) => id !== undefined);
@@ -206,8 +207,8 @@ async function handleOps(request: Request, env: Env, url: URL, collection?: stri
 
 	if (!action && method === "GET") {
 		const registry = env.REGISTRY.getByName(state.owner);
-		const [profile, sessions, claude] = await Promise.all([registry.profile(), registry.list(), registry.claudeInfo()]);
-		return json({ id, ...sessions.find((entry) => entry.id === id), account: { id: state.owner, ...profile, claude: claude ?? null }, ...state });
+		const [profile, sessions, plans] = await Promise.all([registry.profile(), registry.list(), registry.planStates(state.owner)]);
+		return json({ id, ...sessions.find((entry) => entry.id === id), account: { id: state.owner, ...profile, ...plans }, ...state });
 	}
 	// The stored log, as the page replays it: GET .../events?after=<seq>&limit=<n>.
 	if (action === "events" && method === "GET") {
@@ -268,9 +269,7 @@ export default {
 			return json({ error: "No such project." }, 404);
 		}
 		const registry = env.REGISTRY.getByName(connectionRegistry(user, scope ?? undefined));
-		const gemini = geminiFor(env, user);
-		const codex = codexFor(env, user);
-		const plans = { gemini: !!gemini, codex: !!codex };
+		const plans = plansFor(env, user);
 		const method = request.method;
 		if (collection === "repositories" && !id && method === "GET") {
 			const page = Number(url.searchParams.get("page") ?? "1");
@@ -282,13 +281,12 @@ export default {
 
 		// Plans are connected, ended, or null. Omit personal runners outside their owner's account.
 		if (collection === "me" && !id && method === "GET") {
-			const [profile, info] = await Promise.all([registry.profile(), registry.claudeInfo()]);
-			const ended = info && (info.endedAt !== undefined || info.expiresAt <= Date.now());
-			const claude = info ? { state: ended ? "ended" : "connected", connectedAt: info.connectedAt, expiresAt: info.expiresAt } : null;
-			return json({ profile: profile ?? null, claude, gemini: await gemini?.info(), codex: await codex?.info(), billing: !!billingFor(env, user) });
+			const [profile, states] = await Promise.all([registry.profile(), registry.planStates(user)]);
+			return json({ profile: profile ?? null, providers: plans, ...states, billing: !!billingFor(env, user) });
 		}
 
-		if (collection === "codex" && codex && !action) {
+		if (collection === "codex" && enabled(env, user, collection) && !action) {
+			const codex = env.CODEX.getByName(user);
 			if (method === "POST" && (!id || id === "check")) return json(await codex.prepareCodex(id === "check"));
 			if (!id && method === "DELETE") {
 				await codex.disconnect();
@@ -296,7 +294,8 @@ export default {
 			}
 		}
 
-		if (collection === "gemini" && gemini && !action) {
+		if (collection === "gemini" && enabled(env, user, collection) && !action) {
+			const gemini = env.GEMINI.getByName(user);
 			if (!id && method === "POST") {
 				const { reset } = (await request.json().catch(() => null) ?? {}) as { reset?: unknown };
 				return json(await gemini.open(typeof reset === "number" ? reset : undefined));
@@ -430,7 +429,9 @@ export default {
 				return json(await registry.calendar(from, to));
 			}
 			if ((!id && method === "POST") || (id && !action && method === "PUT")) {
-				const settings = parseSchedule(body, plans);
+				const data = body as Partial<Preferences> & { projectId?: string } | null;
+				const model = data && data.model === undefined ? await registry.defaultModel(user, typeof data.projectId === "string" ? data.projectId : null, id) : undefined;
+				const settings = parseSchedule(body, plans, model);
 				if ("error" in settings) return json(settings, 400);
 				const saved = await registry.scheduleSave(user, id ?? null, settings);
 				return json(saved, "error" in saved ? 409 : id ? 200 : 201);
@@ -475,10 +476,13 @@ export default {
 					if (!(await registry.projects()).some((p) => p.id === options.projectId && !p.archived)) return json({ error: "No such project." }, 404);
 					options.connections = await env.REGISTRY.getByName(connectionRegistry(user, options.projectId)).mcpUsable(appsOf(env));
 				}
+				options.model ??= await registry.defaultModel(user, options.projectId);
+				const plan = planFor(options.model, plans);
+				if (!plan) return json({ error: "Choose an available project model." }, 409);
 				const created = await registry.create(options);
 				if (!created) return json({ error: "This project is no longer available." }, 404);
 				const { session, setup } = created;
-				await env.SESSION.getByName(session.id).setOwner(user, setup, options.off, { provider: runnerFor(session.model) });
+				await env.SESSION.getByName(session.id).setOwner(user, { provider: plan.id, setup, off: options.off });
 				return json({ ...session, setup }, 201);
 			}
 			return json({ error: "Method not allowed" }, 405);
@@ -489,9 +493,10 @@ export default {
 		const defaults = await registry.preferencesFor(id);
 		if (!defaults) return json({ error: "No such session" }, 404);
 		const session = env.SESSION.getByName(id);
-		const runner = runnerFor(defaults.model);
+		const plan = planFor(defaults.model ?? LEGACY_MODEL, plans);
 
 		if (action === "fork" && method === "POST") {
+			if (!plan?.forks) return json({ error: "Forking is unavailable for this model." }, 409);
 			const { turn } = (await request.json().catch(() => null) ?? {}) as { turn?: number };
 			if (!turn || !Number.isSafeInteger(turn) || turn < 1) return json({ error: "Choose a completed reply." }, 400);
 			const fork = await registry.fork(user, id, turn);
@@ -509,7 +514,7 @@ export default {
 				const result = await registry.archive(id, archived);
 				return json(result, "error" in result ? 409 : 200);
 			}
-			if (preferences(data, plans) && runnerFor(data.model) === runner) {
+			if (plan && preferences(data, [plan])) {
 				await registry.setPreferences(id, data);
 				return json({ model: data.model, effort: data.effort });
 			}
@@ -532,16 +537,9 @@ export default {
 		if (action === "messages" && method === "POST") {
 			if (defaults.archived) return json({ error: "Restore the session before sending a message." }, 409);
 			const message = parseMessage(await request.json().catch(() => null), defaults);
-			if (!message) {
-				const error = runner === "codex" ? "Send text or images and choose a GPT model for this session."
-					: runner === "gemini" ? "Send text or images and choose Neon with low, medium, high or extra high effort."
-					: `Send JSON with text and optional images, model (${MODELS.join(", ")}) and effort (${EFFORTS.join(", ")}).`;
-				return json({ error }, 400);
-			}
-			if (runner === "gemini" && (await gemini?.info())?.state !== "connected") return json({ error: "Connect Gemini to send a message.", code: "gemini-missing" }, 409);
-			if (runner === "codex" && (await codex?.info())?.state !== "connected") return json({ error: "Connect ChatGPT to send a message.", code: "codex-missing" }, 409);
-			const token = runner ? undefined : await claudeFor(env, user);
-			if (!runner && !token) return json({ error: "Connect Claude to send a message.", code: "claude-missing" }, 409);
+			if (!plan) return json({ error: "This session’s model is no longer available." }, 409);
+			if (!message || (message.images && !plan.images)) return json({ error: `Send text or images and choose a model for this session. ${modelChoices([plan])}` }, 400);
+			if ((await registry.requirePlan(user, message.model)).error) return json({ error: `Connect ${plan.name} to send a message.`, code: `${plan.id}-missing` }, 409);
 			// Don't name a session for a message that failed checkout and went back to the composer.
 			const result = await session.send(message, id);
 			// Where the person is, from their browser or else their address, for schedules the agent proposes.
@@ -549,7 +547,7 @@ export default {
 			if (result.accepted && await registry.touch(id, timezone)) {
 				ctx.waitUntil(
 					(async () => {
-						const title = !message.text.trim() ? "Shared images" : token ? await nameFor(token, message.text) : fallbackTitle(message.text);
+						const title = await nameFor(session, message.model, message.text);
 						if (await registry.setTitle(id, title)) await session.announceTitle(title);
 					})(),
 				);

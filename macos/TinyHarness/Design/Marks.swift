@@ -356,16 +356,17 @@ struct RunMark: View {
 	}
 }
 
-// Effort is a stair of five steps, lit up to the one chosen, with the chosen step in red.
+// Effort is a stair of the available steps, lit up to the one chosen, with the chosen step in red.
 struct EffortStair: View {
 	let level: Int
+	let count: Int
 	var height: CGFloat = 12
 
 	var body: some View {
 		HStack(alignment: .bottom, spacing: 1.5) {
-			ForEach(0 ..< EFFORTS.count, id: \.self) { index in
+			ForEach(0 ..< count, id: \.self) { index in
 				Rectangle().fill(index == level ? Th.red : index < level ? Th.ink : Th.fillStrong)
-					.frame(width: 3, height: height * CGFloat(index + 1) / CGFloat(EFFORTS.count))
+					.frame(width: 3, height: height * CGFloat(index + 1) / CGFloat(count))
 			}
 		}
 		.frame(height: height, alignment: .bottom)

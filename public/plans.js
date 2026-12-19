@@ -1,0 +1,415 @@
+// The account's AI providers. Each CLI handles its own sign-in, outside the session.
+import { api } from "./api.js";
+import { state, providers, planFor, connected, hasDraft, usageKey, usagePlan, usageWindows } from "./state.js";
+import { $, el, icon, confirmAction, plural, timeOf } from "./ui.js";
+
+export const planHooks = { changed: () => {} };
+const byId = id => providers().find(plan => plan.id === id);
+
+// The stock CLIs have different sign-in requirements and retain different data on disconnect.
+const PROMPTS = {
+	claude: {
+		welcome: "Claude runs on your Pro or Max plan. It takes a minute, once.",
+		summary: "Claude sessions count toward your plan's limits, as Claude Code on your computer would.",
+		disconnect: "Claude sessions stop running on your plan until you connect it again. Your sessions and their files stay. To revoke the connection at Anthropic too, open claude.ai, then Settings, then Claude Code.",
+	},
+	gemini: {
+		welcome: "Antigravity uses your Google AI Pro or Ultra plan, without extra credits.",
+		summary: "Choose Gemini for a new session or a schedule. Antigravity uses your plan’s allowance and won’t spend extra credits.",
+		disconnect: "This removes the Gemini runtime and erases its conversation memory. Your messages stay visible and your project files stay intact.",
+	},
+	codex: {
+		welcome: "Codex runs on your private Cloudflare machine using your ChatGPT plan.",
+		summary: "Choose a GPT model for a new session or a schedule. Sessions and their threads share your ChatGPT allowance.",
+		disconnect: "This stops your Codex turns and removes the private machine and its conversation memory. Your messages and project files stay.",
+	},
+};
+
+// The welcome and sidebar follow the selected model, not whichever plan was connected last.
+export function renderPlan() {
+	const plan = state.view === "session" && planFor(state.current.model);
+	const active = connected(plan);
+	const subtitle = $("account-sub");
+	subtitle.classList.toggle("warn", state.view === "session" && !active);
+	$("connect-plan").hidden = !plan || active;
+	if (!plan) {
+		subtitle.textContent = state.view === "session" ? "Model unavailable" : `${plural(providers().filter(connected).length, "plan")} connected`;
+		return;
+	}
+	const { id, name } = plan;
+	const { current, project } = state;
+	const choosing = !current.id && !current.draft?.model && !hasDraft(current) && project?.defaultModel !== current.model
+		&& providers().length > 1 && !providers().some(connected);
+	const button = $("connect-plan-button");
+	if (choosing) {
+		subtitle.textContent = "No plan connected";
+		$("connect-plan-title").textContent = "Connect a plan";
+		$("connect-plan-text").textContent = "Use your own plan to run sessions on all your devices.";
+		button.textContent = "Connect";
+		button.onclick = () => $("plans").showModal();
+		return;
+	}
+	const ended = state.me[id]?.state === "ended";
+	subtitle.textContent = active ? `${name} plan` : ended ? `Reconnect ${name}` : `${name} not connected`;
+	if (active) return;
+	$("connect-plan-title").textContent = `${ended ? "Reconnect" : "Connect"} ${name}`;
+	$("connect-plan-text").textContent = ended ? `Your ${name} connection ended. Sign in again to keep working.`
+		: PROMPTS[id]?.welcome ?? `Sessions run on your ${name} plan.`;
+	button.textContent = ended ? "Reconnect" : "Connect";
+	button.onclick = () => openPlan(id);
+}
+
+// Keep each button in place so closing a plan returns focus to the same row, even after sign-in.
+let rows = [];
+function planRow({ id, name }) {
+	const row = el("button", "plan-row");
+	row.setAttribute("aria-haspopup", "dialog");
+	const mark = el("span", `plan-mark ${id}`);
+	const label = el("span", "server-text");
+	const status = el("span");
+	label.append(el("span", "server-name", name), status);
+	const action = el("span", "plan-action");
+	row.append(mark, label, action, icon("chevron-right"));
+	row.addEventListener("click", () => openPlan(id));
+	return { id, name, row, status, action };
+}
+
+export function renderPlans() {
+	const plans = providers();
+	if (!rows.length) {
+		// Only Claude reported usage before readings were keyed by provider. Never reuse a browser-wide reading.
+		const legacy = `usage:${state.me.profile?.email ?? ""}`;
+		if (!localStorage.getItem(usageKey("claude"))) recordUsage({ provider: "claude", rate_limit_info: cachedUsage(legacy) });
+		localStorage.removeItem(legacy);
+		localStorage.removeItem("usage");
+	}
+	if (rows.length !== plans.length || plans.some(({ id, name }, i) => id !== rows[i].id || name !== rows[i].name)) {
+		for (const { id } of rows) if (!byId(id)) localStorage.removeItem(usageKey(id));
+		rows = plans.map(planRow);
+		$("plan-list").replaceChildren(...rows.map(({ row }) => row));
+	}
+	if (!rows.length) $("plan-list").replaceChildren(el("p", "sessions-empty", "No providers are available for this account."));
+	for (const row of rows) {
+		const { id, status, action } = row;
+		const active = connected(row);
+		const ended = state.me[id]?.state === "ended";
+		status.className = active ? "badge badge-ok" : ended ? "badge badge-ended" : "badge";
+		status.textContent = active ? "Connected" : ended ? "Connection ended" : "Not connected";
+		action.textContent = active ? "Manage" : ended ? "Reconnect" : "Connect";
+		if (!active) localStorage.removeItem(usageKey(id));
+	}
+}
+
+function cachedUsage(key) {
+	try {
+		return JSON.parse(localStorage.getItem(key));
+	} catch {
+		localStorage.removeItem(key);
+	}
+}
+
+// A live reading updates only its own plan, even while someone is managing a different one.
+export function recordUsage(event, model) {
+	const plan = usagePlan(event, model);
+	if (!connected(plan)) return;
+	const windows = usageWindows(plan, event.rate_limit_info);
+	if (!windows.length) return;
+	const { connectedAt } = state.me[plan.id];
+	const key = usageKey(plan.id);
+	const at = timeOf(event);
+	const cached = cachedUsage(key);
+	if (at < connectedAt || (cached?.connectedAt === connectedAt && cached?.at > (at || 0))) return;
+	localStorage.setItem(key, JSON.stringify({ connectedAt, at, unifiedWindows: event.rate_limit_info.unifiedWindows }));
+	if (dialog.open && provider === plan.id) renderUsage(plan, windows);
+}
+
+function renderUsage(plan, windows) {
+	const usage = $("usage");
+	usage.hidden = !windows.length;
+	usage.title = `How much of your ${plan.name} plan's limits is used`;
+	usage.replaceChildren(
+		...windows.map(({ label, percent }) => {
+			const meter = el("div", `meter${percent >= 95 ? " full" : percent >= 75 ? " warn" : ""}`);
+			const track = el("div", "meter-track");
+			const fill = el("div", "meter-fill");
+			track.append(fill);
+			track.setAttribute("role", "meter");
+			track.setAttribute("aria-valuenow", String(percent));
+			track.setAttribute("aria-label", label);
+			meter.append(el("span", "", label), el("span", "meter-value", `${percent}%`), track);
+			requestAnimationFrame(() => fill.style.setProperty("--used", String(Math.min(100, percent) / 100)));
+			return meter;
+		}),
+	);
+}
+
+const dialog = $("plan");
+const form = $("plan-form");
+const codeField = $("plan-code");
+const link = $("plan-open");
+const button = $("plan-submit");
+let provider;
+let attempt = 0;
+const longDate = (time) => new Date(time).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+// What a refused connection means for the person. Claude Code's own wording is not shown: it speaks of a terminal.
+const CLAUDE_REFUSALS = {
+	code: "That code didn't work. Each code works once, for a few minutes. Open claude.ai again for a new one.",
+	policy: "Your Claude organization doesn't allow connecting Claude outside Anthropic's own apps. Ask its admin, or use a personal plan.",
+	"on-hold": "Anthropic has put this Claude account on hold. claude.ai has the details.",
+	failed: "Claude couldn't finish connecting. Open claude.ai again and try once more.",
+};
+const GEMINI_REFUSALS = {
+	code: "That code didn't work. Sign in again for a new code.",
+	failed: "Gemini couldn't connect. Try again with a Google AI Pro or Ultra account.",
+};
+
+// The dialog shows the two steps, or the connected plan. Both are in the dialog from the start, so it only swaps them.
+function showState(connected) {
+	const codex = provider === "codex";
+	form.hidden = connected || codex;
+	$("codex-setup").hidden = connected || !codex;
+	$("plan-done").hidden = !connected;
+	dialog.setAttribute("aria-labelledby", connected ? "plan-connected" : codex ? "codex-title" : "plan-title");
+	if (!connected) return;
+	const plan = byId(provider);
+	const info = state.me[provider];
+	$("plan-connected").textContent = `${plan.name} is connected`;
+	$("plan-summary").textContent = PROMPTS[provider]?.summary ?? `Sessions and their threads share your ${plan.name} allowance.`;
+	$("plan-name").textContent = provider === "gemini" ? "Google AI Pro or Ultra" : `Your ${plan.name} plan`;
+	$("plan-when").textContent = longDate(info.connectedAt);
+	$("plan-expiry").hidden = $("plan-until").hidden = !info.expiresAt;
+	if (info.expiresAt) $("plan-until").textContent = longDate(info.expiresAt);
+	const cached = cachedUsage(usageKey(provider));
+	renderUsage(plan, cached?.connectedAt === info.connectedAt ? usageWindows(plan, cached) : []);
+	codeField.value = "";
+	link.removeAttribute("href");
+}
+
+// The sign-in address takes a few seconds to prepare, so the dialog asks for it as soon as it opens.
+// Until it is there the button says so, at the same size.
+function setOpenLink(url) {
+	link.hidden = false;
+	$("plan-retry").hidden = true;
+	button.disabled = codeField.disabled = !url;
+	link.classList.toggle("busy", !url);
+	$("plan-step-open").classList.remove("done");
+	if (url) {
+		link.href = url;
+		link.removeAttribute("aria-disabled");
+	} else {
+		link.removeAttribute("href");
+		link.setAttribute("aria-disabled", "true");
+	}
+	$("plan-open-label").textContent = !url ? "Preparing sign-in" : provider === "gemini" ? "Open Google" : "Open claude.ai";
+}
+async function prepareSignIn(reset) {
+	const current = ++attempt;
+	$("plan-forget").disabled = true;
+	setOpenLink(null);
+	$("plan-retry").textContent = "Try again";
+	try {
+		const step = await api("POST", `/${provider}`, reset ? { reset } : undefined);
+		if (current !== attempt) return;
+		if (provider === "gemini" && step.gemini) {
+			state.me.gemini = step.gemini;
+			planHooks.changed();
+			return openPlan(provider);
+		}
+		if (step.step === "open" && (provider !== "gemini" || new URL(step.url).origin === "https://accounts.google.com")) {
+			if (reset) {
+				state.me.gemini = null;
+				planHooks.changed();
+				$("plan-forget").hidden = true;
+			}
+			return setOpenLink(step.url);
+		}
+		showError(step.reason);
+	} catch {
+		if (current !== attempt) return;
+		showError("failed");
+	} finally {
+		if (current === attempt) $("plan-forget").disabled = false;
+	}
+	link.hidden = true;
+	$("plan-retry").hidden = false;
+}
+$("plan-retry").addEventListener("click", () => {
+	clearError();
+	const plan = state.me[provider];
+	void prepareSignIn(provider === "gemini" && plan?.state === "ended" ? plan.connectedAt : undefined);
+});
+function showError(reason) {
+	const refusals = provider === "gemini" ? GEMINI_REFUSALS : CLAUDE_REFUSALS;
+	$("plan-error").textContent = refusals[reason] ?? refusals.failed;
+	if (reason === "code") codeField.setAttribute("aria-invalid", "true");
+}
+function clearError() {
+	$("plan-error").textContent = "";
+	codeField.removeAttribute("aria-invalid");
+}
+
+const command = $("codex-command");
+const copy = $("codex-copy");
+const check = $("codex-check");
+async function prepareCodex(verify) {
+	const current = ++attempt;
+	check.disabled = $("codex-forget").disabled = true;
+	copy.disabled = !command.value;
+	$("codex-error").textContent = "";
+	const step = await api("POST", verify ? "/codex/check" : "/codex").catch(() => null);
+	if (current !== attempt || !state.me) return;
+	check.disabled = $("codex-forget").disabled = false;
+	if (step?.step === "connected") {
+		state.me.codex = step.codex;
+		planHooks.changed();
+		showState(true);
+		$("plan-done").querySelector(".btn-primary").focus();
+	} else if (step?.step === "terminal" && /^[a-f0-9]{64}$/.test(step.instance)) {
+		command.value = `npx wrangler@4.172.0 containers ssh ${step.instance} -- sh /opt/codex-login.sh`;
+		copy.disabled = false;
+		check.textContent = "Check connection";
+		if (verify) $("codex-error").textContent = "Codex hasn’t confirmed your sign-in yet. Finish in Terminal and check again.";
+	} else {
+		check.textContent = "Try again";
+		$("codex-error").textContent = "Couldn’t reach your Codex machine. Try again in a moment.";
+	}
+}
+check.addEventListener("click", () => prepareCodex(!!command.value));
+command.addEventListener("click", () => command.select());
+copy.addEventListener("click", async () => {
+	try {
+		await navigator.clipboard.writeText(command.value);
+		copy.textContent = "Copied";
+	} catch {
+		command.select();
+		$("codex-error").textContent = "Copy the selected command in the field above.";
+	}
+});
+
+export function openPlan(id) {
+	const plan = byId(id);
+	if (!plan || state.me[id] === undefined) return;
+	const gemini = id === "gemini";
+	provider = id;
+	attempt++;
+	$("plan-mark").className = `plan-mark ${id}`;
+	$("disconnect-error").textContent = "";
+	form.reset();
+	clearError();
+	button.classList.remove("busy");
+	codeField.readOnly = false;
+	const active = connected(plan);
+	const ended = state.me[id]?.state === "ended";
+	showState(active);
+	const title = `${ended ? "reconnect" : "connect"} ${plan.name}`;
+	if (active || id === "codex") {
+		dialog.showModal();
+		if (active) return $("plan-done").querySelector(".btn-primary").focus();
+		$("codex-title").textContent = title;
+		$("codex-forget").hidden = !ended;
+		command.value = "";
+		copy.textContent = "Copy command";
+		check.textContent = "Check connection";
+		return prepareCodex(false);
+	}
+	$("plan-title").textContent = title;
+	if (gemini) {
+		$("plan-lede").textContent = ended
+			? "Your connection ended. Starting a new sign-in clears Gemini’s conversation memory. Your messages and project files stay."
+			: `${plan.models[0].label} runs through Antigravity on your Google AI Pro or Ultra plan. It won’t spend extra credits.`;
+	} else if (id === "claude") {
+		$("plan-lede").textContent = ended
+			? "Your Claude connection ended. Sign in again; your sessions and their files are untouched."
+			: "Sign in once to run Claude sessions on your plan, the way Claude Code does on your own computer.";
+	} else return;
+	$("plan-signin").textContent = gemini ? "Sign in with Google" : "Sign in on claude.ai";
+	$("plan-paste").textContent = gemini ? "Paste the code from Google" : "Paste the code Claude shows you";
+	codeField.placeholder = gemini ? "Code from Google" : "Code from claude.ai";
+	$("plan-assurance").textContent = gemini
+		? "You sign in on Google’s own page. Your password stays with Google, and your credentials never enter a session."
+		: "This is Claude Code's own sign-in. tiny-harness never sees your password, and the connection is encrypted and never placed in a session's machine.";
+	$("plan-forget").hidden = !ended;
+	$("plan-forget").disabled = false;
+	// Preparing a fresh Antigravity login replaces the old runtime. Don't do that just by opening the dialog.
+	if (gemini && ended) {
+		setOpenLink(null);
+		link.hidden = true;
+		$("plan-retry").textContent = "Reset and start sign-in";
+		$("plan-retry").hidden = false;
+	} else void prepareSignIn();
+	dialog.showModal();
+}
+dialog.addEventListener("close", () => {
+	if (dialog.open) return;
+	attempt++;
+	codeField.value = "";
+	link.removeAttribute("href");
+});
+
+// Sign-in opens in a new tab. The field waits for the code when the person comes back.
+link.addEventListener("click", (event) => {
+	if (!link.href) return event.preventDefault();
+	$("plan-step-open").classList.add("done");
+	clearError();
+	codeField.focus();
+});
+codeField.addEventListener("input", clearError);
+// A pasted code is sent at once; there is nothing else to do with it.
+codeField.addEventListener("paste", () => setTimeout(() => codeField.value.trim().length >= 8 && form.requestSubmit(), 0));
+form.addEventListener("submit", async (event) => {
+	event.preventDefault();
+	if (button.disabled || !dialog.open) return;
+	const current = attempt;
+	const id = provider;
+	button.disabled = $("plan-forget").disabled = true;
+	codeField.readOnly = true;
+	const slow = setTimeout(() => current === attempt && button.classList.add("busy"), 250);
+	const step = await api("POST", `/${id}/code`, { code: codeField.value.trim() }).catch(() => ({ step: "refused", reason: "failed" }));
+	clearTimeout(slow);
+	if (!state.me || state.me[id] === undefined) return;
+	if (step.step === "connected") {
+		state.me[id] = step[id];
+		planHooks.changed();
+	}
+	// The person may have closed this dialog and opened the other plan in the meantime.
+	if (current !== attempt) return;
+	button.classList.remove("busy");
+	button.disabled = $("plan-forget").disabled = false;
+	codeField.readOnly = false;
+	if (step.step === "connected") {
+		showState(true);
+		$("plan-done").querySelector(".btn-primary").focus();
+	} else {
+		showError(step.reason);
+		codeField.value = "";
+		// A code works once. Claude can supply the next link; Google needs a new request.
+		if (id === "gemini") void prepareSignIn();
+		else if (step.again) setOpenLink(step.again);
+	}
+});
+async function disconnect() {
+	const { id, name } = byId(provider);
+	const ok = await confirmAction({
+		title: `disconnect ${name}?`,
+		text: PROMPTS[id]?.disconnect ?? `You won’t be able to run ${name} sessions until you reconnect.`,
+		ok: "Disconnect",
+	});
+	if (!ok) return;
+	const current = ++attempt;
+	$("disconnect-error").textContent = "";
+	dialog.inert = true;
+	try {
+		await api("DELETE", `/${id}`);
+		if (!state.me || state.me[id] === undefined) return;
+		state.me[id] = null;
+		planHooks.changed();
+		if (current === attempt) dialog.close();
+	} catch (error) {
+		if (current === attempt) $("disconnect-error").textContent = error.message;
+	} finally {
+		dialog.inert = false;
+	}
+}
+$("plan-remove").addEventListener("click", disconnect);
+$("plan-forget").addEventListener("click", disconnect);
+$("codex-forget").addEventListener("click", disconnect);

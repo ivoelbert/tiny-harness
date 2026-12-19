@@ -1,8 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LineReader, classify, toStored } from "../src/events.ts";
+import { LineReader, classify, toStored, turnOutput } from "../src/events.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
+
+test("new runner events and old disks produce the same replay, with live content kept out of storage", () => {
+	for (const [event, replay] of [
+		[{ type: "tiny.open", conversation: "a", model: "neon" }, { type: "system", subtype: "init", session_id: "a", model: "neon" }],
+		[{ type: "tiny.start" }, { type: "stream_event", event: { type: "content_block_start", content_block: { type: "text" } } }],
+		[{ type: "tiny.delta", text: "hi" }, { type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "hi" } } }],
+		[{ type: "tiny.text", text: "hi" }, { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "hi" }] } }],
+		[{ type: "tiny.result", result: "hi", durationMs: 40 }, { type: "result", result: "hi", duration_ms: 40 }],
+		[{ type: "tiny.compacted" }, { type: "system", subtype: "compact_boundary" }],
+	]) {
+		const output = turnOutput(JSON.stringify(event), "gemini");
+		assert.deepEqual(output, turnOutput(JSON.stringify(replay), "gemini"));
+		assert.equal(output.kind, replay.type === "stream_event" ? "live" : "store");
+	}
+	const windows = { five_hour: { utilization: 0.4 } };
+	const usage = turnOutput(JSON.stringify({ type: "tiny.usage", windows }), "codex");
+	assert.equal(usage.kind, "store");
+	const { written_at, ...reading } = JSON.parse(usage.json);
+	assert.ok(Number.isFinite(Date.parse(written_at)));
+	assert.deepEqual(reading, { type: "harness.usage", provider: "codex", rate_limit_info: { unifiedWindows: windows } });
+});
 
 test("LineReader reports the offset just past each line, across chunk boundaries", () => {
 	const file = bytes('{"a":1}\n{"b":"é"}\n{"c":3}\npartial');

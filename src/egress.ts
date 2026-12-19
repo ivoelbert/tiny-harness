@@ -5,18 +5,18 @@ import { Client, SdkHttpError, StreamableHTTPClientTransport, UnauthorizedError,
 import { appsOf, catalogEntry } from "./catalog";
 import { githubToken } from "./checkout";
 import { authorize, claudeFor } from "./claude";
+import { ANTHROPIC_HOST } from "./claudeTurn";
 import { MCP_HOST, parseRoute, redact, summary, toKey } from "./mcp";
-import { connectionRegistry, plansFor } from "./projects";
+import { connectionRegistry } from "./projects";
+import { modelChoices, plansFor } from "./providers";
 import { checkModelRequest } from "./policy";
 import type { ScheduleInfo } from "./registry";
 import { workspaceTool } from "./runner";
-import { HOUR_STEPS, MAX_PROMPT_CHARS, WEEKDAYS, choiceHelp, localLabel, nextAfter, parseSchedule } from "./schedules";
+import { HOUR_STEPS, MAX_PROMPT_CHARS, WEEKDAYS, localLabel, nextAfter, parseSchedule } from "./schedules";
 import { SECRET_LOOKAHEAD, parseSecretProposal } from "./secrets";
 import type { Session } from "./session";
 import { MAX_THREAD_PROMPT_CHARS, MAX_WAIT_SECONDS, parseThread, parseThreadMessage, threadChoices, waitSeconds, type NewThread } from "./threads";
 import { fallbackTitle } from "./title";
-
-export const ANTHROPIC_HOST = "anthropic.internal";
 
 // Receives what Claude Code sends to http://anthropic.internal and adds the session owner's Claude credential.
 export class AnthropicEgress extends WorkerEntrypoint<Env, { user?: string }> {
@@ -300,7 +300,7 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 						? `Times are 24-hour and in the user's timezone, ${timezone}. Send "timezone" with an IANA name only when the user names another one.`
 						: `The user's timezone is not known yet, so times are read as UTC. Ask the user where they are and send "timezone" with the IANA name, such as "Europe/Berlin".`,
 					`"prompt" is the whole first message of every run. Write it for an agent that has not seen this conversation: what to do, in which repository or service, and what to reply with.`,
-					`Optional: ${choiceHelp(plans)} New schedules default to this session's model and effort.`,
+					`Optional: ${modelChoices(plans)} New schedules default to this session's model and effort.`,
 					"A proposal runs nothing. The user sees it as a card in this conversation, with its prompt, and starts or dismisses it there. Tell them that you proposed it and that it waits for them.",
 					`POST ${SCHEDULES}/<id> proposes a change to a schedule: send only the fields that change. GET ${SCHEDULES}/<id> shows one schedule with its prompt and latest runs.`,
 					"Only the user can start, pause, run, or delete a schedule, in Schedules in the harness.",

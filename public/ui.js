@@ -1,5 +1,6 @@
 // Small pieces every part of the page uses: finding and making elements, icons, the toast, confirming an action,
 // placing a popover by its button, and the words for durations.
+import { modelsFor } from "./state.js";
 
 export const $ = (id) => document.getElementById(id);
 
@@ -9,6 +10,18 @@ export const el = (tag, className, text) => {
 	if (text !== undefined) node.textContent = text;
 	return node;
 };
+
+// Project and schedule settings keep an unavailable model visible until the person replaces it.
+export function fillModels(field, model, ...before) {
+	const models = modelsFor();
+	field.replaceChildren(...before, ...models.map(({ label, value }) => new Option(label, value)));
+	if (model && !models.some(({ value }) => value === model)) {
+		const unavailable = new Option(`${model} (unavailable)`, model);
+		unavailable.disabled = true;
+		field.append(unavailable);
+	}
+	field.value = model ?? "";
+}
 
 const SVG = "http://www.w3.org/2000/svg";
 // An icon from the sprite in index.html.
@@ -94,7 +107,7 @@ export const duration = (ms) => {
 	return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 };
 export const shortDuration = (ms) => (ms < 1000 ? `${Math.max(1, Math.round(ms / 100)) / 10}s` : ms < 10_000 ? `${(ms / 1000).toFixed(1)}s` : duration(ms));
-// Claude Code stamps messages with `timestamp` and its other events with `written_at`.
+// The log can stamp events with either `timestamp` or `written_at`.
 export const timeOf = (event) => Date.parse(event.timestamp ?? event.written_at ?? "");
 // A title of 80 characters may be the start of the first message, which the Worker keeps when naming fails.
 export const titleText = (title) => (!title ? "New session" : title.length >= 80 ? `${title}…` : title);

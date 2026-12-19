@@ -23,7 +23,7 @@ struct ScheduleSheet: View {
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}
 		.sheet(isPresented: $editing) {
-			SheetStack { ScheduleEditor(schedule: schedule, form: ScheduleForm(schedule: schedule, project: nil, model: app.model, effort: app.effort)) }
+			SheetStack { ScheduleEditor(schedule: schedule, form: ScheduleForm(app: app, schedule: schedule)) }
 		}
 		// A schedule deleted here or elsewhere takes its sheet along.
 		.onChange(of: schedule?.settings == nil) { _, gone in if gone { dismiss() } }
@@ -40,7 +40,7 @@ struct ScheduleSheet: View {
 
 	private func page(_ schedule: Schedule, _ settings: ScheduleSettings) -> some View {
 		let schedules = app.schedules!
-		let meta = SessionModel.meta(settings.model, settings.effort)
+		let meta = app.meta(settings.model, settings.effort)
 		// The timezone is named only when the schedule keeps another one than the person is in.
 		let facts = [settings.when, Times.elsewhere(settings.timezone) ? Times.zoneName(settings.timezone) : nil, app.projectName(settings.projectId), meta]
 		return SheetPage(title: settings.name, lede: facts.compactMap { $0 }.joined(separator: " · "), width: 520) {
@@ -62,7 +62,7 @@ struct ScheduleSheet: View {
 			if let info = schedule.info, schedules.status(of: info) == .waiting {
 				Section(info.change ? "Change Proposed" : "Schedule Proposed") {
 					LabeledContent("When", value: info.when)
-					LabeledContent("Model", value: info.meta)
+					LabeledContent("Model", value: info.meta(in: app))
 					Text(info.prompt).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
 					LabeledContent("") {
 						HStack {
@@ -138,7 +138,7 @@ struct ScheduleEditorSheet: View {
 	}
 
 	var body: some View {
-		ScheduleEditor(schedule: nil, form: ScheduleForm(schedule: nil, project: project, model: app.model, effort: app.effort))
+		ScheduleEditor(schedule: nil, form: ScheduleForm(app: app, project: project))
 	}
 }
 
@@ -147,6 +147,7 @@ private struct ScheduleEditor: View {
 	@Environment(\.dismiss) private var dismiss
 	let schedule: Schedule?
 	@State var form: ScheduleForm
+	@State private var connection: Sheet?
 	@State private var error: String?
 	@State private var saving = false
 	@FocusState private var naming: Bool
@@ -220,22 +221,30 @@ private struct ScheduleEditor: View {
 			}
 			Section {
 				let models = app.newSessionModels
+				let provider = app.provider(for: form.model)
 				Picker("Model", selection: $form.model) {
-					if !models.contains(where: { $0.value == form.model }) {
-						Text("\(SessionModel.meta(form.model, nil)) (unavailable)").tag(form.model).disabled(true)
+					if provider == nil {
+						Text(form.model.isEmpty ? "No models available" : "\(form.model) (unavailable)").tag(form.model).disabled(true)
 					}
 					ForEach(models, id: \.value) { Text($0.label).tag($0.value) }
 				}
-				Picker("Effort", selection: $form.effort) {
-					ForEach(Plan(model: form.model).efforts, id: \.value) { Text($0.name).tag($0.value) }
+				if let provider, !provider.efforts.isEmpty {
+					Picker("Effort", selection: $form.effort) {
+						ForEach(provider.efforts, id: \.self) { Text(effortOption($0).name).tag($0) }
+					}
+				}
+				if let plan = provider?.plan, app.me?[plan]?.state != "connected" {
+					let action = app.me?[plan]?.state == "ended" ? "Reconnect" : "Connect"
+					Button("\(action) \(app.planName(plan))…") { connection = .plan(plan) }
 				}
 			}
 			if let error { Section { SheetError(text: error) } }
 		}
 		.toolbar {
 			ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-			ToolbarItem(placement: .confirmationAction) { Button(schedule == nil ? "Create" : "Save", action: submit).disabled(saving) }
+			ToolbarItem(placement: .confirmationAction) { Button(schedule == nil ? "Create" : "Save", action: submit).disabled(saving || form.model.isEmpty) }
 		}
+		.sheet(item: $connection) { SheetView(sheet: $0) }
 		.onAppear { naming = true }
 		.onChange(of: form.name) { if form.name.count > 64 { form.name = String(form.name.prefix(64)) } }
 	}

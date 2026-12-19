@@ -1,16 +1,16 @@
 // The page: sign in with Google or GitHub, connect a plan, list sessions, show one session's events as they arrive, and
 // send messages. Everything shown comes from the session's event log, so a reload or a second device shows the same.
-// The parts live in their own modules: ui.js (small shared pieces), api.js, state.js, claude.js, connections.js, and
+// The parts live in their own modules: ui.js (small shared pieces), api.js, state.js, plans.js, connections.js, and
 // transcript.js (drawing one session). This one ties them together.
 import { api, onSignedOut } from "./api.js";
-import { state, listed, familyRoot, archivedBy, hasDraft, readyToSend, NEON, CODEX, planFor, newSessionModels, effortsFor } from "./state.js";
+import { state, listed, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
-import { openPlan, planHooks, planNames, renderPlans } from "./claude.js";
+import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { openChannels } from "./channels.js";
-import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, showSetup, find } from "./projects.js";
-import { scheduleHooks, setSchedules, openCalendar, calendarPath, runDetail, timezone } from "./schedules.js";
-import { hooks, blankSession, show, mount, readingPosition, loader, pictureButton, showUserMessage, setRunning, paintRunning, setLive, showUsage, usageKey, setStatus, updateAct, stopTimer } from "./transcript.js";
+import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, refreshProjectModels, showSetup, find } from "./projects.js";
+import { scheduleHooks, setSchedules, openCalendar, calendarPath, runDetail, timezone, refreshScheduleModels } from "./schedules.js";
+import { hooks, blankSession, show, mount, readingPosition, loader, pictureButton, showUserMessage, setRunning, paintRunning, setLive, setStatus, updateAct, stopTimer } from "./transcript.js";
 
 state.current = blankSession(null);
 // Sessions opened in this tab, most recent last, so going back to one shows it at once and reads only newer events.
@@ -87,7 +87,7 @@ const SIGN_IN_ERRORS = {
 	failed: "The sign-in did not finish. Please try again.",
 };
 
-let providers = null;
+let signIns = null;
 async function showSignIn(reason = "") {
 	state.current.stream?.abort();
 	state.current = blankSession(null);
@@ -104,9 +104,9 @@ async function showSignIn(reason = "") {
 	const next = /^\/[sp]\//.test(location.pathname) ? location.pathname : location.pathname === "/schedules" ? location.pathname + location.search : params.get("next") ?? "/";
 	if (location.pathname !== "/signin") history.replaceState(null, "", next === "/" ? "/signin" : `/signin?next=${encodeURIComponent(next)}`);
 	$("signin-error").replaceChildren(...(SIGN_IN_ERRORS[reason] ? [icon("info"), el("span", "", SIGN_IN_ERRORS[reason])] : []));
-	providers ??= await fetch("/auth/providers").then((response) => response.json()).then((body) => body.providers, () => []);
+	signIns ??= await fetch("/auth/providers").then((response) => response.json()).then((body) => body.providers, () => []);
 	$("providers").replaceChildren(
-		...providers.map((provider) => {
+		...signIns.map((provider) => {
 			const link = el("a", "btn btn-secondary provider");
 			link.href = `/auth/${provider.id}${next === "/" ? "" : `?next=${encodeURIComponent(next)}`}`;
 			link.append(icon(provider.id), el("span", "", `Continue with ${provider.title}`));
@@ -118,7 +118,7 @@ async function showSignIn(reason = "") {
 			return link;
 		}),
 	);
-	if (providers.length === 0) $("signin-error").replaceChildren(icon("info"), el("span", "", "No way of signing in is set up yet. Whoever runs this tiny-harness adds Google or GitHub with npm run sign-in."));
+	if (signIns.length === 0) $("signin-error").replaceChildren(icon("info"), el("span", "", "No way of signing in is set up yet. Whoever runs this tiny-harness adds Google or GitHub with npm run sign-in."));
 }
 // Coming back with Back from a provider's page shows the buttons as they were.
 window.addEventListener("pageshow", (event) => {
@@ -126,8 +126,9 @@ window.addEventListener("pageshow", (event) => {
 });
 
 async function signOut() {
+	const readings = providers().map(({ id }) => usageKey(id));
 	await fetch("/auth/signout", { method: "POST" }).catch(() => {});
-	localStorage.removeItem(usageKey());
+	for (const key of readings) localStorage.removeItem(key);
 	location.replace("/signin");
 }
 
@@ -144,8 +145,6 @@ async function start() {
 	if (location.pathname === "/signin") history.replaceState(null, "", "/");
 	$("signin").hidden = true;
 	$("app").hidden = false;
-	// Before accounts, the last reading was kept under one key for everyone who used this browser.
-	localStorage.removeItem("usage");
 	renderAccount();
 	openLocation();
 	// Coming back from a provider's sign-in page: show the result where the sign-in started.
@@ -185,55 +184,35 @@ function renderAccount() {
 		img.src = "/auth/avatar";
 	}
 	renderPlans();
-	renderPlan();
-	// Claude's usage, from the last turn in this browser, while that plan is still the one connected.
-	if (me.claude?.state !== "connected") {
-		localStorage.removeItem(usageKey());
-		$("usage").hidden = true;
-	} else if ($("usage").hidden) showUsage(JSON.parse(localStorage.getItem(usageKey()) ?? "null"));
 }
-planHooks.changed = renderAccount;
-
-// The welcome and sidebar follow the selected model, not whichever plan was connected last.
-function activePlan() {
-	return state.view === "session" ? planFor(state.current.model) : "claude";
-}
-function renderPlan() {
-	const provider = activePlan();
-	const gemini = provider === "gemini";
-	const name = planNames[provider];
-	const status = state.me[provider]?.state;
-	const connected = status === "connected";
-	const ended = status === "ended";
-	$("account-sub").textContent = connected ? `${name} plan` : ended ? `Reconnect ${name}` : `${name} not connected`;
-	$("account-sub").classList.toggle("warn", !connected);
-	$("connect-claude").hidden = connected || state.me[provider] === undefined;
-	$("connect-claude-title").textContent = ended ? `Reconnect ${name}` : provider === "claude" ? "Connect your Claude plan" : `Connect ${name}`;
-	$("connect-claude-text").textContent = ended ? `Your ${name} connection ended. Sign in again to keep working.`
-		: provider === "codex" ? "Codex runs on your private Cloudflare machine using your ChatGPT plan."
-		: gemini ? "Neon uses your Google AI Pro or Ultra plan, without extra credits." : "Claude runs on your Pro or Max plan. It takes a minute, once.";
-	$("connect-claude-button").textContent = ended ? "Reconnect" : "Connect";
-}
-$("connect-claude-button").addEventListener("click", () => openPlan(activePlan()));
 
 // A turn can fail because the plan ended. Another device may also have changed it while this tab was away.
 let meTimer;
+let planRevision = 0;
+planHooks.changed = () => {
+	planRevision++;
+	renderAccount();
+	renderModelMenu();
+	if ($("project-editor").open) refreshProjectModels();
+	refreshScheduleModels();
+};
+
 function refreshPlans() {
 	clearTimeout(meTimer);
+	const revision = ++planRevision;
 	meTimer = setTimeout(async () => {
 		try {
 			const me = await api("GET", "/me");
-			if (!state.me || $("claude").open) return;
-			const eligibilityChanged = ["gemini", "codex"].some(name => (state.me[name] === undefined) !== (me[name] === undefined));
+			if (!state.me || revision !== planRevision || $("plan").open) return;
+			if (me.profile?.email !== state.me.profile?.email) return location.reload();
 			state.me = me;
-			renderAccount();
-			if (eligibilityChanged) renderWorkspace();
+			planHooks.changed();
 		} catch {}
 	}, 500);
 }
 hooks.turnFailed = refreshPlans;
 document.addEventListener("visibilitychange", () => {
-	if (document.hidden || (state.me?.gemini === undefined && state.me?.codex === undefined) || $("claude").open) return;
+	if (document.hidden || !state.me || $("plan").open) return;
 	refreshPlans();
 });
 
@@ -544,16 +523,6 @@ function startingPoint(project) {
 	return { scope: project.id, repo: project.repo, branch: project.branch };
 }
 
-function startingModel(project) {
-	const models = newSessionModels().map(({ value }) => value);
-	return [project?.defaultModel, localStorage.getItem("model")].find(model => models.includes(model)) ?? "opus";
-}
-
-// If a draft lost access, leave its provider alone until the person chooses another one.
-function unavailableDraft(session) {
-	return !session.id && hasDraft(session) && state.me[planFor(session.model)] === undefined;
-}
-
 function restoreLabel(row, target) {
 	if (target !== row) return "Restore parent session";
 	return row.parentId ? "Restore thread" : "Restore session";
@@ -588,11 +557,6 @@ function renderWorkspace() {
 		$("restore-session").onclick = () => updateRetention(archived, { archived: false });
 		$("checkout-error").hidden = true;
 	}
-	const hidden = !!archived || !availableModels().length || (!!state.project?.archived && !state.current.id);
-	if ($("composer").hidden !== hidden) {
-		$("composer").hidden = hidden;
-		if (!hidden) resizeInput();
-	}
 }
 
 function openSession(id, { history: how = "replace", projectId = null, carryDraft = false } = {}) {
@@ -611,21 +575,17 @@ function openSession(id, { history: how = "replace", projectId = null, carryDraf
 	let session = id ? opened.get(id) : blanks.get(projectId);
 	if (!session) {
 		session = blankSession(id);
-		// Sessions created before model preferences always use Claude.
-		if (id) session.model = row?.model ?? "opus";
+		session.model = row?.model;
 		session.effort = row?.effort ?? localStorage.getItem("effort");
 		if (!id && state.project) session.setup = startingPoint(state.project);
 		session.draft = row ? (row.draft ??= {}) : {};
 	}
-	if (!id && !session.sending && !hasDraft(session)) {
-		// Take the draft and its explicit choice, not the previous project's default.
-		if (carryDraft && !previous.id && hasDraft(previous)) {
-			if (unavailableDraft(previous)) previous.draft.model = previous.model;
-			session.draft = previous.draft;
-			previous.draft = {};
-			session.effort = previous.effort;
-		}
-		session.model = session.draft.model ?? startingModel(state.project);
+	// Only carry a draft into an empty composer. A project can supply its own default model.
+	if (carryDraft && session !== previous && !previous.id && !previous.sending && !session.sending && !hasDraft(session) && (hasDraft(previous) || previous.draft?.model)) {
+		session.model = sessionModel(previous, state.project, localStorage.getItem("model"), { projectChanged: true });
+		session.draft = previous.draft;
+		previous.draft = {};
+		session.effort = previous.effort;
 	}
 	state.current = session;
 	session.projectId = projectId;
@@ -737,6 +697,7 @@ window.addEventListener("focus", refreshSoon);
 hooks.threads = refreshSoon;
 scheduleHooks.refreshSessions = refreshSoon;
 hooks.fork = async (source, turn) => {
+	if (!planFor(source.model)?.forks) return;
 	try {
 		const fork = await api("POST", `/sessions/${source.id}/fork`, { turn });
 		if (!listed(fork.id)) state.sessions.unshift(fork);
@@ -763,7 +724,7 @@ projectHooks.updated = (project, modelChanged) => {
 	const blank = blanks.get(project.id);
 	if (blank && !blank.sending) {
 		blank.setup = startingPoint(project);
-		if (modelChanged && !blank.draft.model && !unavailableDraft(blank)) blank.model = startingModel(project);
+		if (modelChanged) blank.model = sessionModel(blank, project, localStorage.getItem("model"), { projectChanged: true });
 	}
 	if (state.current === blank && project.archived) return openSession(null);
 	renderWorkspace();
@@ -1031,6 +992,7 @@ function imagesChanged(draft) {
 	if (!state.me) return;
 	if (draft === state.current.draft) {
 		renderImages();
+		if (!state.current.id) renderModelMenu();
 		updateAct();
 	}
 	renderSessions();
@@ -1040,6 +1002,7 @@ input.addEventListener("paste", async (event) => {
 	const files = [...event.clipboardData.files].filter(file => file.type.startsWith("image/"));
 	if (!files.length) return;
 	event.preventDefault();
+	if (!planFor(state.current.model)?.images) return toast("Choose a model that accepts images to paste a picture.", "alert");
 	const { draft } = state.current;
 	draft.images ??= [];
 	if (draft.images.length + files.length + (state.current.sendingImages ?? 0) > 4) return toast("Send up to four images at a time.", "alert");
@@ -1078,7 +1041,10 @@ input.addEventListener("input", () => {
 	const { draft } = state.current;
 	const changed = Boolean(draft.text) !== Boolean(input.value);
 	draft.text = input.value;
-	if (changed) renderSessions();
+	if (changed) {
+		if (!state.current.id && !state.current.sending) renderModelMenu();
+		renderSessions();
+	}
 	resizeInput();
 	updateAct();
 });
@@ -1089,17 +1055,12 @@ input.addEventListener("keydown", (event) => {
 	}
 });
 
-// A session keeps its provider. Losing access makes its history read-only.
-function availableModels() {
-	const provider = state.current.id && planFor(listed(state.current.id)?.model ?? state.current.model);
-	return newSessionModels().filter(({ value }) => !provider || provider === planFor(value));
-}
-function choose({ model, effort }) {
+function choose({ model: selected, effort }) {
 	const { current } = state;
 	if (current.sending && !current.id) return;
-	const choice = { model: model ?? current.model, effort: effort ?? current.effort };
-	if (!availableModels().some((option) => option.value === choice.model)) return;
-	if (choice.model === NEON.value && choice.effort === "max") choice.effort = "xhigh";
+	const model = selected ?? current.model;
+	if (!modelsFor(current).some((option) => option.value === model)) return;
+	const choice = { model, effort: chosenEffort(effortsFor(model), effort ?? current.effort).value };
 	Object.assign(current, choice);
 	if (current.id) {
 		Object.assign(listed(current.id), choice);
@@ -1107,38 +1068,38 @@ function choose({ model, effort }) {
 			.then(() => api("PATCH", `/sessions/${current.id}`, choice))
 			.catch((error) => toast(error.message, "alert"));
 	} else {
-		if (model) {
-			current.draft.model = model;
-			localStorage.setItem("model", model);
+		if (selected) {
+			current.draft.model = selected;
+			localStorage.setItem("model", selected);
 		}
 		localStorage.setItem("effort", choice.effort);
 	}
 	renderModelMenu();
 }
 function renderModelMenu() {
-	const models = availableModels();
-	if (!models.length) {
-		renderPlan();
-		$("model-menu").hidePopover();
-		$("model-label").textContent = "Unavailable";
-		$("effort-label").textContent = "";
-		return;
-	}
-	const unavailable = unavailableDraft(state.current);
-	const chosenModel = (unavailable ? [NEON, ...CODEX] : models).find((option) => option.value === state.current.model) ?? models[0];
-	const efforts = effortsFor(chosenModel.value);
-	const fallback = state.current.effort === "max" ? "xhigh" : "high";
-	const chosenEffort = efforts.find((option) => option.value === state.current.effort) ?? efforts.find((option) => option.value === fallback);
-	const model = chosenModel.value;
-	const effort = chosenEffort.value;
-	Object.assign(state.current, { model, effort });
+	const { current, project } = state;
+	const model = sessionModel(current, project, localStorage.getItem("model"));
+	if (model !== current.model && !current.id) current.effort = localStorage.getItem("effort");
+	current.model = model;
+	const models = modelsFor(current);
+	const selected = models.find(option => option.value === model);
+	const efforts = effortsFor(model);
+	const effort = chosenEffort(efforts, current.effort);
+	if (effort) current.effort = effort.value;
 	renderPlan();
-	$("model-button").disabled = state.current.sending && !state.current.id;
-	$("model-button").classList.toggle("long-model", planFor(model) !== "claude");
-	const level = efforts.indexOf(chosenEffort);
-	$("model-label").textContent = unavailable ? "Unavailable" : chosenModel.label;
-	$("effort-label").textContent = chosenEffort.value === "medium" ? "Medium" : chosenEffort.label;
-	$("model-choices").hidden = models.length === 1;
+	current.log.classList.toggle("no-forks", !planFor(model)?.forks);
+	const hidden = current.id ? !selected || !!archivedBy(listed(current.id)) : !!project?.archived || (!models.length && !hasDraft(current));
+	if ($("composer").hidden !== hidden) {
+		$("composer").hidden = hidden;
+		if (!hidden) resizeInput();
+	}
+	if (hidden || !models.length) $("model-menu").hidePopover();
+	$("model-button").disabled = !models.length || (current.sending && !current.id);
+	$("model-button").classList.toggle("long-model", selected?.label.length > 8);
+	$("model-label").textContent = selected?.label ?? "Unavailable";
+	$("effort-label").textContent = effort?.value === "medium" ? effort.name : effort?.label ?? "";
+	// A draft may need to switch even when just one model remains.
+	$("model-choices").hidden = models.length === 1 && !!selected;
 	$("model-options").replaceChildren(
 		...models.map((option) => {
 			const item = el("button", "menu-item");
@@ -1152,12 +1113,14 @@ function renderModelMenu() {
 			return item;
 		}),
 	);
+	const level = efforts.indexOf(effort);
+	$("effort-choices").hidden = !effort;
 	$("effort-options").replaceChildren(
 		...efforts.map((option, index) => {
 			const item = el("button", index < level ? "lit" : "");
 			item.type = "button";
 			item.setAttribute("role", "radio");
-			item.setAttribute("aria-checked", String(option.value === effort));
+			item.setAttribute("aria-checked", String(option === effort));
 			item.setAttribute("aria-label", option.name);
 			const box = el("span", "step-box");
 			const step = el("span", "step");
@@ -1168,7 +1131,7 @@ function renderModelMenu() {
 			return item;
 		}),
 	);
-	$("effort-hint").textContent = chosenEffort.hint;
+	$("effort-hint").textContent = effort?.hint ?? "Choose an available model to continue.";
 }
 anchorPopover($("model-menu"), $("model-button"));
 $("model-menu").addEventListener("toggle", (event) => {
@@ -1183,8 +1146,9 @@ $("composer").addEventListener("submit", async (event) => {
 	if (!readyToSend(current.draft) || !current.ready || current.stopping || current.sending || $("composer").hidden) return;
 	const { images } = current.draft;
 	const plan = planFor(current.model);
-	if (state.me[plan] === undefined) return toast("This model is no longer available. Choose another model to send this draft.", "alert");
-	if (plan !== "claude" && state.me[plan]?.state !== "connected") return openPlan(plan);
+	if (!plan) return toast("This model is no longer available. Choose another model to send this draft.", "alert");
+	if (images?.length && !plan.images) return toast("Choose a model that accepts images or remove the pictures.", "alert");
+	if (!connected(plan)) return openPlan(plan.id);
 	const followupId = current.running ? crypto.randomUUID() : undefined;
 	const { projectId, model, effort, connections } = current;
 	const branch = !current.started && current.setup?.repo ? current.setup.branch : undefined;
@@ -1273,10 +1237,10 @@ $("composer").addEventListener("submit", async (event) => {
 			}
 		}
 		renderSessions();
-		const provider = planFor(model);
+		const provider = plan.id;
 		if (error.code === `${provider}-missing` && state.current === current && state.me[provider] !== undefined) {
 			state.me[provider] = state.me[provider] && { ...state.me[provider], state: "ended" };
-			renderAccount();
+			planHooks.changed();
 			openPlan(provider);
 		} else if (!current.checkoutError || state.current !== current) toast(error.message, "alert");
 	} finally {

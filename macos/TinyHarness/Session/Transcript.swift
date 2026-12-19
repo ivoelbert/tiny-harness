@@ -250,7 +250,7 @@ private struct ItemView: View, Equatable {
 				Rectangle().fill(item.kind == .stopped ? Th.red : Th.ink).frame(width: 7, height: 7)
 				Text(item.text).font(.jost(12.5)).foregroundStyle(Th.ink3)
 					.accessibilityIdentifier(item.kind == .stopped ? "turn-stopped" : "turn-end")
-				if let turn = item.forkTurn {
+				if let turn = item.forkTurn, session.provider?.forks == true {
 					Button {
 						Task { await session.fork(turn) }
 					} label: {

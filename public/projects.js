@@ -1,6 +1,6 @@
 import { api } from "./api.js";
-import { state, listed, archivedBy, hasDraft, newSessionModels, modelText } from "./state.js";
-import { $, el, icon, plural, toast, titleText } from "./ui.js";
+import { state, listed, archivedBy, hasDraft, modelText } from "./state.js";
+import { $, el, icon, plural, toast, titleText, fillModels } from "./ui.js";
 import { enabledServers, openConnections, startOAuth, titleOf } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { openSecrets } from "./secrets.js";
@@ -117,6 +117,9 @@ const fields = form.elements;
 const defaultMachine = fields.machine.value;
 const projectSettings = () => ({ defaultModel: fields.defaultModel.value || null, machine: fields.machine.value });
 let editing, repository;
+export function refreshProjectModels(model = fields.defaultModel.value) {
+	fillModels(fields.defaultModel, model, new Option("Last used", ""));
+}
 function edit(project, name = project?.name ?? "", settings = project) {
 	editing = project;
 	$("project-heading").textContent = project ? "Project settings" : "New project";
@@ -124,15 +127,7 @@ function edit(project, name = project?.name ?? "", settings = project) {
 	$("project-error").textContent = "";
 	$("archive").hidden = !project;
 	fields.name.value = name;
-	const model = settings?.defaultModel ?? "";
-	const models = newSessionModels();
-	fields.defaultModel.replaceChildren(new Option("Last used", ""), ...models.map(({ label, value }) => new Option(label, value)));
-	if (model && !models.some(({ value }) => value === model)) {
-		const unavailable = new Option(`${modelText({ model })} (unavailable)`, model);
-		unavailable.disabled = true;
-		fields.defaultModel.append(unavailable);
-	}
-	fields.defaultModel.value = model;
+	refreshProjectModels(settings?.defaultModel ?? "");
 	fields.machine.value = settings?.machine ?? defaultMachine;
 	selectRepo(project ?? {});
 	form.scrollTop = 0;
@@ -162,7 +157,7 @@ async function saveProject(project, data) {
 		// Leave an unchanged model in place even if its plan is no longer available.
 		if (project && project.defaultModel === data.defaultModel) delete data.defaultModel;
 		const saved = await api(project ? "PUT" : "POST", project ? `/projects/${project.id}` : "/projects", data);
-		const modelChanged = (project?.defaultModel ?? null) !== (saved.defaultModel ?? null);
+		const modelChanged = project?.defaultModel !== saved.defaultModel;
 		if (project) Object.assign(project, { defaultModel: undefined, machine: undefined }, saved);
 		else state.projects.push(saved);
 		projectHooks.updated(project ?? saved, modelChanged);
@@ -282,7 +277,7 @@ export function showSetup() {
 	const line = (name, value) => details.append(el("p", "field-label", name), el("p", "sheet-lede", value));
 	line(choose ? "Repository" : "Started from", setup?.repo ? setup.repo + (choose ? "" : ` · ${setup.branch}`) : "Empty workspace");
 	if (setup?.instructions) line("Instructions", setup.instructions);
-	line("Model and effort", `${$("model-label").textContent} · ${$("effort-label").textContent}`);
+	line("Model and effort", modelText(current) || "Unavailable");
 	line(`Connections · ${projectOf(setup?.scope)?.name ?? "Account"}`, enabledServers(current.connections).map(titleOf).join(", ") || "None");
 	$("branch").parentNode.hidden = $("branch").disabled = !choose;
 	$("branch").value = setup?.branch ?? "";

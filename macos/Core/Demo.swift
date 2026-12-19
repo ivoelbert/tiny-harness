@@ -11,6 +11,7 @@ actor Demo: Transport {
 	// A failed billing request succeeds the next time, so Try Again works in the demo.
 	private var state: Set<String>
 	private var me: [String: Any]
+	private let catalog: [ModelProvider]
 	private let bill: [String: Any]
 	private var sessions: [[String: Any]]
 	private var projects: [[String: Any]]
@@ -39,14 +40,19 @@ actor Demo: Transport {
 		self.state = state
 		let empty = state.contains("empty")
 		var me = read("me.json") as? [String: Any] ?? [:]
-		if state.contains("no-claude") { me["claude"] = NSNull() }
-		if state.contains("claude-ended"), var claude = me["claude"] as? [String: Any] { claude["state"] = "ended"; me["claude"] = claude }
-		for plan in ["gemini", "codex"] {
+		let definitions = read("providers.json") as? [[String: Any]] ?? []
+		for plan in definitions.compactMap({ $0["id"] as? String }) {
 			if state.contains("no-\(plan)") { me[plan] = NSNull() }
 			if state.contains(plan) || state.contains("\(plan)-ended") {
-				me[plan] = ["state": state.contains("\(plan)-ended") ? "ended" : "connected", "connectedAt": Date().timeIntervalSince1970 * 1000]
+				var info = me[plan] as? [String: Any] ?? ["connectedAt": Date().timeIntervalSince1970 * 1000]
+				info["state"] = state.contains("\(plan)-ended") ? "ended" : "connected"
+				me[plan] = info
 			}
+			if state.contains("hide-\(plan)") { me[plan] = nil }
 		}
+		let offered = definitions.filter { me[$0["id"] as? String ?? ""] != nil }
+		me["providers"] = offered
+		catalog = (try? JSONDecoder().decode([ModelProvider].self, from: JSONSerialization.data(withJSONObject: offered))) ?? []
 		if state.contains("no-billing") { me["billing"] = false }
 		self.me = me
 		var bill = read("billing.json") as? [String: Any] ?? [:]
@@ -163,7 +169,7 @@ actor Demo: Transport {
 				if let deadline = (row["deleteAt"] ?? row["ephemeralUntil"]) as? Double, deadline <= now(), let id = row["id"] as? String { erase(id) }
 			}
 			return sessions.filter { query["runs"] == "1" || $0["run"] as? Bool != true }
-		case ("POST", "sessions", 1): return create(body)
+		case ("POST", "sessions", 1): return try create(body)
 		case ("GET", "sessions", 2): return try view(of: at(1)!)
 		case ("PATCH", "sessions", 2):
 			let index = try session(at(1)!)
@@ -266,17 +272,17 @@ actor Demo: Transport {
 			return ["step": "connected", "gemini": gemini]
 		case ("DELETE", let plan?, 1) where (plan == "gemini" || plan == "codex") && me[plan] != nil:
 			me[plan] = NSNull()
-			for row in sessions where Plan(model: row["model"] as? String).rawValue == plan {
+			for row in sessions where provider(of: row)?.id == plan {
 				if let id = row["id"] as? String { turns[id]?.cancel() }
 			}
 			return [:] as [String: Any]
-		case ("POST", "claude", 1): return ["step": "open", "url": "https://claude.ai/demo"]
-		case ("POST", "claude", 2) where at(1) == "code":
+		case ("POST", "claude", 1) where me["claude"] != nil: return ["step": "open", "url": "https://claude.ai/demo"]
+		case ("POST", "claude", 2) where at(1) == "code" && me["claude"] != nil:
 			if body["code"] as? String == "wrong" { return ["step": "refused", "reason": "code", "again": "https://claude.ai/demo"] }
 			let claude: [String: Any] = ["state": "connected", "connectedAt": now(), "expiresAt": now() + 30 * 86_400_000]
 			me["claude"] = claude
 			return ["step": "connected", "claude": claude]
-		case ("DELETE", "claude", 1):
+		case ("DELETE", "claude", 1) where me["claude"] != nil:
 			me["claude"] = NSNull()
 			return [:] as [String: Any]
 
@@ -315,6 +321,11 @@ actor Demo: Transport {
 
 	// ---- Sessions ----
 
+	private func provider(of row: [String: Any]) -> ModelProvider? {
+		let model = row["model"] as? String ?? SessionRow.legacyModel
+		return catalog.first { $0.offers(model) }
+	}
+
 	private func session(_ id: String) throws -> Int {
 		guard let index = sessions.firstIndex(where: { $0["id"] as? String == id }) else { throw Refusal(message: "No such session", code: "404", status: 404) }
 		return index
@@ -334,12 +345,13 @@ actor Demo: Transport {
 
 	private func log(_ id: String) -> [(seq: Int, event: [String: Any])] {
 		if let log = logs[id] { return log }
+		let forks = sessions.first { $0["id"] as? String == id }.flatMap { provider(of: $0) }?.forks == true
 		let text = (try? String(contentsOf: dir.appending(path: "\(id).jsonl"), encoding: .utf8)) ?? ""
 		var log: [(seq: Int, event: [String: Any])] = []
 		for line in text.split(separator: "\n") {
 			guard let event = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
 			log.append((log.count + 1, event))
-			if event["type"] as? String == "harness.turn_end", event["exitCode"] as? Int == 0, event["stopped"] as? Bool != true, let turn = event["turn"] as? Int {
+			if forks, event["type"] as? String == "harness.turn_end", event["exitCode"] as? Int == 0, event["stopped"] as? Bool != true, let turn = event["turn"] as? Int {
 				log.append((log.count + 1, saved(turn)))
 			}
 		}
@@ -352,12 +364,13 @@ actor Demo: Transport {
 	}
 
 	private func fork(_ source: String, turn: Int?) throws -> [String: Any] {
-		let row = sessions[try session(source)]
+		var row = sessions[try session(source)]
+		row["model"] = row["model"] as? String ?? SessionRow.legacyModel
 		let history = log(source)
 		guard let turn, let end = history.firstIndex(where: { $0.event["type"] as? String == "harness.saved" && $0.event["turn"] as? Int == turn }) else {
 			throw Refusal(message: "The saved workspace for this reply is no longer available.", status: 409)
 		}
-		let id = create(row)["id"] as! String
+		let id = try create(row)["id"] as! String
 		sessions[0]["title"] = "Fork of \(row["title"] as? String ?? "Untitled session")"
 		choices[id] = choices[source]
 		let omitted = ["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.secret", "harness.secret_answer"]
@@ -381,8 +394,9 @@ actor Demo: Transport {
 		return ["setup": made, "started": !log(id).isEmpty, "connections": choices[id] ?? (made["connections"].map { ["on": $0] } ?? ["off": [String]()])]
 	}
 
-	private func create(_ body: [String: Any]) -> [String: Any] {
-		var row: [String: Any] = ["id": id("session"), "title": "", "createdAt": now(), "updatedAt": now(), "running": false, "run": false, "model": body["model"] ?? "opus", "effort": body["effort"] ?? "high"]
+	private func create(_ body: [String: Any]) throws -> [String: Any] {
+		guard let model = body["model"] as? String, catalog.contains(where: { $0.offers(model) }) else { throw Refusal(message: "Choose an available model.") }
+		var row: [String: Any] = ["id": id("session"), "title": "", "createdAt": now(), "updatedAt": now(), "running": false, "run": false, "model": model, "effort": body["effort"] ?? "high"]
 		if let project = body["projectId"] { row["projectId"] = project }
 		if let branch = body["branch"] { row["branch"] = branch }
 		sessions.insert(row, at: 0)
@@ -425,9 +439,9 @@ actor Demo: Transport {
 			throw Refusal(message: "Restore the session before sending a message.", status: 409)
 		}
 		let text = body["text"] as? String ?? ""
-		let plan = Plan(model: sessions[index]["model"] as? String)
-		if (me[plan.rawValue] as? [String: Any])?["state"] as? String != "connected" {
-			return ["accepted": false, "reason": "Connect your \(plan.name) plan to send messages.", "code": "\(plan.rawValue)-missing"]
+		guard let provider = provider(of: sessions[index]) else { throw Refusal(message: "This model is unavailable.") }
+		if (me[provider.id] as? [String: Any])?["state"] as? String != "connected" {
+			return ["accepted": false, "reason": "Connect your \(provider.name) plan to send messages.", "code": "\(provider.id)-missing"]
 		}
 		if text.contains("no branch") { return ["accepted": false, "reason": "The branch “\(body["branch"] as? String ?? "main")” does not exist in this repository.", "code": "checkout"] }
 		let busy = sessions[index]["running"] as? Bool == true
@@ -435,7 +449,7 @@ actor Demo: Transport {
 		sessions[index]["updatedAt"] = now()
 		sessions[index]["run"] = false
 		if sessions[root]["ephemeralUntil"] != nil { sessions[root]["ephemeralUntil"] = now() + Self.week }
-		var message: [String: Any] = ["text": text, "model": body["model"] ?? "opus", "effort": body["effort"] ?? "high"]
+		var message: [String: Any] = ["text": text, "model": body["model"] ?? sessions[index]["model"] ?? SessionRow.legacyModel, "effort": body["effort"] ?? sessions[index]["effort"] ?? "high"]
 		if let images = body["images"] as? [[String: String]] { message["previews"] = images.compactMap { $0["preview"] } }
 		message["followupId"] = body["followupId"]
 		if busy {
@@ -539,7 +553,7 @@ actor Demo: Transport {
 		let next = queues[id]?.first
 		if next != nil { end["continuing"] = true }
 		emit(id, end)
-		if !stopped && !failed && Plan(model: sessions.first(where: { $0["id"] as? String == id })?["model"] as? String) == .claude { emit(id, saved(turn)) }
+		if !stopped, !failed, let row = sessions.first(where: { $0["id"] as? String == id }), provider(of: row)?.forks == true { emit(id, saved(turn)) }
 		if let next {
 			queues[id]?.removeFirst()
 			begin(id, next)
@@ -740,7 +754,7 @@ actor Demo: Transport {
 			let number = Int(at / 60_000)
 			let state = number % 11 == 0 ? "failed" : number % 13 == 0 ? "skipped" : "done"
 			var run: [String: Any] = ["id": number, "schedule": id, "at": at, "state": state]
-			if state == "skipped" { run["reason"] = "Claude was not connected" } else {
+			if state == "skipped" { run["reason"] = "The plan was not connected" } else {
 				run["startedAt"] = at + 2000
 				run["endedAt"] = at + 2000 + Double(40 + number % 200) * 1000
 			}

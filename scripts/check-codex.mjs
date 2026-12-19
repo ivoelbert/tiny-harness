@@ -9,10 +9,11 @@ import { createInterface } from "node:readline";
 import { json } from "node:stream/consumers";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { classify, toStored } from "../src/events.ts";
+import { classify, toStored, turnOutput } from "../src/events.ts";
 import { CODEX_SERVER, CODEX_TURN } from "../src/privateCodex.ts";
 import { PRIVATE_FORK } from "../src/privateFork.ts";
 import { CODEX_PROMPT, THREADS_PROMPT } from "../src/prompt.ts";
+import { TITLE_PROMPT } from "../src/title.ts";
 import { command, fixture } from "./codex-fixture.mjs";
 
 const runner = fileURLToPath(new URL("./codex-turn.mjs", import.meta.url));
@@ -125,7 +126,7 @@ supports_websockets=false
 		const workspace = resume.length ? "/mcp/resumed" : text === "Sibling question" ? "/mcp/sibling" : "/mcp";
 		const proc = execFile(process.execPath, ["--input-type=module", "-e", CODEX_TURN, endpoint, "gpt-6.3-astra", "high", url + workspace, ...resume], { cwd: home, env, timeout: 10000 }, (error, stdout) => {
 			if (error) reject(error);
-			else resolve(stdout.trim().split("\n").map(line => JSON.parse(line)));
+			else resolve(stdout.trim().split("\n").map(line => JSON.parse(turnOutput(line, "codex").json)));
 		});
 		// Existing sessions started before the thread instructions were added.
 		const prompt = text === "First question" ? "Use the remote workspace." : CODEX_PROMPT;
@@ -147,7 +148,8 @@ supports_websockets=false
 	assert.notEqual(first[0].session_id, sibling[0].session_id);
 	assert.equal(sibling.at(-1).result, "Sibling reply");
 	assert.equal(existsSync(join(home, "note.txt")), false);
-	assert.deepEqual(first.map(event => event.type), ["system", "assistant", "result"]);
+	assert.deepEqual(first.filter(event => classify(event) === "store").map(event => event.type), ["system", "assistant", "result"]);
+	assert.equal(first.map(event => event.event?.delta?.text).join(""), "First reply 🐝");
 	assert.equal(first.at(-1).result, "First reply 🐝");
 	assert.ok(first[0].session_id);
 	assert.ok(await history(sibling[0].session_id));
@@ -169,4 +171,15 @@ supports_websockets=false
 	assert.equal(await history(first[0].session_id), tip);
 	await assert.rejects(turn("Missing thread", "00000000-0000-0000-0000-000000000000"));
 	assert.equal(requests.length, 6);
+
+	const name = await new Promise((resolve, reject) => {
+		const proc = execFile(process.execPath, ["--input-type=module", "-e", CODEX_TURN, endpoint, "gpt-6.3-astra", "low"], { cwd: home, env, timeout: 10000 }, (error, stdout) => {
+			if (error) reject(error);
+			else resolve(stdout.trim());
+		});
+		proc.stdin.end(JSON.stringify({ title: true, prompt: TITLE_PROMPT, text: "Name this session" }));
+	});
+	assert.equal(name, "Check the shell");
+	assert.doesNotMatch(JSON.stringify(requests.at(-1)), /mcp__tiny|Sibling question|First question/);
+	assert.equal(await history(first[0].session_id), tip);
 });

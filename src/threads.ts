@@ -5,7 +5,7 @@
 // reaches it.
 
 // With its extension, so that Node can load this file in the tests.
-import { CODEX_MODELS, EFFORTS, MODELS, runnerFor, sessionPreferences, type Preferences } from "./projects.ts";
+import { LEGACY_MODEL, modelChoices, planFor, sessionPreferences, type Preferences } from "./providers.ts";
 
 export const MAX_THREAD_PROMPT_CHARS = 100_000;
 // The longest a request waits for threads to finish. Claude Code ends a command after two minutes by default.
@@ -21,11 +21,9 @@ export type ThreadReply = { state: ThreadState; reply: string | null; error: str
 
 const PROMPT_HELP = `"prompt" is the thread's first message, up to ${MAX_THREAD_PROMPT_CHARS} characters. Write it for an agent that has not seen this conversation.`;
 
-export function threadChoices(model?: Preferences["model"]) {
-	const runner = runnerFor(model);
-	const models = runner === "codex" ? CODEX_MODELS : runner === "gemini" ? ["neon"] : MODELS;
-	const efforts = runner === "gemini" ? EFFORTS.filter(e => e !== "max") : EFFORTS;
-	return `On this plan, "model": ${models.join(", ")}. "effort": ${efforts.join(", ")}.`;
+export function threadChoices(model: Preferences["model"] = LEGACY_MODEL) {
+	const plan = planFor(model);
+	return plan ? modelChoices([plan]) : "This model is no longer available.";
 }
 
 function fields(input: unknown, allowed: string[]): Record<string, unknown> | { error: string } {
@@ -36,7 +34,7 @@ function fields(input: unknown, allowed: string[]): Record<string, unknown> | { 
 }
 
 function parsePrompt(body: Record<string, unknown>, defaults: Partial<Preferences>): ThreadMessage | { error: string } {
-	const { prompt, model = defaults.model ?? "opus", effort = defaults.effort ?? "high" } = body;
+	const { prompt, model = defaults.model ?? LEGACY_MODEL, effort = defaults.effort ?? "high" } = body;
 	if (typeof prompt !== "string" || prompt.trim() === "" || prompt.length > MAX_THREAD_PROMPT_CHARS) return { error: PROMPT_HELP };
 	const choice = { model, effort };
 	if (!sessionPreferences(choice, defaults.model)) return { error: threadChoices(defaults.model) };

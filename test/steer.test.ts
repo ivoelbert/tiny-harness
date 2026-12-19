@@ -1,22 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { CLAUDE_TURN, claudeInput } from "../src/claudeTurn.ts";
 import { CODEX_TURN } from "../src/privateCodex.ts";
-
-const hooks = registerHooks({
-	resolve(name, context, next) {
-		if (name === "cloudflare:workers") return { shortCircuit: true, url: "data:text/javascript,export class WorkerEntrypoint {} export class DurableObject {}" };
-		if (context.parentURL?.endsWith(".ts") && /^\.\/\w+$/.test(name)) name += ".ts";
-		return next(name, context);
-	},
-});
-const { NEON_TURN, STEER } = await import("../src/runner.ts");
-hooks.deregister();
+import { NEON_TURN } from "../src/privateGemini.ts";
+import { STEER } from "../src/process.ts";
 
 function turn(t) {
 	const dir = mkdtempSync(join(tmpdir(), "steer-"));
@@ -66,6 +57,13 @@ globalThis.WebSocket = class {
       assert.deepEqual(params, { threadId: "thread", expectedTurnId: "active", input: [
         { type: "image", url: "data:image/jpeg;base64,abc" }, { type: "text", text: "also" },
       ] });
+      const usage = rateLimits => reply({ method: "account/rateLimits/updated", params: { rateLimits } });
+      const primary = { windowDurationMins: 300, usedPercent: 37 };
+      usage({ limitId: "other", primary });
+      usage({ limitId: "codex", credits: { balance: "private" }, primary });
+      usage({ secondary: { windowDurationMins: 10080, usedPercent: 0 } });
+      usage({ primary });
+      reply({ method: "item/agentMessage/delta", params: { threadId: "sibling", turnId: turn.id, delta: "private" } });
       reply({ method: "item/completed", params: { threadId: "thread", turnId: turn.id, item: { type: "agentMessage", text: "answer" } } });
       reply({ method: "turn/completed", params: { threadId: "thread", turn } });
       reply(${accepted} ? { id, result: { turnId: turn.id } } : { id, error: { message: "No active turn" } });
@@ -73,6 +71,11 @@ globalThis.WebSocket = class {
   }
 };
 ${CODEX_TURN}`, "endpoint", "model", "high", "url");
+	assert.doesNotMatch(JSON.stringify(events), /private/);
+	assert.deepEqual(events.filter(e => e.type === "tiny.usage").map(e => e.windows), [
+		{ five_hour: { utilization: 0.37 } },
+		{ five_hour: { utilization: 0.37 }, seven_day: { utilization: 0 } },
+	]);
 	assert.deepEqual(events.filter(e => e.type === "tiny.delivered"), accepted ? [{ type: "tiny.delivered", id: "second" }] : []);
 	assert.equal(events.at(-1).result, "answer");
 });
@@ -94,6 +97,6 @@ writeFileSync("steer-0000000002-c", JSON.stringify({ id: "c", text: "late" }));
 emit({ event: "result", result: { status: "SUCCESS", response: steps, duration_seconds: 1 } });
 `, { mode: 0o700 });
 	const events = run(NEON_TURN, resolve("scripts/neon-turn.mjs"), dir, "high", "url", "chat");
-	assert.deepEqual(events.find(e => e.type === "result").result, [null, [{ userMessage: "second" }, { userMessage: "third" }], []]);
+	assert.deepEqual(events.find(e => e.type === "tiny.result").result, [null, [{ userMessage: "second" }, { userMessage: "third" }], []]);
 	assert.deepEqual(events.filter(e => e.type === "tiny.delivered").map(e => e.id), ["b", "a"]);
 });

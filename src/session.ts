@@ -1,18 +1,21 @@
 // One session: a Durable Object that owns one container, the session's event log, and the open page streams.
 //
-// A turn is one run of the agent CLI inside the container. It runs detached from this object and
+// A turn is one run of the agent CLI in the workspace or its private home. It runs detached and
 // writes its events to a file, so the turn survives this object being evicted or redeployed. This object
 // follows that file, copies the events into its SQLite log, and forwards them to open pages.
 import { DurableObject } from "cloudflare:workers";
 import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
-import { CLAUDE_TURN, claudeInput } from "./claudeTurn";
+import { ANTHROPIC_HOST, CLAUDE_ENV, CLAUDE_TITLE, claudeCommand, claudeInput } from "./claudeTurn";
 import { history, indexConversation, match } from "./conversations";
-import { ANTHROPIC_HOST, GITHUB_HOSTS, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST } from "./egress";
-import { LineReader, classify, toStored, type Line } from "./events";
+import { GITHUB_HOSTS, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST } from "./egress";
+import { LineReader, shellCall, shellResult, turnOutput, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
 import { JOBS } from "./jobs";
-import { MACHINES, runnerFor, type Preferences, type Project, type Setup } from "./projects";
-import { originPrompt, readerPrompt, SECRETS_PROMPT, slackPrompt, SYSTEM_PROMPT } from "./prompt";
+import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR } from "./process";
+import { MACHINES, type Project, type Setup } from "./projects";
+import { readerPrompt, SECRETS_PROMPT, slackPrompt } from "./prompt";
+import { planFor, type Preferences, type Provider } from "./providers";
+import { privateHome } from "./runner";
 import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal } from "./secrets";
 import { replyOf, type ThreadReply } from "./threads";
 
@@ -28,7 +31,7 @@ export type Connections = { on: string[] } | { off: string[] };
 export type Origin = "schedule" | "thread";
 
 // Builders share the container image with sessions, but have their own machines, no session owner,
-// and no entry in the registry's session list. They never run Claude or restore a user's disk.
+// and no entry in the registry's session list. They never run an agent or restore a user's disk.
 type Source = Pick<Project, "id" | "repo" | "accountCheckout" | "machine">;
 type Build = { user: string; source: Source; image: string; at: number };
 type Base = { snapshot: string; image: string; at: number; machine: keyof typeof MACHINES };
@@ -47,7 +50,8 @@ const DEFAULT_MACHINE = "standard-3";
 // The turn in progress. `offset` is how many bytes of its output file are already in the log.
 type Turn = {
 	id: string; n: number; offset: number; stopping: boolean; agent?: boolean; archive?: boolean; canReport?: boolean;
-	watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true; neon?: string; conversation?: string; neonDone?: { error?: string; forkable?: boolean };
+	watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true;
+	runnerKey?: string; conversation?: string; runnerDone?: { error?: string; forkable?: boolean };
 	secrets?: { scope: string; versions: SecretInfo[]; shell?: string };
 };
 
@@ -63,22 +67,14 @@ const STALLED_TICKS = 12;
 const STREAM_BUFFER_BYTES = 1 << 20;
 const REPLAY_BATCH = 100;
 
-const TURNS_DIR = "/var/lib/tiny-harness/turns";
-
 // What every command this object runs in the container sees. No value here is a credential:
 // the placeholder host is answered by the Worker, which adds the real token outside the container.
 const CONTAINER_ENV = {
 	HOME: "/root",
-	ANTHROPIC_BASE_URL: `http://${ANTHROPIC_HOST}`,
-	CLAUDE_CODE_OAUTH_TOKEN: "placeholder",
 	// gh runs only with a token. GitHubEgress replaces this one with the session's GitHub connection.
 	GH_TOKEN: "placeholder",
 	// Node keeps its own list of certificate authorities, which lacks the one that signs intercepted HTTPS.
 	NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt",
-	CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-	CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
-	// A cold thread may need to start two machines before the start request returns.
-	BASH_DEFAULT_TIMEOUT_MS: "600000",
 	IS_SANDBOX: "1",
 };
 
@@ -89,54 +85,7 @@ JOB_SCRIPT
 chmod 755 /usr/local/bin/job.new && mv /usr/local/bin/job.new /usr/local/bin/job || exit 1
 `;
 
-// $1 turn directory, $2 Claude session ID (empty for other agents), then the command. Standard input is the message.
-// Starts the turn in its own process session and returns once the turn's wrapper has recorded its PID.
-export const DETACH = `
-dir=$1; shift
-mkdir -p "$dir" && cat > "$dir/input" && : > "$dir/out.jsonl" || exit 1
-setsid bash -c '
-	dir=$1; session=$2; shift 2
-	echo $$ > "$dir/wrapper.pid"
-	# Claude Code refuses --session-id for a conversation that exists, and --resume for one that does not.
-	if [ -n "$session" ]; then
-		if find "$HOME/.claude/projects" -name "$session.jsonl" 2>/dev/null | grep -q .; then mode=--resume; else mode=--session-id; fi
-		set -- "$@" "$mode" "$session"
-	fi
-	"$@" < "$dir/input" > "$dir/out.jsonl" 2> "$dir/err.log" &
-	echo $! > "$dir/pid"
-	wait $!
-	echo $? > "$dir/exit.tmp"
-	mv "$dir/exit.tmp" "$dir/exit"
-' turn "$dir" "$@" > /dev/null 2>&1 < /dev/null &
-for _ in $(seq 50); do [ -s "$dir/wrapper.pid" ] && exit 0; sleep 0.1; done
-exit 1
-`;
 const LAUNCH = INSTALL_JOB + `rm -rf -- "${TURNS_DIR}"/[0-9]*\n` + DETACH;
-
-// A process that has exited stays in the process table until its parent collects it, so "exists" is not "alive".
-const ALIVE = `alive() { [ -n "$1" ] && [ -d "/proc/$1" ] && ! grep -q "^State:[[:space:]]*Z" "/proc/$1/status" 2>/dev/null; }`;
-
-// $1 turn directory, $2 first byte to print (counting from 1). Prints the turn's output as it is written
-// and ends shortly after the turn does. It may miss the last bytes; READ_REST prints from any offset to the end.
-export const FOLLOW = `
-${ALIVE}
-tail -c "+$2" -f -s 0.2 "$1/out.jsonl" &
-wrapper=$(cat "$1/wrapper.pid")
-while [ ! -f "$1/exit" ] && alive "$wrapper"; do sleep 0.2; done
-sleep 0.5
-kill $!
-`;
-export const READ_REST = `exec tail -c "+$2" "$1/out.jsonl"`;
-
-// Prints the exit code, "running" with the file size, or "gone" if the turn died without an exit code.
-// The wrapper is checked first: once it is dead, an exit code it wrote is already on disk.
-export const STATUS = `
-${ALIVE}
-if alive "$(cat "$1/wrapper.pid" 2>/dev/null)" || alive "$(cat "$1/pid" 2>/dev/null)"; then state=running; else state=gone; fi
-if [ -f "$1/exit" ]; then cat "$1/exit"
-elif [ "$state" = running ]; then echo "running $(stat -c %s "$1/out.jsonl" 2>/dev/null)"
-else echo gone; fi
-`;
 
 // Trusts the certificate authority that signs the HTTPS this container sends to GitHubEgress. Cloudflare makes a
 // new one for every container, so this runs on each start and again when this object reattaches to a container.
@@ -145,15 +94,6 @@ ca=/etc/cloudflare/certs/cloudflare-containers-ca.crt
 trusted=/usr/local/share/ca-certificates/cloudflare-containers-ca.crt
 [ -f "$ca" ] || exit 0
 cmp -s "$ca" "$trusted" || { cp "$ca" "$trusted" && update-ca-certificates >/dev/null; }
-`;
-
-// Asks Claude Code to stop, and kills the turn's whole process session when it has not stopped in 10 seconds.
-// The request is SIGTERM because a shell starts its background commands with SIGINT ignored.
-export const STOP = `
-kill -TERM "$(cat "$1/pid")" 2>/dev/null
-for _ in $(seq 100); do [ -f "$1/exit" ] && exit 0; sleep 0.1; done
-kill -KILL -- "-$(cat "$1/wrapper.pid")" 2>/dev/null
-echo 137 > "$1/exit.tmp" && mv "$1/exit.tmp" "$1/exit"
 `;
 
 const encoder = new TextEncoder();
@@ -180,7 +120,13 @@ export class Session extends DurableObject<Env> {
 		this.sql.exec("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, json TEXT NOT NULL)");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, message TEXT NOT NULL)");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS forks (turn INTEGER PRIMARY KEY, seq INTEGER NOT NULL, disk TEXT NOT NULL, until INTEGER NOT NULL)");
-		this.turn = this.kv.get<Turn>("turn");
+		// Both private runners used the first one's field names. Keep any in-flight turn and offset.
+		const saved = this.kv.get<Turn & { neon?: string; neonDone?: Turn["runnerDone"] }>("turn");
+		if (saved) {
+			const { neon, neonDone, ...turn } = saved;
+			if (neon) Object.assign(turn, { runnerKey: neon, runnerDone: neonDone });
+			this.turn = turn;
+		}
 		// A container that outlived this object keeps running, but its link to the outbound handlers may not.
 		if (ctx.container?.running) {
 			void ctx.blockConcurrencyWhile(async () => {
@@ -195,7 +141,7 @@ export class Session extends DurableObject<Env> {
 
 	// `failed` is set when the turn was recorded but could not start, which the session's log explains.
 	async send(message: Message, id: string): Promise<Delivery> {
-		if (runnerFor(message.model) !== this.provider()) return { accepted: false, reason: "Start a new session to change providers." };
+		if (planFor(message.model)?.id !== this.provider()) return { accepted: false, reason: "Start a new session to change providers." };
 		if (this.turn && message.queue && !message.receipt) return this.enqueueMessage(message);
 		return this.exclusive(async () => {
 			// Serialize duplicate peer requests with admission, including a cold start that lost its response.
@@ -267,22 +213,23 @@ export class Session extends DurableObject<Env> {
 	// A successful write might still race the last model call. Only a receipt in the turn's
 	// output retires the pending message, so finish() picks up anything the CLI missed.
 	private async steer(turn: Turn, id: string, message: Message) {
-		if (this.turn !== turn || turn.stopping || turn.neonDone || !this.container.running) return;
+		if (this.turn !== turn || turn.stopping || turn.runnerDone || !this.container.running) return;
 		const images = message.images?.map(image => image.data);
-		if (turn.neon) {
-			const gemini = this.provider() === "gemini";
-			const text = gemini && images ? this.attach(message.text, images, id) : message.text;
-			await this.runner().steer(turn.neon, id, text, gemini ? [] : images ?? []);
+		if (turn.runnerKey) {
+			const input = this.runnerInput(message.text, images, id);
+			await this.runner().steer(turn.runnerKey, id, input.text, input.images ?? []);
 		} else {
 			const result = await this.run('cat >> "$1/input"', [turnDir(turn.n)], { stdin: claudeInput(message.text, images, id) });
 			if (result.exitCode) throw new Error("Couldn’t send the follow-up.");
 		}
 	}
 
-	private attach(text: string, images: string[], id = "") {
+	// Text-only CLIs retrieve the pictures through the shell bound to this turn.
+	private runnerInput(text: string, images?: string[], id = "") {
+		if (!images || this.provider() !== "gemini") return { text, images };
 		const suffix = id && ` ${id}`;
 		this.kv.put(`attachments${suffix}`, images);
-		return `The user attached ${images.length} image(s). Call mcp_tiny_bash with the exact command "view-attachments${suffix}" to see them before answering.\n${text}`;
+		return { text: `The user attached ${images.length} image(s). Call mcp_tiny_bash with the exact command "view-attachments${suffix}" to see them before answering.\n${text}` };
 	}
 
 	unqueue(id: string): boolean {
@@ -293,7 +240,8 @@ export class Session extends DurableObject<Env> {
 	}
 
 	private begin(id: string, n: number, message: { text: string; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; followupId?: string }, scheduled?: boolean, queuedId?: string): Turn {
-		const turn: Turn = { id, n, offset: 0, stopping: false, agent: message.agent, neon: runnerFor(message.model) ? crypto.randomUUID() : undefined };
+		const turn: Turn = { id, n, offset: 0, stopping: false, agent: message.agent };
+		if (this.provider() !== "claude") turn.runnerKey = crypto.randomUUID();
 		this.turn = turn;
 		this.kv.put("turn", turn);
 		this.kv.put("turns", n);
@@ -344,19 +292,17 @@ export class Session extends DurableObject<Env> {
 				const access = await this.env.REGISTRY.getByName(this.owner()!).secretAccess(setup.scope, id);
 				if (access.secrets) {
 					turn.secrets = { scope: setup.scope, versions: access.secrets,
-						shell: !turn.neon && access.secrets.length ? crypto.randomUUID() : undefined };
+						shell: !turn.runnerKey && access.secrets.length ? crypto.randomUUID() : undefined };
 					this.kv.put("turn", turn);
 				}
 			}
 			let stdin = message.context ? `${message.context}\n${message.text}` : message.text;
 			const images = message.images?.map(image => image.data);
-			if (turn.neon) {
+			if (turn.runnerKey) {
 				const installed = await this.run(INSTALL_JOB, []);
 				if (installed.exitCode !== 0) throw new Error("Couldn’t install the job command.");
-				// Antigravity's stream input accepts only text, but its MCP results support images.
-				const gemini = this.provider() === "gemini";
-				if (gemini && images) stdin = this.attach(stdin, images);
-				const error = await this.runner().launch({ session: id, key: turn.neon, user: this.owner()! }, { model: message.model, effort: message.effort }, stdin, origin, gemini ? undefined : images);
+				const input = this.runnerInput(stdin, images);
+				const error = await this.runner().launch({ session: id, key: turn.runnerKey, user: this.owner()! }, { model: message.model, effort: message.effort }, input.text, origin, input.images);
 				if (error) {
 					await this.finish(turn, 1, error);
 					return { accepted: true, turn: n, failed: true };
@@ -364,7 +310,13 @@ export class Session extends DurableObject<Env> {
 			} else {
 				// A resumed Claude conversation can still say that no environment variable is sensitive.
 				if (turn.secrets && n > 1 && !this.kv.get("secretsPrompt")) stdin = `Updated harness instructions:\n${SECRETS_PROMPT}\nCurrent request:\n${stdin}`;
-				await this.launch(turn, claudeInput(stdin, images), [this.claudeSession(), "node", "--input-type=module", "-e", CLAUDE_TURN, `${turnDir(n)}/input`, ...claudeCommand(message, this.machine(), setup, origin, turn.secrets?.shell)]);
+				const shell = turn.secrets?.shell && `http://${SECRETS_HOST}/bash/${turn.secrets.shell}`;
+				const command = claudeCommand(this.claudeSession(), turnDir(n), message, MACHINES[this.machine()], setup?.instructions, origin, shell);
+				await this.launch(turn, claudeInput(stdin, images), command, {
+					...CLAUDE_ENV,
+					// Leave space for the CLI and turn wrapper on hosts with delegated cgroups.
+					CLAUDE_CODE_TOOL_MEMORY_LIMIT: `${MACHINES[this.machine()].memory - 1}G`,
+				});
 				if (turn.secrets) this.kv.put("secretsPrompt", true);
 			}
 			this.follow();
@@ -374,14 +326,14 @@ export class Session extends DurableObject<Env> {
 		return { accepted: true, turn: n };
 	}
 
-	private async launch(turn: Turn, stdin: string, args: string[]) {
-		const launched = await this.run(LAUNCH, [turnDir(turn.n), ...args], { stdin, cwd: "/workspace" });
+	private async launch(turn: Turn, stdin: string, args: string[], env?: Record<string, string>) {
+		const launched = await this.run(LAUNCH, [turnDir(turn.n), ...args], { stdin, cwd: "/workspace", env });
 		if (launched.exitCode !== 0) throw new Error(`The turn did not start: ${launched.text.slice(0, 500)}`);
 	}
 
-	async stop(neonKey?: string): Promise<{ stopping: boolean }> {
+	async stop(runnerKey?: string): Promise<{ stopping: boolean }> {
 		const turn = this.turn;
-		if (!turn || (neonKey && turn.neon !== neonKey)) return { stopping: false };
+		if (!turn || (runnerKey && turn.runnerKey !== runnerKey)) return { stopping: false };
 		turn.stopping = true;
 		this.kv.put("turn", turn);
 		await this.exclusive(() => this.turn === turn ? this.settle() : Promise.resolve());
@@ -442,9 +394,9 @@ export class Session extends DurableObject<Env> {
 				after = rows.at(-1)!.seq;
 			}
 			const provider = this.provider();
-			const history = { provider, id: provider ? destination : this.claudeSession() };
+			const history = { provider, id: provider === "claude" ? this.claudeSession() : destination };
 			await target.restoreFork(user, this.kv.get<Setup>("setup"), this.connections(), this.machine(), history, points);
-			return !provider || await this.runner().fork(user, this.kv.get<string>("name")!, destination, points.map(p => p.turn));
+			return provider === "claude" || await this.runner().fork(user, this.kv.get<string>("name")!, destination, points.map(p => p.turn));
 		});
 	}
 
@@ -458,12 +410,12 @@ export class Session extends DurableObject<Env> {
 		}
 	}
 
-	restoreFork(user: string, setup: Setup | undefined, connections: Connections, machine: keyof typeof MACHINES, history: { provider?: "gemini" | "codex"; id: string }, points: ForkPoint[]) {
+	restoreFork(user: string, setup: Setup | undefined, connections: Connections, machine: keyof typeof MACHINES, history: { provider: Provider; id: string }, points: ForkPoint[]) {
 		const point = points.at(-1)!;
-		this.setOwner(user, setup, undefined, history);
+		this.setOwner(user, { setup, provider: history.provider });
 		this.setConnections(connections);
 		this.kv.put("defaultMachine", machine);
-		this.kv.put(history.provider ? "name" : "claudeSession", history.id);
+		this.kv.put(this.provider() === "claude" ? "claudeSession" : "name", history.id);
 		this.kv.put("turns", point.turn);
 		this.kv.put("snapshot", { id: point.disk });
 		for (const p of points) this.sql.exec("INSERT INTO forks VALUES (?, ?, ?, ?)", p.turn, p.seq, p.disk, p.until);
@@ -640,9 +592,9 @@ export class Session extends DurableObject<Env> {
 	}
 
 	// `origin` marks a session a schedule or another session's agent starts, whose first message the harness sends.
-	setOwner(user: string, setup?: Setup, off?: string[], { origin, provider }: { origin?: Origin; provider?: "gemini" | "codex" } = {}): void {
+	setOwner(user: string, { provider, setup, off, origin }: { provider: Provider; setup?: Setup; off?: string[]; origin?: Origin }): void {
 		this.kv.put("owner", user);
-		if (provider) this.kv.put("provider", provider);
+		this.kv.put("provider", provider);
 		this.kv.put("defaultMachine", DEFAULT_MACHINE);
 		if (origin === "schedule") this.kv.put("scheduled", true);
 		if (origin === "thread") this.kv.put("thread", true);
@@ -686,7 +638,7 @@ export class Session extends DurableObject<Env> {
 				const message = { text, model: "gpt-5.4", effort: "high" };
 				const after = this.lastSeq();
 				const turn = this.begin("codex-check", i + 1, message);
-				await this.launch(turn, text, ["", "timeout", "45", "node", "/opt/scripts/codex-turn.mjs", "fixture", message.model, message.effort, ...(thread ? [thread] : [])]);
+				await this.launch(turn, text, ["timeout", "45", "node", "/opt/scripts/codex-turn.mjs", "fixture", message.model, message.effort, ...(thread ? [thread] : [])]);
 				await this.followTurn(turn);
 				const answer = this.reply();
 				if (answer.state !== "done" || !answer.reply) throw new Error(answer.error ?? "Codex did not finish.");
@@ -708,6 +660,7 @@ export class Session extends DurableObject<Env> {
 		const log = this.sql.exec<{ count: number; first: number | null; last: number | null }>("SELECT COUNT(*) AS count, MIN(at) AS first, MAX(at) AS last FROM events").one();
 		return {
 			owner: this.owner(),
+			provider: this.provider(),
 			turns: this.kv.get<number>("turns") ?? 0,
 			turn: this.turn ?? null,
 			machine: this.machine(),
@@ -743,18 +696,21 @@ export class Session extends DurableObject<Env> {
 		return this.run(command, [], { cwd: "/workspace", timeoutMs });
 	}
 
-	private provider() {
-		return this.kv.get<"gemini" | "codex">("provider") ?? (this.kv.get("neon") ? "gemini" : undefined);
+	private provider(): Provider {
+		// Compatibility with sessions created before the provider key.
+		return this.kv.get<Provider>("provider") ?? (this.kv.get("neon") ? "gemini" : "claude");
 	}
 
 	private runner() {
-		return (this.provider() === "codex" ? this.env.CODEX : this.env.GEMINI).getByName(this.owner()!);
+		const provider = this.provider();
+		if (provider === "claude") throw new Error("This session runs in its workspace.");
+		return privateHome(this.env, provider).getByName(this.owner()!);
 	}
 	// Run the shell outside the provider CLI so it only receives scrubbed results, even
 	// when it saves its own transcript. A turn key works only for its originating session.
 	async workspaceShell(user: string, key: string, command: string) {
 		const turn = this.turn;
-		if (!key || !this.container.running || !turn || (turn.neon ?? turn.secrets?.shell) !== key || turn.stopping || turn.waiting || turn.neonDone || this.owner() !== user) return;
+		if (!key || !this.container.running || !turn || (turn.runnerKey ?? turn.secrets?.shell) !== key || turn.stopping || turn.waiting || turn.runnerDone || this.owner() !== user) return;
 		const attachment = /^view-(attachments(?: [0-9a-f-]{36})?)$/.exec(command.trim());
 		if (attachment && this.provider() === "gemini") {
 			const images = this.kv.get<string[]>(attachment[1]);
@@ -763,7 +719,7 @@ export class Session extends DurableObject<Env> {
 		}
 		const id = crypto.randomUUID();
 		// Claude's stream already includes the tool call and result.
-		if (turn.neon) this.append({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", id, input: { command } }] } });
+		if (turn.runnerKey) this.append(shellCall(id, command));
 		const controller = new AbortController();
 		this.commands.add(controller);
 		let text: string, exitCode: number;
@@ -781,11 +737,11 @@ export class Session extends DurableObject<Env> {
 			// Claude's built-in Bash also accepts a picture printed as a single data URL.
 			const picture = "data:image/png;base64,";
 			for await (const chunk of process.stdout as ReadableStream<Uint8Array>) {
-				if (text.length <= 100_000 + SECRET_LOOKAHEAD || (!turn.neon && text.startsWith(picture) && text.length <= 4_000_000)) text += decoder.decode(chunk, { stream: true });
+				if (text.length <= 100_000 + SECRET_LOOKAHEAD || (!turn.runnerKey && text.startsWith(picture) && text.length <= 4_000_000)) text += decoder.decode(chunk, { stream: true });
 			}
 			text += decoder.decode();
 			exitCode = await process.exitCode;
-			if (!turn.neon && !exitCode && text.startsWith(picture) && text.length <= 4_000_000 && this.turn === turn && !turn.stopping) {
+			if (!turn.runnerKey && !exitCode && text.startsWith(picture) && text.length <= 4_000_000 && this.turn === turn && !turn.stopping) {
 				const data = text.slice(picture.length).trimEnd();
 				if (/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(data) && !Object.values(secrets).some(value => data.includes(value))) {
 					return { content: [{ type: "image", mimeType: "image/png", data }] };
@@ -802,8 +758,19 @@ export class Session extends DurableObject<Env> {
 		}
 		if (this.turn !== turn || turn.stopping) return;
 		const content = exitCode === 0 ? text : `${text}\nExit code ${exitCode}`;
-		if (turn.neon) this.append({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: exitCode !== 0 }] } });
+		if (turn.runnerKey) this.append(shellResult(id, content, exitCode !== 0));
 		return { content: [{ type: "text", text: content || "Exited successfully with no output." }], isError: exitCode !== 0 };
+	}
+
+	// Don't wake a stopped machine or resume the user's conversation to name it.
+	async suggestTitle(model: Preferences["model"], text: string): Promise<string | undefined> {
+		if (!this.container.running || planFor(model)?.id !== this.provider()) return;
+		if (this.provider() !== "claude") return this.runner().suggestTitle(this.owner()!, model, text);
+		const reply = await this.run('exec timeout -k 2 12 "$@"', CLAUDE_TITLE, { env: CLAUDE_ENV, stdin: text, timeoutMs: 15_000 });
+		if (!reply.exitCode && reply.text) {
+			const { result, is_error } = JSON.parse(reply.text);
+			if (!is_error && typeof result === "string") return result;
+		}
 	}
 
 	// Tells the page the session's name, which arrives after its first message.
@@ -822,7 +789,7 @@ export class Session extends DurableObject<Env> {
 	async erase(): Promise<void> {
 		await this.exclusive(async () => {
 			for (const command of this.commands) command.abort();
-			if (this.provider()) {
+			if (this.provider() !== "claude") {
 				await this.runner().forget(this.kv.get<string>("name"));
 			}
 			for (const client of this.clients) client.controller.close();
@@ -917,7 +884,7 @@ export class Session extends DurableObject<Env> {
 	// Makes sure the running turn's output is being followed. Safe to call at any time.
 	private follow(): void {
 		const turn = this.turn;
-		if (!turn || turn.waiting || turn.neonDone || this.following === turn) return;
+		if (!turn || turn.waiting || turn.runnerDone || this.following === turn) return;
 		this.following = turn;
 		this.ctx.waitUntil(this.followTurn(turn).finally(() => {
 			if (this.following === turn) this.following = undefined;
@@ -940,7 +907,7 @@ export class Session extends DurableObject<Env> {
 	// Copies the turn's output from its current offset into the log, until the command ends.
 	private async read(turn: Turn, script: string): Promise<void> {
 		const offset = turn.offset;
-		const stream = turn.neon ? await this.runner().read(turn.neon, offset, script === FOLLOW)
+		const stream = turn.runnerKey ? await this.runner().read(turn.runnerKey, offset, script === FOLLOW)
 			: (await this.container.exec(["bash", "-c", script, "read", turnDir(turn.n), String(offset + 1)], { stderr: "ignore", signal: script === FOLLOW ? undefined : AbortSignal.timeout(30_000) })).stdout;
 		if (!stream) return;
 		const reader = new LineReader(offset);
@@ -950,26 +917,18 @@ export class Session extends DurableObject<Env> {
 	// Runs without awaiting, so the stored events and the stored offset are written together or not at all.
 	private ingest(turn: Turn, lines: Line[]): void {
 		if (lines.length === 0 || this.turn !== turn || turn.waiting) return;
+		const provider = this.provider();
 		for (const line of lines) {
 			if (line.end <= turn.offset) continue;
-			if (line.text.trim() !== "") {
-				let event: unknown;
-				try {
-					event = JSON.parse(line.text);
-				} catch {
-					event = undefined;
-				}
-				if (typeof event !== "object" || event === null || Array.isArray(event)) {
-					event = { type: "harness.notice", message: line.text.slice(0, 2000) };
-				}
-				const disposition = classify(event as Record<string, unknown>);
-				const stored = event as Record<string, unknown>;
-				if (turn.neon && stored.subtype === "init" && typeof stored.session_id === "string") turn.conversation = stored.session_id;
-				if (stored.type === "result" && stored.is_error === true) turn.failed = true;
-				if (stored.type === "tiny.delivered" && typeof stored.id === "string") {
-					this.sql.exec("DELETE FROM pending WHERE id = ? AND json_extract(message, '$.liveTurn') = ?", stored.id, turn.n);
-				} else if (disposition === "store") this.appendJson(toStored(stored));
-				else if (disposition === "live") this.publish(frame(line.text));
+			const output = turnOutput(line.text, provider);
+			if (output.kind === "receipt") {
+				this.sql.exec("DELETE FROM pending WHERE id = ? AND json_extract(message, '$.liveTurn') = ?", output.id, turn.n);
+			} else if (output.kind === "store") {
+				if (turn.runnerKey && output.conversation) turn.conversation = output.conversation;
+				if (output.failed) turn.failed = true;
+				this.appendJson(output.json);
+			} else if (output.kind === "live") {
+				this.publish(frame(output.json));
 			}
 			turn.offset = line.end;
 		}
@@ -982,23 +941,23 @@ export class Session extends DurableObject<Env> {
 		if (!turn) return;
 		if (turn.waiting) return this.finish(turn, 0);
 		if (!this.container.running) {
-			if (turn.neon) await this.runner().release(turn.neon, true);
+			if (turn.runnerKey) await this.runner().release(turn.runnerKey, true);
 			return this.finish(turn, null, "The machine stopped during this turn. Check the last saved work before retrying.", true);
 		}
 		if (turn.stopping) for (const command of this.commands) command.abort();
-		if (turn.neon) {
-			if (!turn.neonDone) {
-				const state = await this.runner().status(turn.neon, turn.stopping);
+		if (turn.runnerKey) {
+			if (!turn.runnerDone) {
+				const state = await this.runner().status(turn.runnerKey, turn.stopping);
 				if (state.size > turn.offset || !state.running) await this.read(turn, READ_REST);
 				if (state.running) return;
 				// The runner can already be serving another session when this workspace retries a save.
-				turn.neonDone = { error: state.error };
+				turn.runnerDone = { error: state.error };
 				this.kv.put("turn", turn);
 				for (const command of this.commands) command.abort();
 			}
-			const completed = !turn.stopping && !turn.neonDone.error;
-			turn.neonDone.forkable ??= await this.runner().release(turn.neon, false, turn.conversation, completed ? turn.n : undefined);
-			return this.finish(turn, turn.neonDone.error ? 1 : 0, turn.neonDone.error);
+			const completed = !turn.stopping && !turn.runnerDone.error;
+			turn.runnerDone.forkable ??= await this.runner().release(turn.runnerKey, false, turn.conversation, completed ? turn.n : undefined);
+			return this.finish(turn, turn.runnerDone.error ? 1 : 0, turn.runnerDone.error);
 		}
 
 		const dir = turnDir(turn.n);
@@ -1021,7 +980,7 @@ export class Session extends DurableObject<Env> {
 	}
 
 	private async finish(turn: Turn, exitCode: number | null, error?: string, lost?: true): Promise<void> {
-		if (turn.neon) for (const [key] of this.kv.list({ prefix: "attachments" })) this.kv.delete(key);
+		if (turn.runnerKey) for (const [key] of this.kv.list({ prefix: "attachments" })) this.kv.delete(key);
 		let resume: Message | undefined;
 		if (exitCode === 0 && !turn.stopping && turn.watch) {
 			const { ids, mode } = turn.watch;
@@ -1179,7 +1138,7 @@ export class Session extends DurableObject<Env> {
 	private async intercept(): Promise<void> {
 		const user = this.owner();
 		if (!user) return;
-		const claude = this.provider() ? undefined : user;
+		const claude = this.provider() === "claude" ? user : undefined;
 		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user: claude } }));
 		const props = { session: this.ctx.id.toString(), user };
 		await this.container.interceptOutboundHttp(SECRETS_HOST, this.ctx.exports.SecretsEgress({ props }));
@@ -1219,8 +1178,8 @@ export class Session extends DurableObject<Env> {
 		await this.trustCa();
 	}
 
-	private recordFork({ n: turn, neon, neonDone }: Turn) {
-		if (neon && !neonDone?.forkable) return;
+	private recordFork({ n: turn, runnerKey, runnerDone }: Turn) {
+		if (runnerKey && !runnerDone?.forkable) return;
 		const disk = this.snapshotId();
 		const saved = this.kv.get<number>("savedAt");
 		if (!disk || !saved) return;
@@ -1235,14 +1194,10 @@ export class Session extends DurableObject<Env> {
 		this.kv.put("savedAt", started);
 	}
 
-	private async run(script: string, args: string[], options: { stdin?: string; cwd?: string; timeoutMs?: number } = {}): Promise<{ exitCode: number; text: string }> {
+	private async run(script: string, args: string[], options: { stdin?: string; cwd?: string; timeoutMs?: number; env?: Record<string, string> } = {}): Promise<{ exitCode: number; text: string }> {
 		const process = await this.container.exec(["bash", "-c", script, "harness", ...args], {
 			cwd: options.cwd ?? "/",
-			env: script === LAUNCH ? {
-				...CONTAINER_ENV,
-				// On hosts with delegated cgroups, leave space for the CLI and the turn wrapper.
-				CLAUDE_CODE_TOOL_MEMORY_LIMIT: `${MACHINES[this.machine()].memory - 1}G`,
-			} : CONTAINER_ENV,
+			env: { ...CONTAINER_ENV, ...options.env },
 			stderr: "combined",
 			signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
 			...(options.stdin === undefined ? {} : { stdin: new Response(options.stdin).body as ReadableStream }),
@@ -1338,22 +1293,3 @@ export class Session extends DurableObject<Env> {
 const turnDir = (n: number) => `${TURNS_DIR}/${n}`;
 
 const roomIn = (client: Client) => (client.controller.desiredSize ?? 0) > 0;
-
-// Stock Claude Code, the shell as its only tool, messages and events as JSON lines.
-function claudeCommand(message: Message, machine: keyof typeof MACHINES, setup?: Setup, origin?: Origin, shell?: string): string[] {
-	const { cpu, memory } = MACHINES[machine];
-	const capacity = `\nThis machine has ${cpu} vCPU and ${memory} GiB RAM. Limit test workers and parallel builds to fit, even if the host reports more cores.\n`;
-	const prompt = SYSTEM_PROMPT + capacity + originPrompt(origin) + (shell ? "\nUse mcp__tiny__bash for Bash. Each call starts in /workspace and has 110 seconds." : "");
-	return [
-		"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-		"--input-format", "stream-json", "--replay-user-messages",
-		"--tools", shell ? "" : "Bash",
-		...(shell ? ["--mcp-config", JSON.stringify({ mcpServers: { tiny: { type: "http", url: `http://${SECRETS_HOST}/bash/${shell}` } } })] : []),
-		"--system-prompt", setup?.instructions ? `${prompt}\n# Project instructions\n\n${setup.instructions}` : prompt,
-		"--setting-sources", "",
-		"--strict-mcp-config",
-		"--permission-mode", "bypassPermissions",
-		"--model", message.model,
-		"--effort", message.effort,
-	];
-}

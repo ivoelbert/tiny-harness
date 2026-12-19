@@ -34,7 +34,7 @@ struct SessionPlace: View {
 				if let error = session.checkoutError { CheckoutError(session: session, text: error) }
 				if session.ready && !session.queued.isEmpty { QueuedMessages(session: session) }
 				if session.models.isEmpty {
-					Text("\(session.plan.name) is no longer available. This session is read-only.")
+					Text(session.id == nil ? "No models are available for this account." : "\(session.modelName) is no longer available. This session is read-only.")
 						.font(.jost(14)).foregroundStyle(Th.ink2).padding(16)
 				} else if !(session.id == nil && project?.archived == true) { Composer(session: session) }
 			}
@@ -181,10 +181,12 @@ struct WelcomeView: View {
 			}
 			if project?.archived == true {
 				Text("This project is archived. Restore it to start sessions here.").font(.jost(14)).foregroundStyle(Th.ink2).padding(.top, 4)
-			} else if session.planUnavailable {
-				Text("\(session.plan.name) is no longer available. Choose another model to send this draft.").font(.jost(14)).foregroundStyle(Th.ink2).padding(.top, 4)
-			} else if app.me?[session.plan]?.state != "connected" {
-				ConnectCard(plan: session.plan).padding(.top, repo ? 0 : 16)
+			} else if session.planUnavailable && !session.models.isEmpty {
+				Text("\(session.modelName) is no longer available. Choose another model to send this draft.").font(.jost(14)).foregroundStyle(Th.ink2).padding(.top, 4)
+			} else if let plan = session.plan, !session.connected {
+				// Offer the whole list on first use, but take a deliberate model choice straight to its own plan.
+				let choosing = session.id == nil && app.plans.count > 1 && app.connectedPlans.isEmpty && !session.hasDraft && !session.choseModel && project?.defaultModel != session.model
+				ConnectCard(plan: choosing ? nil : plan).padding(.top, repo ? 0 : 16)
 			}
 		}
 		.padding(.top, Th.phone ? 12 : 72).padding(.bottom, 24)
@@ -198,28 +200,24 @@ private extension View {
 	}
 }
 
-// Sessions run on the person's plan, so a new session says when none is connected.
+// A new session can connect the selected model's plan without losing the draft.
 private struct ConnectCard: View {
 	@Environment(AppModel.self) private var app
-	let plan: Plan
+	let plan: Plan?
 
 	var body: some View {
-		let ended = app.me?[plan]?.state == "ended"
-		let title = ended ? "Reconnect \(plan.name)" : plan == .claude ? "Connect your Claude plan" : "Connect \(plan.name)"
-		let detail = switch plan {
-		case .claude: "Sessions run on your Pro or Max plan. It takes a minute, once."
-		case .gemini: "Neon uses your Google AI Pro or Ultra plan, without extra credits."
-		case .codex: "Codex runs on your private Cloudflare machine using your ChatGPT plan."
-		}
+		let name = plan.map { app.planName($0) } ?? "a plan"
+		let ended = plan.flatMap { app.me?[$0]?.state } == "ended"
+		let action = ended ? "Reconnect" : "Connect"
 		HStack(spacing: 14) {
 			Icon(name: "spark").foregroundStyle(Th.white).frame(width: 36, height: 36).background(Th.red)
 			VStack(alignment: .leading, spacing: 2) {
-				Text(title).font(.jost(15, 600))
-				Text(ended ? "Your \(plan.name) connection ended. Sign in again to keep working." : detail)
+				Text("\(action) \(name)").font(.jost(15, 600))
+				Text(ended ? "Your connection ended. Sign in again to keep working." : "Use your own plan to run sessions on all your devices.")
 					.font(.jost(13.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
 			}
 			Spacer(minLength: 0)
-			Button(ended ? "Reconnect" : "Connect") { app.sheet = .plan(plan) }.buttonStyle(.paper(.act))
+			Button(action) { app.sheet = plan.map(Sheet.plan) ?? .plans }.buttonStyle(.paper(.act))
 		}
 		.padding(16).background(Th.surface).edge()
 		.accessibilityIdentifier("connect-card")

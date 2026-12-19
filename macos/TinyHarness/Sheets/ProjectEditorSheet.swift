@@ -61,13 +61,13 @@ struct ProjectEditorSheet: View {
 				Picker("Default model", selection: $defaultModel) {
 					Text("Last used").tag(String?.none)
 					if let defaultModel, !models.contains(where: { $0.value == defaultModel }) {
-						Text("\(SessionModel.meta(defaultModel, nil)) (unavailable)").tag(Optional(defaultModel)).disabled(true)
+						Text("\(defaultModel) (unavailable)").tag(Optional(defaultModel)).disabled(true)
 					}
 					ForEach(models, id: \.value) { Text($0.label).tag(Optional($0.value)) }
 				}
 				.accessibilityIdentifier("project-model")
 			} footer: {
-				SheetNote(text: "For new sessions and Slack. With Last used, Slack uses Opus.")
+				SheetNote(text: "For new sessions and Slack. With Last used, Slack picks a connected plan.")
 			}
 			Section {
 				Picker("Machine size", selection: $machine) {

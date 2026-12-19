@@ -97,8 +97,8 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
   - `transcript.js` draws a session's events.
   - `schedules.js` draws the calendar, a schedule and its runs, and the card of a proposed schedule.
   - `connections.js` holds MCP servers.
-  - `claude.js` connects Claude.
+  - `plans.js` connects AI providers and shows each plan’s usage.
   - `ui.js` has the small shared pieces.
   - `api.js` talks to the Worker.
-  - `state.js` holds what the page knows.
+  - `state.js` holds what the page knows and chooses models and effort levels from the account’s catalog.
 - `public/theme.js` applies Auto, Light, or Dark before the page paints. There are no other themes. The page is Bauhaus.

@@ -5,8 +5,9 @@ import { auth } from "@modelcontextprotocol/client";
 import { CATALOG, catalogEntry, ready, urlFor, urlsOf, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
-import { connectionRegistry, runnerFor, startingPoint, type Project, type NewSession, type Preferences, type Setup } from "./projects";
-import { codexFor, geminiFor } from "./runner";
+import { connectionRegistry, startingPoint, type Project, type NewSession, type Setup } from "./projects";
+import { LEGACY_MODEL, enabled, planFor, plansFor, type Preferences, type Provider } from "./providers";
+import { privateHome } from "./runner";
 import { describe, nextAfter, occurrences, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
 import type { SecretChange, SecretInfo, SecretProposal, StoredSecret } from "./secrets";
 import type { Connections } from "./session";
@@ -25,6 +26,7 @@ export type Profile = { name: string; email: string; provider: Identity["provide
 // such as after the person revoked it, so the page asks them to connect again.
 export type ClaudeInfo = { connectedAt: number; expiresAt: number; endedAt?: number };
 type StoredClaude = ClaudeInfo & { sealed: string };
+type PlanState = { state: string; connectedAt: number; expiresAt?: number } | null;
 
 type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number; parent_id: string | null; delete_at: number | null; ephemeral_until: number | null; slack_thread: string | null };
 type McpRow = { name: string; title: string | null; url: string; header_names: string; tools: string | null };
@@ -175,6 +177,40 @@ export class Registry extends DurableObject<Env> {
 
 	profile(): Profile | undefined {
 		return this.ctx.storage.kv.get<Profile>("profile");
+	}
+
+	private async planInfo(user: string, id: Provider) {
+		if (!enabled(this.env, user, id)) return;
+		if (id !== "claude") return privateHome(this.env, id).getByName(user).info();
+		const info = this.claudeInfo();
+		if (!info) return null;
+		const ended = info.endedAt !== undefined || info.expiresAt <= Date.now();
+		return { state: ended ? "ended" : "connected", connectedAt: info.connectedAt, expiresAt: info.expiresAt };
+	}
+
+	async planStates(user: string): Promise<Partial<Record<Provider, PlanState>>> {
+		const states: Partial<Record<Provider, PlanState>> = {};
+		await Promise.all(plansFor(this.env, user).map(async ({ id }) => { states[id] = await this.planInfo(user, id); }));
+		return states;
+	}
+
+	// A retired model or a disconnected plan can still be in a saved schedule or conversation.
+	async requirePlan(user: string, model: Preferences["model"]) {
+		const plan = planFor(model);
+		if (!plan) return { error: "This model is no longer available." };
+		if ((await this.planInfo(user, plan.id))?.state !== "connected") return { error: `Connect ${plan.name} in tiny-harness.` };
+		return { provider: plan.id };
+	}
+
+	// Slack and clients without a local selection. Never substitute another plan for a saved choice.
+	async defaultModel(user: string, projectId?: string | null, scheduleId?: string) {
+		const saved = scheduleId && this.scheduleRow(scheduleId)?.settings;
+		if (saved) return (JSON.parse(saved) as ScheduleSettings).model;
+		const model = projectId && this.activeProject(projectId)?.defaultModel;
+		if (model) return model;
+		const plans = plansFor(this.env, user);
+		const states = await this.planStates(user);
+		return (plans.find(plan => states[plan.id]?.state === "connected") ?? plans[0]).models[0].value;
 	}
 
 	claudeInfo(): ClaudeInfo | undefined {
@@ -535,8 +571,8 @@ export class Registry extends DurableObject<Env> {
 		if (!("on" in from) || !("on" in to) || to.on.some(name => !from.on.includes(name))) return { error: "That session has connections this session cannot use." };
 		const { model, effort } = destination.preferences;
 		if (!model || !effort) return { error: "The user must start that session first." };
-		const missing = await this.missingPlan(user, runnerFor(model));
-		if (missing) return { error: `Connect ${missing} to continue that session.` };
+		const plan = await this.requirePlan(user, model);
+		if (plan.error) return { error: plan.error };
 		const receipt = await sha256(JSON.stringify([caller, source.active, id, text]));
 		const row = this.sessionRow(caller);
 		if (!row?.running || !this.peers(caller, scope, id).length) return { error: "That session is no longer available." };
@@ -553,19 +589,18 @@ export class Registry extends DurableObject<Env> {
 	// its repository and branch in `setup`, and its `connections`. Then sends the agent's prompt as the first message.
 	async threadStart(user: string, parent: string, thread: NewThread, setup: Setup | undefined, connections: Connections): Promise<{ thread: SessionInfo; failed: boolean } | { error: string }> {
 		const { name, prompt, model, effort } = thread;
-		const provider = runnerFor(model);
-		const missing = await this.missingPlan(user, provider);
-		if (missing) return { error: `Connect ${missing} in tiny-harness to start a thread.` };
+		const { provider, error } = await this.requirePlan(user, model);
+		if (!provider) return { error };
 		const row = this.sessionRow(parent);
 		if (!row) return { error: "This session is gone." };
 		if (row.delete_at) return { error: "This session is archived." };
 		if (row.parent_id) return { error: "This session is a thread, and a thread cannot start threads. Do the work here." };
-		if (runnerFor(info(row).model) !== provider) return { error: "Use the parent session’s plan for its threads." };
+		if (planFor(info(row).model ?? LEGACY_MODEL)?.id !== provider) return { error: "Use the parent session’s plan for its threads." };
 		const created = this.insert({ title: name, projectId: row.project_id, scheduleId: null, run: false, parentId: parent, model, effort });
 		let sending = false;
 		try {
 			const session = this.env.SESSION.getByName(created.id);
-			await session.setOwner(user, setup, undefined, { origin: "thread", provider });
+			await session.setOwner(user, { setup, origin: "thread", provider });
 			await session.setConnections(connections);
 			sending = true;
 			const result = await session.send({ text: prompt, model, effort, agent: true }, created.id);
@@ -585,8 +620,8 @@ export class Registry extends DurableObject<Env> {
 
 	// The agent of `parent` writes to one of its threads again.
 	async threadSend(user: string, parent: string, id: string, { prompt, model, effort }: ThreadMessage): Promise<{ sent: true; failed: boolean; queued: boolean } | { error: string }> {
-		const missing = await this.missingPlan(user, runnerFor(model));
-		if (missing) return { error: `Connect ${missing} in tiny-harness to continue this thread.` };
+		const plan = await this.requirePlan(user, model);
+		if (plan.error) return { error: plan.error };
 		const thread = this.sessionRow(id);
 		if (thread?.parent_id !== parent) return { error: "No such thread." };
 		if (thread.delete_at) return { error: "Restore the thread before sending a message." };
@@ -742,13 +777,6 @@ export class Registry extends DurableObject<Env> {
 		return this.sql.exec("SELECT 1 FROM runs WHERE schedule_id = ? AND state = 'running' LIMIT 1", id).toArray().length > 0;
 	}
 
-	private async missingPlan(user: string, provider: ReturnType<typeof runnerFor>) {
-		if (provider === "codex") return (await codexFor(this.env, user)?.info())?.state === "connected" ? null : "ChatGPT";
-		if (provider === "gemini") return (await geminiFor(this.env, user)?.info())?.state === "connected" ? null : "Gemini";
-		const claude = this.claudeInfo();
-		return !claude || claude.endedAt || claude.expiresAt <= Date.now() ? "Claude" : null;
-	}
-
 	// Reserve the run before asking a private runner about its connection. Otherwise Run now and the
 	// alarm could both see an idle schedule. Only an automatic run has a due time and can be skipped.
 	private async start(id: string, settings: ScheduleSettings, at?: number): Promise<number | { error: string }> {
@@ -760,14 +788,13 @@ export class Registry extends DurableObject<Env> {
 			const user = this.ctx.storage.kv.get<string>("user");
 			if (!user) throw new Error("The registry does not know its account.");
 			const { projectId, model, effort } = settings;
-			const provider = runnerFor(model);
-			const missing = await this.missingPlan(user, provider);
-			if (missing) {
+			const { provider, error } = await this.requirePlan(user, model);
+			if (!provider) {
 				if (at === undefined) {
 					this.sql.exec("DELETE FROM runs WHERE id = ?", run);
-					return { error: `Connect ${missing} to run this schedule.` };
+					return { error };
 				}
-				this.sql.exec("UPDATE runs SET state = 'skipped', started_at = NULL, reason = ?, ended_at = ? WHERE id = ?", `${missing} was not connected.`, Date.now(), run);
+				this.sql.exec("UPDATE runs SET state = 'skipped', started_at = NULL, reason = ?, ended_at = ? WHERE id = ?", error, Date.now(), run);
 				return run;
 			}
 			// Which connections are usable does not depend on the deployment's OAuth apps, so none are passed.
@@ -778,7 +805,7 @@ export class Registry extends DurableObject<Env> {
 			sessionId = created.session.id;
 			this.sql.exec("UPDATE runs SET session_id = ? WHERE id = ?", sessionId, run);
 			const session = this.env.SESSION.getByName(sessionId);
-			await session.setOwner(user, created.setup, projectId ? undefined : [], { origin: "schedule", provider });
+			await session.setOwner(user, { setup: created.setup, off: projectId ? undefined : [], origin: "schedule", provider });
 			const result = await session.send({ text: settings.prompt, model, effort }, sessionId);
 			if (!result.accepted) {
 				// Nothing was written to the session, as when the repository could not be checked out.

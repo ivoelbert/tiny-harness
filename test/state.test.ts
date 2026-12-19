@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { PROVIDERS } from "../src/providers.ts";
+import { state, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows } from "../public/state.js";
+
+const claude = PROVIDERS.find(plan => plan.id === "claude")!;
+const gemini = PROVIDERS.find(plan => plan.id === "gemini")!;
+const codex = PROVIDERS.find(plan => plan.id === "codex")!;
+const active = { state: "connected" };
+const ended = { state: "ended" };
+
+test("the web pickers and transcript use the account's catalog in the order sent, including new models", () => {
+	const extra = { ...codex, models: [{ value: "new", label: "New model", hint: "New hint" }], efforts: ["low", "high"] };
+	state.me = { providers: [extra, gemini], codex: null, gemini: active };
+	assert.deepEqual(modelsFor(), [...extra.models, ...gemini.models]);
+	assert.equal(planFor("new"), extra);
+	assert.equal(modelText({ model: "new", effort: "high" }), "New model · High effort");
+	assert.deepEqual(effortsFor("new").map(e => e.value), extra.efforts);
+	assert.equal(planFor("opus"), undefined);
+	assert.equal(planFor(codex.models[0].value), undefined);
+	assert.equal(modelText({ model: "retired" }), "retired");
+
+	state.me = { providers: PROVIDERS, claude: null, gemini: null, codex: null };
+	for (const plan of PROVIDERS) {
+		for (const { value, label } of plan.models) {
+			assert.equal(planFor(value), plan);
+			assert.equal(modelText({ model: value }), label);
+			assert.deepEqual(effortsFor(value).map(e => e.value), plan.efforts);
+			assert.deepEqual(modelsFor({ id: "saved", model: value }), plan.models);
+		}
+	}
+	assert.equal(chosenEffort(effortsFor("neon"), "max").value, "xhigh");
+	assert.equal(chosenEffort(effortsFor("neon"), null).value, "high");
+});
+
+test("new sessions and schedules prefer a project default, then a connected last choice, then the first connected plan", () => {
+	state.me = { providers: [gemini, codex, claude], gemini: ended, codex: active, claude: active };
+	assert.equal(startingModel({ defaultModel: "neon" }, "sonnet"), "neon");
+	assert.equal(startingModel({ defaultModel: "retired" }, "sonnet"), "sonnet");
+	assert.equal(startingModel(null, "neon"), codex.models[0].value);
+	assert.equal(startingModel(null, "retired"), codex.models[0].value);
+	state.me.codex = state.me.claude = null;
+	assert.equal(startingModel(null, "sonnet"), "sonnet");
+	assert.equal(startingModel(null, "retired"), "neon");
+	state.me = { providers: [] };
+	assert.equal(startingModel(null, "opus"), undefined);
+});
+
+test("refresh only replaces an automatic choice, not a pick, text, an image being decoded or an in-flight send", () => {
+	state.me = { providers: [claude, gemini], claude: null, gemini: active };
+	const blank = { id: null, model: "neon", draft: {} };
+	assert.equal(sessionModel(blank, null, "sonnet"), "neon");
+	state.me = { providers: [claude], claude: active };
+	assert.equal(sessionModel(blank, null, "sonnet"), "sonnet");
+	for (const draft of [{ model: "neon" }, { text: "unsent" }, { images: [{}] }]) {
+		const session = { ...blank, draft };
+		assert.equal(sessionModel(session, { defaultModel: "opus" }, "sonnet"), "neon");
+		assert.deepEqual(modelsFor(session), claude.models);
+	}
+	assert.equal(sessionModel({ ...blank, sending: true }, null, "sonnet"), "neon");
+});
+
+test("changing projects applies the new default to a draft unless its model was chosen or disconnected", () => {
+	state.me = { providers: [claude, gemini], claude: active, gemini: active };
+	const session = { id: null, model: "sonnet", effort: "max", draft: { text: "Review the changes" } };
+	const project = { defaultModel: "neon" };
+	const moved = () => sessionModel(session, project, "fable", { projectChanged: true });
+	assert.equal(sessionModel(session, project, "fable"), "sonnet");
+	assert.equal(moved(), "neon");
+	state.me.claude = ended;
+	assert.equal(moved(), "sonnet");
+	state.me.claude = active;
+	Object.assign(session.draft, { model: "sonnet" });
+	assert.equal(moved(), "sonnet");
+});
+
+test("only a saved session without a model implies Opus; unknown or ineligible sessions are read-only", () => {
+	state.me = { providers: [codex, claude], codex: active, claude: null };
+	assert.equal(sessionModel({ id: "old" }), "opus");
+	assert.deepEqual(modelsFor({ id: "old" }), claude.models);
+	assert.equal(sessionModel({ id: null }), codex.models[0].value);
+	assert.equal(planFor(undefined), undefined);
+	for (const model of ["retired", "neon"]) {
+		const saved = { id: "saved", model };
+		assert.equal(sessionModel(saved, { defaultModel: "opus" }, "sonnet"), model);
+		assert.equal(planFor(model), undefined);
+		assert.deepEqual(modelsFor(saved), []);
+		assert.deepEqual(effortsFor(model), []);
+	}
+});
+
+test("usage belongs to one account and plan; only legacy events infer the plan from the session", () => {
+	const plan = { ...codex, usageWindows: { day: "Daily limit", month: "Monthly limit" } };
+	state.me = { profile: { email: "one@example.com" }, providers: [claude, gemini, plan], claude: active, gemini: active, codex: active };
+	assert.equal(usagePlan({ provider: "codex" }, "opus"), plan);
+	assert.equal(usagePlan({ provider: "retired" }, "opus"), undefined);
+	assert.equal(usagePlan({}, "neon"), gemini);
+	assert.equal(usagePlan({}, "retired"), undefined);
+	const info = { unifiedWindows: { day: { utilization: 0.759 }, month: {}, five_hour: { utilization: 0 } } };
+	assert.deepEqual(usageWindows(plan, info), [{ label: "Daily limit", percent: 76 }]);
+	assert.deepEqual(usageWindows(claude, info), [{ label: "5-hour limit", percent: 0 }, { label: "day", percent: 76 }]);
+	assert.deepEqual(usageWindows(gemini, info), []);
+	const key = usageKey("codex");
+	assert.notEqual(usageKey("claude"), key);
+	state.me.profile.email = "two@example.com";
+	assert.notEqual(usageKey("codex"), key);
+});

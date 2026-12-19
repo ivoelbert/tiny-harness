@@ -21,10 +21,11 @@ export const CODEX_TURN = String.raw`
 import { readFileSync, readdirSync, watch } from "node:fs";
 
 const [endpoint, model, effort, url, conversation] = process.argv.slice(1);
-const { prompt, text, update, images, dir } = JSON.parse(readFileSync(0, "utf8"));
+const { prompt, text, update, images, dir, title } = JSON.parse(readFileSync(0, "utf8"));
 const socket = new WebSocket(endpoint);
 const send = (method, params) => socket.send(JSON.stringify({ id: method, method, params }));
 const emit = event => console.log(JSON.stringify(event));
+const windows = {};
 let thread, turn, answer, stopping = false;
 let watcher, pending, completed, delivered = 0;
 process.exitCode = 1;
@@ -46,7 +47,8 @@ function steer() {
 // Completion can beat the response to an in-flight steer. Drain it before releasing the thread.
 function finish() {
   if (completed.status !== "completed" || !answer) return fail(completed.error?.message);
-  emit({ type: "result", result: answer, duration_ms: completed.durationMs });
+  if (title) console.log(answer);
+  else emit({ type: "tiny.result", result: answer, durationMs: completed.durationMs });
   process.exitCode = 0;
   send("thread/unsubscribe", { threadId: thread });
 }
@@ -85,14 +87,16 @@ socket.onmessage = ({ data }) => {
     return send(conversation ? "thread/resume" : "thread/start", {
       ...(conversation ? { threadId: conversation, excludeTurns: true } : {}),
       model, cwd: process.cwd(), approvalPolicy: "never", sandbox: "read-only", developerInstructions: prompt,
-      config: { mcp_servers: { tiny: { url, required: true, default_tools_approval_mode: "approve", tool_timeout_sec: 130 } } },
+      ...(title ? { ephemeral: true } : {
+        config: { mcp_servers: { tiny: { url, required: true, default_tools_approval_mode: "approve", tool_timeout_sec: 130 } } },
+      }),
     });
   }
   const opened = id === "thread/start" || id === "thread/resume";
   if (opened) {
     thread = result.thread.id;
     if (!thread || (conversation && thread !== conversation) || stopping) return socket.close();
-    emit({ type: "system", subtype: "init", model, session_id: thread });
+    if (!title) emit({ type: "tiny.open", model, conversation: thread });
     if (update) return send("thread/inject_items", {
       threadId: thread, items: [{ type: "message", role: "developer", content: [{ type: "input_text", text: update }] }],
     });
@@ -109,11 +113,33 @@ socket.onmessage = ({ data }) => {
     }
   } else if (id === "thread/unsubscribe") {
     socket.close();
+  } else if (method === "account/rateLimits/updated" && turn && !title && !completed) {
+    // These account-wide updates can be sparse. Keep just the two known Codex windows,
+    // never plan metadata, credit balances or other models' separate limits.
+    const limits = params.rateLimits;
+    if (limits.limitId && limits.limitId !== "codex") return;
+    let changed = false;
+    for (const window of [limits.primary, limits.secondary]) {
+      const name = window?.windowDurationMins === 300 ? "five_hour" : window?.windowDurationMins === 10080 ? "seven_day" : null;
+      if (!name || !Number.isFinite(window.usedPercent)) continue;
+      const utilization = window.usedPercent / 100;
+      if (windows[name]?.utilization !== utilization) {
+        windows[name] = { utilization };
+        changed = true;
+      }
+    }
+    if (changed) emit({ type: "tiny.usage", windows });
   } else if (turn && params?.threadId === thread && (params.turnId ?? params.turn?.id) === turn) {
-    if (method === "item/completed" && params.item.type === "agentMessage") {
+    if (!title && method === "item/started" && params.item.type === "agentMessage") {
+      emit({ type: "tiny.start" });
+    } else if (!title && method === "item/agentMessage/delta") {
+      emit({ type: "tiny.delta", text: params.delta });
+    } else if (!title && method === "item/completed" && params.item.type === "contextCompaction") {
+      emit({ type: "tiny.compacted" });
+    } else if (method === "item/completed" && params.item.type === "agentMessage") {
       const { text, phase } = params.item;
       if (!phase || phase === "final_answer") answer = text;
-      emit({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
+      if (!title) emit({ type: "tiny.text", text });
     } else if (method === "turn/completed") {
       watcher?.close();
       completed = params.turn;

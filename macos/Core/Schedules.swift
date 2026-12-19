@@ -15,7 +15,7 @@ struct ProposalInfo: Equatable {
 	// Older conversations recorded neither the model nor the effort.
 	let model: String?
 	let effort: String?
-	@MainActor var meta: String { SessionModel.meta(model, effort) }
+	@MainActor func meta(in app: AppModel) -> String { app.meta(model, effort) }
 }
 
 extension Schedule {
@@ -442,22 +442,40 @@ struct ScheduleForm {
 	enum Kind: Hashable { case days, hours, month }
 
 	var name: String
-	var prompt: String
+	var prompt: String {
+		didSet {
+			if oldValue.isEmpty != prompt.isEmpty { draftModel = prompt.isEmpty ? nil : app.startingModel(projectId) }
+		}
+	}
 	// An empty id is no project.
-	var projectId: String
+	var projectId: String {
+		didSet { if !prompt.isEmpty { draftModel = app.startingModel(projectId) } }
+	}
 	var kind: Kind
 	var days: Set<String>
 	var hours: Int
 	var monthDay: String
 	var at: String
-	var model: String { didSet { effort = Plan(model: model).adjustedEffort(effort) } }
-	var effort: String
+	// A new schedule follows the project picker until the person picks a model. An existing one keeps its choice.
+	private let app: AppModel
+	private var chosenModel: String?
+	// A background connection refresh must not move an unsaved prompt to another plan.
+	private var draftModel: String?
+	private var chosenEffort: String
+	var model: String {
+		get { chosenModel ?? draftModel ?? app.startingModel(projectId) }
+		set { chosenModel = newValue }
+	}
+	var effort: String {
+		get { app.adjustedEffort(chosenEffort, for: model) }
+		set { chosenEffort = newValue }
+	}
 	// A schedule keeps the timezone it was made in, and whether it is on.
 	let timezone: String
 	let on: Bool
 
-	// `project`, `model`, and `effort` are what a new schedule starts with.
-	init(schedule: Schedule?, project: String?, model: String, effort: String) {
+	init(app: AppModel, schedule: Schedule? = nil, project: String? = nil) {
+		self.app = app
 		let settings = schedule?.settings
 		let rule = settings?.repeat
 		name = settings?.name ?? ""
@@ -468,8 +486,8 @@ struct ScheduleForm {
 		hours = rule?.hours ?? 6
 		monthDay = String(rule?.monthDay ?? 1)
 		at = rule?.at ?? "09:00"
-		self.model = settings?.model ?? model
-		self.effort = Plan(model: self.model).adjustedEffort(settings?.effort ?? effort)
+		chosenModel = settings?.model
+		chosenEffort = settings?.effort ?? app.effort
 		timezone = settings?.timezone ?? Times.zone
 		on = settings?.on ?? true
 	}
@@ -479,6 +497,7 @@ struct ScheduleForm {
 		let named = name.trimmingCharacters(in: .whitespacesAndNewlines)
 		if named.isEmpty { throw APIError(message: "Give the schedule a name.") }
 		if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw APIError(message: "Write what each run should do.") }
+		guard app.provider(for: model)?.efforts.contains(effort) == true else { throw APIError(message: "Choose an available model for this schedule.") }
 		guard let time = Times.time(at) else { throw APIError(message: "Enter the time on a 24-hour clock, such as 09:00.") }
 		let rule: Repeat
 		switch kind {

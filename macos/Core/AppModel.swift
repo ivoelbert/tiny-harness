@@ -37,7 +37,14 @@ final class AppModel {
 	enum Phase { case loading, signedOut, signedIn }
 
 	var phase: Phase = .loading
-	var me: Me?
+	var me: Me? {
+		didSet {
+			guard me != nil else { return }
+			restoreUsage()
+			// A connection may have changed on this device or elsewhere. Never redirect a draft or a session.
+			if let current, current.id == nil { refreshDefault(current) }
+		}
+	}
 	var avatar: CGImage?
 	var sessions: [SessionRow] = []
 	var projects: [Project] = []
@@ -48,7 +55,7 @@ final class AppModel {
 	var sheet: Sheet?
 	var signInError: String?
 	var signingInWith: String?
-	var usage: [(name: String, percent: Int)] = []
+	private(set) var usage: [Plan: [(name: String, percent: Int)]] = [:]
 	// The session whose name is being edited in the list.
 	var renaming: String?
 	var runsExpanded = false
@@ -84,15 +91,33 @@ final class AppModel {
 	// Include the sessions in Scheduled Runs, which the Worker leaves out unless asked.
 	private static let sessionsPath = "/sessions?runs=1"
 
-	var plans: [Plan] { me?.plans ?? [.claude] }
+	var catalog: [ModelProvider] { me?.providers ?? [] }
+	var plans: [Plan] { catalog.compactMap(\.plan) }
 	var connectedPlans: [Plan] { plans.filter { me?[$0]?.state == "connected" } }
-	var newSessionModels: [ModelOption] { plans.flatMap(\.models) }
+	var newSessionModels: [ModelOption] { catalog.flatMap(\.models) }
+	func provider(for model: String) -> ModelProvider? { catalog.first { $0.offers(model) } }
+	func planName(_ plan: Plan) -> String { catalog.first { $0.plan == plan }?.name ?? plan.rawValue }
+	func modelName(_ model: String) -> String { newSessionModels.first { $0.value == model }?.label ?? model }
+	func adjustedEffort(_ effort: String, for model: String) -> String { provider(for: model)?.adjustedEffort(effort) ?? effort }
+
+	func meta(_ model: String?, _ effort: String?) -> String {
+		guard let model else { return "" }
+		guard let effort else { return modelName(model) }
+		return "\(modelName(model)) · \(effortOption(effort).name) effort"
+	}
+
+	// A preference is not a requirement. Prefer a connected plan, without overwriting the saved choice.
 	var model: String {
-		get { defaults.string(forKey: "model").flatMap { m in newSessionModels.first { $0.value == m }?.value } ?? "opus" }
+		get {
+			let connected = connectedPlans
+			let available = connected.isEmpty ? catalog : catalog.filter { $0.plan.map(connected.contains) == true }
+			if let saved = defaults.string(forKey: "model"), available.contains(where: { $0.offers(saved) }) { return saved }
+			return available.first?.models.first?.value ?? ""
+		}
 		set { defaults.set(newValue, forKey: "model") }
 	}
 	var effort: String {
-		get { defaults.string(forKey: "effort").flatMap { e in EFFORTS.first { $0.value == e }?.value } ?? "high" }
+		get { defaults.string(forKey: "effort") ?? "high" }
 		set { defaults.set(newValue, forKey: "effort") }
 	}
 
@@ -195,7 +220,6 @@ final class AppModel {
 			return showSignIn()
 		}
 		phase = .signedIn
-		restoreUsage()
 		pollOthers()
 		Task { avatar = await api.avatar() }
 		let last = defaults.string(forKey: "open")
@@ -259,7 +283,7 @@ final class AppModel {
 		me = nil
 		avatar = nil
 		sessions = []
-		usage = []
+		usage = [:]
 		sheet = nil
 		renaming = nil
 		runsExpanded = false
@@ -275,22 +299,25 @@ final class AppModel {
 
 	// ---- Sessions ----
 
-	private func startingModel(_ project: Project?) -> String {
-		newSessionModels.first { $0.value == project?.defaultModel }?.value ?? model
+	// A project's explicit default wins even when its plan needs connecting.
+	func startingModel(_ projectId: String?) -> String {
+		if let choice = projects.first(where: { $0.id == projectId })?.defaultModel, provider(for: choice) != nil { return choice }
+		return model
+	}
+
+	private func refreshDefault(_ session: SessionModel) {
+		guard !session.sending, !session.hasDraft, !session.choseModel else { return }
+		session.model = startingModel(session.projectId)
+		session.effort = effort
 	}
 
 	private func blank(_ projectId: String?) -> SessionModel {
-		let project = projects.first { $0.id == projectId }
-		let model = startingModel(project)
-		let effort = Plan(model: model).adjustedEffort(self.effort)
 		if let cached = blanks[projectId ?? ""] {
-			if !cached.sending && !cached.hasDraft && !cached.choseModel {
-				cached.model = model
-				cached.effort = effort
-			}
+			refreshDefault(cached)
 			return cached
 		}
-		let session = SessionModel(id: nil, projectId: projectId, model: model, effort: effort, app: self)
+		let project = projects.first { $0.id == projectId }
+		let session = SessionModel(id: nil, projectId: projectId, model: startingModel(projectId), effort: effort, app: self)
 		if let project, !project.repo.isEmpty { session.setup = (project.repo, project.branch) }
 		return session
 	}
@@ -316,7 +343,7 @@ final class AppModel {
 			// An agent may have kept or archived it before the stream opened, when the end replays as history.
 			if row.running { Task { await refreshActivity() } }
 			let session = opened[id] ?? {
-				let made = SessionModel(id: id, projectId: row.projectId, model: row.model ?? "opus", effort: row.effort ?? effort, app: self)
+				let made = SessionModel(id: id, projectId: row.projectId, model: row.model ?? SessionRow.legacyModel, effort: row.effort ?? effort, app: self)
 				made.started = true
 				opened[id] = made
 				return made
@@ -353,7 +380,7 @@ final class AppModel {
 	// Changing projects takes the draft and the person's choices along, unless that project has a draft of its own.
 	func fresh(_ projectId: String?, carry: Bool) {
 		let from = current!
-		let take = carry && place == .session && from.id == nil && projectId != from.projectId && from.hasDraft && !hasBlankDraft(projectId)
+		let take = carry && place == .session && from.id == nil && projectId != from.projectId && (from.hasDraft || from.choseModel) && !hasBlankDraft(projectId)
 		open(nil, projectId: projectId)
 		guard take, !current.sending else { return }
 		current.draft = from.draft
@@ -361,12 +388,12 @@ final class AppModel {
 		from.draft = ""
 		from.draftImages = []
 		// A draft whose plan went away must still wait for an explicit choice in its new project.
-		if from.choseModel || from.planUnavailable {
+		if from.choseModel || !from.connected {
 			current.model = from.model
 			current.choseModel = true
 			from.choseModel = false
 		}
-		current.effort = current.plan.adjustedEffort(from.effort)
+		current.effort = from.effort
 	}
 
 	// Moving files the session elsewhere; its machine keeps its files and the connections it started with.
@@ -383,9 +410,8 @@ final class AppModel {
 	func projectSaved(_ project: Project, modelChanged: Bool) {
 		guard let blank = blanks[project.id], !blank.sending else { return }
 		blank.setup = project.repo.isEmpty ? nil : (project.repo, project.branch)
-		if modelChanged, !blank.choseModel, !(blank.hasDraft && blank.planUnavailable) {
-			blank.model = startingModel(project)
-			blank.effort = blank.plan.adjustedEffort(blank.effort)
+		if modelChanged, !blank.choseModel, !(blank.hasDraft && !blank.connected) {
+			blank.model = startingModel(project.id)
 		}
 	}
 
@@ -467,8 +493,8 @@ final class AppModel {
 		// The agent may have proposed a schedule, or a run may have happened, while the app was away.
 		async let calendar: Void = showingSchedules ? schedules.refresh() : schedules.load()
 		let (newMe, newProjects, newServers, newSessions, _) = await (me, projects, servers, sessions, calendar)
-		if let newMe { self.me = newMe; restoreUsage() }
 		if let newProjects, newProjects.map(\.id) != self.projects.map(\.id) || newProjects != self.projects { self.projects = newProjects }
+		if let newMe { self.me = newMe }
 		if let newServers, newServers != self.servers { self.servers = newServers }
 		if let newSessions {
 			// A run, archived or ephemeral family may have expired while it was open on this device.
@@ -514,7 +540,7 @@ final class AppModel {
 	func choose(model choice: String? = nil, effort: String) {
 		let model = choice ?? current.model
 		guard current.models.contains(where: { $0.value == model }), !(current.sending && current.id == nil) else { return }
-		let effort = Plan(model: model).adjustedEffort(effort)
+		let effort = adjustedEffort(effort, for: model)
 		current.model = model
 		current.effort = effort
 		if let id = current.id {
@@ -670,18 +696,17 @@ final class AppModel {
 
 	func connected(_ plan: Plan, info: PlanInfo) {
 		me?[plan] = info
-		if plan == .claude { restoreUsage() }
 		refreshMe()
 	}
 
 	@discardableResult func disconnect(_ plan: Plan) async -> Bool {
 		let message = switch plan {
 		case .codex: "This stops all Codex turns and erases its conversation memory. Your messages and project files stay."
-		case .gemini: "This stops all Neon sessions and erases Gemini’s conversation memory. Your messages and project files stay."
+		case .gemini: "This stops all Gemini sessions and erases Gemini’s conversation memory. Your messages and project files stay."
 		case .claude: "Claude sessions stop running on your plan until you connect it again. Your sessions and their files stay. To revoke the connection at Anthropic too, open claude.ai, then Settings, then Claude Code."
 		}
 		let sure = await Platform.confirm(Question(
-			title: "Disconnect \(plan.name)?",
+			title: "Disconnect \(planName(plan))?",
 			message: message,
 			confirm: "Disconnect"
 		))
@@ -689,10 +714,6 @@ final class AppModel {
 		do { try await api.call("DELETE", "/\(plan.rawValue)") } catch {
 			report(error)
 			return false
-		}
-		if plan == .claude {
-			defaults.removeObject(forKey: usageKey)
-			usage = []
 		}
 		me?[plan] = nil
 		return true
@@ -703,25 +724,56 @@ final class AppModel {
 
 	// ---- The plan's usage ----
 
-	static let windows = [("five_hour", "5-hour limit"), ("seven_day", "Weekly limit"), ("seven_day_opus", "Weekly, Opus"), ("seven_day_sonnet", "Weekly, Sonnet")]
-	private var usageKey: String { "usage:\(me?.profile?.email ?? "")" }
+	private func usageKey(_ plan: Plan) -> String { "usage:\(plan.rawValue):\(me?.profile?.email ?? "")" }
 
-	func showUsage(_ info: [String: Any]?) {
-		let reported = info?["unifiedWindows"] as? [String: [String: Any]] ?? [:]
-		let known = Self.windows.map(\.0)
-		let names = known.filter { reported[$0] != nil } + reported.keys.filter { !known.contains($0) }.sorted()
-		let shown = names.compactMap { name -> (name: String, percent: Int)? in
-			guard let used = reported[name]?["utilization"] as? Double else { return nil }
-			return (Self.windows.first { $0.0 == name }?.1 ?? name, Int((used * 100).rounded()))
+	func showUsage(_ info: [String: Any]?, for plan: Plan, at: Double? = nil) {
+		guard me?[plan]?.state == "connected", let provider = catalog.first(where: { $0.plan == plan }),
+		      let windows = info?["unifiedWindows"] as? [String: [String: Any]] else { return }
+		if let at, let connected = me?[plan]?.connectedAt, at < connected { return }
+		let key = usageKey(plan)
+		if let latest = defaults.dictionary(forKey: key)?["at"] as? Double, latest > (at ?? 0) { return }
+		var values: [String: Int] = [:]
+		for (key, window) in windows {
+			if let used = window["utilization"] as? Double { values[key] = Int(exactly: (used * 100).rounded()) }
 		}
-		guard !shown.isEmpty, me?.claude?.state == "connected" else { return }
-		usage = shown
-		if let info, let data = try? JSONSerialization.data(withJSONObject: info) { defaults.set(data, forKey: usageKey) }
+		let shown = labeled(values, for: provider)
+		guard !shown.isEmpty else { return }
+		var reading: [String: Any] = ["values": values]
+		reading["connectedAt"] = me?[plan]?.connectedAt
+		reading["at"] = at
+		defaults.set(reading, forKey: key)
+		usage[plan] = shown
+	}
+
+	// Cache only the numbers. The Worker can change which windows to show and what to call them.
+	private func labeled(_ values: [String: Int], for provider: ModelProvider) -> [(name: String, percent: Int)] {
+		var keys = provider.usageWindows.keys.sorted()
+		if provider.showOtherUsageWindows == true {
+			keys += values.keys.filter { provider.usageWindows[$0] == nil }.sorted()
+		}
+		return keys.compactMap { key in values[key].map { (provider.usageWindows[key] ?? key, $0) } }
 	}
 
 	private func restoreUsage() {
-		guard me?.claude?.state == "connected" else { return defaults.removeObject(forKey: usageKey) }
-		if let data = defaults.data(forKey: usageKey) { showUsage(try? JSONSerialization.jsonObject(with: data) as? [String: Any]) }
+		usage = [:]
+		// Before the catalog, only Claude wrote a reading, as JSON under the account's email.
+		let legacy = "usage:\(me?.profile?.email ?? "")"
+		if let data = defaults.data(forKey: legacy) {
+			if defaults.object(forKey: usageKey(.claude)) == nil {
+				showUsage(try? JSONSerialization.jsonObject(with: data) as? [String: Any], for: .claude)
+			}
+			defaults.removeObject(forKey: legacy)
+		}
+		for provider in catalog {
+			guard let plan = provider.plan else { continue }
+			let key = usageKey(plan)
+			guard let reading = defaults.dictionary(forKey: key) else { continue }
+			guard me?[plan]?.state == "connected", reading["connectedAt"] as? Double == me?[plan]?.connectedAt else {
+				defaults.removeObject(forKey: key)
+				continue
+			}
+			if let values = reading["values"] as? [String: Int] { usage[plan] = labeled(values, for: provider) }
+		}
 	}
 
 	// ---- Notices ----

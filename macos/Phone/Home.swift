@@ -29,16 +29,18 @@ struct Home: View {
 	@ViewBuilder private var places: some View {
 		@Bindable var app = app
 		let waiting = app.schedules.waitingCount
-		let ended = app.me?.claude?.state == "ended"
 		// Sessions run on the person's plan, so the list says first when none is connected.
-		if app.connectedPlans.isEmpty {
+		if app.connectedPlans.isEmpty && !app.plans.isEmpty {
+			let only = app.plans.count == 1 ? app.plans.first : nil
+			let ended = only.flatMap { app.me?[$0]?.state } == "ended"
+			let name = only.map { app.planName($0) } ?? "a Plan"
 			Section {
-				Button { app.sheet = .plan(.claude) } label: {
-					Label(ended ? "Reconnect Claude" : "Connect Your Claude Plan", systemImage: "exclamationmark.circle")
+				Button { app.sheet = only.map(Sheet.plan) ?? .plans } label: {
+					Label(ended ? "Reconnect \(name)" : "Connect \(name)", systemImage: "exclamationmark.circle")
 				}
-				.accessibilityIdentifier("connect-claude")
+				.accessibilityIdentifier("connect-plan")
 			} footer: {
-				Text(ended ? "Your Claude connection ended. Sign in again to keep working." : "Sessions run on your Pro or Max plan. It takes a minute, once.")
+				Text(ended ? "Your connection ended. Sign in again to keep working." : "Connect your own plan to run sessions on all your devices.")
 			}
 		}
 		Section {

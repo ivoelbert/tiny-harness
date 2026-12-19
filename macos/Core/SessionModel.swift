@@ -108,47 +108,28 @@ struct QueuedMessage: Identifiable {
 	var cancelling = false
 }
 
-typealias ModelOption = (value: String, label: String, hint: String)
+// The Worker chooses which efforts to offer and in what order. These are only the words on their controls.
 typealias EffortOption = (value: String, label: String, name: String, hint: String)
-let NEON: ModelOption = ("neon", "Gemini 4 Neon", "Google AI Pro or Ultra · Antigravity")
-let CODEX: [ModelOption] = [
-	("gpt-6.3-astra", "GPT-6.3 Astra", "ChatGPT · Complex, long-running work"),
-	("gpt-6.2-astra", "GPT-6.2 Astra", "ChatGPT · Deep reasoning"),
-	("gpt-6.2-sol", "GPT-6.2 Sol", "ChatGPT · Faster everyday coding"),
-]
-
-extension Plan {
-	init(model: String?) {
-		if model == NEON.value { self = .gemini }
-		else if CODEX.contains(where: { $0.value == model }) { self = .codex }
-		else { self = .claude }
-	}
-
-	var models: [ModelOption] {
-		switch self {
-		case .claude: MODELS
-		case .gemini: [NEON]
-		case .codex: CODEX
-		}
-	}
-
-	// Switching to Neon takes Max down one step, in both the composer and the schedule editor.
-	func adjustedEffort(_ effort: String) -> String { self == .gemini && effort == "max" ? "xhigh" : effort }
-	var efforts: [EffortOption] { EFFORTS.filter { adjustedEffort($0.value) == $0.value } }
-}
-
-let MODELS: [ModelOption] = [
-	("opus", "Opus", "Strong all-rounder for long tasks"),
-	("fable", "Fable", "Deepest reasoning, slower"),
-	("sonnet", "Sonnet", "Faster, for everyday work"),
-]
-let EFFORTS: [EffortOption] = [
+private let effortLabels: [EffortOption] = [
 	("low", "Low", "Low", "Quick answers with little thinking."),
 	("medium", "Med", "Medium", "Some thinking before each step."),
 	("high", "High", "High", "Thorough. A good default."),
 	("xhigh", "XHigh", "Extra high", "More thinking for hard problems."),
 	("max", "Max", "Max", "As much thinking as it needs. Slowest."),
 ]
+
+func effortOption(_ value: String) -> EffortOption {
+	effortLabels.first { $0.value == value } ?? (value, value.capitalized, value.capitalized, "")
+}
+
+extension ModelProvider {
+	// Max means the highest effort the plan offers. Otherwise prefer High when the old level isn't available.
+	func adjustedEffort(_ effort: String) -> String {
+		if efforts.contains(effort) { return effort }
+		if effort == "max", let highest = efforts.last { return highest }
+		return efforts.contains("high") ? "high" : efforts.first ?? effort
+	}
+}
 
 @MainActor @Observable
 final class SessionModel {
@@ -177,8 +158,12 @@ final class SessionModel {
 	@ObservationIgnored private var sendingImages = 0
 	var model: String
 	// A choice in the composer follows the draft; a project's default stays in the project.
-	@ObservationIgnored var choseModel = false
-	var effort: String
+	var choseModel = false
+	private var preferredEffort: String
+	var effort: String {
+		get { provider?.adjustedEffort(preferredEffort) ?? preferredEffort }
+		set { preferredEffort = newValue }
+	}
 	var setup: (repo: String, branch: String)?
 	// What GET /sessions/<id> adds to the starting point: the project whose connections it uses, and its instructions.
 	var scope: String?
@@ -206,22 +191,24 @@ final class SessionModel {
 
 	var showStatus: Bool { running && ready }
 	var hasDraft: Bool { !draftImages.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-	var plan: Plan { Plan(model: model) }
-	var planUnavailable: Bool { app?.plans.contains(plan) != true }
-	var modelName: String { Self.modelName(model) }
-	private static func modelName(_ model: String) -> String {
-		Plan(model: model).models.first { $0.value == model }?.label ?? model
+	var provider: ModelProvider? { app?.provider(for: model) }
+	var plan: Plan? { provider?.plan }
+	var planUnavailable: Bool { plan == nil }
+	var connected: Bool {
+		guard let plan else { return false }
+		return app?.me?[plan]?.state == "connected"
 	}
+	var modelName: String { app?.modelName(model) ?? model }
 	var models: [ModelOption] {
-		if id == nil { return app?.newSessionModels ?? MODELS }
-		return planUnavailable ? [] : plan.models
+		if id == nil { return app?.newSessionModels ?? [] }
+		return provider?.models ?? []
 	}
 
 	init(id: String?, projectId: String?, model: String, effort: String, app: AppModel) {
 		self.id = id
 		self.projectId = projectId
 		self.model = model
-		self.effort = effort
+		self.preferredEffort = effort
 		self.ready = id == nil
 		self.app = app
 	}
@@ -361,7 +348,7 @@ final class SessionModel {
 		case "harness.queued":
 			guard let id = event["id"] as? String, let text = event["text"] as? String, !queued.contains(where: { $0.id == id }) else { break }
 			let previews = Self.previews(event)
-			let meta = Self.meta(event["model"] as? String, event["effort"] as? String)
+			let meta = app?.meta(event["model"] as? String, event["effort"] as? String) ?? ""
 			queued.append(QueuedMessage(id: id, text: text, previews: previews, meta: meta, fromAgent: event["agent"] as? Bool == true))
 		case "harness.unqueued":
 			if let id = event["id"] as? String { queued.removeAll { $0.id == id } }
@@ -390,8 +377,10 @@ final class SessionModel {
 			} else if inner["type"] as? String == "content_block_delta", let delta = inner["delta"] as? [String: Any], delta["type"] as? String == "text_delta" {
 				write(delta["text"] as? String ?? "")
 			}
-		case "rate_limit_event":
-			app?.showUsage(event["rate_limit_info"] as? [String: Any])
+		case "harness.usage", "rate_limit_event":
+			// Older events have no provider. Only those inherit the session's plan.
+			let source = event["provider"] == nil ? plan : (event["provider"] as? String).flatMap(Plan.init(rawValue:))
+			if let source { app?.showUsage(event["rate_limit_info"] as? [String: Any], for: source, at: at) }
 		case "system":
 			if event["subtype"] as? String == "compact_boundary" { items.append(make(.divider, text: "Earlier conversation summarized to save room")) }
 			else if event["subtype"] as? String == "status", event["status"] as? String == "compacting", running { status = "Summarizing the conversation so far" }
@@ -483,13 +472,6 @@ final class SessionModel {
 		default:
 			break
 		}
-	}
-
-	static func meta(_ model: String?, _ effort: String?) -> String {
-		guard let model else { return "" }
-		guard let effort else { return modelName(model) }
-		let level = EFFORTS.first { $0.value == effort }?.name ?? effort
-		return "\(modelName(model)) · \(level) effort"
 	}
 
 	func setRunning(_ value: Bool) {
@@ -651,7 +633,7 @@ final class SessionModel {
 	}
 
 	func fork(_ turn: Int) async {
-		guard let app, let id, forking == nil else { return }
+		guard let app, let id, provider?.forks == true, forking == nil else { return }
 		forking = turn
 		defer { forking = nil }
 		do {
@@ -666,6 +648,7 @@ final class SessionModel {
 	// ---- Writing to the agent ----
 
 	func paste(_ images: [Data]) {
+		guard provider?.images == true else { app?.report("This model doesn’t accept images."); return }
 		// Reserve room for a failed send to return to the draft without losing later pastes.
 		guard draftImages.count + sendingImages + images.count <= PastedImage.limit else {
 			app?.report("You can send up to \(PastedImage.limit) images in one message.")
@@ -707,7 +690,7 @@ final class SessionModel {
 			sender = thread ? "Sent by its session’s agent" : "Resumed after waiting for threads"
 		}
 		else if event["scheduled"] as? Bool == true { sender = "Sent by its schedule" }
-		let meta = Self.meta(event["model"] as? String, event["effort"] as? String)
+		let meta = app?.meta(event["model"] as? String, event["effort"] as? String) ?? ""
 		var item = make(.user, text: text, meta: [sender, meta].filter { !$0.isEmpty }.joined(separator: " · "))
 		item.previews = previews
 		item.followupId = followupId
@@ -726,8 +709,9 @@ final class SessionModel {
 	}
 
 	func send() async {
-		guard let app, hasDraft, ready, !sending, !stopping, !planUnavailable, app.archive(for: id) == nil else { return }
-		if plan != .claude && app.me?[plan]?.state != "connected" { app.sheet = .plan(plan); return }
+		guard let app, let plan, hasDraft, ready, !sending, !stopping, app.archive(for: id) == nil else { return }
+		guard connected else { app.sheet = .plan(plan); return }
+		if !draftImages.isEmpty && provider?.images != true { return app.report("This model doesn’t accept images. Remove the images or choose another model.") }
 		let followupId = running ? UUID().uuidString : nil
 		let text = draft
 		let images = draftImages
@@ -742,7 +726,7 @@ final class SessionModel {
 		checkoutError = nil
 		draft = ""
 		draftImages = []
-		var shown = make(.user, text: text, meta: Self.meta(model, effort))
+		var shown = make(.user, text: text, meta: app.meta(model, effort))
 		shown.previews = previews
 		shown.followupId = followupId
 		items.append(shown)

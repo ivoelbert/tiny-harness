@@ -314,11 +314,15 @@ private struct SidebarFoot: View {
 	var body: some View {
 		@Bindable var shell = shell
 		let profile = app.me?.profile
-		let connected = app.connectedPlans.map(\.name)
-		let subtitle = switch connected.count {
-		case 0: app.me?.claude?.state == "ended" ? "Reconnect Claude" : "No plan connected"
-		case 1: "\(connected[0]) plan"
-		case 2: connected.joined(separator: " and ")
+		let connected = app.connectedPlans.map { app.planName($0) }
+		let missing = app.place == .session && !app.current.connected
+		let subtitle = switch (missing, app.current.plan) {
+		case (true, let plan?) where app.me?[plan]?.state == "ended": "Reconnect \(app.planName(plan))"
+		case (true, let plan?) where !connected.isEmpty: "\(app.planName(plan)) not connected"
+		case (true, nil): "Model unavailable"
+		case _ where connected.isEmpty: "No plan connected"
+		case _ where connected.count == 1: "\(connected[0]) plan"
+		case _ where connected.count == 2: connected.joined(separator: " and ")
 		default: "\(connected.count) plans connected"
 		}
 		VStack(spacing: 8) {
@@ -344,7 +348,7 @@ private struct SidebarFoot: View {
 						Text(profile?.name ?? "").fontWeight(.medium).lineLimit(1)
 						Text(subtitle)
 							.font(.caption)
-							.foregroundStyle(connected.isEmpty ? AnyShapeStyle(Th.danger) : AnyShapeStyle(.secondary))
+							.foregroundStyle(missing || connected.isEmpty ? AnyShapeStyle(Th.danger) : AnyShapeStyle(.secondary))
 					}
 					Spacer(minLength: 0)
 				}

@@ -1,0 +1,93 @@
+[
+	{
+		"id": "claude",
+		"name": "Claude",
+		"efforts": [
+			"low",
+			"medium",
+			"high",
+			"xhigh",
+			"max"
+		],
+		"images": true,
+		"forks": true,
+		"showOtherUsageWindows": true,
+		"usageWindows": {
+			"five_hour": "5-hour limit",
+			"seven_day": "Weekly limit",
+			"seven_day_opus": "Weekly, Opus",
+			"seven_day_sonnet": "Weekly, Sonnet"
+		},
+		"models": [
+			{
+				"value": "opus",
+				"label": "Opus",
+				"hint": "Strong all-rounder for long tasks"
+			},
+			{
+				"value": "fable",
+				"label": "Fable",
+				"hint": "Deepest reasoning, slower"
+			},
+			{
+				"value": "sonnet",
+				"label": "Sonnet",
+				"hint": "Faster, for everyday work"
+			}
+		]
+	},
+	{
+		"id": "gemini",
+		"name": "Gemini",
+		"efforts": [
+			"low",
+			"medium",
+			"high",
+			"xhigh"
+		],
+		"images": true,
+		"forks": true,
+		"usageWindows": {},
+		"models": [
+			{
+				"value": "neon",
+				"label": "Gemini 4 Neon",
+				"hint": "Google AI Pro or Ultra · Antigravity"
+			}
+		]
+	},
+	{
+		"id": "codex",
+		"name": "ChatGPT",
+		"efforts": [
+			"low",
+			"medium",
+			"high",
+			"xhigh",
+			"max"
+		],
+		"images": true,
+		"forks": true,
+		"usageWindows": {
+			"five_hour": "5-hour limit",
+			"seven_day": "Weekly limit"
+		},
+		"models": [
+			{
+				"value": "gpt-6.3-astra",
+				"label": "GPT-6.3 Astra",
+				"hint": "ChatGPT · Complex, long-running work"
+			},
+			{
+				"value": "gpt-6.2-astra",
+				"label": "GPT-6.2 Astra",
+				"hint": "ChatGPT · Deep reasoning"
+			},
+			{
+				"value": "gpt-6.2-sol",
+				"label": "GPT-6.2 Sol",
+				"hint": "ChatGPT · Faster everyday coding"
+			}
+		]
+	}
+]

@@ -9,13 +9,15 @@ struct PlansSheet: View {
 	var body: some View {
 		SheetPage(title: "AI Providers", lede: "Use your plans across all your devices.") {
 			Section {
+				if app.plans.isEmpty { Text("No AI providers are available for this account.").foregroundStyle(.secondary) }
 				ForEach(app.plans, id: \.self) { plan in
 					let state = app.me?[plan]?.state
+					let name = app.planName(plan)
 					let action = state == "connected" ? "Manage" : state == "ended" ? "Reconnect" : "Connect"
 					HStack(spacing: 12) {
 						Image(plan.rawValue).resizable().scaledToFit().frame(width: 24, height: 24).accessibilityHidden(true)
 						VStack(alignment: .leading, spacing: 2) {
-							Text(plan.name).fontWeight(.medium)
+							Text(name).fontWeight(.medium)
 							Group {
 								switch state {
 								case "connected": Text("\(Image(systemName: "checkmark.circle.fill")) Connected").foregroundStyle(.tint)
@@ -27,7 +29,7 @@ struct PlansSheet: View {
 						}
 						Spacer(minLength: 0)
 						Button("\(action)…") { detail = .plan(plan) }
-							.accessibilityLabel("\(action) \(plan.name)")
+							.accessibilityLabel("\(action) \(name)")
 					}
 					.padding(.vertical, 2)
 				}
@@ -87,7 +89,7 @@ private struct CodexBrowser: View {
 	}
 
 	var body: some View {
-		let ended = app.me?.codex?.state == "ended"
+		let ended = app.me?[.codex]?.state == "ended"
 		SheetPage(title: ended ? "Reconnect ChatGPT" : "Connect ChatGPT",
 			lede: "Use your ChatGPT plan on Mac, iPhone, and the web. Your sessions keep running even when your Mac is asleep.") {
 			Section {
@@ -131,7 +133,7 @@ private struct CodexSteps: View {
 	@State private var copied = false
 
 	var body: some View {
-		let ended = app.me?.codex?.state == "ended"
+		let ended = app.me?[.codex]?.state == "ended"
 		SheetPage(title: ended ? "Reconnect ChatGPT" : "Connect ChatGPT",
 			lede: "Sign in once on your private Cloudflare machine. You can then use your ChatGPT plan on all your devices.") {
 			Section {
@@ -190,19 +192,19 @@ private struct ConnectSteps: View {
 	private var lede: String {
 		if gemini {
 			return ended ? "Your connection ended. Starting a new sign-in clears Gemini’s conversation memory. Your messages and project files stay."
-				: "Gemini 4 Neon runs through Antigravity on your Google AI Pro or Ultra plan. It won’t spend extra credits."
+				: "Gemini runs through Antigravity on your Google AI Pro or Ultra plan. It won’t spend extra credits."
 		}
 		return ended ? "Your Claude connection ended. Sign in again to keep working. Your sessions and files stay."
 			: "Sign in once to run Claude sessions on your plan, the way Claude Code does on your own computer."
 	}
 
 	var body: some View {
-		let title = ended ? "Reconnect \(connect.plan.name)" : gemini ? "Connect Gemini" : "Connect Your Claude Plan"
+		let title = ended ? "Reconnect \(app.planName(connect.plan))" : gemini ? "Connect Gemini" : "Connect Your Claude Plan"
 		let site = gemini ? "Google" : "claude.ai"
 		SheetPage(title: title, lede: lede) {
 			Section(gemini ? "1. Sign in with Google" : "1. Sign in on claude.ai") {
 				if connect.link == nil && !connect.preparing && (connect.error != nil || (gemini && ended)) {
-					let reset = gemini && ended ? app.me?.gemini?.connectedAt : nil
+					let reset = gemini && ended ? app.me?[.gemini]?.connectedAt : nil
 					Button(connect.error == nil ? "Start Sign-In" : "Try Again") {
 						connect.error = nil
 						Task { await connect.prepare(reset: reset) }
@@ -260,15 +262,16 @@ private struct ConnectedPlan: View {
 	}
 
 	var body: some View {
+		let name = app.planName(plan)
 		let lede = switch plan {
 		case .claude: "Claude sessions count toward your plan’s limits, just as they do in Claude Code on your computer."
-		case .gemini: "Choose Gemini 4 Neon for a new session or a schedule. Antigravity uses your plan’s allowance and won’t spend extra credits."
-		case .codex: "Choose a GPT model for a new session or a schedule. Sessions and their threads share your ChatGPT allowance."
+		case .gemini: "Antigravity uses your plan’s allowance and won’t spend extra credits."
+		case .codex: "Sessions and their threads share your ChatGPT allowance."
 		}
-		SheetPage(title: "\(plan.name) Is Connected", lede: lede) {
-			if plan == .claude && !app.usage.isEmpty {
+		SheetPage(title: "\(name) Is Connected", lede: lede) {
+			if let usage = app.usage[plan], !usage.isEmpty {
 				Section("Usage") {
-					ForEach(app.usage, id: \.name) { window in
+					ForEach(usage, id: \.name) { window in
 						ProgressView(value: Double(min(100, window.percent)), total: 100) {
 							Text(window.name)
 						} currentValueLabel: {
@@ -281,7 +284,7 @@ private struct ConnectedPlan: View {
 				}
 			}
 			Section {
-				LabeledContent("Plan", value: plan == .gemini ? "Google AI Pro or Ultra" : "Your \(plan.name) plan")
+				LabeledContent("Plan", value: plan == .gemini ? "Google AI Pro or Ultra" : "Your \(name) plan")
 				LabeledContent("Connected", value: day(app.me?[plan]?.connectedAt))
 				if let expiry = app.me?[plan]?.expiresAt { LabeledContent("Good until", value: day(expiry)) }
 			}

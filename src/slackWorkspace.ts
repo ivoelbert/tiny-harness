@@ -2,9 +2,9 @@
 // signed event never needs to search accounts or trust an account, project or session ID in message text.
 import { DurableObject } from "cloudflare:workers";
 import { appsOf } from "./catalog";
-import { connectionRegistry, runnerFor, type Preferences, type Project } from "./projects";
+import { connectionRegistry, type Project } from "./projects";
+import { LEGACY_MODEL, type Preferences } from "./providers";
 import type { SessionInfo } from "./registry";
-import { codexFor, geminiFor } from "./runner";
 import { mayJoin } from "./signin";
 import { fallbackTitle } from "./title";
 import { seal, unseal } from "./vault";
@@ -297,15 +297,11 @@ export class Slack extends DurableObject<Env> {
 				await setStatus("is finishing the previous request…");
 				return;
 			}
-			const choice: Preferences = { model: session?.model ?? project.defaultModel ?? "opus", effort: session?.effort ?? "high" };
-			const provider = runnerFor(choice.model);
-			const plan = provider ? undefined : await registry.claudeInfo();
-			const connected = provider === "codex" ? (await codexFor(this.env, user)?.info())?.state === "connected"
-				: provider === "gemini" ? (await geminiFor(this.env, user)?.info())?.state === "connected"
-				: plan && !plan.endedAt && plan.expiresAt > Date.now();
-			if (!connected) {
-				const name = provider === "codex" ? "ChatGPT" : provider === "gemini" ? "Gemini" : "Claude";
-				await post(`Connect ${name} in <${origin}|tiny-harness>${session ? "" : " or change the project’s default model"}, then ask me again.`, true);
+			const model = session ? session.model ?? LEGACY_MODEL : await registry.defaultModel(user, project.id);
+			const choice: Preferences = { model, effort: session?.effort ?? "high" };
+			const { provider, error } = await registry.requirePlan(user, model);
+			if (!provider) {
+				await post(`${error} ${session ? "Open" : "You can also change the project’s default model in"} <${origin}|tiny-harness>, then ask me again.`, true);
 				return done();
 			}
 			if (!active()) return;
@@ -320,7 +316,7 @@ export class Slack extends DurableObject<Env> {
 				const created = await registry.create({ projectId: project.id, connections, ...choice }, { slackThread, title: fallbackTitle(request.text) });
 				if (!created) return done();
 				session = created.session;
-				await this.env.SESSION.getByName(session.id).setOwner(user, created.setup, undefined, { provider });
+				await this.env.SESSION.getByName(session.id).setOwner(user, { setup: created.setup, provider });
 			}
 			if (!active()) return;
 			this.sql.exec("UPDATE pins SET session = ? WHERE thread = ?", session.id, thread);
