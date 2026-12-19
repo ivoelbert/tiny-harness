@@ -1,6 +1,58 @@
 // The person's plan: sign in through the CLI, or inspect and disconnect a connected plan.
 import SwiftUI
 
+struct PlansSheet: View {
+	@Environment(AppModel.self) private var app
+	@Environment(\.dismiss) private var dismiss
+	@State private var detail: Sheet?
+
+	var body: some View {
+		SheetPage(title: "AI Providers", lede: "Use your plans across all your devices.") {
+			Section {
+				ForEach(app.plans, id: \.self) { plan in
+					let state = app.me?[plan]?.state
+					let action = state == "connected" ? "Manage" : state == "ended" ? "Reconnect" : "Connect"
+					HStack(spacing: 12) {
+						Image(plan.rawValue).resizable().scaledToFit().frame(width: 24, height: 24).accessibilityHidden(true)
+						VStack(alignment: .leading, spacing: 2) {
+							Text(plan.name).fontWeight(.medium)
+							Group {
+								switch state {
+								case "connected": Text("\(Image(systemName: "checkmark.circle.fill")) Connected").foregroundStyle(.tint)
+								case "ended": Text("\(Image(systemName: "exclamationmark.square.fill")) Connection ended").foregroundStyle(.red)
+								default: Text("Not connected").foregroundStyle(.secondary)
+								}
+							}
+							.font(.subheadline)
+						}
+						Spacer(minLength: 0)
+						Button("\(action)…") { detail = .plan(plan) }
+							.accessibilityLabel("\(action) \(plan.name)")
+					}
+					.padding(.vertical, 2)
+				}
+			}
+		}
+		.toolbar {
+			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+		}
+		.sheet(item: $detail) { SheetView(sheet: $0) }
+	}
+}
+
+// Close only this plan, whether it came from AI Providers or directly from the composer.
+private struct DisconnectPlan: View {
+	@Environment(AppModel.self) private var app
+	@Environment(\.dismiss) private var dismiss
+	let plan: Plan
+
+	var body: some View {
+		Button("Disconnect…", role: .destructive) {
+			Task { if await app.disconnect(plan) { dismiss() } }
+		}
+	}
+}
+
 struct PlanSheet: View {
 	@Environment(AppModel.self) private var app
 	let plan: Plan
@@ -56,7 +108,7 @@ private struct CodexBrowser: View {
 		}
 		.toolbar {
 			if ended {
-				ToolbarItem(placement: .sheetAside) { Button("Disconnect…", role: .destructive) { Task { await app.disconnect(.codex) } }.disabled(connect.sending) }
+				ToolbarItem(placement: .sheetAside) { DisconnectPlan(plan: .codex).disabled(connect.sending) }
 			}
 			ToolbarItem(placement: .cancellationAction) { Button(connect.sending ? "Cancel" : "Not Now") { dismiss() } }
 			ToolbarItem(placement: .confirmationAction) {
@@ -113,7 +165,7 @@ private struct CodexSteps: View {
 		}
 		.toolbar {
 			if ended {
-				ToolbarItem(placement: .sheetAside) { Button("Disconnect…", role: .destructive) { Task { await app.disconnect(.codex) } }.disabled(connect.preparing) }
+				ToolbarItem(placement: .sheetAside) { DisconnectPlan(plan: .codex).disabled(connect.preparing) }
 			}
 			ToolbarItem(placement: .cancellationAction) { Button("Not Now") { dismiss() } }
 			ToolbarItem(placement: .confirmationAction) {
@@ -182,8 +234,8 @@ private struct ConnectSteps: View {
 			}
 		}
 		.toolbar {
-			if gemini && ended {
-				ToolbarItem(placement: .sheetAside) { Button("Disconnect…", role: .destructive) { Task { await app.disconnect(.gemini) } }.disabled(connect.preparing) }
+			if ended {
+				ToolbarItem(placement: .sheetAside) { DisconnectPlan(plan: connect.plan).disabled(connect.preparing || connect.sending) }
 			}
 			ToolbarItem(placement: .cancellationAction) { Button("Not Now") { dismiss() } }
 			ToolbarItem(placement: .confirmationAction) {
@@ -235,7 +287,7 @@ private struct ConnectedPlan: View {
 			}
 		}
 		.toolbar {
-			ToolbarItem(placement: .sheetAside) { Button("Disconnect…", role: .destructive) { Task { await app.disconnect(plan) } } }
+			ToolbarItem(placement: .sheetAside) { DisconnectPlan(plan: plan) }
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}
 	}

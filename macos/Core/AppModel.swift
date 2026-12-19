@@ -12,7 +12,8 @@ enum Place: Hashable { case session, schedules, projects, project(String) }
 
 // The sheet over the window, one at a time.
 enum Sheet: Hashable, Identifiable {
-	// The connected plan, or connecting it.
+	// All available providers, or one plan opened directly from a session.
+	case plans
 	case plan(Plan)
 	// The open session's starting point, or its settings once it ran.
 	case settings
@@ -95,13 +96,6 @@ final class AppModel {
 		set { defaults.set(newValue, forKey: "effort") }
 	}
 
-	func planTitle(_ plan: Plan) -> String {
-		switch me?[plan]?.state {
-		case "connected": "\(plan.name) Plan…"
-		case "ended": "Reconnect \(plan.name)…"
-		default: "Connect \(plan.name)…"
-		}
-	}
 	var project: Project? { projects.first { $0.id == current?.projectId } }
 	var showingSchedules: Bool { place == .schedules }
 	// The session the window shows, which the Session menu acts on. Other places show none.
@@ -680,7 +674,7 @@ final class AppModel {
 		refreshMe()
 	}
 
-	func disconnect(_ plan: Plan) async {
+	@discardableResult func disconnect(_ plan: Plan) async -> Bool {
 		let message = switch plan {
 		case .codex: "This stops all Codex turns and erases its conversation memory. Your messages and project files stay."
 		case .gemini: "This stops all Neon sessions and erases Gemini’s conversation memory. Your messages and project files stay."
@@ -691,14 +685,17 @@ final class AppModel {
 			message: message,
 			confirm: "Disconnect"
 		))
-		guard sure else { return }
-		do { try await api.call("DELETE", "/\(plan.rawValue)") } catch { return report(error) }
+		guard sure else { return false }
+		do { try await api.call("DELETE", "/\(plan.rawValue)") } catch {
+			report(error)
+			return false
+		}
 		if plan == .claude {
 			defaults.removeObject(forKey: usageKey)
 			usage = []
 		}
-		sheet = nil
 		me?[plan] = nil
+		return true
 	}
 
 	// The page's address of what the window shows.

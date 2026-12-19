@@ -222,9 +222,7 @@ private struct AccountMenu: View {
 		let profile = app.me?.profile
 		Menu {
 			Section([profile?.name, profile?.email].compactMap { $0 }.joined(separator: " · ")) {
-				ForEach(app.plans, id: \.self) { plan in
-					Button(app.planTitle(plan), systemImage: plan == .claude ? "sparkle" : "sparkles") { app.sheet = .plan(plan) }
-				}
+				Button("AI Providers…", systemImage: "sparkles") { app.sheet = .plans }
 				Button("Connections…", systemImage: "powerplug") { app.sheet = .connections(nil) }
 				if app.me?.billing == true { Button("Debug…", systemImage: "chart.bar") { app.sheet = .billing } }
 				Picker("Appearance", systemImage: "circle.lefthalf.filled", selection: $shell.appearance) {

@@ -10,6 +10,7 @@ set -e
 cd "${0:A:h}"
 typeset -A states=(
 	signin "TH_DEMO_STATE=signed-out"
+	plans "TH_DEMO_STATE=no-gemini,codex-ended TH_DEMO_SHEET=plans"
 	claude "TH_DEMO_STATE=no-claude"
 	gemini "TH_DEMO_STATE=no-gemini TH_DEMO_SHEET=gemini"
 	codex "TH_DEMO_STATE=no-codex TH_DEMO_SHEET=codex"
@@ -41,7 +42,7 @@ typeset -A states=(
 	newschedule "TH_DEMO_SHEET=new-schedule"
 	newproject "TH_DEMO_SHEET=new-project"
 )
-order=(signin claude gemini codex chatgpt reconnect connected empty home ephemeral archived session long schedules projects project secrets secrets-empty new-secret secret-request channels picker slack-empty slack-disabled connections billing pending failed settings newschedule newproject)
+order=(signin plans claude gemini codex chatgpt reconnect connected empty home ephemeral archived session long schedules projects project secrets secrets-empty new-secret secret-request channels picker slack-empty slack-disabled connections billing pending failed settings newschedule newproject)
 app=$1
 [[ $app == phone || $app == mac ]] || { echo "usage: macos/shots.sh phone|mac [state ...], where a state is one of: $order"; exit 1; }
 shift

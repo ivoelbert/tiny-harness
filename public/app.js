@@ -5,7 +5,7 @@
 import { api, onSignedOut } from "./api.js";
 import { state, listed, familyRoot, archivedBy, hasDraft, readyToSend, NEON, CODEX, planFor, newSessionModels, effortsFor } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
-import { openPlan, planHooks } from "./claude.js";
+import { openPlan, planHooks, planNames, renderPlans } from "./claude.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, showSetup, find } from "./projects.js";
@@ -184,13 +184,7 @@ function renderAccount() {
 		};
 		img.src = "/auth/avatar";
 	}
-	for (const provider of ["claude", "gemini", "codex"]) {
-		const status = me[provider]?.state;
-		const label = $(`menu-${provider}`);
-		label.closest("button").hidden = me[provider] === undefined;
-		label.textContent = status === "connected" ? "Connected" : status === "ended" ? "Reconnect" : "Connect";
-		label.classList.toggle("on", status === "connected");
-	}
+	renderPlans();
 	renderPlan();
 	// Claude's usage, from the last turn in this browser, while that plan is still the one connected.
 	if (me.claude?.state !== "connected") {
@@ -207,7 +201,7 @@ function activePlan() {
 function renderPlan() {
 	const provider = activePlan();
 	const gemini = provider === "gemini";
-	const name = provider === "codex" ? "ChatGPT" : gemini ? "Gemini" : "Claude";
+	const name = planNames[provider];
 	const status = state.me[provider]?.state;
 	const connected = status === "connected";
 	const ended = status === "ended";
@@ -274,7 +268,7 @@ $("account-menu").addEventListener("click", (event) => {
 	if (!item) return;
 	$("account-menu").hidePopover();
 	$("app").classList.remove("menu-open");
-	if (["claude", "gemini", "codex"].includes(item.dataset.action)) openPlan(item.dataset.action);
+	if (item.dataset.action === "plans") $("plans").showModal();
 	else if (item.dataset.action === "connections") openConnections();
 	else if (item.dataset.action === "debug") void openDebug();
 	else if (item.dataset.action === "signout") void signOut();

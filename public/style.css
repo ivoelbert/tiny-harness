@@ -613,7 +613,6 @@ a.menu-item { text-decoration: none; }
 .menu-label { margin: 6px 10px 6px; font-size: 12.5px; font-weight: 600; color: var(--ink); text-transform: lowercase; }
 .menu-sep { height: 2px; margin: 6px -6px; background: var(--ink); }
 .menu-state { font-size: 12.5px; color: var(--ink-3); }
-.menu-state.on { color: var(--blue-mark); font-weight: 500; }
 .menu-hint { margin: 0; padding: 8px 10px 6px; font-size: 12.5px; line-height: 1.45; color: var(--ink-3); }
 .menu-head { display: grid; padding: 8px 10px 4px; line-height: 1.35; }
 #menu-name { font-weight: 600; }
@@ -751,6 +750,27 @@ dialog:not([open])::backdrop { opacity: 0; }
 #channels-guide p:not(:first-child) { font-size: 13px; }
 #confirm-text { overflow-wrap: anywhere; }
 
+/* Keep one sheet and one scrim in view while moving from the list to a plan and back. */
+#plans:has(~ #claude[open]), #claude:has(~ #confirm[open]) { opacity: 0; }
+#plans[open] ~ #claude::backdrop, #claude[open] ~ #confirm::backdrop { background: none; }
+#plans-title, #claude h2, #claude[open] ~ #confirm h2 { text-transform: none; }
+#plans .sheet-head { padding-bottom: 12px; }
+#plan-list { padding: 4px 12px 12px; }
+.plan-row {
+	display: flex; align-items: center; width: 100%; padding: 12px; gap: 6px;
+	transition: background-color 0.15s var(--ease);
+}
+.plan-row + .plan-row { border-top: var(--hair); }
+.plan-row:hover, .plan-row:focus-visible { background: var(--fill); }
+.plan-mark { width: 24px; height: 24px; margin-right: 8px; background: currentColor; mask: center / contain no-repeat; }
+.plan-mark.claude { mask-image: url("/claude.svg"); }
+.plan-mark.gemini { mask-image: url("/gemini.svg"); }
+.plan-mark.codex { mask-image: url("/codex.svg"); }
+.plan-row .badge:not(.badge-ok, .badge-ended) { color: var(--ink-3); }
+.badge-ended { color: var(--danger); }
+.badge-ended::before { content: ""; width: 7px; height: 7px; background: currentColor; }
+.plan-action { font-size: 14px; font-weight: 550; }
+
 /* Connecting a plan: two numbered steps on blue circles, and a step that is done turns yellow. */
 .claude-top { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 18px; }
 .how { display: grid; gap: 16px; margin: 20px 0 0; padding: 0; list-style: none; counter-reset: how; }
@@ -771,7 +791,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 #claude-submit { position: relative; }
 #claude-submit.busy span { visibility: hidden; }
 #claude-submit.busy::after { position: absolute; }
-#plan-forget { padding-inline: 4px; }
+#plan-forget, #codex-forget { padding-inline: 4px; }
+#codex-forget:not([hidden]) ~ [data-close] { display: none; }
 .field-error { margin: 12px 0 0; font-size: 13.5px; color: var(--danger); }
 .field-error:empty { display: none; }
 .assurance { display: flex; gap: 10px; margin: 18px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--ink-3); }
@@ -1053,8 +1074,12 @@ select {
 @media (max-width: 360px) {
 	.library-actions .chip:not(#edit-project) { padding-inline: 0; }
 	.long-model:has(~ #stop:not([hidden])) #effort-label { position: absolute; clip-path: inset(50%); }
-	#claude-form .sheet-actions { gap: 4px; }
-	#claude-form .sheet-actions .btn { padding-inline: 6px; }
+	#plans .sheet-head, #claude .sheet-pad { padding-inline: 14px; }
+	#plan-list { padding-inline: 6px; }
+	.plan-row { padding-inline: 8px; }
+	#codex-setup #codex-command { height: 7lh; }
+	#claude .sheet-actions { gap: 4px; }
+	#claude .sheet-actions .btn { padding-inline: 6px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

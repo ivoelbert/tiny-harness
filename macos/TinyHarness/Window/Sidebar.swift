@@ -325,9 +325,7 @@ private struct SidebarFoot: View {
 			update
 			Menu {
 				Section("\(profile?.name ?? "") · \(profile?.email ?? "")") {
-					ForEach(app.plans, id: \.self) { plan in
-						Button(app.planTitle(plan)) { app.sheet = .plan(plan) }
-					}
+					Button("AI Providers…") { app.sheet = .plans }
 					Button("Connections…") { app.sheet = .connections(nil) }
 					if app.me?.billing == true { Button("Debug…") { app.sheet = .billing } }
 					Picker("Appearance", selection: $shell.appearance) {

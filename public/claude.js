@@ -1,9 +1,37 @@
 // Claude Code and Antigravity both provide their own sign-in. The page only passes the address along and the code back.
 import { api } from "./api.js";
 import { state } from "./state.js";
-import { $, toast, confirmAction } from "./ui.js";
+import { $, el, icon, confirmAction } from "./ui.js";
 
 export const planHooks = { changed: () => {} };
+export const planNames = { claude: "Claude", gemini: "Gemini", codex: "ChatGPT" };
+
+// Keep each button in place so closing a plan returns focus to the same row, even after sign-in.
+const rows = Object.entries(planNames).map(([name, title]) => {
+	const row = el("button", "plan-row");
+	row.setAttribute("aria-haspopup", "dialog");
+	const mark = el("span", `plan-mark ${name}`);
+	const label = el("span", "server-text");
+	const status = el("span");
+	label.append(el("span", "server-name", title), status);
+	const action = el("span", "plan-action");
+	row.append(mark, label, action, icon("chevron-right"));
+	row.addEventListener("click", () => openPlan(name));
+	$("plan-list").append(row);
+	return { name, row, status, action };
+});
+
+export function renderPlans() {
+	for (const { name, row, status, action } of rows) {
+		const plan = state.me[name];
+		row.hidden = plan === undefined;
+		const connected = plan?.state === "connected";
+		const ended = plan?.state === "ended";
+		status.className = connected ? "badge badge-ok" : ended ? "badge badge-ended" : "badge";
+		status.textContent = connected ? "Connected" : ended ? "Connection ended" : "Not connected";
+		action.textContent = connected ? "Manage" : ended ? "Reconnect" : "Connect";
+	}
+}
 
 const dialog = $("claude");
 const form = $("claude-form");
@@ -34,7 +62,7 @@ function showState(connected) {
 	dialog.setAttribute("aria-labelledby", connected ? "plan-connected" : codex ? "codex-title" : "claude-title");
 	if (!connected) return;
 	const gemini = provider === "gemini";
-	$("plan-connected").textContent = codex ? "ChatGPT is connected" : gemini ? "gemini is connected" : "claude is connected";
+	$("plan-connected").textContent = `${planNames[provider]} is connected`;
 	$("plan-summary").textContent = codex ? "Choose a GPT model for a new session or a schedule. Sessions and their threads share your ChatGPT allowance."
 		: gemini
 		? "Choose Gemini 4 Neon for a new session or a schedule. Antigravity uses your plan’s allowance and won’t spend extra credits."
@@ -66,6 +94,7 @@ function setOpenLink(url) {
 }
 async function prepareSignIn(reset) {
 	const current = ++attempt;
+	$("plan-forget").disabled = true;
 	setOpenLink(null);
 	$("plan-retry").textContent = "Try again";
 	try {
@@ -76,11 +105,20 @@ async function prepareSignIn(reset) {
 			planHooks.changed();
 			return openPlan(provider);
 		}
-		if (step.step === "open" && (provider !== "gemini" || new URL(step.url).origin === "https://accounts.google.com")) return setOpenLink(step.url);
+		if (step.step === "open" && (provider !== "gemini" || new URL(step.url).origin === "https://accounts.google.com")) {
+			if (reset) {
+				state.me.gemini = null;
+				planHooks.changed();
+				$("plan-forget").hidden = true;
+			}
+			return setOpenLink(step.url);
+		}
 		showError(step.reason);
 	} catch {
 		if (current !== attempt) return;
 		showError("failed");
+	} finally {
+		if (current === attempt) $("plan-forget").disabled = false;
 	}
 	link.hidden = true;
 	$("plan-retry").hidden = false;
@@ -105,12 +143,12 @@ const copy = $("codex-copy");
 const check = $("codex-check");
 async function prepareCodex(verify) {
 	const current = ++attempt;
-	check.disabled = true;
+	check.disabled = $("codex-forget").disabled = true;
 	copy.disabled = !command.value;
 	$("codex-error").textContent = "";
 	const step = await api("POST", verify ? "/codex/check" : "/codex").catch(() => null);
 	if (current !== attempt || !state.me) return;
-	check.disabled = false;
+	check.disabled = $("codex-forget").disabled = false;
 	if (step?.step === "connected") {
 		state.me.codex = step.codex;
 		planHooks.changed();
@@ -143,6 +181,8 @@ export function openPlan(name) {
 	if (state.me[name] === undefined) return;
 	provider = name;
 	attempt++;
+	$("plan-mark").className = `plan-mark ${name}`;
+	$("disconnect-error").textContent = "";
 	form.reset();
 	clearError();
 	button.classList.remove("busy");
@@ -154,12 +194,13 @@ export function openPlan(name) {
 		dialog.showModal();
 		if (connected) return $("claude-done").querySelector(".btn-primary").focus();
 		$("codex-title").textContent = ended ? "reconnect ChatGPT" : "connect ChatGPT";
+		$("codex-forget").hidden = !ended;
 		command.value = "";
 		copy.textContent = "Copy command";
 		check.textContent = "Check connection";
 		return prepareCodex(false);
 	}
-	$("claude-title").textContent = ended ? `reconnect ${name}` : gemini ? "connect gemini" : "connect your claude plan";
+	$("claude-title").textContent = `${ended ? "reconnect" : "connect"} ${planNames[name]}`;
 	if (gemini) {
 		$("claude-lede").textContent = ended
 			? "Your connection ended. Starting a new sign-in clears Gemini’s conversation memory. Your messages and project files stay."
@@ -175,7 +216,8 @@ export function openPlan(name) {
 	$("plan-assurance").textContent = gemini
 		? "You sign in on Google’s own page. Your password stays with Google, and your credentials never enter a session."
 		: "This is Claude Code's own sign-in. tiny-harness never sees your password, and the connection is encrypted and never placed in a session's machine.";
-	$("plan-forget").hidden = !gemini || !ended;
+	$("plan-forget").hidden = !ended;
+	$("plan-forget").disabled = false;
 	// Preparing a fresh Antigravity login replaces the old runtime. Don't do that just by opening the dialog.
 	if (gemini && ended) {
 		setOpenLink(null);
@@ -207,7 +249,7 @@ form.addEventListener("submit", async (event) => {
 	if (button.disabled || !dialog.open) return;
 	const current = attempt;
 	const name = provider;
-	button.disabled = true;
+	button.disabled = $("plan-forget").disabled = true;
 	codeField.readOnly = true;
 	const slow = setTimeout(() => current === attempt && button.classList.add("busy"), 250);
 	const step = await api("POST", `/${name}/code`, { code: codeField.value.trim() }).catch(() => ({ step: "refused", reason: "failed" }));
@@ -220,7 +262,7 @@ form.addEventListener("submit", async (event) => {
 	// The person may have closed this dialog and opened the other plan in the meantime.
 	if (current !== attempt) return;
 	button.classList.remove("busy");
-	button.disabled = false;
+	button.disabled = $("plan-forget").disabled = false;
 	codeField.readOnly = false;
 	if (step.step === "connected") {
 		showState(true);
@@ -236,9 +278,8 @@ form.addEventListener("submit", async (event) => {
 async function disconnect() {
 	const name = provider;
 	const gemini = name === "gemini";
-	dialog.close();
 	const ok = await confirmAction({
-		title: `disconnect ${name === "codex" ? "ChatGPT" : name}?`,
+		title: `disconnect ${planNames[name]}?`,
 		text: name === "codex" ? "This stops your Codex turns and removes the private machine and its conversation memory. Your messages and project files stay."
 			: gemini
 			? "This removes the Gemini runtime and erases its conversation memory. Your messages stay visible and your project files stay intact."
@@ -246,14 +287,21 @@ async function disconnect() {
 		ok: "Disconnect",
 	});
 	if (!ok) return;
+	const current = ++attempt;
+	$("disconnect-error").textContent = "";
+	dialog.inert = true;
 	try {
 		await api("DELETE", `/${name}`);
+		if (!state.me || state.me[name] === undefined) return;
 		state.me[name] = null;
 		planHooks.changed();
-		toast(name === "codex" ? "ChatGPT is disconnected" : gemini ? "Gemini is disconnected" : "Claude is disconnected");
+		if (current === attempt) dialog.close();
 	} catch (error) {
-		toast(error.message, "alert");
+		if (current === attempt) $("disconnect-error").textContent = error.message;
+	} finally {
+		dialog.inert = false;
 	}
 }
 $("claude-remove").addEventListener("click", disconnect);
 $("plan-forget").addEventListener("click", disconnect);
+$("codex-forget").addEventListener("click", disconnect);

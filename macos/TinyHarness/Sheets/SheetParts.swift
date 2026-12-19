@@ -19,6 +19,7 @@ struct SheetView: View {
 	var body: some View {
 		SheetStack {
 			switch sheet {
+			case .plans: PlansSheet()
 			case .plan(let plan): PlanSheet(plan: plan)
 			case .settings: SessionSettingsSheet(session: app.current)
 			case .connections(let project): ConnectionsSheet(projectId: project)

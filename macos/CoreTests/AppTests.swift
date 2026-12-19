@@ -499,6 +499,21 @@ final class AppTests: XCTestCase {
 		XCTAssertTrue(reported.isEmpty)
 	}
 
+	func testDisconnectingOnePlanKeepsTheProviderListOpen() async {
+		let app = await TestApp.make(["gemini", "no-codex"])
+		app.sheet = .plans
+		Platform.confirm = { _ in false }
+		let cancelled = await app.disconnect(.claude)
+		XCTAssertFalse(cancelled)
+		XCTAssertEqual(app.connectedPlans, [.claude, .gemini])
+		Platform.confirm = { _ in true }
+		let disconnected = await app.disconnect(.claude)
+		XCTAssertTrue(disconnected)
+		XCTAssertEqual(app.sheet, .plans)
+		XCTAssertEqual(app.plans, [.claude, .gemini, .codex])
+		XCTAssertEqual(app.connectedPlans, [.gemini])
+	}
+
 	func testARefusedClaudeCodeIsExplainedUntilAnotherIsTyped() async {
 		let app = await TestApp.make(["no-claude"])
 		let connect = PlanConnect(app: app, plan: .claude)
