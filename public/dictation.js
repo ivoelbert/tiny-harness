@@ -17,22 +17,51 @@ async function samples(chunks) {
 export function dictation(input, updateAct) {
 	const button = $("dictate");
 	const status = $("voice-status");
-	const time = $("voice-time");
+	const wave = $("voice-wave");
+	const bars = wave.querySelector("path");
 	let active;
 
 	function show(label, action, icon) {
+		const working = icon === "morph";
 		status.textContent = label;
 		button.title = action;
 		button.setAttribute("aria-label", action);
-		button.disabled = !!label && !icon;
-		button.querySelector("use").setAttribute("href", "#i-" + (icon ?? "mic"));
+		button.disabled = working || (!!label && !icon);
+		button.querySelector(".morph").hidden = !working;
+		button.querySelector("svg").toggleAttribute("hidden", working);
+		if (!working) button.querySelector("use").setAttribute("href", "#i-" + (icon ?? "mic"));
 		$("dictation").hidden = !label;
-		time.textContent = "";
+		wave.toggleAttribute("hidden", !bars.hasAttribute("d") || icon === "retry");
 		updateAct();
 	}
 
+	function meter(clip) {
+		const analyser = clip.context.createAnalyser();
+		clip.context.createMediaStreamSource(clip.stream).connect(analyser);
+		analyser.fftSize = 1024;
+		const buffer = new Float32Array(analyser.fftSize);
+		const width = parseFloat(getComputedStyle(wave).getPropertyValue("--column"));
+		const levels = new Array(Math.ceil(width / 5)).fill(0);
+		function draw() {
+			analyser.getFloatTimeDomainData(buffer);
+			let power = 0;
+			for (const value of buffer) power += value * value;
+			// Match the native meter: expand differences between syllables.
+			const db = 10 * Math.log10(power / buffer.length);
+			const level = Math.min(1, Math.max(0, (db + 55) / 52));
+			levels.pop();
+			levels.unshift(Math.round(12 * level * level));
+			bars.setAttribute("d", levels.map((h, i) => `M${5 * i + 1.5} ${12 - h}v${3 + 2 * h}`).join(""));
+		}
+		draw();
+		clip.meter = setInterval(draw, 40);
+	}
+
 	function release(clip) {
-		clearInterval(clip.timer);
+		clearTimeout(clip.timer);
+		clearInterval(clip.meter);
+		clip.context?.close();
+		clip.context = null;
 		if (clip.recorder?.state === "recording") clip.recorder.stop();
 		clip.stream?.getTracks().forEach(track => track.stop());
 	}
@@ -44,11 +73,12 @@ export function dictation(input, updateAct) {
 		delete clip.draft.dictating;
 		clip.abort.abort();
 		release(clip);
+		bars.removeAttribute("d");
 		show("", "Dictate with Whisper");
 	}
 
 	async function transcribe(clip) {
-		show("Transcribing…", "Transcribing");
+		show("Transcribing", "Transcribing", "morph");
 		try {
 			clip.pcm ??= await samples(clip.chunks);
 			if (active !== clip) return;
@@ -83,6 +113,10 @@ export function dictation(input, updateAct) {
 		const clip = active = { draft, chunks: [], abort: new AbortController() };
 		draft.dictating = true;
 		show("Microphone access…", "Waiting for microphone");
+		// Open on the user gesture. Metering is optional; MediaRecorder owns the recording.
+		if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+			try { clip.context = new AudioContext(); } catch { /* Keep the accessible status. */ }
+		}
 		try {
 			clip.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
 			if (active !== clip) return release(clip);
@@ -100,15 +134,9 @@ export function dictation(input, updateAct) {
 				void transcribe(clip);
 			};
 			recorder.start();
-			const start = performance.now();
+			clip.timer = setTimeout(() => release(clip), limit * 1000);
+			if (clip.context) meter(clip);
 			show("Recording", "Finish dictation", "check");
-			const tick = () => {
-				const left = limit - Math.floor((performance.now() - start) / 1000);
-				if (left <= 0) return release(clip);
-				time.textContent = Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
-			};
-			clip.timer = setInterval(tick, 250);
-			tick();
 		} catch (error) {
 			if (active !== clip) return;
 			cancel();

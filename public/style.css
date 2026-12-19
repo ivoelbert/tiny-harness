@@ -55,6 +55,7 @@
 
 	--side-w: 272px;
 	--column: 760px;
+	--wave-height: 27px;
 	/* Prose stops at about 80 characters; steps, tables, and code use the whole column. */
 	--measure: 640px;
 }
@@ -569,7 +570,9 @@ button.thread-link:hover { background: var(--fill); }
 .composer-row:has(#dictation:not([hidden])) > :is(.chip, .grow) { display: none; }
 #dictation { display: flex; align-items: center; min-width: 0; flex: 1; gap: 6px; font-size: 14px; }
 #voice-status { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#voice-time { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+#voice-status:has(+ #voice-wave:not([hidden])) { position: absolute; clip-path: inset(50%); }
+#voice-wave { flex: 1; min-width: 0; height: var(--wave-height); margin: 0 6px 0 4px; transform: scaleX(-1); stroke: currentColor; stroke-width: 3; }
+#dictation:has(+ #dictate:disabled) #voice-wave { color: var(--ink-3); }
 #dictate, #discard { width: 34px; height: 34px; flex: none; }
 @media (pointer: coarse) {
 	#dictate, #discard { position: relative; }
@@ -577,7 +580,7 @@ button.thread-link:hover { background: var(--fill); }
 }
 #dictate .icon { width: 19px; height: 19px; }
 #dictation:not([hidden]) + #dictate:enabled { background: var(--ink); color: var(--bg); }
-#dictate:disabled { opacity: 0.5; }
+#dictate:disabled .icon { opacity: 0.5; }
 #checkout-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 auto 12px; max-width: var(--column); border-left: 4px solid var(--red); padding-left: 12px; font-size: 14px; }
 #checkout-error span { flex: 1 1 260px; overflow-wrap: anywhere; }
 /* Send stays put when Stop appears beside it. */
@@ -1087,7 +1090,6 @@ select {
 }
 @media (max-width: 400px) {
 	#model-button:has(~ #stop:not([hidden])) #effort-label { position: absolute; clip-path: inset(50%); }
-	#voice-time { font-size: 13px; }
 }
 @media (max-width: 360px) {
 	.library-actions .chip:not(#edit-project) { padding-inline: 0; }

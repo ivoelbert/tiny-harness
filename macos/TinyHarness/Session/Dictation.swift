@@ -7,7 +7,7 @@ import SwiftUI
 final class Dictation {
 	enum Phase { case idle, permission, recording, transcribing, retry }
 	private(set) var phase = Phase.idle
-	private(set) var seconds = 120
+	private(set) var levels: [CGFloat] = []
 	@ObservationIgnored private var task: Task<Void, Never>?
 	@ObservationIgnored private weak var owner: SessionModel?
 	@ObservationIgnored private var recorder: AVAudioRecorder?
@@ -39,16 +39,20 @@ final class Dictation {
 				}
 				do {
 					try start()
-					seconds = 120
 					phase = .recording
 					while !Task.isCancelled {
-						try await Task.sleep(for: .milliseconds(250))
+						try await Task.sleep(for: .milliseconds(40))
 						guard let recorder else { return }
-						seconds = max(0, 120 - Int(recorder.currentTime))
-						if seconds == 0 || !recorder.isRecording {
+						if !recorder.isRecording {
 							finish(in: app)
 							return
 						}
+						recorder.updateMeters()
+						let db = CGFloat(recorder.averagePower(forChannel: 0))
+						// Expand differences between syllables without losing quiet voices.
+						let level = min(1, max(0, (db + 55) / 52))
+						levels.append(level * level)
+						if levels.count > Int(Th.column / 5) { levels.removeFirst() }
 					}
 				} catch {
 					if Task.isCancelled { return }
@@ -75,6 +79,7 @@ final class Dictation {
 			AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
 		])
 		recorder = microphone
+		microphone.isMeteringEnabled = true
 		guard microphone.record(forDuration: 120) else { throw APIError(message: "Couldn’t start recording. Check your microphone.") }
 	}
 
@@ -95,6 +100,7 @@ final class Dictation {
 		task = nil
 		if phase == .recording || file != nil { clearRecording() }
 		samples = nil
+		levels.removeAll()
 		owner?.dictating = false
 		owner = nil
 		phase = .idle
@@ -142,6 +148,34 @@ final class Dictation {
 				}
 				app.report(error)
 			}
+		}
+	}
+}
+
+// Only this view observes the meters. The draft and the controls stay still.
+struct VoiceWave: View {
+	let voice: Dictation
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+	var body: some View {
+		let recording = voice.phase == .recording
+		let label = recording ? "Recording" : "Transcribing"
+		if reduceMotion {
+			Text(label).font(.jost(14, 500)).lineLimit(1)
+		} else {
+			let levels = voice.levels
+			Canvas { context, size in
+				var bars = Path()
+				for i in 0..<Int(size.width / 5) {
+					let level = i < levels.count ? levels[levels.count - 1 - i] : 0
+					let height = 3 + 2 * (level * 12).rounded()
+					bars.addRect(CGRect(x: size.width - CGFloat(i * 5 + 3), y: (size.height - height) / 2, width: 3, height: height))
+				}
+				context.fill(bars, with: .color(recording ? Th.ink : Th.ink3))
+			}
+			.frame(height: 27)
+			.padding(.horizontal, 6)
+			.accessibilityLabel(label)
 		}
 	}
 }

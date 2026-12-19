@@ -69,26 +69,27 @@ struct Composer: View {
 					ModelChip(session: session)
 					// It gives way first when the composer is narrow.
 					ConnectionsChip(session: session)
+					Spacer(minLength: 0)
 				} else {
 					Button { voice.cancel() } label: { Icon(name: "x") }
 						.buttonStyle(.mark(size: Th.row))
 						.accessibilityLabel("Cancel dictation")
 						.help("Cancel dictation")
-					if voice.phase == .recording {
-						Text("Recording").font(.jost(14, 500))
-						Text(String(format: "%d:%02d", voice.seconds / 60, voice.seconds % 60))
-							.font(.jost(14)).monospacedDigit().foregroundStyle(Th.ink2)
+					if voice.phase == .recording || voice.phase == .transcribing {
+						VoiceWave(voice: voice).frame(maxWidth: .infinity, alignment: .leading)
 					} else {
 						Text(voice.label).font(.jost(14, 500)).lineLimit(1)
+						Spacer(minLength: 0)
 					}
 				}
-				Spacer(minLength: 0)
-				if !app.connectedPlans.isEmpty || session.dictating {
+				if voice.phase == .transcribing {
+					Morph(size: 14).frame(width: Th.row, height: Th.row)
+				} else if !app.connectedPlans.isEmpty || session.dictating {
 					Button { voice.toggle(session, in: app) } label: {
 						Icon(name: voice.phase == .recording ? "check" : voice.phase == .retry ? "retry" : "mic", size: 19)
 					}
 					.buttonStyle(.mark(size: Th.row, active: session.dictating))
-					.disabled(voice.phase == .permission || voice.phase == .transcribing || session.sending)
+					.disabled(voice.phase == .permission || session.sending)
 					.help(voice.label)
 					.accessibilityLabel(voice.label)
 					.accessibilityIdentifier("dictate")
