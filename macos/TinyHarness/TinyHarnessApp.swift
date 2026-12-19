@@ -81,6 +81,9 @@ struct TinyHarnessApp: App {
 				Divider()
 			}
 			CommandMenu("Session") {
+				Button("Toggle Dictation") { shell.dictationRequest += 1 }
+					.keyboardShortcut("d", modifiers: [.command, .shift])
+					.disabled(!signedIn || app.place != .session || app.connectedPlans.isEmpty || app.sheet != nil)
 				Button("Stop") { Task { await app.current.stop() } }
 					.keyboardShortcut(".")
 					.disabled(app.shown == nil || !app.current.running)
@@ -131,6 +134,7 @@ final class Shell {
 	// Each change asks the sidebar's search field, or the composer, to take the keyboard.
 	var finding = 0
 	var writing = 0
+	var dictationRequest = 0
 	@ObservationIgnored private let defaults: UserDefaults
 
 	init(defaults: UserDefaults) {

@@ -18,6 +18,7 @@ const hooks = registerHooks({
 		return next(name, context);
 	},
 });
+const { Accounts } = await import("../src/accounts.ts");
 const { Session } = await import("../src/session.ts");
 const { Registry } = await import("../src/registry.ts");
 const { GitHubEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } = await import("../src/egress.ts");
@@ -2040,4 +2041,58 @@ test("thread follow-ups queue; patches travel only between the linked pair, in s
 	assert.equal((await api(b.id, path)).status, 404);
 	assert.equal((await api(b.id, "parent/file")).status, 404);
 	assert.equal((await api(root, path, "x".repeat(1048577), "PUT")).status, 413);
+});
+
+test("dictation requires a connected account and hands Whisper only a bounded mono recording", async () => {
+	const user = crypto.randomUUID();
+	const accounts = new Accounts({ storage: storage() }, {});
+	let calls = 0, text = "  Run npm test.  ";
+	const pcm = new Uint8Array(32000).fill(19);
+	const env = {
+		MCP_KEY: "aa".repeat(32),
+		ACCOUNTS: { getByName: () => accounts },
+		REGISTRY: { getByName: () => registry },
+		AI: { async run(model, input) {
+			calls++;
+			assert.equal(model, "@cf/openai/whisper-large-v3-turbo");
+			assert.equal(input.task, "transcribe");
+			assert.equal(input.vad_filter, true);
+			const wav = Buffer.from(input.audio, "base64");
+			assert.equal(wav.toString("ascii", 0, 4), "RIFF");
+			assert.equal(wav.readUInt16LE(22), 1);
+			assert.equal(wav.readUInt32LE(24), 16000);
+			assert.equal(wav.readUInt16LE(34), 16);
+			assert.equal(wav.readUInt32LE(40), pcm.length);
+			assert.deepEqual(new Uint8Array(wav.subarray(44)), pcm);
+			if (text === "fail") throw new Error("private provider details");
+			return { text };
+		} },
+	};
+	const registry = new Registry({ storage: storage() }, env);
+	const secret = await registry.signedIn({ name: "Someone", email: "person@example.org", provider: "github" });
+	const post = (body = pcm, headers = {}) => worker.fetch(new Request("https://h.example/api/dictation", {
+		method: "POST", body, headers: { cookie: `__Host-th-session=${user}.${secret}`, "content-type": "audio/pcm", "content-length": String(body.length), ...headers },
+	}), env, {});
+	assert.equal((await post(pcm, { cookie: "" })).status, 401);
+	assert.equal((await post(pcm, { origin: "https://elsewhere.example" })).status, 403);
+	assert.equal((await post()).status, 403);
+	await registry.claudeSet("secret", Date.now() + 60_000);
+	assert.equal((await post(pcm, { "content-type": "audio/webm" })).status, 400);
+	assert.equal((await post(pcm, { "content-length": "3840002" })).status, 400);
+	assert.equal((await post(pcm.subarray(1))).status, 400);
+	assert.equal((await post(pcm.subarray(0, 10))).status, 400);
+	assert.equal(calls, 0);
+	const reply = await post();
+	assert.equal(reply.headers.get("cache-control"), "no-store");
+	assert.deepEqual(await reply.json(), { text: "Run npm test." });
+	text = " ";
+	assert.equal((await post()).status, 422);
+	text = "fail";
+	const failure = await post();
+	assert.equal(failure.status, 502);
+	assert.doesNotMatch(await failure.text(), /private/);
+	assert.equal(accounts.reserveDictation(180 * 60 - 3), true);
+	assert.equal((await post()).status, 429);
+	assert.equal(calls, 3);
+	assert.deepEqual(await registry.list(), []);
 });

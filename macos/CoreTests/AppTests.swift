@@ -248,6 +248,21 @@ final class AppTests: XCTestCase {
 		return try Data(contentsOf: icon)
 	}
 
+	func testDictationKeepsTheDraftUnsentAndUploadsOnlyAudio() async throws {
+		let app = await TestApp.make()
+		app.fresh(nil, carry: false)
+		let session = app.current!
+		session.draft = "Keep this"
+		session.dictating = true
+		await session.send()
+		XCTAssertEqual(session.draft, "Keep this")
+		XCTAssertNil(session.id)
+		let pcm = Data([10, 20, 30, 40])
+		let request = app.api.request("POST", "/api/dictation", pcm)
+		XCTAssertEqual(request.value(forHTTPHeaderField: "content-type"), "audio/pcm")
+		XCTAssertEqual(request.httpBody, pcm)
+	}
+
 	func testPastedImagesFollowTheDraftAndReplayAsPreviews() async throws {
 		let app = await TestApp.make()
 		let png = try sampleImage()

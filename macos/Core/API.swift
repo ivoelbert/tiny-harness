@@ -296,7 +296,10 @@ final class API {
 		// Starting a private machine and saving its first snapshot can take a few minutes.
 		if method == "POST", ["/api/gemini", "/api/codex", "/api/codex/check"].contains(path) { request.timeoutInterval = 5 * 60 }
 		if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
-		if let body {
+		if let pcm = body as? Data {
+			request.setValue("audio/pcm", forHTTPHeaderField: "content-type")
+			request.httpBody = pcm
+		} else if let body {
 			request.setValue("application/json", forHTTPHeaderField: "content-type")
 			request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 		}

@@ -149,6 +149,7 @@ actor Demo: Transport {
 
 		switch (method, at(0), path.count) {
 		case ("GET", "me", 1): return me
+		case ("POST", "dictation", 1): return ["text": "This is a sample transcript from the demo."]
 		case ("GET", "billing", 1):
 			guard me["billing"] as? Bool == true else { throw none }
 			if state.remove("billing-failed") != nil {

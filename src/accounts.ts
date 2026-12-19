@@ -46,6 +46,17 @@ export class Accounts extends DurableObject<Env> {
 		return { user: user.id };
 	}
 
+	// Workers AI's allowance is shared by the deployment. Reserve whole seconds
+	// before inference, in one synchronous operation even across simultaneous users.
+	reserveDictation(seconds: number) {
+		const day = Math.floor(Date.now() / 86_400_000);
+		const last = this.ctx.storage.kv.get<{ day: number; used: number }>("dictation");
+		const used = (last?.day === day ? last.used : 0) + seconds;
+		if (used > 180 * 60) return false;
+		this.ctx.storage.kv.put("dictation", { day, used });
+		return true;
+	}
+
 	// Every account, for the snapshot cleanup, which must know every session's current snapshot.
 	users(): string[] {
 		return this.sql.exec<{ id: string }>("SELECT id FROM users").toArray().map((row) => row.id);

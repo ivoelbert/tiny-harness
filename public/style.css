@@ -564,8 +564,20 @@ button.thread-link:hover { background: var(--fill); }
 .chip-dim { font-weight: 400; color: var(--ink-2); }
 .chip.none { color: var(--ink-3); }
 #mcp-button, #add-connection { min-width: 0; }
-#model-button { flex: none; max-width: calc(100% - 84px); }
-#model-button:has(~ #stop:not([hidden])) { max-width: calc(100% - 122px); }
+#model-button { flex: none; max-width: calc(100% - 122px); }
+#model-button:has(~ #stop:not([hidden])) { max-width: calc(100% - 160px); }
+.composer-row:has(#dictation:not([hidden])) > :is(.chip, .grow) { display: none; }
+#dictation { display: flex; align-items: center; min-width: 0; flex: 1; gap: 6px; font-size: 14px; }
+#voice-status { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#voice-time { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+#dictate, #discard { width: 34px; height: 34px; flex: none; }
+@media (pointer: coarse) {
+	#dictate, #discard { position: relative; }
+	#dictate::after, #discard::after { content: ""; position: absolute; inset: -5px -4px; }
+}
+#dictate .icon { width: 19px; height: 19px; }
+#dictation:not([hidden]) + #dictate:enabled { background: var(--ink); color: var(--bg); }
+#dictate:disabled { opacity: 0.5; }
 #checkout-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 auto 12px; max-width: var(--column); border-left: 4px solid var(--red); padding-left: 12px; font-size: 14px; }
 #checkout-error span { flex: 1 1 260px; overflow-wrap: anywhere; }
 /* Send stays put when Stop appears beside it. */
@@ -1069,13 +1081,17 @@ select {
 }
 
 /* Leave room for Stop beside longer model names. The plug still opens the full list. */
-@media (max-width: 420px) {
+@media (max-width: 460px) {
 	.long-model + #mcp-button:has(~ #stop:not([hidden])) { min-width: 30px; justify-content: center; }
 	.long-model + #mcp-button:has(~ #stop:not([hidden])) :is(#mcp-label, .icon-sm) { position: absolute; width: 1px; clip-path: inset(50%); }
 }
+@media (max-width: 400px) {
+	#model-button:has(~ #stop:not([hidden])) #effort-label { position: absolute; clip-path: inset(50%); }
+	#voice-time { font-size: 13px; }
+}
 @media (max-width: 360px) {
 	.library-actions .chip:not(#edit-project) { padding-inline: 0; }
-	.long-model:has(~ #stop:not([hidden])) #effort-label { position: absolute; clip-path: inset(50%); }
+	#model-button #effort-label { position: absolute; clip-path: inset(50%); }
 	#plans .sheet-head, #plan .sheet-pad { padding-inline: 14px; }
 	#plan-list { padding-inline: 6px; }
 	.plan-row { padding-inline: 8px; }

@@ -154,6 +154,7 @@ final class SessionModel {
 	private(set) var forking: Int?
 	var started = false
 	var draft = ""
+	var dictating = false
 	var draftImages: [PastedImage] = []
 	@ObservationIgnored private var sendingImages = 0
 	var model: String
@@ -709,7 +710,7 @@ final class SessionModel {
 	}
 
 	func send() async {
-		guard let app, let plan, hasDraft, ready, !sending, !stopping, app.archive(for: id) == nil else { return }
+		guard let app, let plan, hasDraft, !dictating, ready, !sending, !stopping, app.archive(for: id) == nil else { return }
 		guard connected else { app.sheet = .plan(plan); return }
 		if !draftImages.isEmpty && provider?.images != true { return app.report("This model doesn’t accept images. Remove the images or choose another model.") }
 		let followupId = running ? UUID().uuidString : nil

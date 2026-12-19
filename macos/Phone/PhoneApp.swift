@@ -62,6 +62,7 @@ final class Shell {
 	}
 	// Each change asks the composer of the session on show to take the keyboard.
 	var writing = 0
+	var dictationRequest = 0
 	// The screens pushed over the list of sessions, the one on show last.
 	private(set) var path: [Screen] = []
 	// The newest of the model's requests to go somewhere (AppModel.moves) that the stack has answered.

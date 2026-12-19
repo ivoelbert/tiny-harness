@@ -3,6 +3,7 @@
 import { billingFor, readBilling } from "./billing";
 import { appsOf } from "./catalog";
 import { repositories } from "./checkout";
+import { dictate } from "./dictation";
 import { looksLikeCode } from "./claude";
 import { privateHome } from "./runner";
 import { validName, validateServer } from "./mcp";
@@ -271,6 +272,10 @@ export default {
 		const registry = env.REGISTRY.getByName(connectionRegistry(user, scope ?? undefined));
 		const plans = plansFor(env, user);
 		const method = request.method;
+		if (collection === "dictation" && !id && method === "POST") {
+			const { status, ...result } = await dictate(request, env, user);
+			return json(result, status);
+		}
 		if (collection === "repositories" && !id && method === "GET") {
 			const page = Number(url.searchParams.get("page") ?? "1");
 			const search = url.searchParams.get("q")?.trim() ?? "";

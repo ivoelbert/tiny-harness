@@ -2,6 +2,7 @@
 // send messages. Everything shown comes from the session's event log, so a reload or a second device shows the same.
 // The parts live in their own modules: ui.js (small shared pieces), api.js, state.js, plans.js, connections.js, and
 // transcript.js (drawing one session). This one ties them together.
+import { dictation } from "./dictation.js";
 import { api, onSignedOut } from "./api.js";
 import { state, listed, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
@@ -89,6 +90,7 @@ const SIGN_IN_ERRORS = {
 
 let signIns = null;
 async function showSignIn(reason = "") {
+	voice.cancel();
 	state.current.stream?.abort();
 	state.current = blankSession(null);
 	opened.clear();
@@ -126,6 +128,7 @@ window.addEventListener("pageshow", (event) => {
 });
 
 async function signOut() {
+	voice.cancel();
 	const readings = providers().map(({ id }) => usageKey(id));
 	await fetch("/auth/signout", { method: "POST" }).catch(() => {});
 	for (const key of readings) localStorage.removeItem(key);
@@ -310,6 +313,7 @@ const SESSIONS = "/sessions?runs=1";
 
 // Schedules take the open session's place. The session stays as it is underneath, and opening any session comes back.
 function showCalendar(project, push = true) {
+	voice.cancel();
 	for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
 	state.view = "schedules";
 	$("app").classList.add("schedules");
@@ -560,6 +564,7 @@ function renderWorkspace() {
 }
 
 function openSession(id, { history: how = "replace", projectId = null, carryDraft = false } = {}) {
+	voice.cancel();
 	state.view = "session";
 	$("app").classList.remove("schedules");
 	$("open-schedules").removeAttribute("aria-current");
@@ -948,6 +953,7 @@ function renameSession(id, inList) {
 // ---- Writing to the agent ----
 
 const input = $("input");
+const voice = dictation(input, updateAct);
 
 // Bound both the agent's input and the much smaller copy replayed in the transcript.
 function jpeg(bitmap, edge, limit) {
@@ -1089,6 +1095,7 @@ function renderModelMenu() {
 	renderPlan();
 	current.log.classList.toggle("no-forks", !planFor(model)?.forks);
 	const hidden = current.id ? !selected || !!archivedBy(listed(current.id)) : !!project?.archived || (!models.length && !hasDraft(current));
+	voice.available(!hidden && providers().some(connected));
 	if ($("composer").hidden !== hidden) {
 		$("composer").hidden = hidden;
 		if (!hidden) resizeInput();

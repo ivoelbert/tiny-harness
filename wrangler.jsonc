@@ -3,6 +3,7 @@
 	"name": "tiny-harness",
 	"main": "src/index.ts",
 	"compatibility_date": "2026-12-01",
+	"ai": { "binding": "AI" },
 	"observability": { "enabled": true },
 	// MCP_KEY: 64 hex characters (`openssl rand -hex 32`) that encrypt every stored credential and the sign-in cookie.
 	// People sign in with Google or GitHub, once `npm run sign-in <provider>` has stored the deployment's app.

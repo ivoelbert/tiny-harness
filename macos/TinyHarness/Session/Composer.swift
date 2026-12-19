@@ -37,6 +37,8 @@ struct Composer: View {
 	@Environment(AppModel.self) private var app
 	@Environment(Shell.self) private var shell
 	@Bindable var session: SessionModel
+	@Environment(\.scenePhase) private var scenePhase
+	@State private var voice = Dictation()
 	@State private var focused = false
 	@State private var height: CGFloat = Th.messageLine + 4
 
@@ -63,10 +65,34 @@ struct Composer: View {
 					.frame(height: height)
 			}
 			HStack(spacing: 4) {
-				ModelChip(session: session)
-				// It gives way first when the composer is narrow.
-				ConnectionsChip(session: session)
+				if voice.phase == .idle {
+					ModelChip(session: session)
+					// It gives way first when the composer is narrow.
+					ConnectionsChip(session: session)
+				} else {
+					Button { voice.cancel() } label: { Icon(name: "x") }
+						.buttonStyle(.mark(size: Th.row))
+						.accessibilityLabel("Cancel dictation")
+						.help("Cancel dictation")
+					if voice.phase == .recording {
+						Text("Recording").font(.jost(14, 500))
+						Text(String(format: "%d:%02d", voice.seconds / 60, voice.seconds % 60))
+							.font(.jost(14)).monospacedDigit().foregroundStyle(Th.ink2)
+					} else {
+						Text(voice.label).font(.jost(14, 500)).lineLimit(1)
+					}
+				}
 				Spacer(minLength: 0)
+				if !app.connectedPlans.isEmpty || session.dictating {
+					Button { voice.toggle(session, in: app) } label: {
+						Icon(name: voice.phase == .recording ? "check" : voice.phase == .retry ? "retry" : "mic", size: 19)
+					}
+					.buttonStyle(.mark(size: Th.row, active: session.dictating))
+					.disabled(voice.phase == .permission || voice.phase == .transcribing || session.sending)
+					.help(voice.label)
+					.accessibilityLabel(voice.label)
+					.accessibilityIdentifier("dictate")
+				}
 				if session.ready && session.running {
 					Button { Task { await session.stop() } } label: {
 						RoundedRectangle(cornerRadius: 2.5).frame(width: 12, height: 12)
@@ -80,7 +106,7 @@ struct Composer: View {
 				}
 				Button { Task { await session.send() } } label: { Icon(name: "arrow-up", size: 17, weight: 2.4) }
 					.buttonStyle(ActStyle(stop: false))
-					.disabled(!session.ready || session.sending || session.stopping || !session.hasDraft || session.planUnavailable)
+					.disabled(session.dictating || !session.ready || session.sending || session.stopping || !session.hasDraft || session.planUnavailable)
 					.help("Send (Return)")
 					.accessibilityLabel("Send")
 					.accessibilityIdentifier("act")
@@ -88,6 +114,13 @@ struct Composer: View {
 			.padding(.leading, -6)
 			// A project's servers load the first time one of its sessions needs them.
 			.task(id: app.mcp.scope(of: session)) { await app.mcp.ensure(app.mcp.scope(of: session)) }
+		}
+		.onDisappear { voice.cancel() }
+		.onChange(of: ObjectIdentifier(session)) { voice.cancel() }
+		.onChange(of: app.current === session) { if app.current !== session { voice.cancel() } }
+		.onChange(of: scenePhase) { if scenePhase == .background { voice.cancel() } }
+		.onChange(of: shell.dictationRequest) {
+			if app.current === session && !session.sending { voice.toggle(session, in: app) }
 		}
 		.padding(.top, 12).padding(.trailing, 12).padding(.bottom, 10).padding(.leading, 16)
 		.background(Th.surface)

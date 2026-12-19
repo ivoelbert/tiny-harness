@@ -11,8 +11,8 @@ export function archivedBy(row) {
 	return root?.deleteAt ? root : row?.deleteAt ? row : null;
 }
 export const hasDraft = (session) => !!(session?.draft?.text || session?.draft?.images?.length);
-export function readyToSend({ text, images = [] } = {}) {
-	return !!(text?.trim() || images.length) && images.length <= 4 && images.every(image => image.data);
+export function readyToSend({ text, images = [], dictating } = {}) {
+	return !dictating && !!(text?.trim() || images.length) && images.length <= 4 && images.every(image => image.data);
 }
 
 // /me lists eligible plans in picker order, whether or not they're connected. A saved session

@@ -53,6 +53,7 @@
 		<li><strong>GitHub</strong> receives public repository searches and requests to list or clone repositories. Browsing your repositories and cloning one you picked from that list use your account’s GitHub connection. Sessions you let use GitHub act there as you: what the agent does with GitHub’s own tools reaches it through your connection.</li>
 		<li><strong>Code in your project</strong> receives project secrets as environment variables in interactive sessions. It can save them in files or send them elsewhere, including to a model. Only add secrets to projects you trust.</li>
 		<li><strong>Ivo Elbert</strong>, who runs <span class="nowrap">tiny-harness</span>, can open a session, its log, and its files to find and fix a problem in it. This access can reveal project secrets in running processes or files. Plan and MCP credentials stay outside the session.</li>
+		<li><strong>Dictation</strong> sends audio to Cloudflare’s Whisper model to transcribe it. The apps discard the recording after transcription or cancellation. The server keeps a shared daily count of seconds and saves no audio. Only the draft you send becomes part of your session.</li>
 		<li><strong>Cloudflare</strong> hosts <span class="nowrap">tiny-harness</span>. Its machines run your sessions and store everything above, and it keeps request logs for a few days.</li>
 	</ul>
 	<p><span class="nowrap">tiny-harness</span> does not sell your data and uses it only to run your sessions and fix problems in them.</p>

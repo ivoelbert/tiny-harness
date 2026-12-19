@@ -14,7 +14,7 @@ xcodebuild -project TinyHarness.xcodeproj -scheme TinyHarness -configuration Rel
 	ARCHS=arm64 CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
 	CURRENT_PROJECT_VERSION=$number -quiet build
 ditto $build/Build/Products/Release/tiny-harness.app $stage/tiny-harness.app
-codesign --force --deep --sign - --options runtime $stage/tiny-harness.app
+codesign --force --deep --sign - --options runtime --entitlements Microphone.entitlements $stage/tiny-harness.app
 ln -s /Applications $stage/Applications
 hdiutil create -ov -volname tiny-harness -srcfolder $stage -format UDZO tiny-harness-arm64.dmg >/dev/null
 echo "$PWD/tiny-harness-arm64.dmg"

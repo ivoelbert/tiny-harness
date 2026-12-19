@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PROVIDERS } from "../src/providers.ts";
-import { state, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows } from "../public/state.js";
+import { state, readyToSend, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows } from "../public/state.js";
 
 const claude = PROVIDERS.find(plan => plan.id === "claude")!;
 const gemini = PROVIDERS.find(plan => plan.id === "gemini")!;
@@ -104,4 +104,11 @@ test("usage belongs to one account and plan; only legacy events infer the plan f
 	assert.notEqual(usageKey("claude"), key);
 	state.me.profile.email = "two@example.com";
 	assert.notEqual(usageKey("codex"), key);
+});
+
+test("a pending dictation keeps both typed text and attachments in the draft", () => {
+	for (const draft of [{ text: "Keep this" }, { images: [{ data: "jpeg" }] }]) {
+		assert.equal(readyToSend({ ...draft, dictating: true }), false);
+		assert.equal(readyToSend(draft), true);
+	}
 });

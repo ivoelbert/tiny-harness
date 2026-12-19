@@ -8,6 +8,14 @@ New sessions and schedules use the project’s default model if it has one. Othe
 
 On a Mac with Apple silicon, **[download tiny-harness for Mac](https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness-arm64.dmg)**, open it, and drag tiny-harness to Applications. See [Mac app](#mac-app).
 
+## Dictation
+
+With any AI provider connected, tap the microphone in the composer, speak, then tap the checkmark. On Mac, ⇧⌘D starts and finishes dictation. The recording ends automatically after two minutes. Choose × to discard it while recording. Leaving the session or putting the app or tab in the background cancels an active recording. The transcript goes at the end of your draft, so you can dictate another part, edit or send. Send stays disabled until dictation finishes.
+
+The web app needs HTTPS or localhost and microphone permission. All three clients send audio to [Whisper Large v3 Turbo](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/) through the deployment’s Cloudflare Workers AI binding. The harness stores no audio on the server. Your coding plan handles the message when you send it. Dictation uses no plan credentials or separate API key.
+
+The deployment shares 180 minutes of dictation per UTC day. Each attempt counts up to the next whole second. At [Cloudflare’s listed rate](https://developers.cloudflare.com/workers-ai/platform/pricing/) of 46.63 neurons per minute, that is about 8,400 of the 10,000 free neurons per day. The allowance is shared with other Workers AI usage on the account. Cloudflare can charge the deployment owner for overages.
+
 ## Projects
 
 Choose **New session** to pick a project or work without one. The sidebar groups sessions by project, with the most recently used project first. Sessions without a project appear under **no project**. The tab remembers drafts and reading positions. Find (⌘K or Ctrl+K) searches projects and session titles. **Projects** opens the directory. Select a project to see its sessions, change settings, connect services, or restore an archived project.

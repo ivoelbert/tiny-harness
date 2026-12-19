@@ -6,17 +6,18 @@ export const onSignedOut = (handler) => {
 };
 export const signedOutNow = () => signedOut();
 
-export async function api(method, path, body) {
+export async function api(method, path, body, signal) {
+	const audio = body instanceof Int16Array;
 	const response = await fetch(`/api${path}`, {
-		method,
-		headers: body === undefined ? {} : { "content-type": "application/json" },
-		body: body === undefined ? undefined : JSON.stringify(body),
+		method, signal,
+		headers: body === undefined ? {} : { "content-type": audio ? "audio/pcm" : "application/json" },
+		body: audio ? body : JSON.stringify(body),
 	});
 	if (response.status === 401) {
 		signedOut();
 		throw new Error("Sign in to continue.");
 	}
 	const data = await response.json().catch(() => ({}));
-	if (!response.ok) throw Object.assign(new Error(data.error ?? `The request failed (${response.status}).`), { code: data.code });
+	if (!response.ok) throw Object.assign(new Error(data.error ?? `The request failed (${response.status}).`), { code: data.code, status: response.status });
 	return data;
 }

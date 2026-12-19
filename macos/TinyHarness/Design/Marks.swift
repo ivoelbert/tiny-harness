@@ -35,6 +35,16 @@ struct Icon: View {
 		func ring(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) { stroke.addEllipse(in: CGRect(x: (x - r) * s, y: (y - r) * s, width: 2 * r * s, height: 2 * r * s)) }
 		func dot(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat = 1.1) { fill.addEllipse(in: CGRect(x: (x - r) * s, y: (y - r) * s, width: 2 * r * s, height: 2 * r * s)) }
 		switch name {
+		case "retry":
+			line((20, 4), (20, 10), (14, 10))
+			stroke.move(to: p(20, 10))
+			stroke.addArc(center: p(12, 12), radius: 8 * s, startAngle: .degrees(-14), endAngle: .degrees(14), clockwise: true)
+		case "mic":
+			stroke.addRoundedRect(in: CGRect(x: 9 * s, y: 2 * s, width: 6 * s, height: 13 * s), cornerSize: CGSize(width: 3 * s, height: 3 * s))
+			stroke.move(to: p(5, 11))
+			stroke.addArc(center: p(12, 12), radius: 7 * s, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: true)
+			stroke.addLine(to: p(19, 11))
+			line((12, 19), (12, 22))
 		case "terminal": line((5, 7), (10, 12), (5, 17)); line((12.5, 17.5), (19, 17.5))
 		case "chevron-right": line((10, 7), (15, 12), (10, 17))
 		// The page turns chevron-right half around for "back", as in a project's link to all projects.
