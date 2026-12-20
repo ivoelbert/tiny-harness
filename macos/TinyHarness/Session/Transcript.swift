@@ -370,10 +370,6 @@ private struct StepsCard: View {
 					Icon(name: "chevron-right", size: 14).rotationEffect(.degrees(open ? 90 : 0))
 					if activity.running { Triangle().fill(Th.yellow).frame(width: 10, height: 9) }
 					Text(activity.label).lineLimit(1)
-					if activity.failed > 0 {
-						Rectangle().fill(Th.red).frame(width: 8, height: 8).padding(.leading, 6)
-						Text("\(activity.failed) failed").foregroundStyle(Th.danger).fixedSize()
-					}
 				}
 				.font(.jost(14))
 				.frame(maxWidth: .infinity, minHeight: Th.row, alignment: .leading)

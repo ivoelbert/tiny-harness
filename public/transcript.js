@@ -218,20 +218,20 @@ function stepsCard() {
 	if (last?.classList.contains("activity")) return last.lastElementChild;
 	const details = el("details", "activity");
 	const summary = el("summary");
-	summary.append(icon("chevron-right", "icon-sm"), el("span", "cut"), el("span", "failures"));
+	summary.append(icon("chevron-right", "icon-sm"), el("span", "cut"));
 	// Opening a long list at the bottom should reveal its first step, not scroll past it.
 	summary.addEventListener("click", () => {
 		if (!details.open) following = false;
 	});
 	const steps = el("div", "steps");
-	steps.activity = { commands: 0, calls: 0, servers: new Map(), reads: true, threads: new Set(), failed: 0 };
+	steps.activity = { commands: 0, calls: 0, servers: new Map(), reads: true, threads: new Set() };
 	details.append(summary, steps);
 	append(state.current.log, details);
 	return steps;
 }
 
 function updateActivity(card) {
-	const { commands, calls, servers, reads, threads, failed } = card.activity;
+	const { commands, calls, servers, reads, threads } = card.activity;
 	const summary = card.previousElementSibling;
 	const active = [...state.current.pending.values()].findLast((tool) => tool.parentElement === card && tool.classList.contains("running"));
 	const parts = [];
@@ -243,7 +243,6 @@ function updateActivity(card) {
 	if (threads.size) parts.push(plural(threads.size, "thread"));
 	summary.classList.toggle("running", !!active);
 	summary.querySelector(".cut").textContent = active ? active.activityLabel : parts.join(" · ");
-	summary.querySelector(".failures").textContent = failed ? `${failed} failed` : "";
 }
 
 // Older sessions and agent messages can still have removable queue entries.
@@ -389,14 +388,9 @@ function showMcpCall(event) {
 	const counts = new Map();
 	for (const call of calls) counts.set(call.tool, (counts.get(call.tool) ?? 0) + 1);
 	group.querySelector(".tool-cmd").textContent = [...counts].map(([tool, n]) => (n > 1 ? `${tool} ×${n}` : tool)).join(", ");
-	const failed = calls.filter((call) => !call.ok).length;
-	const facts = [calls.length === 1 ? shortDuration(event.ms) : plural(calls.length, "call")];
-	if (failed > 0) facts.push(`${failed} failed`);
-	group.querySelector(".tool-meta").textContent = facts.join(" · ");
-	group.classList.toggle("failed", failed > 0);
+	group.querySelector(".tool-meta").textContent = calls.length === 1 ? shortDuration(event.ms) : plural(calls.length, "call");
 	card.activity.calls++;
 	card.activity.reads &&= event.tool.startsWith("read_") || event.tool.startsWith(`${event.server}_read_`);
-	if (!event.ok) card.activity.failed++;
 	updateActivity(card);
 
 	const row = el("div", `call${event.ok ? "" : " failed"}`);
@@ -477,7 +471,6 @@ function showToolResult(block, at) {
 	if (block.is_error) {
 		tool.classList.add("failed");
 		tool.querySelector(".tool-icon").replaceChildren(icon("x"));
-		tool.parentElement.activity.failed++;
 	}
 	updateActivity(tool.parentElement);
 	if (pictures.length > 0) {

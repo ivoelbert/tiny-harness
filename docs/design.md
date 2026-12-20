@@ -54,7 +54,7 @@ These are the places where the system shows its character. Keep them, and keep t
 
 Bold does not mean big. Rows are 34 to 38 pixels, as in any dense tool: sessions, command steps, menu items. The conversation is set to read comfortably without going airy: replies and messages share one size and weight, so hierarchy comes from the blue block and the shapes, not from type. Space is generous on the welcome and tight where people scan (the sidebar, the steps, menus).
 
-Between replies, commands, calls and threads share one quiet line with no frame. A yellow triangle marks the current command. When it finishes, the same line counts the work, such as “9 commands · 2 Slack reads”. A red square and the failure count stay visible even on a narrow screen. Opening the line reveals the steps card, where consecutive calls to one server share a row and each step opens on demand.
+Between replies, commands, calls and threads share one quiet line with no frame. A yellow triangle marks the current command. When it finishes, the same line counts the work, such as “9 commands · 2 Slack reads”. Opening the line reveals the steps card, where consecutive calls to one server share a row and each step opens on demand. Only individual commands and calls show failures.
 
 ## The calendar
 
