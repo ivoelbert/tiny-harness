@@ -228,7 +228,8 @@ async function macSession(t, { mac = true, respond = () => undefined } = {}) {
 	const { session: { id }, setup } = f.registry.create({ projectId: project.id });
 	f.get(id).setOwner(user, { provider: "claude", setup });
 	const methods = [], commands = [];
-	const instance = { metadata: { instanceId: "one", deadline: new Date(Date.now() + 3600000) }, extendedMetadata: { commandServiceEndpoint: "https://us.compute.namespaceapis.com" } };
+	const instances = new Map();
+	const instance = { metadata: { deadline: new Date(Date.now() + 3600000) }, extendedMetadata: { commandServiceEndpoint: "https://us.compute.namespaceapis.com" } };
 	t.mock.method(globalThis, "fetch", async (url, options) => {
 		assert.equal(new URL(url).origin, "https://us.compute.namespaceapis.com");
 		assert.equal(options.headers.authorization, `Bearer ${token}`);
@@ -238,11 +239,14 @@ async function macSession(t, { mac = true, respond = () => undefined } = {}) {
 		if (response) return response;
 		if (op === "CreateInstance") {
 			assert.deepEqual(data.workloadPermissions, [{ resourceType: "instance", actions: ["get"], resourceId: `unused-${data.experimental.uniqueTag.slice(3)}` }]);
-			instance.workloadPermissions ??= data.workloadPermissions;
-			return Response.json(instance);
+			const metadata = { ...instance.metadata, instanceId: data.experimental.uniqueTag };
+			const created = { workloadPermissions: data.workloadPermissions, ...instance, metadata };
+			instances.set(metadata.instanceId, created);
+			return Response.json(created);
 		}
-		assert.equal(data.instanceId, "one");
-		if (op === "DescribeInstance") return Response.json(instance);
+		assert.ok(instances.has(data.instanceId));
+		if (op === "DescribeInstance") return Response.json(instances.get(data.instanceId));
+		if (op === "DestroyInstance") instances.delete(data.instanceId);
 		if (op === "GetVNCConfig") return Response.json({ endpoint: "wss://internal.nscluster.cloud", username: "user", password: "temporary" });
 		if (op === "RunCommandSync") {
 			commands.push(data.command.command);
@@ -251,14 +255,79 @@ async function macSession(t, { mac = true, respond = () => undefined } = {}) {
 		return Response.json({});
 	});
 	await f.get(id).send(message("build"), id);
-	const run = () => f.machine(id).mac.fetch(new Request("http://mac.internal/run", { method: "POST", body: "archive", headers: { "X-Mac-Command": Buffer.from("echo ☀").toString("base64") } }));
+	const run = (session = id) => f.machine(session).mac.fetch(new Request("http://mac.internal/run", { method: "POST", body: "archive", headers: { "X-Mac-Command": Buffer.from("echo ☀").toString("base64") } }));
 	const api = (path, method = "POST", headers = {}, body?) => worker.fetch(new Request(`https://h.example/api/sessions/${id}/mac${path}`, {
 		method, headers: { cookie: `__Host-th-session=${user}.${secret}`, ...headers }, body: JSON.stringify(body),
 	}), f.env, {});
-	const request = () => f.machine(id).mac.fetch(new Request("http://mac.internal/request", { method: "POST" }));
+	const request = (session = id) => f.machine(session).mac.fetch(new Request("http://mac.internal/request", { method: "POST" }));
 	const answer = (request, action, headers = {}) => api("/access", "POST", { "content-type": "application/json", ...headers }, { request, action });
-	return { ...f, id, project, instance, methods, commands, run, api, request, answer, revoke: () => f.registry.saveProject(project.id, { ...settings, mac: false }) };
+	const thread = async (parent = id) => {
+		const response = await f.api(parent, "", { name: "Build", prompt: "Check Xcode" });
+		const child = await response.json();
+		assert.equal(child.state, "running");
+		return child.id;
+	};
+	return { ...f, id, user, project, instance, methods, commands, run, api, request, answer, thread, revoke: () => f.registry.saveProject(project.id, { ...settings, mac: false }) };
 }
+
+test("a project thread gets its own Mac and loses access on revocation", async t => {
+	const f = await macSession(t);
+	const child = await f.thread();
+	assert.match(f.machine(child).launches[0], /mac run/);
+	assert.ok(f.registry.secretAccess(f.project.id, child).error);
+	assert.equal((await f.run()).status, 200);
+	assert.equal((await f.run(child)).status, 200);
+	const parentMac = await f.get(f.id).desktopMac(f.user);
+	const childMac = await f.get(child).desktopMac(f.user);
+	assert.ok(parentMac && childMac);
+	assert.notEqual(childMac, parentMac);
+	await f.get(f.id).stopMac();
+	assert.equal(await f.get(child).desktopMac(f.user), childMac);
+	assert.equal((await f.run(child)).status, 200);
+	f.revoke();
+	assert.equal((await f.run(child)).status, 403);
+	assert.equal(await f.get(child).desktopMac(f.user), undefined);
+	await f.get(child).alarm();
+	assert.equal(f.store(child).get("mac"), undefined);
+});
+
+test("only the parent can request Mac access, and moving the family removes it", async t => {
+	const f = await macSession(t, { mac: false });
+	const child = await f.thread();
+	assert.doesNotMatch(f.machine(child).launches[0], /mac request|mac run/);
+	assert.equal((await f.request(child)).status, 403);
+	assert.equal((await f.run(child)).status, 403);
+	assert.ok(!f.events(child).some(event => event.type === "harness.mac_request"));
+	assert.equal(f.registry.enableMac(f.project.id, child, f.project.name), false);
+	await f.request();
+	assert.equal((await f.answer(f.events(f.id).at(-1).request, "enable")).status, 200);
+	assert.equal((await f.request(child)).status, 200);
+	f.registry.move(f.id, null);
+	assert.equal((await f.run(child)).status, 403);
+	assert.deepEqual(f.methods, []);
+});
+
+test("scheduled and Slack sessions cannot start Macs through their threads", async t => {
+	const f = await macSession(t);
+	for (const source of [{ schedule: "daily", title: "Run" }, { slackThread: "channel", title: "Slack" }]) {
+		const { session: { id }, setup } = f.registry.create({ projectId: f.project.id }, source);
+		f.get(id).setOwner(f.user, { provider: "claude", setup });
+		await f.get(id).send(message("Check"), id);
+		const child = await f.thread(id);
+		assert.equal((await f.run(child)).status, 403);
+	}
+	assert.deepEqual(f.methods, []);
+});
+
+test("a history reader cannot use the Mac available to ordinary threads", async t => {
+	const f = await macSession(t);
+	const peer = await f.thread();
+	const response = await f.machine(f.id).threads.fetch(new Request(`http://threads.internal/sessions/${peer}/ask`, { method: "POST", body: "What changed?" }));
+	assert.equal(response.status, 201);
+	const reader = await response.json();
+	assert.equal((await f.run(reader.id)).status, 403);
+	assert.deepEqual(f.methods, []);
+});
 
 test("a blocked Mac command offers one project approval, which works after the turn without starting a Mac", async t => {
 	const f = await macSession(t, { mac: false });
@@ -407,7 +476,6 @@ test("a Mac outlives the agent turn, but not the idle timeout or an explicit sto
 	await f.run();
 	assert.deepEqual(await (await f.api("", "DELETE")).json(), { stopped: true });
 	assert.equal(f.methods.at(-1), "DestroyInstance");
-	delete f.instance.workloadPermissions;
 	await f.run();
 	await f.finish(f.id);
 	assert.equal((await f.run()).status, 403);

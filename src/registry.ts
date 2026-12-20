@@ -267,27 +267,30 @@ export class Registry extends DurableObject<Env> {
 			([, { name, version }]) => ({ name, version }));
 	}
 
-	private interactiveProject(project: string, session: string) {
-		const row = this.sessionRow(session);
+	private interactiveProject(project: string, row: Row | undefined) {
 		if (row?.project_id === project && !row.delete_at && !row.parent_id && !row.schedule_id && !row.slack_thread) return this.activeProject(project);
 	}
 
 	macAccess(project: string, session: string) {
-		const active = this.interactiveProject(project, session);
-		if (active) return { projectId: project, projectName: active.name, enabled: active.mac === true };
+		const row = this.sessionRow(session);
+		if (!row || row.project_id !== project || row.delete_at) return;
+		// Threads inherit Mac permission from an eligible parent. Only the parent can ask for approval.
+		const active = this.interactiveProject(project, row.parent_id ? this.sessionRow(row.parent_id) : row);
+		if (!active || (row.parent_id && active.mac !== true)) return;
+		return { projectId: project, projectName: active.name, enabled: active.mac === true };
 	}
 
 	// A card approves the named project only. Read the current settings so an older
 	// conversation cannot overwrite a change made in the project editor.
 	enableMac(project: string, session: string, name: string) {
-		const active = this.interactiveProject(project, session);
+		const active = this.interactiveProject(project, this.sessionRow(session));
 		if (!active || active.name !== name) return false;
 		return !("error" in this.saveProject(project, { ...active, mac: true }));
 	}
 
 	// A turn can lose a secret but never gain a new value halfway through a command sequence.
 	shellSecrets(project: string, session: string, versions: SecretInfo[]) {
-		if (!this.interactiveProject(project, session)) return [];
+		if (!this.interactiveProject(project, this.sessionRow(session))) return [];
 		const records: StoredSecret[] = [];
 		for (const { name, version } of versions) {
 			const record = this.ctx.storage.kv.get<StoredSecret>(`secret:${project}:${name}`);
@@ -297,7 +300,7 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	secretAccess(project: string, session: string, proposal?: SecretProposal) {
-		const active = this.interactiveProject(project, session);
+		const active = this.interactiveProject(project, this.sessionRow(session));
 		if (!active) return { error: "Secrets require an interactive session in its original project." };
 		const secrets = this.secretList(project);
 		if (!proposal) return { secrets };
@@ -327,7 +330,7 @@ export class Registry extends DurableObject<Env> {
 			const card = kv.get<SecretRequest>(pending);
 			if (!card || card.request !== request || card.projectId !== project || card.version !== version) return { error: "This request is no longer pending." };
 			if (action !== "dismiss" && (card.remove !== (action === "delete") || Date.now() - card.at >= DAY_MS
-				|| this.interactiveProject(project, session)?.name !== card.projectName)) return { error: "This request is out of date. Open the project’s secrets instead." };
+				|| this.interactiveProject(project, this.sessionRow(session))?.name !== card.projectName)) return { error: "This request is out of date. Open the project’s secrets instead." };
 		}
 		if (action !== "dismiss") {
 			if (!this.activeProject(project)) return { error: "Restore the project to change secrets." };
