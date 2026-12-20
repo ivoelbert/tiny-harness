@@ -165,12 +165,18 @@ private struct GroupHeader: View {
 		HStack(spacing: 4) {
 			Text(name).lineLimit(1)
 			Spacer(minLength: 0)
-			Button { shell.newSession(app, in: project?.id) } label: { Image(systemName: "plus") }
-				.buttonStyle(.borderless)
-				.opacity(hover ? 1 : 0)
-				.help("New session in \(name)")
-				.accessibilityLabel("New session in \(name)")
+			Button { shell.newSession(app, in: project?.id) } label: {
+				Image(systemName: "plus")
+					.imageScale(.large)
+					.frame(width: 24, height: 24)
+					.contentShape(Rectangle())
+			}
+			.buttonStyle(.borderless)
+			.opacity(hover ? 1 : 0)
+			.help("New session in \(name)")
+			.accessibilityLabel("New session in \(name)")
 		}
+		.padding(.trailing, 6)
 		.contentShape(Rectangle())
 		.onHover { hover = $0 }
 		.contextMenu {
