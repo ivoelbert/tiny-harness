@@ -18,7 +18,9 @@ The working copy and the agent stay on Cloudflare. For Xcode, Simulator and othe
    Rotate before 30 days by repeating the command, then revoke the previous token in Namespace. The separate `ingress` grant lets the Worker connect to the desktop. No workspace listing, SSH or registry access is needed.
 4. Ask the agent to check the Xcode version in a project session. Choose **Enable Mac access** in the conversation, then ask the agent to continue. You can also enable **Allow a cloud Mac** in project settings ahead of time. Open **Mac** in the session toolbar to use the desktop. Closing the viewer disconnects it. **Stop Mac** destroys the machine, including anything you saved only there.
 
-Only interactive sessions in their original project can use this. Schedules, Slack sessions, readers and agent-created child threads cannot. Turn the switch off to block new requests and have the next session alarm stop a running Mac. Stop running Macs before removing either secret. Check the [Namespace terms](https://namespace.so/terms) and Apple licensing before offering this to other users.
+Once you enable access, an interactive session and its threads can each start a separate Mac in their original project. Each Mac uses a Namespace concurrency slot and is billed separately. Open the thread to view or stop its Mac. Stopping the parent’s Mac leaves the threads’ Macs running.
+
+Only the parent session can request access. Scheduled runs, Slack sessions, their threads and history readers cannot use a Mac. Turning off project access blocks new commands and stops each running Mac on its next session alarm. Stop running Macs before removing either secret. Check the [Namespace terms](https://namespace.so/terms) and Apple licensing before offering this to other users.
 
 ## What the agent can do
 
