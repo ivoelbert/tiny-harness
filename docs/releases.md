@@ -12,7 +12,7 @@ Open a PR to `main`. Enable squash auto-merge for ordinary changes. Leave change
 | Tests or fixtures | Corresponding suite | Nothing |
 | Documentation | Change detection only | Nothing |
 
-The [selector](../.github/changes.mjs) reads the Phone target's exclusions from Xcode. Workflow edits exercise the relevant checks without publishing an app. Releases run independently. Each destination finishes its current release before starting another. GitHub can replace a pending run with a newer one that includes the same changes.
+The [selector](../.github/changes.mjs) reads the Phone target's exclusions from Xcode. Workflow edits exercise the relevant checks without publishing an unchanged app. When the release automation changes, the merge also checks access to Cloudflare or App Store Connect through the affected workflow. These read-only checks run on `main` in separate concurrency groups so they cannot displace a pending release. Releases run independently. Each destination finishes its current release before starting another. GitHub can replace a pending run with a newer one that includes the same changes.
 
 ## Keep both checks and releases fast
 
@@ -31,6 +31,12 @@ Use a trusted checkout of the reviewed setup PR with Node and `gh` signed in as 
 5. Confirm that an ordinary PR offers auto-merge and a change to a [release input](../.github/CODEOWNERS) requires owner review. Verify the first actual release of each app in Actions. Setup itself doesn't deploy or upload anything.
 
 `Main checks` blocks direct pushes, force pushes and deletion, including for admins. It requires an up-to-date PR and the GitHub Actions check. `Release owners` separately requests code-owner approval. An admin can explicitly bypass only that review on a PR they authored, since GitHub forbids self-approval. GitHub treats sessions using the owner's OAuth identity as the owner. Use a separate non-admin identity for untrusted contributors. Protecting secrets on PRs doesn't make untrusted code safe to merge.
+
+## Release credentials
+
+Keep the credentials in the branch-restricted environments. A [reusable workflow](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows) must declare each secret under `workflow_call.secrets`, and its caller in `ci.yml` must pass it by name, even when only the environment defines it. Otherwise the automatic release can receive an empty string while the same workflow succeeds when started manually.
+
+The access checks read the Worker's deployments and the app's builds. They verify authentication without uploading anything. For an Apple 401, check that the issuer UUID, key ID and .p8 file in the [testflight environment](https://github.com/ivoelbert/tiny-harness/settings/environments) match one active App Store Connect **Team Key**. After correcting a credential, rerun the failed access check. A successful read still leaves signing and distribution to the next release.
 
 ## If a release fails
 

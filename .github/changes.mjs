@@ -20,12 +20,16 @@ export function changes(paths) {
 	const phone = shared || has("macos/Phone/", "macos/**/Phone.xcscheme") ||
 		paths.some(path => path.startsWith("macos/TinyHarness/") && !macOnly.has(path));
 	const ci = has(".github/changes.mjs", ".github/workflows/ci.yml");
+	const phoneWorkflow = has(".github/workflows/phone.yml", ".github/testflight.mjs", ".github/ExportOptions.plist");
 	return {
 		web, mac, phone,
+		// After a workflow edit, exercise the same credentials on main without publishing an unchanged app.
+		verifyCloudflare: !web && (ci || has(".github/workflows/deploy.yml")),
+		verifyApple: !phone && (ci || phoneWorkflow),
 		checkWeb: web || has("test/", "scripts/", "tsconfig.json", "macos/Fixtures/providers.json", ".github/"),
 		checkCore: shared || ci || macScheme || has("macos/CoreTests/", "macos/Fixtures/", "macos/check.sh"),
 		checkMac: mac || ci || has(".github/workflows/mac.yml"),
-		checkPhone: phone || ci || has(".github/workflows/phone.yml", ".github/testflight.mjs", ".github/ExportOptions.plist"),
+		checkPhone: phone || ci || phoneWorkflow,
 	};
 }
 

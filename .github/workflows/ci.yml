@@ -21,6 +21,8 @@ jobs:
       web: ${{ steps.plan.outputs.web }}
       mac: ${{ steps.plan.outputs.mac }}
       phone: ${{ steps.plan.outputs.phone }}
+      verifyCloudflare: ${{ steps.plan.outputs.verifyCloudflare }}
+      verifyApple: ${{ steps.plan.outputs.verifyApple }}
       checkWeb: ${{ steps.plan.outputs.checkWeb }}
       checkCore: ${{ steps.plan.outputs.checkCore }}
       checkMac: ${{ steps.plan.outputs.checkMac }}
@@ -105,10 +107,15 @@ jobs:
             if (!expected || job.result !== expected) throw new Error(`${name}: ${job.result}, expected ${expected}`);
           }
 
+  # Each caller must name the environment secrets that its reusable workflow reads.
   deploy:
     needs: changes
-    if: github.event_name == 'push' && needs.changes.outputs.web == 'true'
+    if: github.event_name == 'push' && (needs.changes.outputs.web == 'true' || needs.changes.outputs.verifyCloudflare == 'true')
     uses: ./.github/workflows/deploy.yml
+    with:
+      verify_only: ${{ needs.changes.outputs.web != 'true' }}
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 
   release-mac:
     needs: changes
@@ -119,5 +126,11 @@ jobs:
 
   testflight:
     needs: changes
-    if: github.event_name == 'push' && needs.changes.outputs.phone == 'true'
+    if: github.event_name == 'push' && (needs.changes.outputs.phone == 'true' || needs.changes.outputs.verifyApple == 'true')
     uses: ./.github/workflows/phone.yml
+    with:
+      verify_only: ${{ needs.changes.outputs.phone != 'true' }}
+    secrets:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
