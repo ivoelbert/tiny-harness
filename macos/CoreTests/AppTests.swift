@@ -25,6 +25,18 @@ final class AppTests: XCTestCase {
 		XCTAssertFalse(harness[1].busy)
 	}
 
+	func testActivityAndRefreshKeepSessionsAndProjectsInPlace() async {
+		let app = await TestApp.make()
+		let before = app.listing.groups.map { $0.families.map(\.id) }
+		app.touched("s-copy")
+		app.runningChanged("s-copy", true)
+		XCTAssertEqual(app.listing.groups.map { $0.families.map(\.id) }, before)
+		app.sessions.reverse()
+		XCTAssertEqual(app.listing.groups.map { $0.families.map(\.id) }, before)
+		await app.refresh()
+		XCTAssertEqual(app.listing.groups.map { $0.families.map(\.id) }, before)
+	}
+
 	func testScheduledRunsStayTogetherUntilAReplyMovesOneToItsProject() async {
 		let app = await TestApp.make()
 		XCTAssertFalse(app.runsExpanded)

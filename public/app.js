@@ -4,7 +4,7 @@
 // transcript.js (drawing one session). This one ties them together.
 import { dictation } from "./dictation.js";
 import { api, onSignedOut } from "./api.js";
-import { state, listed, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey } from "./state.js";
+import { state, listed, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
 import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
@@ -483,50 +483,18 @@ function renderSessions() {
 	const open = state.view === "schedules" ? null : current.id;
 	const selected = listed(open);
 	const openEntry = selected?.deleteAt ? selected : familyRoot(selected);
-	const threads = new Map();
-	for (const session of state.sessions) {
-		if (session.deleteAt || !listed(session.parentId)) continue;
-		if (!threads.has(session.parentId)) threads.set(session.parentId, []);
-		threads.get(session.parentId).push(session);
-	}
-	for (const list of threads.values()) list.sort((a, b) => a.createdAt - b.createdAt);
-	// Sessions arrive newest first, so the first row for each project also orders the groups.
-	const groups = new Map();
-	const runs = [];
-	const ephemeral = [];
-	const archived = [];
+	const { groups, threads, runs, ephemeral, archived } = sessionListing(state.sessions, state.projects, open);
 	const entry = (session) => threads.has(session.id) ? family(session, threads.get(session.id), open) : sessionLink(session, open);
-	for (const session of state.sessions) {
-		if (session.deleteAt) {
-			archived.push(session);
-			continue;
-		}
-		if (listed(session.parentId)) continue;
-		if (session.ephemeralUntil) {
-			ephemeral.push(session);
-			continue;
-		}
-		if (session.run) {
-			runs.push(session);
-			continue;
-		}
-		const project = projectOf(session.projectId);
-		const under = threads.get(session.id) ?? [];
-		if (project?.archived && session.id !== open && !under.some((thread) => thread.id === open)) continue;
-		if (!groups.has(project)) {
-			const group = el("section");
-			const heading = el("h2", "group-label");
-			heading.id = `sessions-${project?.id ?? "unfiled"}`;
-			heading.title = project?.name ?? "no project";
-			heading.append(el("span", "cut", heading.title));
-			group.setAttribute("aria-labelledby", heading.id);
-			group.append(heading);
-			groups.set(project, group);
-		}
-		groups.get(project).append(entry(session));
-	}
-	const sections = [...groups.values()];
-	archived.sort((a, b) => b.deleteAt - a.deleteAt);
+	const sections = groups.map(({ project, rows }) => {
+		const group = el("section");
+		const heading = el("h2", "group-label");
+		heading.id = `sessions-${project?.id ?? "unfiled"}`;
+		heading.title = project?.name ?? "no project";
+		heading.append(el("span", "cut", heading.title));
+		group.setAttribute("aria-labelledby", heading.id);
+		group.append(heading, ...rows.map(entry));
+		return group;
+	});
 	for (const [label, rows] of [["scheduled runs", runs], ["ephemeral", ephemeral], ["archived", archived]]) {
 		if (!rows.length) continue;
 		const group = el("details", "session-group");
