@@ -1,6 +1,6 @@
 # Shipping a change
 
-Open a PR to `main` and enable squash auto-merge. GitHub runs the checks in parallel on the proposed merge. New commits cancel obsolete PR checks. **Ready to merge** requires every selected check to pass, even when the others skip. Update the branch if another PR lands first.
+Open a PR to `main`. Enable squash auto-merge for ordinary changes. Leave changes to [release inputs](../.github/CODEOWNERS) for the owner's review. GitHub runs the checks in parallel on the proposed merge. New commits cancel obsolete PR checks. **Ready to merge** requires every selected check to pass, even when the others skip. Update the branch if another PR lands first.
 
 | Change | Before merge | After merge |
 | --- | --- | --- |
@@ -13,6 +13,12 @@ Open a PR to `main` and enable squash auto-merge. GitHub runs the checks in para
 | Documentation | Change detection only | Nothing |
 
 The [selector](../.github/changes.mjs) reads the Phone target's exclusions from Xcode. Workflow edits exercise the relevant checks without publishing an app. Releases run independently. Each destination finishes its current release before starting another. GitHub can replace a pending run with a newer one that includes the same changes.
+
+## Keep both checks and releases fast
+
+Run only the checks a change needs, in parallel. A web-only PR must never wait for Xcode. Keep packaging, container rollouts and Apple processing after merge. Don't repeat passing PR checks on the same code or make one platform wait for another to ship.
+
+For changes to CI or deployment, report two elapsed times separately: PR open or update to **Ready to merge**, and merge to each affected release going live. Compare like changes across several GitHub Actions runs, including queue time. Separate ordinary Worker deploys from image rebuilds. Fix repeatable slowdowns before merging. If a release can only be measured on `main`, flag that in the PR and verify the next affected release. Fix or revert a regression rather than accepting a slower baseline.
 
 ## One-time setup for ivoelbert/tiny-harness
 
