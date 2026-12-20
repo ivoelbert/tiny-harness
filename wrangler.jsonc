@@ -5,7 +5,7 @@
 	"compatibility_date": "2026-12-01",
 	"ai": { "binding": "AI" },
 	"observability": { "enabled": true },
-	// MCP_KEY: 64 hex characters (`openssl rand -hex 32`) that encrypt every stored credential and the sign-in cookie.
+	// MCP_KEY: 64 hex characters (`openssl rand -hex 32`) that encrypt connection records and the sign-in cookie.
 	// People sign in with Google or GitHub, once `npm run sign-in <provider>` has stored the deployment's app.
 	// Each person connects their own Claude plan in the page. Optional: ALLOWED_EMAILS limits who can sign up
 	// (see src/signin.ts).
@@ -23,11 +23,11 @@
 				"codex": { "dockerfile": "./Dockerfile.codex" }
 			}
 		},
-		// One per account, only while it connects its Claude plan. See src/login.ts.
+		// One private Claude Code home per account.
 		{
-			"class_name": "ClaudeLogin",
+			"class_name": "Claude",
 			"scheduling_policy": "durable_object",
-			"images": { "login": { "dockerfile": "./Dockerfile.login" } }
+			"images": { "agent": { "dockerfile": "./Dockerfile.claude" } }
 		},
 		// Private Antigravity home, separate from the untrusted project disk. Opt in with GEMINI_USER_ID.
 		{
@@ -47,7 +47,7 @@
 			{ "name": "REGISTRY", "class_name": "Registry" },
 			{ "name": "SLACK", "class_name": "Slack" },
 			{ "name": "ACCOUNTS", "class_name": "Accounts" },
-			{ "name": "CLAUDE_LOGIN", "class_name": "ClaudeLogin" },
+			{ "name": "CLAUDE", "class_name": "Claude" },
 			{ "name": "GEMINI", "class_name": "Gemini" },
 			{ "name": "CODEX", "class_name": "Codex" }
 		]
@@ -57,7 +57,7 @@
 		"Registry": { "type": "durable-object", "storage": "sqlite" },
 		"Slack": { "type": "durable-object", "storage": "sqlite" },
 		"Accounts": { "type": "durable-object", "storage": "sqlite" },
-		"ClaudeLogin": { "type": "durable-object", "storage": "sqlite" },
+		"Claude": { "type": "durable-object", "storage": "sqlite" },
 		"Gemini": { "type": "durable-object", "storage": "sqlite" },
 		"Codex": { "type": "durable-object", "storage": "sqlite" }
 	}

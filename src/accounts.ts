@@ -57,6 +57,16 @@ export class Accounts extends DurableObject<Env> {
 		return true;
 	}
 
+	// Reach dormant registries too, independently of optional snapshot cleanup.
+	// Advance only after the whole batch succeeds. Deletion is idempotent.
+	async retireClaudeLogins() {
+		const cursor = this.ctx.storage.kv.get<string>("legacyClaude");
+		if (cursor === "done") return;
+		const batch = this.sql.exec<{ id: string }>("SELECT id FROM users WHERE id > ? ORDER BY id LIMIT 50", cursor ?? "").toArray();
+		await Promise.all(batch.map(({ id }) => this.env.REGISTRY.getByName(id).retireClaudeLogin()));
+		this.ctx.storage.kv.put("legacyClaude", batch.length < 50 ? "done" : batch.at(-1)!.id);
+	}
+
 	// Every account, for the snapshot cleanup, which must know every session's current snapshot.
 	users(): string[] {
 		return this.sql.exec<{ id: string }>("SELECT id FROM users").toArray().map((row) => row.id);

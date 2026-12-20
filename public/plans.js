@@ -11,7 +11,7 @@ const PROMPTS = {
 	claude: {
 		welcome: "Claude runs on your Pro or Max plan. It takes a minute, once.",
 		summary: "Claude sessions count toward your plan's limits, as Claude Code on your computer would.",
-		disconnect: "Claude sessions stop running on your plan until you connect it again. Your sessions and their files stay. To revoke the connection at Anthropic too, open claude.ai, then Settings, then Claude Code.",
+		disconnect: "This stops Claude turns and removes the private login, conversation memory and private fork points. Your messages and files stay. Revoke access separately in Claude Code settings on claude.ai.",
 	},
 	gemini: {
 		welcome: "Antigravity uses your Google AI Pro or Ultra plan, without extra credits.",
@@ -151,13 +151,6 @@ const button = $("plan-submit");
 let provider;
 let attempt = 0;
 const longDate = (time) => new Date(time).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
-// What a refused connection means for the person. Claude Code's own wording is not shown: it speaks of a terminal.
-const CLAUDE_REFUSALS = {
-	code: "That code didn't work. Each code works once, for a few minutes. Open claude.ai again for a new one.",
-	policy: "Your Claude organization doesn't allow connecting Claude outside Anthropic's own apps. Ask its admin, or use a personal plan.",
-	"on-hold": "Anthropic has put this Claude account on hold. claude.ai has the details.",
-	failed: "Claude couldn't finish connecting. Open claude.ai again and try once more.",
-};
 const GEMINI_REFUSALS = {
 	code: "That code didn't work. Sign in again for a new code.",
 	failed: "Gemini couldn't connect. Try again with a Google AI Pro or Ultra account.",
@@ -166,10 +159,11 @@ const GEMINI_REFUSALS = {
 // The dialog shows the two steps, or the connected plan. Both are in the dialog from the start, so it only swaps them.
 function showState(connected) {
 	const codex = provider === "codex";
-	form.hidden = connected || codex;
+	form.hidden = connected || provider !== "gemini";
+	$("claude-setup").hidden = connected || provider !== "claude";
 	$("codex-setup").hidden = connected || !codex;
 	$("plan-done").hidden = !connected;
-	dialog.setAttribute("aria-labelledby", connected ? "plan-connected" : codex ? "codex-title" : "plan-title");
+	dialog.setAttribute("aria-labelledby", connected ? "plan-connected" : codex ? "codex-title" : provider === "claude" ? "claude-title" : "plan-title");
 	if (!connected) return;
 	const plan = byId(provider);
 	const info = state.me[provider];
@@ -200,7 +194,7 @@ function setOpenLink(url) {
 		link.removeAttribute("href");
 		link.setAttribute("aria-disabled", "true");
 	}
-	$("plan-open-label").textContent = !url ? "Preparing sign-in" : provider === "gemini" ? "Open Google" : "Open claude.ai";
+	$("plan-open-label").textContent = !url ? "Preparing sign-in" : "Open Google";
 }
 async function prepareSignIn(reset) {
 	const current = ++attempt;
@@ -239,7 +233,7 @@ $("plan-retry").addEventListener("click", () => {
 	void prepareSignIn(provider === "gemini" && plan?.state === "ended" ? plan.connectedAt : undefined);
 });
 function showError(reason) {
-	const refusals = provider === "gemini" ? GEMINI_REFUSALS : CLAUDE_REFUSALS;
+	const refusals = GEMINI_REFUSALS;
 	$("plan-error").textContent = refusals[reason] ?? refusals.failed;
 	if (reason === "code") codeField.setAttribute("aria-invalid", "true");
 }
@@ -247,6 +241,38 @@ function clearError() {
 	$("plan-error").textContent = "";
 	codeField.removeAttribute("aria-invalid");
 }
+
+const terminal = $("claude-open");
+const verifyClaude = $("claude-check");
+async function prepareClaude(verify) {
+	const current = ++attempt;
+	verifyClaude.disabled = $("claude-forget").disabled = true;
+	$("claude-error").textContent = "";
+	terminal.removeAttribute("href");
+	terminal.classList.add("busy");
+	terminal.textContent = verify ? "Checking connection…" : "Starting terminal…";
+	const step = await api("POST", verify ? "/claude/check" : "/claude").catch(() => null);
+	if (current !== attempt || !state.me) return;
+	verifyClaude.disabled = $("claude-forget").disabled = false;
+	terminal.classList.remove("busy");
+	if (step?.step === "connected") {
+		state.me.claude = step.claude;
+		planHooks.changed();
+		showState(true);
+		$("plan-done").querySelector(".btn-primary").focus();
+	} else if (step?.step === "terminal" && /^\/api\/claude\/terminal\/[a-f0-9-]{36}\/$/.test(step.path)) {
+		terminal.href = step.path;
+		terminal.textContent = "Open terminal";
+		verifyClaude.textContent = "Check connection";
+		if (verify) $("claude-error").textContent = "Claude Code hasn’t confirmed your subscription yet. Finish in the terminal and check again.";
+	} else {
+		terminal.textContent = "Terminal unavailable";
+		verifyClaude.textContent = "Try again";
+		$("claude-error").textContent = "Couldn’t reach Claude Code. Try again in a moment.";
+	}
+}
+verifyClaude.addEventListener("click", () => prepareClaude(!!terminal.href));
+$("claude-forget").addEventListener("click", disconnect);
 
 const command = $("codex-command");
 const copy = $("codex-copy");
@@ -302,9 +328,15 @@ export function openPlan(id) {
 	const ended = state.me[id]?.state === "ended";
 	showState(active);
 	const title = `${ended ? "reconnect" : "connect"} ${plan.name}`;
-	if (active || id === "codex") {
+	if (active || id === "codex" || id === "claude") {
 		dialog.showModal();
 		if (active) return $("plan-done").querySelector(".btn-primary").focus();
+		if (id === "claude") {
+			$("claude-title").textContent = title;
+			$("claude-forget").hidden = !ended;
+			verifyClaude.textContent = "Check connection";
+			return prepareClaude(false);
+		}
 		$("codex-title").textContent = title;
 		$("codex-forget").hidden = !ended;
 		command.value = "";
@@ -317,17 +349,11 @@ export function openPlan(id) {
 		$("plan-lede").textContent = ended
 			? "Your connection ended. Starting a new sign-in clears Gemini’s conversation memory. Your messages and project files stay."
 			: `${plan.models[0].label} runs through Antigravity on your Google AI Pro or Ultra plan. It won’t spend extra credits.`;
-	} else if (id === "claude") {
-		$("plan-lede").textContent = ended
-			? "Your Claude connection ended. Sign in again; your sessions and their files are untouched."
-			: "Sign in once to run Claude sessions on your plan, the way Claude Code does on your own computer.";
 	} else return;
-	$("plan-signin").textContent = gemini ? "Sign in with Google" : "Sign in on claude.ai";
-	$("plan-paste").textContent = gemini ? "Paste the code from Google" : "Paste the code Claude shows you";
-	codeField.placeholder = gemini ? "Code from Google" : "Code from claude.ai";
-	$("plan-assurance").textContent = gemini
-		? "You sign in on Google’s own page. Your password stays with Google, and your credentials never enter a session."
-		: "This is Claude Code's own sign-in. tiny-harness never sees your password, and the connection is encrypted and never placed in a session's machine.";
+	$("plan-signin").textContent = "Sign in with Google";
+	$("plan-paste").textContent = "Paste the code from Google";
+	codeField.placeholder = "Code from Google";
+	$("plan-assurance").textContent = "You sign in on Google’s own page. Your password stays with Google, and your credentials never enter a session.";
 	$("plan-forget").hidden = !ended;
 	$("plan-forget").disabled = false;
 	// Preparing a fresh Antigravity login replaces the old runtime. Don't do that just by opening the dialog.
@@ -358,7 +384,7 @@ codeField.addEventListener("input", clearError);
 codeField.addEventListener("paste", () => setTimeout(() => codeField.value.trim().length >= 8 && form.requestSubmit(), 0));
 form.addEventListener("submit", async (event) => {
 	event.preventDefault();
-	if (button.disabled || !dialog.open) return;
+	if (provider !== "gemini" || button.disabled || !dialog.open) return;
 	const current = attempt;
 	const id = provider;
 	button.disabled = $("plan-forget").disabled = true;
@@ -382,9 +408,7 @@ form.addEventListener("submit", async (event) => {
 	} else {
 		showError(step.reason);
 		codeField.value = "";
-		// A code works once. Claude can supply the next link; Google needs a new request.
-		if (id === "gemini") void prepareSignIn();
-		else if (step.again) setOpenLink(step.again);
+		void prepareSignIn();
 	}
 });
 async function disconnect() {

@@ -1,12 +1,10 @@
-# The session image: a plain Linux machine with the stock Claude Code CLI. No harness code runs in it.
+# Shared workspace image. Provider CLIs and account credentials live in separate private machines.
 FROM mirror.gcr.io/library/node:24-trixie-slim
 
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends \
 		ca-certificates curl git jq less procps python3 python3-venv ripgrep tini unzip zip \
 	&& rm -rf /var/lib/apt/lists/*
-
-RUN npm install -g @anthropic-ai/claude-code@2.1.337 && claude --version
 
 # GitHub's CLI. It has no credential here: GitHubEgress adds the session's GitHub connection to what it sends.
 RUN curl -fsSL -o /tmp/gh.deb "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_$(dpkg --print-architecture).deb" \

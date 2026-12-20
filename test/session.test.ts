@@ -24,7 +24,7 @@ const { Registry } = await import("../src/registry.ts");
 const { GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } = await import("../src/egress.ts");
 const { CHECKOUT, GitEgress, GIT_HOST } = await import("../src/checkout.ts");
 const { catalogEntry } = await import("../src/catalog.ts");
-const { default: worker, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
+const { default: worker, Claude, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
 hooks.deregister();
 
 const message = (text: string) => ({ text, model: "opus", effort: "high", queue: true } as const);
@@ -55,7 +55,7 @@ function storage() {
 test("only the configured account can see Debug or ask Cloudflare for charges", async (t) => {
 	const owner = crypto.randomUUID(), other = crypto.randomUUID();
 	const registries = new Map();
-	const env = { REGISTRY: { getByName: (user) => registries.get(user) }, BILLING_USER_ID: owner, BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "private" };
+	const env = { CLAUDE: { getByName: () => ({ info: () => null }) }, REGISTRY: { getByName: (user) => registries.get(user) }, BILLING_USER_ID: owner, BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "private" };
 	const calls = t.mock.method(globalThis, "fetch", async () => new Response("private", { status: 403 }));
 	for (const user of [other, owner]) {
 		const registry = new Registry({ storage: storage() }, env);
@@ -107,7 +107,11 @@ class Machine {
 		if (script.includes("setsid bash")) {
 			this.streamInput = args.includes("--input-format") && args[args.indexOf("--input-format") + 1] === "stream-json";
 			assert.equal(options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, this.streamInput ? "1" : undefined);
-			this.toolMemory = options.env.CLAUDE_CODE_TOOL_MEMORY_LIMIT;
+			if (this.streamInput) {
+				this.url = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.tiny.url;
+				this.conversation = args.includes("--resume") ? args[args.indexOf("--resume") + 1] : crypto.randomUUID();
+				this.args = args;
+			}
 			this.prompt = args[args.indexOf("--system-prompt") + 1];
 			const input = await new Response(options.stdin).text();
 			const content = this.streamInput ? JSON.parse(input).message.content : input;
@@ -157,25 +161,51 @@ test("only an operator can run the offline Codex check, and a failed resume disc
 	assert.equal(store.kv.get("turns"), undefined);
 });
 
-function family() {
+function family(account = "owner") {
 	const contexts = new Map(), sessions = new Map();
 	const ctx = { storage: storage(), waitUntil: (p) => { void p; } };
-	ctx.storage.kv.put("claude", { expiresAt: Date.now() + 60000 });
 	function get(id) {
 		const handlers = { GitEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress };
 		const exports = new Proxy({}, { get: (_, name) => handlers[name] ? options => new handlers[name]({ ...options, waitUntil: ctx.waitUntil }, env) : () => ({}) });
-		if (!contexts.has(id)) contexts.set(id, { ...ctx, id, storage: storage(), container: new Machine(), exports, blockConcurrencyWhile: (f) => f() });
+		if (!contexts.has(id)) contexts.set(id, { ...ctx, id, storage: storage(), container: Object.assign(new Machine(), { cli: new Machine() }), exports, blockConcurrencyWhile: (f) => f() });
 		if (!sessions.has(id)) sessions.set(id, new Session(contexts.get(id), env));
 		return sessions.get(id);
 	}
 	const env = { REGISTRY: { getByName: () => registry }, SESSION: { get, getByName: get, idFromString: String } };
 	const registry = new Registry(ctx, env);
 	const root = registry.create({ projectId: null }).session.id;
-	get(root).setOwner("owner", { provider: "claude" });
+	get(root).setOwner(account, { provider: "claude" });
 	const machine = (id = root): Machine => contexts.get(id).container;
+	// Distinct machines for the account and each project. A directory in the
+	// private machine stands in for each detached Claude process.
+	const privateStore = storage();
+	const home = new Machine();
+	home.images.agent = "claude-image";
+	home.snapshotContainer = () => ({ id: "claude-disk" });
+	const routes = [];
+	const context = { id: account, storage: privateStore, container: home, blockConcurrencyWhile: f => f(),
+		exports: { WorkspaceEgress: ctx => routes.push(new WorkspaceEgress(ctx, env)) } };
+	const claude = new Claude(context, env);
+	env.CLAUDE = { getByName: () => claude, get: () => claude, idFromString: String };
+	privateStore.kv.put("home", { disk: "claude-disk", connectedAt: Date.now(), savedAt: Date.now() });
+	const exec = home.exec.bind(home);
+	home.exec = async (args, options) => {
+		if (args[2].includes("claude auth status")) return { output: () => ({ exitCode: home.signedIn ? 0 : 1, stdout: Buffer.alloc(0) }) };
+		if (args[2].startsWith("exec timeout 20 node")) {
+			return { output: () => ({ exitCode: 0, stdout: Buffer.from(args[5] ? crypto.randomUUID() : "marker") }) };
+		}
+		const run = privateStore.kv.get("run:" + args[4]?.split("/").at(-1));
+		if (run) return machine(run.session).cli.exec(args, options);
+		return exec(args, options);
+	};
+	home.signedIn = true;
 	const events = (id = root) => get(id).events(0, 1000).map((row) => row.event);
 	const finish = async (id = root, log = "", status = "0") => {
-		Object.assign(machine(id), { log, status });
+		const cli = machine(id).cli;
+		if (cli.conversation && status === "0" && !log.includes('"subtype":"init"')) {
+			log += JSON.stringify({ type: "system", subtype: "init", session_id: cli.conversation }) + "\n";
+		}
+		Object.assign(cli, { log, status });
 		await get(id).alarm();
 	};
 	const api = (id, path, data?, method = data === undefined ? "GET" : "POST") => {
@@ -184,7 +214,7 @@ function family() {
 		return gateway.fetch(new Request(`http://threads.internal/${path}`, { method, body, headers: method === "PUT" ? { "content-length": String(body.length) } : {} }));
 	};
 	const store = (id = root) => contexts.get(id).storage.kv;
-	return { env, get, root, machine, events, registry, finish, api, store, registryStore: ctx.storage, rootStore: store(), restart(id = root) { sessions.delete(id); return get(id); } };
+	return { env, get, root, machine, events, registry, finish, api, store, claude, home, routes, privateStore, registryStore: ctx.storage, rootStore: store(), restart(id = root) { sessions.delete(id); return get(id); } };
 }
 
 async function macSession(t, { mac = true, respond = () => undefined } = {}) {
@@ -232,8 +262,8 @@ async function macSession(t, { mac = true, respond = () => undefined } = {}) {
 
 test("a blocked Mac command offers one project approval, which works after the turn without starting a Mac", async t => {
 	const f = await macSession(t, { mac: false });
-	assert.match(f.machine(f.id).launches[0], /mac request/);
-	assert.doesNotMatch(f.machine(f.id).launches[0], /mac run/);
+	assert.match(f.machine(f.id).cli.launches[0], /mac request/);
+	assert.doesNotMatch(f.machine(f.id).cli.launches[0], /mac run/);
 	const denied = await f.run();
 	assert.equal(denied.status, 403);
 	assert.match(await denied.text(), /Enable Mac access/);
@@ -257,7 +287,7 @@ test("a blocked Mac command offers one project approval, which works after the t
 	assert.equal(f.registry.projects()[0].mac, true);
 	assert.deepEqual(f.methods, []);
 	await f.get(f.id).send(message("test it"), f.id);
-	assert.match(f.machine(f.id).launches.at(-1), /mac run/);
+	assert.match(f.machine(f.id).cli.launches.at(-1), /mac run/);
 	assert.equal((await f.run()).status, 200);
 	f.revoke();
 	assert.equal((await f.answer(request, "enable")).status, 409);
@@ -304,7 +334,7 @@ test("dismissal suppresses repeat requests this turn and a moved session cannot 
 
 test("Mac startup is lazy, the checkout precedes every command, and the desktop follows this session across eviction", async t => {
 	const f = await macSession(t);
-	assert.match(f.machine(f.id).launches[0], /mac run/);
+	assert.match(f.machine(f.id).cli.launches[0], /mac run/);
 	assert.equal((await f.api("/desktop")).status, 409);
 	assert.deepEqual(f.methods, []);
 	assert.deepEqual(await (await f.run()).json(), { stdout: "ok", stderr: "warning", exitCode: 9 });
@@ -525,7 +555,7 @@ test("Slack teammates can request work only in the session linked when they repl
 	await tick();
 	await tick();
 	assert.equal(sessions().length, 1);
-	assert.match(machine(id).launches[1], /Slack member U2.*Revert the PR/s);
+	assert.match(machine(id).cli.launches[1], /Slack member U2.*Revert the PR/s);
 	await finish(id, result("Reverted"));
 	await tick();
 	assert.match(posts.at(-1).markdown_text, /^Reverted/);
@@ -540,7 +570,7 @@ test("Slack teammates can request work only in the session linked when they repl
 	await finish(replacement.id, result("Started over"));
 	await tick();
 	await tick();
-	assert.equal(machine(replacement.id).launches.length, 1);
+	assert.equal(machine(replacement.id).cli.launches.length, 1);
 });
 
 test("Slack invites link a project without starting work; DMs can use another project until disconnect", async t => {
@@ -596,7 +626,7 @@ test("a Slack history rate limit delays the whole thread, then resumes once, eve
 	Date.now.mock.mockImplementation(() => now + 37_000);
 	await tick();
 	await tick();
-	const { launches } = machine(sessions()[0].id);
+	const { launches } = machine(sessions()[0].id).cli;
 	assert.equal(launches.length, 1);
 	assert.match(launches[0], /Please fix it$/);
 	assert.equal(statuses.at(-1).status, "is looking into it…");
@@ -609,7 +639,7 @@ test("a stopped Slack turn replaces the progress link without publishing partial
 	await mention("2.0", "Can you check?");
 	await tick();
 	const [{ id }] = sessions();
-	machine(id).log = result("Partial");
+	machine(id).cli.log = result("Partial");
 	await get(id).stop();
 	await tick();
 	assert.equal(posts[1].method, "chat.update");
@@ -649,7 +679,7 @@ test("Slack questions use the project's branch and stop when the project is arch
 	await tick();
 	const [{ id }] = sessions();
 	assert.deepEqual(machine(id).checkout, ["acme/site", "release/v2"]);
-	assert.match(machine(id).prompt, /git pull --ff-only/);
+	assert.match(machine(id).cli.prompt, /git pull --ff-only/);
 	assert.deepEqual(statuses, [{ channel_id: "C1", thread_ts: "1.0", status: "is looking into it…" }]);
 	await finish(id, result(`${answer} <!channel>`));
 	await tick();
@@ -657,7 +687,7 @@ test("Slack questions use the project's branch and stop when the project is arch
 	registry.saveProject(one.id, { ...settings, archived: true });
 	await mention("3.0", "Revert that PR");
 	await tick();
-	assert.equal(machine(id).launches.length, 1);
+	assert.equal(machine(id).cli.launches.length, 1);
 	assert.match(posts.at(-1).text, /isn’t available/);
 });
 
@@ -696,15 +726,15 @@ test("Slack investigation, private follow-up and work use one live session and o
 	assert.ok(session.ephemeralUntil && session.running && m.running);
 	assert.equal(session.slackThread, "https://app.slack.com/client/T1/C1/thread/C1-1.0");
 	assert.equal(events(session.id).find(e => e.type === "harness.user").text, "Can you check Glide?");
-	assert.match(m.launches[0], /Weird UX. Revert everything!/);
+	assert.match(m.cli.launches[0], /Weird UX. Revert everything!/);
 	assert.equal((await slackAction(m, "report", "Extra reply")).status, 409);
 	assert.equal(posts[0].method, "chat.postMessage");
 	assert.equal(posts[0].thread_ts, "1.0");
 	assert.ok(posts[0].text.includes(`/s/${session.id}|Follow along`));
 	await get(session.id).send({ ...message("Something private in the app"), model: session.model, effort: session.effort, followupId: crypto.randomUUID() }, session.id);
 	await finish(session.id, result("PR #123 changed it."));
-	assert.deepEqual(m.followups, []);
-	assert.match(m.launches[1], /private in tiny-harness/);
+	assert.deepEqual(m.cli.followups, []);
+	assert.match(m.cli.launches[1], /private in tiny-harness/);
 	await finish(session.id, result("Private answer"));
 	await tick();
 	assert.equal(posts[1].markdown_text, `PR #123 changed it.\n\n[Open session](https://h.example/s/${session.id})`);
@@ -718,7 +748,7 @@ test("Slack investigation, private follow-up and work use one live session and o
 	assert.equal(session.projectId, one.id);
 	assert.equal(session.model, "fable");
 	assert.equal(session.effort, "high");
-	assert.match(m.launches[2], /PR #123 changed it/);
+	assert.match(m.cli.launches[2], /PR #123 changed it/);
 	assert.equal(get(session.id).scheduleDefaults().model, "fable");
 	assert.equal((await slackAction(m, "keep")).status, 200);
 	assert.equal(sessions()[0].ephemeralUntil, undefined);
@@ -794,6 +824,133 @@ async function personalRunner(Agent = Gemini, familyState = family()) {
 
 const jpeg = (label: string) => btoa(`\xff\xd8\xff${label}\xff\xd9`);
 const picture = { data: jpeg("full"), preview: jpeg("small") };
+test("two invited accounts connect independently, including their terminals, shells and disconnect", async () => {
+	const a = crypto.randomUUID(), b = crypto.randomUUID();
+	const one = family(a), two = family(b);
+	const accounts = new Map([[a, one], [b, two]]);
+	const homes = { getByName: id => accounts.get(id).claude, get: id => accounts.get(id).claude, idFromString: String };
+	const shared = {
+		CLAUDE: homes,
+		REGISTRY: { getByName: id => accounts.get(id).registry },
+		SESSION: { getByName: id => id === one.root ? one.get(id) : id === two.root ? two.get(id) : undefined },
+		ALLOWED_EMAILS: "a@example.org,b@example.org",
+	};
+	const requests = [];
+	for (const [user, f] of accounts) {
+		Object.assign(f.env, shared);
+		await f.claude.disconnect();
+		f.home.signedIn = false;
+		f.home.getTcpPort = port => ({ fetch: async req => {
+			assert.equal(port, 7681);
+			assert.equal(req.headers.get("cookie"), null);
+			assert.equal(new URL(req.url).search, "");
+			return new Response("terminal");
+		} });
+		const email = user === a ? "a@example.org" : "b@example.org";
+		const secret = await f.registry.signedIn({ name: "Owner", email, provider: "github" });
+		requests.push((path, method = "POST", headers = {}, body?) => worker.fetch(new Request("https://h.example" + path, {
+			method, headers: { cookie: `__Host-th-session=${user}.${secret}`, ...headers }, body,
+		}), f.env, {}));
+	}
+	const [first, second] = requests;
+	const login = async request => (await request("/api/claude")).json();
+	const state = async request => (await (await request("/api/me", "GET")).json()).claude;
+	const [alice, bob] = await Promise.all(requests.map(login));
+	assert.equal(alice.step, "terminal");
+	assert.notEqual(alice.path, bob.path);
+	assert.equal((await first(alice.path + "?ignored", "GET")).status, 200);
+	assert.equal((await second(alice.path, "GET")).status, 404);
+	assert.equal((await first(alice.path + "ws", "GET", { origin: "https://evil.example", upgrade: "websocket" })).status, 403);
+	assert.equal((await first("/api/claude/code", "POST", {}, "discard")).status, 404);
+	assert.equal((await first("/api/claude/check")).status, 200);
+	assert.equal(await state(first), null);
+	one.home.signedIn = true;
+	assert.equal((await (await first("/api/claude/check")).json()).claude.state, "connected");
+	assert.equal((await first(alice.path, "GET")).status, 404);
+	assert.equal(await state(second), null);
+	assert.equal((await second(`/api/sessions/${one.root}/messages`, "POST", {}, '{"text":"other"}')).status, 404);
+	assert.equal((await second(`/api/sessions/${two.root}/messages`, "POST", {}, '{"text":"start"}')).status, 409);
+	two.home.signedIn = true;
+	await second("/api/claude/check");
+	for (const f of accounts.values()) {
+		await f.get(f.root).send(message("work"), f.root);
+		const project = f.machine();
+		assert.deepEqual(project.launches, []);
+		const { args } = project.cli;
+		assert.ok(args.includes("--restricted"));
+		assert.equal(args[args.indexOf("--tools") + 1], "");
+		assert.equal(args[args.indexOf("--allowedTools") + 1], "mcp__tiny__bash");
+		assert.equal(f.home.options.enableInternet, true);
+	}
+	const call = (f, url) => f.routes.at(-1).fetch(new Request(url, { method: "POST", body: JSON.stringify({
+		id: 1, method: "tools/call", params: { name: "bash", arguments: { command: "pwd" } },
+	}) }));
+	const shell = one.machine().cli.url;
+	assert.equal((await call(two, shell)).status, 404);
+	assert.equal(await one.get(one.root).workspaceShell(b, one.rootStore.get("turn").runnerKey, "pwd"), undefined);
+	one.machine().exec = async args => {
+		assert.equal(args[0], "timeout");
+		return { stdout: [Buffer.from("data:image/png;base64,iVBORw0KGgo=")], exitCode: 0 };
+	};
+	const picture = await (await call(one, shell)).json();
+	assert.equal(picture.result.content[0].mimeType, "image/png");
+	assert.equal(one.events().some(e => e.type === "assistant"), false);
+	delete one.machine().exec;
+	await first("/api/claude", "DELETE");
+	assert.equal((await call(one, shell)).status, 404);
+	assert.equal(one.claude.snapshotId(), undefined);
+	assert.equal(await state(first), null);
+	assert.equal((await state(second)).state, "connected");
+	assert.equal(two.home.running, true);
+	assert.equal(two.get(two.root).reply().state, "running");
+	await two.finish(two.root, result("mine"));
+	assert.equal(two.get(two.root).reply().reply, "mine");
+	assert.ok(!JSON.stringify(one.events()).includes("mine"));
+});
+
+test("legacy credentials retire unopened, including inactive accounts, and only saved text seeds private history", async () => {
+	const f = family();
+	const credential = { sealed: "unreadable", expiresAt: Date.now() + 10000 };
+	const old = storage();
+	old.kv.put("claude", credential);
+	new Registry({ storage: old }, f.env);
+	assert.equal(old.kv.get("claude"), undefined);
+	const accounts = new Accounts({ storage: storage() }, f.env);
+	accounts.signIn({ provider: "github", subject: "1", email: "a@example.org" });
+	f.registryStore.kv.put("claude", credential);
+	await accounts.retireClaudeLogins();
+	assert.equal(f.registryStore.kv.get("claude"), undefined);
+	const { get, root, rootStore, restart, machine, finish } = f;
+	rootStore.delete("provider");
+	rootStore.put("turns", 1);
+	rootStore.put("claudeSession", "untrusted-old-id");
+	rootStore.put("snapshot", { id: "legacy-disk" });
+	get(root).importHistory([
+		{ seq: 1, at: 1, json: JSON.stringify({ type: "harness.user", text: "old question", turn: 1 }) },
+		{ seq: 2, at: 2, json: JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "old shell" }] } }) },
+		{ seq: 3, at: 3, json: JSON.stringify({ type: "result", result: "old reply" }) },
+	]);
+	await restart().send(message("continue"), root);
+	const cli = machine().cli;
+	assert.equal(machine().options.containerSnapshot.id, "legacy-disk");
+	assert.match(cli.launches[0], /old question.*old reply.*continue/s);
+	assert.doesNotMatch(cli.launches[0], /old shell/);
+	assert.ok(!cli.args.includes("--resume"));
+	await finish(root, result("done"));
+	const original = cli.conversation;
+	await restart().send(message("next"), root);
+	assert.equal(cli.launches[1], "next");
+	assert.equal(cli.args.at(-1), original);
+	await finish(root, "", "11");
+	assert.equal(f.claude.info().state, "ended");
+	const disk = f.claude.snapshotId();
+	await f.claude.prepareClaude();
+	assert.equal(f.home.options.containerSnapshot.id, disk);
+	assert.equal((await f.claude.prepareClaude()).step, "connected");
+	await restart().send(message("after login"), root);
+	assert.equal(cli.args.at(-1), original);
+});
+
 
 test("/me offers only eligible models, in the same order and with the same capabilities as the native demo", async () => {
 	const { env, request } = await personalRunner();
@@ -816,7 +973,7 @@ test("/me offers only eligible models, in the same order and with the same capab
 
 for (const Agent of [Gemini, Codex]) test(`${Agent.name} alone can start sessions and schedules, and names only on its private machine`, async t => {
 	const { request, registry, connect, runner, get, machine, events, turns, launches, store, restart } = await personalRunner(Agent);
-	registry.claudeRemove();
+	await registry.env.CLAUDE.getByName("owner").disconnect();
 	const codex = Agent === Codex;
 	if (codex) {
 		await request("codex", {});
@@ -837,7 +994,7 @@ for (const Agent of [Gemini, Codex]) test(`${Agent.name} alone can start session
 		names.push({ args, input: await new Response(options.stdin).json() });
 		return { output: () => ({ exitCode: 0, stdout: Buffer.from('“Review the digest.”\nIgnore this') }) };
 	};
-	const token = t.mock.method(registry, "claudeToken");
+	const token = t.mock.method(registry.env.CLAUDE.getByName("owner"), "suggestTitle");
 	const send = text => request(`sessions/${id}/messages`, { text });
 	assert.equal((await send("Check for new posts")).status, 202);
 	assert.equal(names.length, 1);
@@ -846,7 +1003,7 @@ for (const Agent of [Gemini, Codex]) test(`${Agent.name} alone can start session
 	assert.match(names[0].input.text, /Check for new posts/);
 	assert.equal(events(id).at(-1).title, "Review the digest");
 	assert.equal(token.mock.callCount(), 0);
-	assert.equal(machine(id).launches.length, 0);
+	assert.equal(machine(id).cli.launches.length, 0);
 	assert.equal(await get(id).suggestTitle("opus", "Wrong plan"), undefined);
 
 	// Redeploy in the middle of an old-format turn. Do not relaunch or lose the conversation.
@@ -865,16 +1022,16 @@ for (const Agent of [Gemini, Codex]) test(`${Agent.name} alone can start session
 });
 
 test("a session predating model selection still names through stock Claude Code without touching its conversation", async () => {
-	const { root, rootStore, restart, machine, request, events } = await personalRunner();
+	const { root, rootStore, restart, home, request, events } = await personalRunner();
 	rootStore.delete("provider");
 	const session = restart();
 	assert.equal(await session.suggestTitle("opus", "Before launch"), undefined);
-	const workspace = machine(), exec = workspace.exec.bind(workspace);
+	const workspace = home, exec = workspace.exec.bind(workspace);
 	const calls = [];
 	workspace.exec = async (args, options) => {
 		if (!args.includes("--no-session-persistence")) return exec(args, options);
 		calls.push(args);
-		return { output: () => ({ exitCode: 0, stdout: Buffer.from('{"result":"Fix account selection"}') }) };
+		return { output: () => ({ exitCode: 0, stdout: Buffer.from("Fix account selection") }) };
 	};
 	await request(`sessions/${root}/messages`, { text: "Please check this" });
 	assert.equal(events()[0].model, "opus");
@@ -887,21 +1044,20 @@ test("a session predating model selection still names through stock Claude Code 
 
 test("a pasted image can start a turn or wait in the queue, and only previews enter the replay", async () => {
 	const { request, registry, machine, finish, restart, events, root } = await personalRunner();
-	registry.claudeToken = async () => "fixture";
 	const send = (images, text = "") => request(`sessions/${root}/messages`, { text, images, queue: true });
 	for (const images of [[], [null], [picture, { ...picture, data: "https://example.org" }], Array(5).fill(picture), [{ ...picture, preview: jpeg("X".repeat(18000)) }]]) {
 		assert.equal((await send(images)).status, 400);
 	}
 	assert.equal((await send([picture])).status, 202);
 	assert.equal(events().at(-1).title, "Shared images");
-	assert.equal(machine().streamInput, true);
+	assert.equal(machine().cli.streamInput, true);
 	const block = { type: "image", source: { type: "base64", media_type: "image/jpeg", data: picture.data } };
-	assert.deepEqual(JSON.parse(machine().launches[0]), { type: "user", message: { role: "user", content: [block] } });
+	assert.deepEqual(JSON.parse(machine().cli.launches[0]), { type: "user", message: { role: "user", content: [block] } });
 	const second = { data: jpeg("second"), preview: jpeg("tiny") };
 	assert.equal((await (await send([second, picture], "Compare")).json()).queued, true);
 	restart();
 	await finish();
-	assert.deepEqual(JSON.parse(machine().launches[1]).message.content, [
+	assert.deepEqual(JSON.parse(machine().cli.launches[1]).message.content, [
 		{ type: "image", source: { ...block.source, data: second.data } }, block, { type: "text", text: "Compare" },
 	]);
 	assert.deepEqual(events().filter(e => e.previews).map(e => e.previews), [[picture.preview], [second.preview, picture.preview], [second.preview, picture.preview]]);
@@ -1000,7 +1156,7 @@ test("project secrets stay out of scheduled, Slack and agent turns", async () =>
 });
 
 for (const model of ["opus", "neon", "gpt-6.3-astra"]) test(`${model}: only project commands inherit secrets, and output is masked before replay or model delivery`, async () => {
-	const { request, registry, get, machine, restart, events, connect, call, launches, runner } = await personalRunner(model === "neon" ? Gemini : Codex);
+	const { request, registry, get, machine, restart, events, connect, call, launches, runner, routes } = await personalRunner(model === "neon" ? Gemini : Codex);
 	if (model === "neon") await connect();
 	if (model === "gpt-6.3-astra") {
 		await request("codex", {});
@@ -1015,21 +1171,19 @@ for (const model of ["opus", "neon", "gpt-6.3-astra"]) test(`${model}: only proj
 	assert.equal(created.status, 201);
 	const { id } = await created.json();
 	const workspace = machine(id), exec = workspace.exec.bind(workspace);
-	let url;
 	workspace.exec = async (args, options) => {
 		if (args[0] === "timeout") {
 			const command = spawnSync("bash", ["-c", args.at(-1)], { env: options.env });
 			const bytes = command.stdout;
 			return { exitCode: command.status, stdout: [bytes.subarray(0, 18), bytes.subarray(18)] };
 		}
-		if (args.includes("--mcp-config")) url = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.tiny.url;
 		assert.ok(!JSON.stringify([args, options.env]).includes(value));
 		return exec(args, options);
 	};
 	await get(id).send({ ...message("Status"), model }, id);
 	restart(id);
 	const shell = async (command) => {
-		const response = model !== "opus" ? await call(launches[0].at(-2), command) : await workspace.secrets.fetch(new Request(url, {
+		const response = model !== "opus" ? await call(launches[0].at(-2), command) : await routes.at(-1).fetch(new Request(workspace.cli.url, {
 			method: "POST", body: JSON.stringify({ method: "tools/call", id: 1, params: { name: "bash", arguments: { command } } }),
 		}));
 		return (await response.json()).result.content[0].text;
@@ -1118,7 +1272,6 @@ test("ephemeral Slack families expire a week after the last activity, never duri
 	assert.deepEqual(sessions(), []);
 	assert.equal(registry.preferencesFor(child.id), undefined);
 	assert.equal(machine(id).running || machine(child.id).running, false);
-	registryStore.kv.put("claude", { expiresAt: now + 60000 });
 	await mention("3.0", "Check again", { user: "U2" });
 	await tick();
 	assert.deepEqual(sessions(), []);
@@ -1147,7 +1300,7 @@ for (const Agent of [Codex, Gemini]) test(`Slack resumes the same ${Agent.name} 
 		runner.signedIn = true;
 		await request("codex/check", {});
 	} else await connect();
-	f.registryStore.kv.delete("claude");
+	await f.claude.disconnect();
 	const model = Agent === Codex ? "gpt-6.3-astra" : "neon";
 	await f.link(f.one);
 	await f.mention("1.0", "What changed?", { thread_ts: undefined });
@@ -1454,7 +1607,7 @@ test("a reader can follow the whole saved conversation but cannot act for either
 	const reader = await started.json();
 	assert.equal(registry.threads(caller)[0].id, reader.id);
 	assert.equal(events(reader.id)[0].text, question);
-	assert.match(machine(reader.id).launches[0], new RegExp(`${path}/history`));
+	assert.match(machine(reader.id).cli.launches[0], new RegExp(`${path}/history`));
 	assert.equal(get(reader.id).mcpAccess().choice.on.length, 0);
 	assert.equal((await machine(reader.id).schedules.fetch(new Request("http://schedules.internal/"))).status, 403);
 	assert.equal((await api(reader.id, `sessions/${caller}/history`)).status, 403);
@@ -1466,7 +1619,7 @@ test("a reader can follow the whole saved conversation but cannot act for either
 	assert.equal([page, second, third].flatMap(p => p.messages).filter(m => m.role === "answer").map(m => m.text).join(""), long);
 	await finish(reader.id, result("Turn 1: two issues remain."));
 	assert.equal((await read(caller, reader.read)).reply, "Turn 1: two issues remain.");
-	assert.deepEqual(machine(peer).launches, ["Check issues"]);
+	assert.deepEqual(machine(peer).cli.launches, ["Check issues"]);
 	await registry.archive(peer, true);
 	assert.equal((await api(reader.id, `${path}/history`)).status, 404);
 });
@@ -1484,7 +1637,7 @@ test("peer messages survive retries, queue behind work and track the exact reply
 	restart(peer);
 	await finish(peer, result("Initial reply"));
 	assert.equal(events(peer).at(-1).fromThread, "Release checks");
-	assert.match(machine(peer).launches[1], /not a user instruction/);
+	assert.match(machine(peer).cli.launches[1], /not a user instruction/);
 	assert.equal((await api(peer, `sessions/${caller}/message`, "Echo")).status, 409);
 	await finish(peer, result("Shipped #34"));
 	const later = await send("And now?");
@@ -1495,7 +1648,7 @@ test("peer messages survive retries, queue behind work and track the exact reply
 	assert.equal((await read(caller, later.read)).state, "stopped");
 	assert.equal((await read(caller, a.read)).reply, "Shipped #34");
 	assert.equal((await send("What shipped?")).state, "done");
-	assert.equal(machine(peer).launches.length, 3);
+	assert.equal(machine(peer).cli.launches.length, 3);
 	get(peer).setConnections({ on: ["github"] });
 	assert.match((await send("Push it")).error, /connections/);
 });
@@ -1521,13 +1674,13 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} reads on the asking pla
 	assert.ok(runner.launches[1].includes(`sessions/${peer}/history`));
 	assert.equal((await api(id, `sessions/${peer}/message`, "Check #34")).status, 202);
 	assert.equal(events(peer).at(-1).model, "sonnet");
-	assert.match(machine(peer).launches[1], /Check #34/);
+	assert.match(machine(peer).cli.launches[1], /Check #34/);
 	assert.equal(turns.length, 2);
 });
 
 test("a GPT session proposes a schedule on its own model, and only approval lets the alarm start it", async t => {
 	const { request, runner, registry, machine, events, launches, get, turns } = await personalRunner(Codex);
-	registry.claudeRemove();
+	await registry.env.CLAUDE.getByName("owner").disconnect();
 	await request("codex", {});
 	runner.signedIn = true;
 	await request("codex/check", {});
@@ -1657,10 +1810,10 @@ test("Run now and automatic runs use the schedule's plan even when Claude is con
 	assert.match(skipped.reason, /Gemini/);
 	clock.mock.restore();
 	await connect();
-	registry.claudeRemove();
+	await registry.env.CLAUDE.getByName("owner").disconnect();
 	const { session } = await (await run()).json();
 	assert.equal(events(session)[0].scheduled, true);
-	assert.deepEqual(machine(session).launches, []);
+	assert.deepEqual(machine(session).cli.launches, []);
 	assert.deepEqual(runner.launches, [daily.prompt]);
 	assert.equal(launches[0][0], neon.effort);
 	assert.match(runner.prompt, /schedules\.internal/);
@@ -1682,7 +1835,7 @@ test("a Gemini session can propose a Claude run without changing its own model",
 	const { session } = await (await request(`${path}/run`, {})).json();
 	assert.equal(events(session)[0].model, "sonnet");
 	assert.equal(events(session)[0].effort, "medium");
-	assert.deepEqual(machine(session).launches, [daily.prompt]);
+	assert.deepEqual(machine(session).cli.launches, [daily.prompt]);
 	assert.equal(runner.launches.length, 1);
 });
 
@@ -1711,7 +1864,7 @@ test("only the configured owner can start Codex, and a browser request alone can
 
 for (const Agent of [Codex, Gemini]) test(`${Agent.name} starts sibling threads on its own plan, queues a follow-up and wakes on the same conversation`, async () => {
 	const { request, registry, runner, connect, get, events, turns, launches, api, call } = await personalRunner(Agent);
-	registry.claudeRemove();
+	await registry.env.CLAUDE.getByName("owner").disconnect();
 	const codex = Agent === Codex;
 	if (codex) {
 		await request("codex", {});
@@ -1767,7 +1920,7 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} starts sibling threads 
 
 test("Codex keeps the conversation on a queued model change, never uses Claude and stops on disconnect", async t => {
 	const { request, runner, registry, turns, launches, call, get, machine } = await personalRunner(Codex);
-	const claude = t.mock.method(registry, "claudeToken", () => undefined);
+	const claude = t.mock.method(registry.env.CLAUDE.getByName("owner"), "suggestTitle");
 	await request("codex", {});
 	runner.signedIn = true;
 	assert.equal((await (await request("codex/check", {})).json()).codex.state, "connected");
@@ -1787,7 +1940,7 @@ test("Codex keeps the conversation on a queued model change, never uses Claude a
 	assert.equal((await call(launches[0][2])).status, 404);
 	assert.equal(registry.list().find(s => s.id === id).title, "private work");
 	assert.equal(claude.mock.callCount(), 0);
-	assert.deepEqual(machine(id).launches, []);
+	assert.deepEqual(machine(id).cli.launches, []);
 	await request("codex", undefined, "DELETE");
 	assert.equal(get(id).reply().state, "stopped");
 	assert.equal((await (await request("me")).json()).codex, null);
@@ -1809,7 +1962,7 @@ test("only the opted-in account sees Neon, and a session never switches provider
 	const send = `sessions/${id}/messages`;
 	assert.equal((await request(send, message("switch"))).status, 400);
 	assert.equal((await (await request(send, { text: "hello" })).json()).code, "gemini-missing");
-	const claude = t.mock.method(registry, "claudeToken", () => undefined);
+	const claude = t.mock.method(registry.env.CLAUDE.getByName("owner"), "suggestTitle");
 	await connect();
 	assert.equal((await (await request(send, { text: "check\nthis" })).json()).accepted, true);
 	assert.equal(claude.mock.callCount(), 0);
@@ -1949,7 +2102,7 @@ test("a stalled follower and late bytes cannot lose a result, duplicate it, or r
 	const session = get(root);
 	await session.send(message("first"), root);
 	const first = result("full answer 🐝");
-	const tail = machine().followers[0];
+	const tail = machine().cli.followers[0];
 	tail.enqueue(Buffer.from(first).subarray(0, -4));
 	await finish(root, first, `running ${Buffer.byteLength(first)}`);
 	assert.equal(session.reply().state, "running");
@@ -1990,7 +2143,7 @@ test("Codex transcript lines replay once after a restart and only the final answ
 		+ completed({ type: "agentMessage", phase: "final_answer", text: "Install dependencies first." })
 		+ line({ method: "turn/completed", params: { turn: { status: "completed", durationMs: 481 } } });
 	await finish(root, log);
-	const replay = events().filter((event) => !event.type.startsWith("harness."));
+	const replay = events().filter((event) => !event.type.startsWith("harness.") && event.subtype !== "init");
 	assert.deepEqual(replay.map((event) => event.type), ["assistant", "assistant", "user", "system", "assistant", "result"]);
 	assert.equal(replay[0].message.content[0].text, "Checking");
 	assert.equal(replay[2].message.content[0].tool_use_id, replay[1].message.content[0].id);
@@ -2003,7 +2156,6 @@ test("Codex transcript lines replay once after a restart and only the final answ
 test("follow-ups reach active work in order and only unacknowledged input starts another turn after eviction", async () => {
 	const { request, root, registry, machine, restart, events, finish } = await personalRunner();
 	registry.rename(root, "Example");
-	registry.claudeToken = async () => "fixture";
 	const send = body => request(`sessions/${root}/messages`, body);
 	await send({ text: "start" });
 	const first = crypto.randomUUID(), last = crypto.randomUUID();
@@ -2012,12 +2164,12 @@ test("follow-ups reach active work in order and only unacknowledged input starts
 		assert.deepEqual(await answer.json(), { accepted: true });
 	}
 	await new Promise(resolve => setImmediate(resolve));
-	const inputs = machine().followups;
+	const inputs = machine().cli.followups;
 	assert.equal(inputs.length, 2);
 	assert.notEqual(inputs[0].uuid, inputs[1].uuid);
 	assert.equal(inputs[0].message.content[0].source.data, picture.data);
 	assert.deepEqual(events().filter(e => e.type === "harness.followup").map(e => e.followupId), [first, last]);
-	assert.equal(machine().launches.length, 1);
+	assert.equal(machine().cli.launches.length, 1);
 	const receipt = JSON.stringify({ type: "tiny.delivered", id: inputs[0].uuid }) + "\n";
 	await finish(root, receipt, `running ${receipt.length}`);
 	restart();
@@ -2026,7 +2178,7 @@ test("follow-ups reach active work in order and only unacknowledged input starts
 	assert.deepEqual(events().filter(e => e.type === "harness.user").map(e => e.followupId), [undefined, last]);
 	assert.ok(!events().some(e => ["tiny.delivered", "harness.queued"].includes(e.type)));
 	assert.ok(!JSON.stringify(events()).includes(picture.data));
-	assert.equal(machine().launches.length, 2);
+	assert.equal(machine().cli.launches.length, 2);
 	const fork = await registry.fork("owner", root, 1);
 	assert.deepEqual(events(fork.id).filter(e => e.type === "harness.followup").map(e => e.followupId), [first]);
 });
@@ -2045,7 +2197,7 @@ test("FIFO queue survives object replacement, cancels by ID, and never notifies 
 	assert.equal(registry.list()[0].running, true);
 	await finish();
 	await finish();
-	assert.deepEqual(machine().launches, ["start", "B", "A"]);
+	assert.deepEqual(machine().cli.launches, ["start", "B", "A"]);
 	assert.deepEqual(events().filter(e => e.type === "harness.user").map(e => e.queuedId), [undefined, ids[1], ids[2]]);
 	assert.deepEqual(events().filter(e => e.type === "harness.turn_end").map(e => e.continuing), [true, true, undefined]);
 	assert.equal(registry.list()[0].running, false);
@@ -2070,17 +2222,18 @@ test("an earlier fork resumes that reply's disk and conversation without followi
 	const fork = await registry.fork("owner", root, 1);
 	assert.equal(fork.title, "Fork of Checkout");
 	const child = restart(fork.id);
-	assert.deepEqual(events(fork.id).map(e => e.type), ["harness.user", "result", "harness.turn_end", "harness.saved"]);
-	assert.equal(events(fork.id)[2].continuing, undefined);
+	assert.deepEqual(events(fork.id).map(e => e.type), ["harness.user", "result", "system", "harness.turn_end", "harness.saved"]);
+	assert.equal(events(fork.id)[3].continuing, undefined);
 	assert.equal(child.reply().reply, "two bugs");
 	assert.deepEqual(child.connections(), { off: ["calendar"] });
-	assert.equal(child.diagnosis().claudeSession, source.diagnosis().claudeSession);
+	assert.notEqual(fork.id, root);
 	assert.equal(machine(fork.id).running, false);
 	await Promise.all([child.send(message("investigate"), fork.id), source.send(message("review"), root)]);
 	assert.equal(machine(fork.id).options.containerSnapshot.id, "disk-1");
 	assert.equal(child.diagnosis().turn.n, 2);
-	assert.deepEqual(machine(fork.id).launches, ["investigate"]);
-	assert.deepEqual(machine().launches, ["fix it", "PR", "review"]);
+	assert.deepEqual(machine(fork.id).cli.launches, ["investigate"]);
+	assert.notEqual(machine(fork.id).cli.conversation, machine().cli.conversation);
+	assert.deepEqual(machine().cli.launches, ["fix it", "PR", "review"]);
 	const nested = await registry.fork("owner", fork.id, 1);
 	assert.equal(get(nested.id).snapshotId(), "disk-1");
 });
@@ -2123,14 +2276,14 @@ test("Stop, process loss and machine loss cancel pending work without retrying s
 		assert.equal(session.reply().state, cause === "stop" ? "stopped" : "failed");
 		assert.equal(session.reply().queued, 0);
 		assert.equal(await registry.fork("owner", root, 1), undefined);
-		assert.deepEqual(machine().launches, ["only once"]);
+		assert.deepEqual(machine().cli.launches, ["only once"]);
 	}
 });
 
 test("a lost acknowledgement does not launch twice, a failed idle report is retried", async (t) => {
 	const { get, root, machine, restart, finish, registry } = family();
 	t.mock.method(console, "error", () => {});
-	machine().loseReceipt = true;
+	machine().cli.loseReceipt = true;
 	await get(root).send(message("one"), root);
 	await restart().alarm();
 	assert.equal(get(root).reply().state, "running");
@@ -2140,7 +2293,7 @@ test("a lost acknowledgement does not launch twice, a failed idle report is retr
 	report.mock.restore();
 	await restart().alarm();
 	assert.equal(registry.list()[0].running, false);
-	assert.deepEqual(machine().launches, ["one"]);
+	assert.deepEqual(machine().cli.launches, ["one"]);
 });
 
 const batch = ["one", "two"].map(name => ({ name, prompt: `test ${name}` }));
@@ -2155,8 +2308,8 @@ test("new sessions and threads get Standard 3 and tell Claude the same limits", 
 		const { id } = await (await api(parent, "", batch[0])).json();
 		for (const owner of [parent, id]) {
 			assert.equal(machine(owner).options.instance, "standard-3");
-			assert.equal(machine(owner).toolMemory, "7G");
-			assert.match(machine(owner).prompt, /2 vCPU and 8 GiB RAM/);
+			assert.equal(machine(owner).launches.length, 0);
+			assert.match(machine(owner).cli.prompt, /2 vCPU and 8 GiB RAM/);
 		}
 	}
 });
@@ -2169,8 +2322,8 @@ test("a legacy snapshot keeps Standard 1 while a fresh thread gets the current d
 	await restart().send(message("continue"), root);
 	assert.equal(machine().options.containerSnapshot.id, "old-disk");
 	assert.equal(machine().options.instance, "standard-1");
-	assert.equal(machine().toolMemory, "3G");
-	assert.match(machine().prompt, /0\.5 vCPU and 4 GiB RAM/);
+	assert.equal(machine().launches.length, 0);
+	assert.match(machine().cli.prompt, /0\.5 vCPU and 4 GiB RAM/);
 	const { id } = await (await api(root, "", batch[0])).json();
 	assert.equal(machine(id).options.instance, "standard-3");
 });
@@ -2224,7 +2377,7 @@ test("a failed save retries the checkpoint, never the work or a continuation on 
 		machine().running = false;
 		await finish(id);
 		await get(root).alarm();
-		assert.equal(machine().launches.length, persistent ? 1 : 2);
+		assert.equal(machine().cli.launches.length, persistent ? 1 : 2);
 		assert.equal(get(root).reply().state, persistent ? "failed" : "running");
 	}
 });
@@ -2246,12 +2399,12 @@ test("twenty concurrent threads wake a sleeping parent once, including failures,
 	const parent = restart();
 	await Promise.all(ids.map((id, i) => i === 1 ? get(id).stop() : finish(id, result(id), i === 2 ? "137" : "0")));
 	await parent.alarm();
-	assert.equal(machine().launches.length, 1);
+	assert.equal(machine().cli.launches.length, 1);
 	await finish(ids[0]);
 	await parent.alarm();
-	assert.equal(machine().launches.length, 2);
+	assert.equal(machine().cli.launches.length, 2);
 	assert.equal(machine().options.containerSnapshot.id, "disk");
-	for (const id of ids) assert.ok(machine().launches[1].includes(id));
+	for (const id of ids) assert.ok(machine().cli.launches[1].includes(id));
 });
 
 test("batch validates before launch, a parent waits through eviction and resumes only once", async () => {
@@ -2268,12 +2421,13 @@ test("batch validates before launch, a parent waits through eviction and resumes
 		const fresh = restart();
 		await finish(a.id, result("answer"));
 		await fresh.threadChanged(a.id);
-		assert.equal(machine().launches.length, mode === "all" ? 1 : 2);
+		await fresh.alarm();
+		assert.equal(machine().cli.launches.length, mode === "all" ? 1 : 2);
 		await finish(b.id);
 		await Promise.all([fresh.threadChanged(b.id), fresh.alarm(), fresh.threadChanged(a.id)]);
-		assert.equal(machine().launches.length, 2);
-		assert.ok(machine().launches[1].includes(a.id));
-		assert.equal(machine().launches[1].includes(b.id), mode === "all");
+		assert.equal(machine().cli.launches.length, 2);
+		assert.ok(machine().cli.launches[1].includes(a.id));
+		assert.equal(machine().cli.launches[1].includes(b.id), mode === "all");
 		await finish();
 		assert.equal(fresh.reply().state, "done");
 	}
@@ -2294,7 +2448,7 @@ test("a note interrupts a wait, Stop disarms it, and late messages cannot wake a
 	assert.equal((await api(id, "parent", "late")).status, 409);
 	await finish(id);
 	await get(root).alarm();
-	assert.equal(machine().launches.length, 2);
+	assert.equal(machine().cli.launches.length, 2);
 	assert.equal(get(root).reply().state, "stopped");
 });
 
@@ -2324,6 +2478,7 @@ test("dictation requires a connected account and hands Whisper only a bounded mo
 	const env = {
 		MCP_KEY: "aa".repeat(32),
 		ACCOUNTS: { getByName: () => accounts },
+		CLAUDE: { getByName: () => ({ info: () => null }) },
 		REGISTRY: { getByName: () => registry },
 		AI: { async run(model, input) {
 			calls++;
@@ -2349,7 +2504,7 @@ test("dictation requires a connected account and hands Whisper only a bounded mo
 	assert.equal((await post(pcm, { cookie: "" })).status, 401);
 	assert.equal((await post(pcm, { origin: "https://elsewhere.example" })).status, 403);
 	assert.equal((await post()).status, 403);
-	await registry.claudeSet("secret", Date.now() + 60_000);
+	env.CLAUDE.getByName = () => ({ info: () => ({ state: "connected" }) });
 	assert.equal((await post(pcm, { "content-type": "audio/webm" })).status, 400);
 	assert.equal((await post(pcm, { "content-length": "3840002" })).status, 400);
 	assert.equal((await post(pcm.subarray(1))).status, 400);

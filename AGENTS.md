@@ -44,6 +44,6 @@ A link to a session, `https://tiny-harness.ivo-elbert1.workers.dev/s/<id>`, is e
 - `GET /ops/sessions`: every account's sessions, the most recently used first.
 - `GET /ops/sessions/<id>`: its account, title, turn, machine, saved snapshot, and the problems its Durable Object hit since it last started.
 - `GET /ops/sessions/<id>/events?after=<seq>&limit=<n>`: its stored log, exactly what the page replays, up to 1000 events per request.
-- `POST /ops/sessions/<id>/shell` with `{"command", "timeoutMs"}`: runs a command as root in `/workspace` of its machine. Claude Code's own transcript is under `~/.claude/projects`. A stopped machine starts from its snapshot, and is stopped again unsaved after 10 minutes unless a turn runs, so reading changes nothing. Change files there only when the user asks you to.
+- `POST /ops/sessions/<id>/shell` with `{"command", "timeoutMs"}`: runs a command as root in `/workspace` of its machine. Private CLI homes and logins are separate from this workspace. A stopped machine starts from its snapshot, and is stopped again unsaved after 10 minutes unless a turn runs, so reading changes nothing. Change files there only when the user asks you to.
 
 The Worker's logs are in Workers Observability, which `$HARNESS_CF_API_TOKEN` can query.

@@ -65,6 +65,8 @@ struct PlanSheet: View {
 			let connect = PlanConnect(app: app, plan: plan)
 			if connect.browserSignIn { CodexBrowser(connect: connect) }
 			else { CodexSteps(connect: connect) }
+		} else if plan == .claude {
+			ClaudeSteps(connect: PlanConnect(app: app, plan: plan))
 		} else { ConnectSteps(connect: PlanConnect(app: app, plan: plan)) }
 	}
 }
@@ -181,36 +183,65 @@ private struct CodexSteps: View {
 	}
 }
 
+private struct ClaudeSteps: View {
+	@Environment(AppModel.self) private var app
+	@Environment(\.dismiss) private var dismiss
+	@State var connect: PlanConnect
+
+	var body: some View {
+		let ended = app.me?[.claude]?.state == "ended"
+		SheetPage(title: ended ? "Reconnect Claude" : "Connect Claude", lede: "Use your own plan in Claude Code on a private machine, separate from your projects.") {
+			Section {
+				if connect.link == nil && !connect.preparing {
+					Button("Try Again") { Task { await connect.prepare() } }
+				} else {
+					Button(connect.link == nil ? "Starting Terminal…" : "Open Terminal in Browser") { connect.open() }
+						.disabled(connect.link == nil)
+				}
+				SheetError(text: connect.error)
+			} footer: {
+				SheetNote(text: "Use this same tiny-harness account in your browser. Press Return in the terminal and follow Claude Code’s instructions. Then come back here and check the connection.", symbol: "lock")
+			}
+		}
+		.toolbar {
+			if ended {
+				ToolbarItem(placement: .sheetAside) { DisconnectPlan(plan: .claude).disabled(connect.preparing) }
+			}
+			ToolbarItem(placement: .cancellationAction) { Button("Not Now") { dismiss() } }
+			ToolbarItem(placement: .confirmationAction) {
+				Button("Check Connection") { Task { await connect.prepare(check: true) } }
+					.disabled(connect.preparing || connect.link == nil)
+			}
+		}
+		.task { await connect.prepare() }
+	}
+}
+
 private struct ConnectSteps: View {
 	@Environment(AppModel.self) private var app
 	@Environment(\.dismiss) private var dismiss
 	@State var connect: PlanConnect
 	@FocusState private var typing: Bool
 
-	private var gemini: Bool { connect.plan == .gemini }
 	private var ended: Bool { app.me?[connect.plan]?.state == "ended" }
 	private var lede: String {
-		if gemini {
-			return ended ? "Your connection ended. Starting a new sign-in clears Gemini’s conversation memory. Your messages and project files stay."
-				: "Gemini runs through Antigravity on your Google AI Pro or Ultra plan. It won’t spend extra credits."
-		}
-		return ended ? "Your Claude connection ended. Sign in again to keep working. Your sessions and files stay."
-			: "Sign in once to run Claude sessions on your plan, the way Claude Code does on your own computer."
+		ended ? "Your connection ended. Starting a new sign-in clears Gemini’s conversation memory. Your messages and project files stay."
+			: "Gemini runs through Antigravity on your Google AI Pro or Ultra plan. It won’t spend extra credits."
 	}
 
 	var body: some View {
-		let title = ended ? "Reconnect \(app.planName(connect.plan))" : gemini ? "Connect Gemini" : "Connect Your Claude Plan"
-		let site = gemini ? "Google" : "claude.ai"
+		let title = ended ? "Reconnect \(app.planName(connect.plan))" : "Connect Gemini"
+		let site = "Google"
 		SheetPage(title: title, lede: lede) {
-			Section(gemini ? "1. Sign in with Google" : "1. Sign in on claude.ai") {
-				if connect.link == nil && !connect.preparing && (connect.error != nil || (gemini && ended)) {
-					let reset = gemini && ended ? app.me?[.gemini]?.connectedAt : nil
+			Section("1. Sign in with Google") {
+				if connect.link == nil && !connect.preparing && (connect.error != nil || (ended)) {
+					let reset = ended ? app.me?[.gemini]?.connectedAt : nil
 					Button(connect.error == nil ? "Start Sign-In" : "Try Again") {
 						connect.error = nil
 						Task { await connect.prepare(reset: reset) }
 					}
 				} else {
-					LabeledContent(connect.opened ? "Opened in your browser" : connect.link == nil ? "Preparing sign-in…" : "\(gemini ? "Google" : "Claude") shows you a code") {
+					LabeledContent(connect.opened ? "Opened in your browser" : connect.link == nil ? "Preparing sign-in…" : "Google shows you a code") {
 						Button("Open \(site)") {
 							connect.open()
 							typing = true
@@ -229,10 +260,9 @@ private struct ConnectSteps: View {
 					.accessibilityIdentifier("\(connect.plan.rawValue)-code")
 				SheetError(text: connect.error)
 			} header: {
-				Text(gemini ? "2. Paste the code from Google" : "2. Paste the code Claude shows you")
+				Text("2. Paste the code from Google")
 			} footer: {
-				SheetNote(text: gemini ? "You sign in on Google’s own page. Your password stays with Google, and your credentials never enter a session."
-					: "This is Claude Code’s own sign-in. tiny-harness never sees your password, and the connection is encrypted and never placed in a session’s machine.", symbol: "lock")
+				SheetNote(text: "You sign in on Google’s own page. Your password stays with Google, and your credentials never enter a session.", symbol: "lock")
 			}
 		}
 		.toolbar {
@@ -246,7 +276,7 @@ private struct ConnectSteps: View {
 			}
 		}
 		// Preparing a replacement Antigravity home discards its history. Wait for an explicit request.
-		.task { if !gemini || !ended { await connect.prepare() } }
+		.task { if !ended { await connect.prepare() } }
 	}
 }
 

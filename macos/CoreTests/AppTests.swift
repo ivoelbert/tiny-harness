@@ -757,23 +757,23 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(app.connectedPlans, [.gemini])
 	}
 
-	func testARefusedClaudeCodeIsExplainedUntilAnotherIsTyped() async {
-		let app = await TestApp.make(["no-claude"])
+	func testClaudeRequiresConfirmationFromThePrivateTerminal() async {
+		let app = await TestApp.make(["no-claude", "claude-pending"])
 		let connect = PlanConnect(app: app, plan: .claude)
 		await connect.prepare()
-		connect.code = "wrong"
-		await connect.submit()
-		XCTAssertNil(app.me?[.claude])
-		// The field is emptied for the next code, which the sheet reports as an edit like any other.
-		XCTAssertEqual(connect.code, "")
-		await connect.edited(from: "wrong", to: "")
+		XCTAssertEqual(connect.link?.host, app.api.base.host)
+		XCTAssertTrue(connect.link?.path.hasPrefix("/api/claude/terminal/") == true)
+		await connect.prepare(check: true)
 		XCTAssertNotNil(connect.error)
-		connect.code = "a"
-		await connect.edited(from: "", to: "a")
-		XCTAssertNil(connect.error)
-		connect.code = "abc123"
-		await connect.submit()
-		XCTAssertEqual(app.me?[.claude]?.state, "connected")
+		XCTAssertNil(app.me?[.claude])
+
+		let other = await TestApp.make(["claude-ended"])
+		let reconnect = PlanConnect(app: other, plan: .claude)
+		await reconnect.prepare()
+		XCTAssertEqual(other.me?[.claude]?.state, "ended")
+		await reconnect.prepare(check: true)
+		XCTAssertEqual(other.me?[.claude]?.state, "connected")
+		XCTAssertNil(other.me?[.claude]?.expiresAt)
 	}
 
 	func testCodexRequiresAnOfferAndTerminalSignInBeforeSending() async {

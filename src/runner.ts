@@ -1,4 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { CLAUDE_HISTORY, CLAUDE_STATUS, CLAUDE_TITLE, TERMINAL, claudeCommand, claudeInput, type ClaudeContext } from "./claudeTurn";
 import { turnOutput } from "./events";
 import { CODEX_ENDPOINT, CODEX_SERVER, CODEX_TURN, START_CODEX } from "./privateCodex";
 import { PRIVATE_FORK } from "./privateFork";
@@ -18,9 +19,9 @@ const IDLE = 10 * 60_000;
 const DIR = (key: string) => `${TURNS_DIR}/${key}`;
 const REFUSED = { step: "refused", reason: "failed" };
 const CODEX_STATUS = 'codex login status 2>&1 | grep -q "Logged in using ChatGPT"';
-type PrivateProvider = Exclude<Provider, "claude">;
-export function privateHome(env: Env, provider: PrivateProvider) {
+export function privateHome(env: Env, provider: Provider) {
 	switch (provider) {
+		case "claude": return env.CLAUDE;
 		case "gemini": return env.GEMINI;
 		case "codex": return env.CODEX;
 	}
@@ -36,9 +37,9 @@ dbus-daemon --session --fork --address="$DBUS_SESSION_BUS_ADDRESS" </dev/null
 gnome-keyring-daemon --unlock --components=secrets >/dev/null`;
 
 abstract class PrivateRunner extends DurableObject<Env> {
-	protected abstract get provider(): PrivateProvider;
+	protected abstract get provider(): Provider;
 	private get reconnect() {
-		return `Reconnect ${this.provider === "codex" ? "ChatGPT" : "Gemini"} in the account menu, then send your message again.`;
+		return `Reconnect ${this.provider === "codex" ? "ChatGPT" : this.provider === "claude" ? "Claude" : "Gemini"} in the account menu, then send your message again.`;
 	}
 	private readonly kv: SyncKvStorage;
 	private readonly machine: Container;
@@ -68,7 +69,9 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	private async run(script: string, args: string[] = [], stdin?: string, timeout = 45_000) {
 		const process = await this.machine.exec(["bash", "-c", script, "agent", ...args], {
 			cwd: "/agent", stderr: "ignore", signal: AbortSignal.timeout(timeout),
-			env: { HOME: "/root", LANG: "C.UTF-8", XDG_RUNTIME_DIR: "/run/agent", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/agent/bus" },
+			env: { HOME: "/root", LANG: "C.UTF-8", XDG_RUNTIME_DIR: "/run/agent",
+				...(this.provider === "claude" ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" }
+					: { DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/agent/bus" }) },
 			...(stdin === undefined ? {} : { stdin: new Response(stdin).body! }),
 		});
 		const { exitCode, stdout } = await process.output();
@@ -83,17 +86,19 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	}
 
 	private async start(disk?: string) {
-		const password = disk ? await unseal(this.env.MCP_KEY, "keyring", this.kv.get<string>("keyring")!) : crypto.randomUUID();
-		if (!disk) this.kv.put("keyring", await seal(this.env.MCP_KEY, "keyring", password));
+		const claude = this.provider === "claude";
+		const password = claude ? undefined : disk ? await unseal(this.env.MCP_KEY, "keyring", this.kv.get<string>("keyring")!) : crypto.randomUUID();
+		if (!disk && password) this.kv.put("keyring", await seal(this.env.MCP_KEY, "keyring", password));
 		// A sibling's checkpoint can contain turn files, but never live processes. Don't reuse their PIDs.
 		for (const run of this.active()) this.kv.delete(`run:${run.key}`);
 		await this.route();
 		this.machine.start({ ...(disk ? { containerSnapshot: { id: disk } } : { image: this.machine.images.agent }),
 			instance: "standard-1", enableInternet: true, entrypoint: ["tini", "--", "sleep", "infinity"] });
 		await this.keepAlive();
-		if ((await this.run(UNLOCK, [], password, 120_000)).exitCode) {
+		const init = claude ? `rm -rf -- "${TURNS_DIR}" && mkdir -p -m 700 /run/agent && rm -f /run/agent/signed-in` : UNLOCK;
+		if ((await this.run(init, [], password, 120_000)).exitCode) {
 			await this.machine.destroy();
-			throw new Error("Couldn’t start the private keyring.");
+			throw new Error("Couldn’t start the private machine.");
 		}
 	}
 
@@ -106,6 +111,55 @@ abstract class PrivateRunner extends DurableObject<Env> {
 		if (!home) return null;
 		const expired = !this.machine.running && Date.now() - home.savedAt >= 30 * 86_400_000;
 		return { state: home.ended || expired ? "ended" : "connected", connectedAt: home.connectedAt };
+	}
+
+	// The browser terminal exists only during explicit setup. Connecting requires both
+	// a successful CLI exit in this attempt and local confirmation of a subscription.
+	prepareClaude() {
+		return this.exclusive(async () => {
+			if (this.provider !== "claude") return REFUSED;
+			const claude = this.info();
+			if (claude?.state === "connected") return { step: "connected", claude };
+			if (this.machine.running && this.active().length) return REFUSED;
+			const terminal = this.kv.get<string>("terminal");
+			if (terminal && this.machine.running && Date.now() < this.kv.get<number>("due")!) {
+				if (!(await this.run(`test -f /run/agent/signed-in || exit 1\n${CLAUDE_STATUS}`)).exitCode) {
+					await this.save(Date.now());
+					this.kv.delete("terminal");
+					await this.machine.destroy();
+					return { step: "connected", claude: this.info() };
+				}
+				if (!(await this.run('pgrep -x ttyd >/dev/null')).exitCode) {
+					return { step: "terminal", path: terminal + "/" };
+				}
+			}
+			if (this.machine.running) await this.machine.destroy();
+			const home = this.kv.get<Home>("home");
+			if (home && Date.now() - home.savedAt >= 30 * 86_400_000) await this.clear();
+			await this.start(this.snapshotId());
+			const path = "/api/claude/terminal/" + crypto.randomUUID();
+			if ((await this.run(TERMINAL, [path])).exitCode) return REFUSED;
+			this.kv.put("terminal", path);
+			return { step: "terminal", path: path + "/" };
+		});
+	}
+
+	async fetch(request: Request) {
+		const path = this.kv.get<string>("terminal");
+		const url = new URL(request.url);
+		if (this.provider !== "claude" || !path || !this.machine.running || this.info()?.state === "connected"
+			|| Date.now() >= this.kv.get<number>("due")! || ![path + "/", path + "/ws", path + "/token"].includes(url.pathname)) {
+			return new Response("This terminal expired or belongs to another account. Return to tiny-harness and try again.", { status: 404 });
+		}
+		const upstream = await this.machine.getTcpPort(7681).fetch(request).catch(() => undefined);
+		if (!upstream) return new Response("Return to tiny-harness and check the connection.", { status: 410 });
+		if (upstream.webSocket) return upstream;
+		const headers = new Headers(upstream.headers);
+		headers.delete("set-cookie");
+		headers.set("cache-control", "no-store");
+		headers.set("referrer-policy", "no-referrer");
+		headers.set("content-security-policy", "frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+		return new Response(upstream.body, { status: upstream.status, headers });
 	}
 
 	// The owner signs in directly over Cloudflare SSH. The page never receives a device code
@@ -191,7 +245,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	}
 
 	// Serialize changes to the shared home, not the lifetime of the detached CLI processes.
-	launch(run: Run, { model, effort }: Preferences, text: string, origin?: Origin, images?: string[]) {
+	launch(run: Run, { model, effort }: Preferences, text: string, origin?: Origin, images?: string[], context?: ClaudeContext) {
 		return this.exclusive(async () => {
 			if (planFor(model)?.id !== this.provider || !enabled(this.env, run.user, this.provider) || this.info()?.state !== "connected") return this.reconnect;
 			if (!this.machine.running) await this.start(this.snapshotId());
@@ -201,6 +255,14 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			this.kv.put(`run:${run.key}`, run);
 			const conversation = this.kv.get<string>(`conversation:${run.session}`);
 			const dir = DIR(run.key);
+			if (this.provider === "claude") {
+				if (!context) throw new Error("Missing workspace details.");
+				const command = claudeCommand(conversation, dir, { model, effort }, `http://${HOST}/${run.key}`, context, origin);
+				const input = !conversation && context.previous ? context.previous + text : text;
+				const launched = await this.run(DETACH, [dir, ...command], claudeInput(input, images), 120_000);
+				if (launched.exitCode) throw new Error("Claude Code did not start.");
+				return;
+			}
 			const command = codex ? [CODEX_TURN, CODEX_ENDPOINT, model] : [NEON_TURN, "/opt/neon-turn.mjs", dir];
 			const args = [dir, "node", "--input-type=module", "-e", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
 			const prompt = (codex ? CODEX_PROMPT : NEON_PROMPT) + originPrompt(origin);
@@ -213,6 +275,11 @@ abstract class PrivateRunner extends DurableObject<Env> {
 
 	async suggestTitle(user: string, model: Preferences["model"], text: string) {
 		if (!this.machine.running || !enabled(this.env, user, this.provider) || planFor(model)?.id !== this.provider || this.info()?.state !== "connected") return;
+		if (this.provider === "claude") {
+			const reply = await this.run(`set -o pipefail
+timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, CLAUDE_TITLE, text, 15_000);
+			return reply.exitCode ? undefined : reply.text;
+		}
 		const args = this.provider === "codex" ? [CODEX_TURN, CODEX_ENDPOINT, model, "low"] : [GEMINI_TITLE];
 		const input = JSON.stringify({ title: true, prompt: TITLE_PROMPT, text });
 		const reply = await this.run('exec timeout -k 2 15 node --input-type=module -e "$@"', args, input, 18_000);
@@ -222,7 +289,9 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	async steer(key: string, id: string, text: string, images: string[]): Promise<void> {
 		await this.exclusive(async () => {
 			if (!this.workspace(key) || (this.provider === "gemini" && images.length)) return;
-			const result = await this.run(STEER, [DIR(key), id], JSON.stringify({ id, text, images }));
+			const result = this.provider === "claude"
+				? await this.run('cat >> "$1/input"', [DIR(key)], claudeInput(text, images.length ? images : undefined, id))
+				: await this.run(STEER, [DIR(key), id], JSON.stringify({ id, text, images }));
 			if (result.exitCode) throw new Error("Couldn’t send the follow-up.");
 		});
 	}
@@ -245,11 +314,13 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const home = this.kv.get<Home>("home")!;
 			// A CLI without a login can exit before printing any structured result.
 			const codex = this.provider === "codex";
-			if (!stop && (status === "11" || (status !== "0" && (await this.run(codex ? CODEX_STATUS : "agy login --status >/dev/null")).exitCode === 1))) {
+			const check = codex ? CODEX_STATUS : this.provider === "claude" ? CLAUDE_STATUS : "agy login --status >/dev/null";
+			if (!stop && (status === "11" || (status !== "0" && (await this.run(check)).exitCode === 1))) {
 				this.kv.put("home", { ...home, ended: true });
 				return { running: false, size: 0, error: this.reconnect };
 			}
 			const error = status === "0" || stop ? undefined
+				: this.provider === "claude" ? "Claude Code couldn’t finish this turn. Check the workspace before retrying."
 				: codex ? status === "10" ? "Codex reached your plan limit. Try again after it resets."
 					: status === "12" ? "This model isn’t available on your ChatGPT plan. Choose another GPT model."
 					: "Codex couldn’t finish this turn. Check the workspace before retrying."
@@ -273,9 +344,9 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	}
 
 	private async history(conversation: string, point?: string) {
-		const args = [this.provider, conversation];
+		const args = this.provider === "claude" ? [conversation] : [this.provider, conversation];
 		if (point) args.push(point);
-		const { exitCode, text } = await this.run('exec timeout 20 node --input-type=module - "$@"', args, PRIVATE_FORK);
+		const { exitCode, text } = await this.run('exec timeout 20 node --input-type=module - "$@"', args, this.provider === "claude" ? CLAUDE_HISTORY : PRIVATE_FORK);
 		if (!exitCode && text && text !== conversation) return text;
 	}
 
@@ -340,7 +411,9 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			if (conversation && home && this.info()?.state === "connected") {
 				if (!this.machine.running) await this.start(home.disk);
 				else await this.keepAlive();
-				const cleaned = await this.run(this.provider === "codex" ? 'codex delete --force "$1"' : 'agy conversations clean --yes "$1"', [conversation]);
+				const cleaned = await this.run(this.provider === "claude"
+					? '[[ "$1" =~ ^[a-f0-9-]{36}$ ]] && rm -rf -- "$HOME/.claude/projects/-agent/$1.jsonl" "$HOME/.claude/projects/-agent/$1"'
+					: this.provider === "codex" ? 'codex delete --force "$1"' : 'agy conversations clean --yes "$1"', [conversation]);
 				if (cleaned.exitCode) throw new Error("Couldn’t remove the private conversation.");
 				await this.save(home.connectedAt);
 			}
@@ -356,11 +429,15 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			if (due && Date.now() < due) return this.ctx.storage.setAlarm(due);
 			if (this.machine.running) await this.machine.destroy();
 			this.kv.delete("login");
+			this.kv.delete("terminal");
 			for (const run of this.active()) this.kv.delete(`run:${run.key}`);
 		});
 	}
 }
 
+export class Claude extends PrivateRunner {
+	protected get provider() { return "claude" as const; }
+}
 export class Gemini extends PrivateRunner {
 	protected get provider() { return "gemini" as const; }
 }
@@ -369,7 +446,7 @@ export class Codex extends PrivateRunner {
 }
 
 // Stateless Streamable HTTP MCP. Only the private runner can resolve a turn key to a project.
-export class WorkspaceEgress extends WorkerEntrypoint<Env, { runner: string; provider: PrivateProvider }> {
+export class WorkspaceEgress extends WorkerEntrypoint<Env, { runner: string; provider: Provider }> {
 	async fetch(request: Request) {
 		const url = new URL(request.url);
 		if (!this.ctx.props?.runner || url.hostname !== HOST || !/^\/[a-f0-9-]{36}$/.test(url.pathname)) return new Response(null, { status: 404 });

@@ -2,7 +2,7 @@
 
 A small cloud harness for coding agents. Start a session on the web, Mac or iPhone and follow it from any of them. Each session gets its own Linux workspace on your Cloudflare account. The agent works through a single tool, the shell.
 
-Sign in with Google or GitHub, then open **AI Providers** to connect a plan once for all your devices. Each provider’s own CLI uses your subscription. Anyone can connect Claude Pro or Max through [Claude Code](https://docs.anthropic.com/en/docs/claude-code). On a private deployment you can also enable [Gemini on Google AI Pro or Ultra](#personal-gemini-4-neon-preview) through Antigravity and [GPT models on ChatGPT](#personal-codex-sessions) through Codex for your own account. Neither requires a Claude connection.
+Sign in with Google or GitHub, then open **AI Providers** to connect a plan once for all your devices. Each provider’s own CLI uses your subscription. Each invited account can connect its own subscription through [Claude Code](#personal-claude-sessions). On a private deployment you can also enable [Gemini on Google AI Pro or Ultra](#personal-gemini-4-neon-preview) through Antigravity and [GPT models on ChatGPT](#personal-codex-sessions) through Codex for your own account. Neither requires a Claude connection.
 
 New sessions and schedules use the project’s default model if it has one. Otherwise the app prefers the last model you chose on that device if its plan is connected, then the first connected plan. A session stays on its original provider. If its connection ends, the app asks you to reconnect before sending anything else.
 
@@ -30,7 +30,7 @@ Give the project a name and optionally pick a repository. Search public reposito
 
 The harness prepares a clean clone in the background. A new session checks read access before using a snapshot of the chosen branch. If the snapshot or branch is unavailable, the session starts with an empty Git repository on that branch. Neither path pulls changes on startup. The agent uses Bash to run `git pull --ff-only` the first time it needs the repository. The read-only origin works independently of the session's GitHub connection. Pushing still requires that connection.
 
-On the web, Mac, or iPhone, choose **Fork** under a Claude, Codex or Gemini reply to open a separate session with the conversation and files as they were at that reply, including uncommitted changes. The button appears once the harness saves both the conversation and the workspace. Fork points last up to 30 days. Disconnecting ChatGPT or Gemini discards that provider's private history, so you can no longer fork those replies. Replies from before the harness began recording fork points have no button.
+On the web, Mac, or iPhone, choose **Fork** under a Claude, Codex or Gemini reply to open a separate session with the conversation and files as they were at that reply, including uncommitted changes. The button appears once the harness saves both the conversation and the workspace. Fork points last up to 30 days. Disconnecting a plan discards that provider’s private history, so you can no longer fork those replies. Replies from before the harness began recording fork points have no button.
 
 The fork starts its own project machine when you send a message. Queued messages and running processes stay behind. Both sessions start on the same Git branch, so choose different branches before pushing independent changes.
 
@@ -92,8 +92,8 @@ Keep unrelated work in separate projects. Agents can read other unarchived conve
 - **Registry** (`src/registry.ts`): one Durable Object per account for its profile, sign-ins, sessions, projects and account MCP servers. It checks the selected plan before starting work. Each project stores its own MCP servers in a separate Registry named for the account and project.
 - **Session** (`src/session.ts`): one Durable Object per session. It owns the workspace container, streams events to the apps and keeps a SQLite log for replay.
 - **Cloud Mac** (`src/mac.ts`): the session can rent a disposable Namespace Mac. `mac run` copies the Linux working tree before each command, and `mac get` copies a file back. Only the Linux workspace gets a snapshot.
-- **Container** (`Dockerfile`): Debian with Node, Python, git, GitHub's `gh`, Claude Code, and Playwright with Chromium. Bash commands run in the foreground by default. Each turn installs `job` (`src/jobs.ts`) for explicit background work: start, wait, check status or stop. A job keeps the last 8 KiB of output and runs for at most an hour while the machine is awake.
-- **CLI location**: Claude Code runs in the workspace (`src/claudeTurn.ts`). Its login runs separately (`src/login.ts`). Codex and Antigravity each run in a private home (`src/runner.ts`) that keeps sign-in and conversation history outside the workspace. Their Bash calls go through the Worker to the session’s workspace. Claude uses this same route for turns with project secrets so the Worker can mask output before the CLI records it.
+- **Container** (`Dockerfile`): Debian with Node, Python, git, GitHub's `gh` and Playwright with Chromium. Bash commands run in the foreground by default. Each turn installs `job` (`src/jobs.ts`) for explicit background work: start, wait, check status or stop. A job keeps the last 8 KiB of output and runs for at most an hour while the machine is awake.
+- Each account has a separate private machine per connected CLI (Claude Code, Codex or Antigravity). The runner in `src/runner.ts` saves the CLI home independently of project disks. Each CLI contacts its provider directly. Its one shell tool goes through the Worker to the current session’s workspace, which checks the account and turn key and masks project secrets in the result.
 - **Turn** (`src/process.ts`, `src/events.ts`): a detached process writes JSON events to a file. The Session translates the CLI’s output into the shared transcript and checks the process and file size every 15 seconds. After a disconnect it reads from the last saved byte rather than running the command again.
 - **Titles** (`src/title.ts`): the session asks its own CLI to name the first message in a separate request without project tools. If it gets no name, it uses the beginning of the message. An image-only message gets “Shared images”.
 - **Persistence**: after every turn the container's disk is saved as a snapshot. A container with no turn for 10 minutes is stopped, and the next message restores the snapshot. Files and the conversation come back; processes do not. Cloudflare keeps every snapshot for 30 days. Every 30 minutes the Worker deletes snapshots that no session or project needs, if you gave it a token for that (see Set up).
@@ -110,7 +110,7 @@ The agent runs arbitrary commands with open internet access. The Worker keeps pl
 
 - **Project secrets** (`src/secrets.ts`): the Worker derives a key per account and project from `MCP_KEY` with HKDF-SHA-256 and encrypts each value with AES-256-GCM, authenticating its name and version. The registry stores ciphertext and metadata. The settings API never returns a value. The Session checks the project and version for each command and passes values as environment variables only to that command.
 
-- **Claude plan**: connecting runs Claude Code's own sign-in, `claude setup-token`, unmodified. The person approves on claude.ai and pastes back the code it shows; tiny-harness never sees their password. The year-long token Claude Code prints is sealed like an MCP credential, no route returns it, and the login machine is deleted right after. If Anthropic stops accepting it, the page asks the person to reconnect. Claude Code in the container talks to `http://anthropic.internal`, which exists only as a handler in the Worker (`AnthropicEgress`). The handler adds the plan token of the session's owner and forwards to `api.anthropic.com`. It allows only `POST /v1/messages`, and refuses requests that would make Anthropic's servers contact an address the container picks: `mcp_servers`, server-side tools such as web fetch, and content sourced from a URL (`src/policy.ts`).
+- **Claude Code** runs unmodified in `Dockerfile.claude`. The stock CLI handles authentication, storage, refresh and inference. The Worker passes through a temporary ttyd terminal, checks CLI status locally by exit code and stores a private snapshot ID. It has no Claude token store, OAuth exchange or model gateway. Restricted mode on turns and titles confines file mentions, and turns allow only the current workspace MCP tool. See the [transition notes](docs/claude.md) for trust boundaries and operator responsibilities.
 - **GitHub**: `gh` and `git` in the container talk to `github.com`, `api.github.com` and `uploads.github.com` as usual, and the Worker intercepts that HTTPS (`GitHubEgress`). When the session may use the account's or project's GitHub connection, under the same rule as every connection, the handler adds its token and forwards the request to the same host; otherwise it forwards it with no credential. The container holds only a placeholder `GH_TOKEN`, and it trusts the certificate authority Cloudflare makes for each container to sign that intercepted HTTPS. Redirects go back to the container, so the token never reaches another host. GitHub is not offered as an MCP server: `gh` reaches the whole API, and the sign-in only borrows the OAuth setup of GitHub's MCP server.
 - **MCP credentials**: see below.
 - **Schedules**: a schedule acts later with nobody watching, so the agent can only propose one. At `http://schedules.internal` (`SchedulesEgress`) a session can read its own project's schedules and propose a new one or a change: a name, the message, the times, and the model. It cannot start, pause, run, or delete a schedule, nor reach another project's. A proposal does nothing until the person starts it on its card, which shows the whole message every run would be sent, and a proposal that was replaced since the card was drawn cannot be started. A run gets the project's connections, as a session made by hand does. In a run the saved message is the person's request, and the system prompt tells the agent that nobody is there to answer.
@@ -121,7 +121,7 @@ The agent runs arbitrary commands with open internet access. The Worker keeps pl
 - **Sign-in**: Google or GitHub, run by the Worker with PKCE and a sealed, ten-minute cookie that ties the provider's answer to the browser that asked. An account needs a verified email. The browser then holds an `HttpOnly`, `Secure`, `SameSite=Lax` cookie for 90 days; only its hash is stored, and signing out deletes it. Requests that change something must come from the page's own origin. `ALLOWED_EMAILS` makes the deployment invite-only.
 - **Accounts are separate**: a session is found only through its owner's registry, so another account's session ID answers 404. A session uses only its owner's selected plan and the MCP servers granted to that session.
 
-Anthropic's terms ([authentication and credential use](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)) allow a platform to host the unmodified Claude Code binary for people who sign in with their own plan, and require that sign-in to go through Anthropic's own flow. tiny-harness offers no Claude sign-in of its own, runs only stock Claude Code against the token, and sends that token only to `api.anthropic.com`. Read the terms yourself before you run a deployment for other people.
+Review Anthropic’s [hosting conditions and authentication rules](https://code.claude.com/docs/en/legal-and-compliance) and [our open questions](docs/claude.md) before enabling access for other people. Hosting requires agreement to their Commercial Terms unless otherwise agreed.
 
 Keep credentials out of session files. Anything in a file can reach a future session snapshot or fork.
 
@@ -224,6 +224,14 @@ The cleanup then runs every 30 minutes. `npm run snapshot-cleanup remove` delete
 
 `wrangler dev` needs a kernel with TPROXY for the container's outbound handlers, so test on Cloudflare if your machine lacks it.
 
+### Personal Claude sessions
+
+1. Open **AI Providers** on the web, Mac or iPhone and select **Connect** beside Claude. Open the browser terminal and use the same tiny-harness account there if prompted. No Cloudflare account is needed.
+2. Press Return for `claude auth login`. Follow the link from Claude Code and enter any one-time code in its terminal. You can also type `claude` at the first prompt to open the full CLI and access its built-in sign-in options. Exit the CLI when finished.
+3. Return to **Check connection** within nine minutes. Only a personal Claude account subscription login can power these sessions. The CLI uses your plan directly, including for titles, threads and schedules. Review usage and extra spending settings with Anthropic.
+
+One connection covers all devices. If it ends, reconnect to keep private history while its disk still exists. Disconnect stops active turns, removes the private login and discards native conversation history and fork points. Messages and workspace files stay. [Upgrading from the old connection](docs/claude.md) requires a new sign-in.
+
 ### Personal Gemini 4 Neon preview
 
 Neon is off by default. This preview is for one person using their own plan. Google's [Antigravity terms, section 6](https://antigravity.google/terms/) cover tools built around the stock CLI. Don't offer this as a shared hosted service without clearing that use with Google.
@@ -276,8 +284,9 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `POST /api/codex`, `POST /api/codex/check`, `DELETE /api/codex` | Start the owner's private machine, check the CLI sign-in, or disconnect |
 | `POST /api/gemini`, `POST /api/gemini/code`, `DELETE /api/gemini` | Start Antigravity sign-in, submit the one-time code, or disconnect. Only the opted-in account can use these routes |
 | `GET /api/billing` | Current Cloudflare cycle, charges and latest usage day. Only the configured account can read it. |
-| `POST /api/claude` | Start connecting the account's Claude plan. Answers `{"step": "open", "url"}`, the claude.ai address to open |
-| `POST /api/claude/code` | Hand over the code claude.ai showed (`{"code"}`). Answers `{"step": "connected"}`, or `{"step": "refused", "reason", "again"}` with a fresh address |
+| `POST /api/claude` | Prepare a private terminal. Returns a same-origin path or connected state |
+| `GET /api/claude/terminal/<id>/` | Open the temporary terminal as its signed-in owner. Its WebSocket also requires a matching origin |
+| `POST /api/claude/check` | Check local CLI sign-in and save the home, or return the terminal path |
 | `DELETE /api/claude` | Disconnect the plan |
 | `GET /api/projects`, `POST /api/projects`, `PUT /api/projects/<id>` | List projects, create one by name, or replace its settings, including `archived` |
 | `GET /api/projects/<id>/secrets`, `POST /api/projects/<id>/secrets` | List names and versions, save or delete a secret, or dismiss a request. Supply the version you saw, or `null` to create. |
@@ -341,7 +350,7 @@ To run it, build the `Phone` scheme of `macos/TinyHarness.xcodeproj`; `macos/AGE
 
 ```sh
 npm run check   # types
-npm test        # unit tests: request policy, event reader, MCP validation and sealing, the built-in servers, OAuth state and addresses, Markdown, snapshot cleanup, schedule times
+npm test        # unit tests: private runners, event reader, MCP validation and sealing, the built-in servers, OAuth state and addresses, Markdown, snapshot cleanup, schedule times
 npm run test:codex  # optional: run stock Codex against a local Responses fixture
 ```
 

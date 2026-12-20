@@ -1,18 +1,14 @@
 // Outbound handlers: code in the Worker that receives requests a session container sends to a placeholder host.
-// They keep plan and connection credentials outside the container.
+// They keep connection credentials outside the container.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { Client, SdkHttpError, StreamableHTTPClientTransport, UnauthorizedError, type AuthProvider } from "@modelcontextprotocol/client";
 import { appsOf, catalogEntry } from "./catalog";
 import { githubToken } from "./checkout";
-import { authorize, claudeFor } from "./claude";
-import { ANTHROPIC_HOST } from "./claudeTurn";
 import { MAC_LIMIT } from "./mac";
 import { MCP_HOST, parseRoute, redact, summary, toKey } from "./mcp";
 import { connectionRegistry } from "./projects";
 import { modelChoices, plansFor } from "./providers";
-import { checkModelRequest } from "./policy";
 import type { ScheduleInfo } from "./registry";
-import { workspaceTool } from "./runner";
 import { HOUR_STEPS, MAX_PROMPT_CHARS, WEEKDAYS, localLabel, nextAfter, parseSchedule } from "./schedules";
 import { SECRET_LOOKAHEAD, parseSecretProposal } from "./secrets";
 import type { Session } from "./session";
@@ -43,46 +39,6 @@ export class MacEgress extends WorkerEntrypoint<Env, { user: string; session: st
 			if (command.trim() && !command.includes("\0")) return target.macCommand(user, "run", command, request.body);
 		}
 		return new Response("Use mac request to ask for project access, mac run 'command', mac get /tmp/file [local-path] or mac stop.", { status: url.pathname === "/" ? 200 : 400 });
-	}
-}
-
-// Receives what Claude Code sends to http://anthropic.internal and adds the session owner's Claude credential.
-export class AnthropicEgress extends WorkerEntrypoint<Env, { user?: string }> {
-	async fetch(request: Request): Promise<Response> {
-		const url = new URL(request.url);
-		const text = request.method === "POST" ? await request.text() : "";
-		let body: unknown;
-		try {
-			body = JSON.parse(text);
-		} catch {
-			body = undefined;
-		}
-		const verdict = checkModelRequest(request.method, url.pathname, body);
-		if (!verdict.ok) {
-			console.log(JSON.stringify({ egress: "anthropic", blocked: verdict.reason, method: request.method, path: url.pathname }));
-			return Response.json(
-				{ type: "error", error: { type: "permission_error", message: `tiny-harness refused this request: ${verdict.reason}` } },
-				{ status: 403 },
-			);
-		}
-
-		const user = this.ctx.props?.user;
-		const token = user && (await claudeFor(this.env, user));
-		if (!token) {
-			return Response.json(
-				{ type: "error", error: { type: "authentication_error", message: "No Claude plan is connected. The user connects Claude in tiny-harness; nothing in this container can." } },
-				{ status: 401 },
-			);
-		}
-		const headers = new Headers(request.headers);
-		headers.delete("host");
-		authorize(headers, token);
-		// The destination is fixed. Only the query string comes from the container.
-		const response = await fetch(`https://api.anthropic.com/v1/messages${url.search}`, { method: "POST", headers, body: text, redirect: "manual" });
-		// Anthropic no longer accepts the account's token, for example because the person revoked it. The page
-		// then asks them to connect Claude again, once, instead of every turn failing without a word.
-		if (response.status === 401) this.ctx.waitUntil(this.env.REGISTRY.getByName(user).claudeEnded());
-		return response;
 	}
 }
 
@@ -255,11 +211,6 @@ export class SecretsEgress extends WorkerEntrypoint<Env, { session: string; user
 		const { session: id, user } = this.ctx.props;
 		if (!id || !user || url.host !== SECRETS_HOST || url.protocol !== "http:") return new Response(null, { status: 404 });
 		const session = this.env.SESSION.get(this.env.SESSION.idFromString(id));
-		// Claude only. The session checks the per-turn key before executing a command.
-		if (/^\/bash\/[a-f0-9-]{36}$/.test(url.pathname)) {
-			if (request.method !== "POST") return new Response(null, { status: 405 });
-			return workspaceTool(request, session, user, url.pathname.slice(6));
-		}
 		if (url.pathname !== "/" || !["GET", "POST"].includes(request.method)) return new Response(null, { status: 404 });
 		const proposal = request.method === "POST" ? parseSecretProposal(await request.json().catch(() => null)) : undefined;
 		if (proposal && "error" in proposal) return reply(400, proposal);
