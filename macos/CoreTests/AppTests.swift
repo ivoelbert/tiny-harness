@@ -202,23 +202,27 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(reported, ["The saved workspace for this reply is no longer available."])
 	}
 
-	func testActivityCountsIndividualCallsAndKeepsFailuresVisibleWhileRunning() async {
+	func testActivityCountsAllCallsAndShowsFailuresOnlyOnIndividualSteps() async {
 		let app = await TestApp.make()
 		let session = await opened("s-flaky", in: app)
 		let cards = session.items.filter { $0.kind == .steps }
 		XCTAssertEqual(cards.map { $0.activity.label }, ["3 commands · 5 calls · 2 threads", "1 command · 1 GitHub call · 1 thread"])
-		XCTAssertEqual(cards.first?.activity.failed, 1)
 		session.apply(["type": "harness.user", "text": "Check the discussion"])
 		let read: [String: Any] = ["type": "harness.mcp", "server": "slack", "tool": "slack_read_thread", "ok": false]
 		session.apply(read)
 		session.apply(read)
 		session.apply(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "check", "input": ["command": "git status"]]]]])
 		XCTAssertEqual(session.items.last?.activity.label, "Running a command")
-		XCTAssertEqual(session.items.last?.activity.failed, 2)
+		XCTAssertEqual(session.items.last?.activity.running, true)
+		let group = session.items.last?.steps.first
+		XCTAssertEqual(group?.meta, "2 calls")
+		XCTAssertEqual(group?.failed, false)
+		XCTAssertEqual(group?.calls.map(\.ok), [false, false])
 		session.apply(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "check", "is_error": true]]]])
 		session.apply(read)
 		XCTAssertEqual(session.items.last?.activity.label, "1 command · 3 Slack reads")
-		XCTAssertEqual(session.items.last?.activity.failed, 4)
+		XCTAssertEqual(session.items.last?.activity.running, false)
+		XCTAssertEqual(session.items.last?.steps.first { $0.kind == .command }?.failed, true)
 	}
 
 	func testAMessageRunsATurnWhichLeavesItsStepsReplyAndEnd() async {

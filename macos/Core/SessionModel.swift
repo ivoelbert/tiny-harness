@@ -78,13 +78,12 @@ struct Item: Identifiable, Equatable {
 	var fresh = false
 
 	// Count calls, not their rows: several calls to one server can share a row or straddle a command.
-	var activity: (label: String, running: Bool, failed: Int) {
+	var activity: (label: String, running: Bool) {
 		let commands = steps.filter { $0.kind == .command }
 		let servers = steps.filter { $0.kind == .mcp }
 		let calls = servers.flatMap(\.calls)
-		let failed = commands.filter(\.failed).count + calls.filter { !$0.ok }.count
 		if let active = commands.last(where: \.running) {
-			return (active.mono ? "Running a command" : active.title, true, failed)
+			return (active.mono ? "Running a command" : active.title, true)
 		}
 		var parts: [String] = []
 		if !commands.isEmpty { parts.append(Words.plural(commands.count, "command")) }
@@ -96,7 +95,7 @@ struct Item: Identifiable, Equatable {
 		}
 		let threads = Set(steps.flatMap(\.threads).map(\.thread))
 		if !threads.isEmpty { parts.append(Words.plural(threads.count, "thread")) }
-		return (parts.joined(separator: " · "), false, failed)
+		return (parts.joined(separator: " · "), false)
 	}
 }
 
@@ -617,9 +616,7 @@ final class SessionModel {
 			counts[call.tool, default: 0] += 1
 		}
 		group.detail = order.map { counts[$0]! > 1 ? "\($0) ×\(counts[$0]!)" : $0 }.joined(separator: ", ")
-		let failed = group.calls.filter { !$0.ok }.count
-		group.meta = ([group.calls.count == 1 ? Words.short(ms) : Words.plural(group.calls.count, "call")] + (failed > 0 ? ["\(failed) failed"] : [])).joined(separator: " · ")
-		group.failed = failed > 0
+		group.meta = group.calls.count == 1 ? Words.short(ms) : Words.plural(group.calls.count, "call")
 		items[card].steps[index] = group
 	}
 
