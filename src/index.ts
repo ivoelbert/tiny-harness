@@ -6,6 +6,7 @@ import { repositories } from "./checkout";
 import { dictate } from "./dictation";
 import { looksLikeCode } from "./claude";
 import { privateHome } from "./runner";
+import { macToken, Namespace } from "./mac";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { connectionRegistry, parseProject, parseSession, serverNames, validBranch, type Project } from "./projects";
@@ -38,7 +39,7 @@ import { TITLE_LENGTH, nameFor } from "./title";
 
 export { Accounts } from "./accounts";
 export { GitEgress } from "./checkout";
-export { AnthropicEgress, GitHubEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } from "./egress";
+export { AnthropicEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } from "./egress";
 export { Codex, Gemini, WorkspaceEgress } from "./runner";
 export { ClaudeLogin } from "./login";
 export { Registry } from "./registry";
@@ -287,7 +288,7 @@ export default {
 		// Plans are connected, ended, or null. Omit personal runners outside their owner's account.
 		if (collection === "me" && !id && method === "GET") {
 			const [profile, states] = await Promise.all([registry.profile(), registry.planStates(user)]);
-			return json({ profile: profile ?? null, providers: plans, ...states, billing: !!billingFor(env, user) });
+			return json({ profile: profile ?? null, providers: plans, ...states, billing: !!billingFor(env, user), mac: macToken(env, user) ? true : undefined });
 		}
 
 		if (collection === "codex" && enabled(env, user, collection) && !action) {
@@ -417,6 +418,7 @@ export default {
 			if ((!id && method === "POST") || (id && method === "PUT")) {
 				const data = parseProject(await request.json().catch(() => null), plans);
 				if ("error" in data) return json(data, 400);
+				if (data.mac && !macToken(env, user)) return json({ error: "Mac access is unavailable." }, 403);
 				const project = await registry.saveProject(id ?? null, data);
 				if (!("error" in project)) ctx.waitUntil(prepareProjects(env, user, [project]));
 				return json(project, "error" in project ? 409 : id ? 200 : 201);
@@ -464,7 +466,7 @@ export default {
 			}
 			return json({ error: "Not found" }, 404);
 		}
-		if (collection !== "sessions" || (extra && action !== "queue")) return json({ error: "Not found" }, 404);
+		if (collection !== "sessions" || (extra && action !== "queue" && action !== "mac")) return json({ error: "Not found" }, 404);
 		if (!id) {
 			// A schedule's runs are filed with their schedule, so the list leaves them and their threads out unless asked.
 			if (method === "GET") {
@@ -499,6 +501,31 @@ export default {
 		if (!defaults) return json({ error: "No such session" }, 404);
 		const session = env.SESSION.getByName(id);
 		const plan = planFor(defaults.model ?? LEGACY_MODEL, plans);
+
+		if (action === "mac") {
+			const token = macToken(env, user);
+			if (!token) return json({ error: "Mac access is unavailable." }, 403);
+			if (method === "DELETE" && !extra) return await session.stopMac() ? json({ stopped: true }) : json({ error: "Couldn’t stop the Mac. Retrying." }, 502);
+			const socket = method === "GET" && extra === "socket" && request.headers.get("upgrade")?.toLowerCase() === "websocket";
+			if (socket && request.headers.get("origin") !== url.origin) return json({ error: "Forbidden" }, 403);
+			if (!socket && !(method === "POST" && (extra === "desktop" || extra === "heartbeat"))) return json({ error: "Not found" }, 404);
+			const instanceId = await session.desktopMac(user);
+			if (!instanceId) return json({ error: "The Mac isn’t running." }, 409);
+			if (extra === "heartbeat") return json({ ready: true });
+			try {
+				const { username, password, endpoint } = await new Namespace(token).desktop(instanceId);
+				if (!socket) return json({ username, password });
+				const target = new URL(endpoint.includes("://") ? endpoint : `wss://${endpoint}`);
+				if (target.protocol === "wss:" && target.hostname.endsWith(".nscluster.cloud")) {
+					target.protocol = "https:";
+					const upstream = await fetch(target, { redirect: "manual", headers: { Upgrade: "websocket", "x-nsc-ingress-auth": `Bearer ${token}` } });
+					if (upstream.webSocket) return new Response(null, { status: 101, webSocket: upstream.webSocket });
+				}
+			} catch {
+				// Never forward the provider's response or endpoint to the browser.
+			}
+			return json({ error: "Couldn’t connect to the Mac desktop." }, 502);
+		}
 
 		if (action === "fork" && method === "POST") {
 			if (!plan?.forks) return json({ error: "Forking is unavailable for this model." }, 409);

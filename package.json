@@ -3,6 +3,7 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
+		"prepare": "esbuild node_modules/@novnc/novnc/core/rfb.js --bundle --format=esm --minify --outfile=public/novnc.js --banner:js='/*! noVNC, MPL 2.0. Source and licenses: https://www.npmjs.com/package/@novnc/novnc/v/1.7.0 */'",
 		"types": "wrangler types",
 		"check": "wrangler types && tsc --noEmit",
 		"test": "node --test test/",
@@ -14,6 +15,8 @@
 		"snapshot-cleanup": "node scripts/snapshot-cleanup.mjs"
 	},
 	"devDependencies": {
+		"@novnc/novnc": "^1.7.0",
+		"esbuild": "^0.28.2",
 		"typescript": "^5.9.0",
 		"wrangler": "^4.171.1"
 	},

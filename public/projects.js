@@ -115,10 +115,16 @@ $("edit-project").onclick = () => edit(browsing);
 const form = $("project-form");
 const fields = form.elements;
 const defaultMachine = fields.machine.value;
-const projectSettings = () => ({ defaultModel: fields.defaultModel.value || null, machine: fields.machine.value });
+const projectSettings = () => ({
+	defaultModel: fields.defaultModel.value || null,
+	machine: fields.machine.value,
+	mac: state.me.mac ? fields.mac.ariaChecked === "true" : undefined,
+});
+fields.mac.onclick = () => { fields.mac.ariaChecked = String(fields.mac.ariaChecked !== "true"); };
 let editing, repository;
 export function refreshProjectModels(model = fields.defaultModel.value) {
 	fillModels(fields.defaultModel, model, new Option("Last used", ""));
+	fields.mac.hidden = !state.me.mac;
 }
 function edit(project, name = project?.name ?? "", settings = project) {
 	editing = project;
@@ -129,6 +135,7 @@ function edit(project, name = project?.name ?? "", settings = project) {
 	fields.name.value = name;
 	refreshProjectModels(settings?.defaultModel ?? "");
 	fields.machine.value = settings?.machine ?? defaultMachine;
+	fields.mac.ariaChecked = String(!!settings?.mac);
 	selectRepo(project ?? {});
 	form.scrollTop = 0;
 	$("project-editor").showModal();
@@ -156,9 +163,10 @@ async function saveProject(project, data) {
 	try {
 		// Leave an unchanged model in place even if its plan is no longer available.
 		if (project && project.defaultModel === data.defaultModel) delete data.defaultModel;
+		if (!state.me.mac) delete data.mac;
 		const saved = await api(project ? "PUT" : "POST", project ? `/projects/${project.id}` : "/projects", data);
 		const modelChanged = project?.defaultModel !== saved.defaultModel;
-		if (project) Object.assign(project, { defaultModel: undefined, machine: undefined }, saved);
+		if (project) Object.assign(project, { defaultModel: undefined, machine: undefined, mac: undefined }, saved);
 		else state.projects.push(saved);
 		projectHooks.updated(project ?? saved, modelChanged);
 		if (dialog.open && editing === project) {

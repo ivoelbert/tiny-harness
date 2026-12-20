@@ -24,7 +24,7 @@
 </header>
 <main class="doc-body">
 	<h1>Privacy</h1>
-	<p class="doc-date">Updated December 19, 2026</p>
+	<p class="doc-date">Updated December 20, 2026</p>
 	<p><span class="nowrap">tiny-harness</span> runs coding agents in the cloud on your own plans. The model you choose determines which provider runs a session and its threads. Connecting another plan doesn’t switch an existing session.</p>
 	<p>This page lists what <span class="nowrap">tiny-harness</span> keeps, who else sees it, and how to remove it. Ivo Elbert runs <span class="nowrap">tiny-harness</span>; write to <a href="mailto:ivo.elbert1@gmail.com">ivo.elbert1@gmail.com</a> with any question.</p>
 
@@ -55,6 +55,7 @@
 		<li><strong>Ivo Elbert</strong>, who runs <span class="nowrap">tiny-harness</span>, can open a session, its log, and its files to find and fix a problem in it. This access can reveal project secrets in running processes or files. Plan and MCP credentials stay outside the session.</li>
 		<li><strong>Dictation</strong> sends audio to Cloudflare’s Whisper model to transcribe it. The apps discard the recording after transcription or cancellation. The server keeps a shared daily count of seconds and saves no audio. Only the draft you send becomes part of your session.</li>
 		<li><strong>Cloudflare</strong> hosts <span class="nowrap">tiny-harness</span>. Its machines run your sessions and store everything above, and it keeps request logs for a few days.</li>
+		<li><strong>Namespace</strong> hosts disposable cloud Macs for the deployment owner. If you enable this for a project and the agent starts a Mac, Namespace receives a copy of the project files, Mac commands and desktop activity. Stopping the Mac deletes its disk.</li>
 	</ul>
 	<p><span class="nowrap">tiny-harness</span> does not sell your data and uses it only to run your sessions and fix problems in them.</p>
 

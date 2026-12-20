@@ -271,8 +271,8 @@ export class Registry extends DurableObject<Env> {
 	projects(): Project[] {
 		return this.sql.exec<{ settings: string }>("SELECT settings FROM projects ORDER BY rowid").toArray().map((row) => {
 			// Only projects that already opted into GitHub keep authenticated checkout on upgrade.
-			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine } = JSON.parse(row.settings);
-			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine };
+			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, mac } = JSON.parse(row.settings);
+			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, mac };
 		});
 	}
 
@@ -281,9 +281,9 @@ export class Registry extends DurableObject<Env> {
 		if (id && !projects.some((project) => project.id === id)) return { error: "No such project." };
 		const others = projects.filter((project) => project.id !== id);
 		if (others.some((project) => project.name.toLowerCase() === settings.name.toLowerCase())) return { error: "You already have a project with that name." };
-		// Older clients omit model and machine settings even when changing only a project's name.
+		// Older clients omit newer settings even when changing only a project's name.
 		const previous = projects.find((p) => p.id === id);
-		const project = { defaultModel: previous?.defaultModel, machine: previous?.machine, ...settings, id: id ?? crypto.randomUUID() };
+		const project = { defaultModel: previous?.defaultModel, machine: previous?.machine, mac: previous?.mac, ...settings, id: id ?? crypto.randomUUID() };
 		this.sql.exec("INSERT INTO projects VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings", project.id, JSON.stringify(project));
 		return project;
 	}
@@ -302,6 +302,10 @@ export class Registry extends DurableObject<Env> {
 	private interactiveProject(project: string, session: string) {
 		const row = this.sessionRow(session);
 		if (row?.project_id === project && !row.delete_at && !row.parent_id && !row.schedule_id && !row.slack_thread) return this.activeProject(project);
+	}
+
+	macAccess(project: string, session: string) {
+		return this.interactiveProject(project, session)?.mac === true;
 	}
 
 	// A turn can lose a secret but never gain a new value halfway through a command sequence.

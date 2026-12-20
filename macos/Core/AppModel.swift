@@ -17,6 +17,7 @@ enum Sheet: Hashable, Identifiable {
 	case plan(Plan)
 	// The open session's starting point, or its settings once it ran.
 	case settings
+	case mac
 	// MCP connections for the account (nil) or one project.
 	case connections(String?)
 	// One project's Slack channels, optionally opening a workspace's picker.

@@ -1,0 +1,145 @@
+// Namespace's Connect JSON API. Neither a container nor a desktop client supplies an
+// instance ID, an upstream URL, or any of the headers sent to Namespace.
+const COMPUTE = "https://us.compute.namespaceapis.com";
+const API = "/namespace.cloud.compute.v1beta.";
+export const MAC_LIMIT = 32 * 1024 * 1024;
+export const MAC_LEASE = 60 * 60_000;
+
+export function macToken(env: Env, user: string | undefined) {
+	const { MAC_USER_ID, NAMESPACE_TOKEN } = env as { MAC_USER_ID?: string; NAMESPACE_TOKEN?: string };
+	return user && user === MAC_USER_ID ? NAMESPACE_TOKEN : undefined;
+}
+
+export type Mac = { instanceId: string; endpoint: string; deadline: number };
+type Grant = { resourceType: string; resourceId: string; actions: string[] };
+type Instance = {
+	metadata: { instanceId: string; deadline: string };
+	extendedMetadata: { commandServiceEndpoint: string };
+	workloadPermissions?: Grant[];
+};
+type Output = { stdout?: string; stderr?: string; exitCode?: number };
+type Desktop = { endpoint: string; username: string; password: string };
+
+export class MacError extends Error {}
+
+function bytes(value = "") {
+	const raw = atob(value);
+	const data = new Uint8Array(raw.length);
+	for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
+	return data;
+}
+
+export class Namespace {
+	private readonly token: string;
+	constructor(token: string) {
+		this.token = token;
+	}
+
+	private async call<T>(method: string, data: object, endpoint = COMPUTE): Promise<T> {
+		const service = method === "RunCommandSync" ? "CommandService" : "ComputeService";
+		const response = await fetch(`${endpoint}${API}${service}/${method}`, {
+			method: "POST", redirect: "manual", body: JSON.stringify(data),
+			headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json", "connect-protocol-version": "1" },
+			signal: AbortSignal.timeout(method === "RunCommandSync" ? 900_000 : method === "WaitInstanceSync" ? 120_000 : 30_000),
+		});
+		if (!response.ok) {
+			if (response.status === 404 && method === "DestroyInstance") return {} as T;
+			if (response.status === 429) throw new MacError("Namespace has no Mac available. Stop another session’s Mac or try again later.");
+			throw new MacError(`Namespace ${method} failed (${response.status}).`);
+		}
+		return response.json<T>();
+	}
+
+	async create(tag: string) {
+		const instance = await this.call<Instance>("CreateInstance", {
+			shape: { os: "macos", machineArch: "arm64", virtualCpu: 6, memoryMegabytes: 14336, selectors: [{ name: "macos.version", value: "26.x" }] },
+			documentedPurpose: "tiny-harness: Xcode and Simulator", experimental: { uniqueTag: `th-${tag}` },
+			deadline: new Date(Date.now() + MAC_LEASE).toISOString(),
+			// An empty grant list would give the guest Namespace's default permissions.
+			workloadPermissions: [{ resourceType: "instance", resourceId: `unused-${tag}`, actions: ["get"] }],
+		});
+		return instance.metadata.instanceId;
+	}
+
+	async ready(instanceId: string, tag: string): Promise<Mac> {
+		const instance = await this.call<Instance>("DescribeInstance", { instanceId });
+		const grants = instance.workloadPermissions;
+		const grant = grants?.[0];
+		if (instance.metadata.instanceId !== instanceId || grants?.length !== 1 || grant?.resourceType !== "instance"
+			|| grant.resourceId !== `unused-${tag}` || grant.actions.length !== 1 || grant.actions[0] !== "get") {
+			throw new MacError("Namespace didn’t restrict the Mac’s permissions.");
+		}
+		const deadline = Date.parse(instance.metadata.deadline);
+		const url = new URL(instance.extendedMetadata.commandServiceEndpoint);
+		if (url.protocol !== "https:" || !url.hostname.endsWith(".namespaceapis.com") || !Number.isFinite(deadline)) throw new MacError("Invalid Mac configuration.");
+		await this.call("WaitInstanceSync", { instanceId });
+		return { instanceId, endpoint: url.origin, deadline };
+	}
+
+	async extend(instanceId: string) {
+		const result = await this.call<{ newDeadline: string }>("ExtendInstance", { instanceId, ensureMinimum: "3600s" });
+		const deadline = Date.parse(result.newDeadline);
+		if (!Number.isFinite(deadline)) throw new MacError("Invalid Mac deadline.");
+		return deadline;
+	}
+
+	async destroy(instanceId: string) {
+		await this.call("DestroyInstance", { instanceId });
+	}
+
+	desktop(instanceId: string) {
+		return this.call<Desktop>("GetVNCConfig", { instanceId });
+	}
+
+	private async exec(mac: Mac, script: string, ...args: string[]) {
+		const command = ["/bin/zsh", "-c", `export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/nsc/bin\n${script}`, "mac", ...args];
+		return this.call<Output>("RunCommandSync", { instanceId: mac.instanceId, command: { command } }, mac.endpoint);
+	}
+
+	// Keep each argv below macOS's exec limit and never buffer an entire checkout in the Worker.
+	async sync(mac: Mac, body: ReadableStream<Uint8Array>) {
+		const archive = `/tmp/${crypto.randomUUID()}.tgz`;
+		let total = 0, chunk = "";
+		const flush = async () => {
+			const result = await this.exec(mac, 'printf %s "$1" | base64 -D >> "$2"', btoa(chunk), archive);
+			if (result.exitCode) throw new MacError("Couldn’t upload the workspace.");
+			chunk = "";
+		};
+		for await (const bytes of body) {
+			total += bytes.length;
+			if (total > MAC_LIMIT) throw new MacError("The compressed workspace exceeds 32 MiB.");
+			for (let i = 0; i < bytes.length; i += 8192) {
+				chunk += String.fromCharCode(...bytes.subarray(i, i + 8192));
+				if (chunk.length >= 144 * 1024) await flush();
+			}
+		}
+		if (chunk) await flush();
+		const result = await this.exec(mac, `set -e
+dir=$(mktemp -d)
+trap 'rm -rf "$dir" "$1"' EXIT
+tar -xzf "$1" -C "$dir"
+mkdir -p ~/workspace
+rsync -a --delete --checksum "$dir/" ~/workspace/`, archive);
+		if (result.exitCode) throw new MacError("Couldn’t unpack the workspace on the Mac.");
+	}
+
+	async run(mac: Mac, command: string) {
+		// XCTest and Simulator need the logged-in user's Aqua session. Bound the output
+		// without closing the command's pipes early or changing its exit status.
+		const result = await this.exec(mac, `dir=$(mktemp -d) || exit 1
+trap 'rm -rf "$dir"' EXIT
+sudo -n launchctl asuser "$(id -u)" sudo -H -u "$(id -un)" /bin/zsh -lc 'cd ~/workspace && /bin/zsh -c "$1"' mac "$1" >"$dir/out" 2>"$dir/err"
+code=$?
+tail -c 100000 "$dir/out"
+tail -c 100000 "$dir/err" >&2
+exit $code`, command);
+		const decoder = new TextDecoder();
+		return { exitCode: result.exitCode ?? 0, stdout: decoder.decode(bytes(result.stdout)), stderr: decoder.decode(bytes(result.stderr)) };
+	}
+
+	async file(mac: Mac, path: string) {
+		const result = await this.exec(mac, 'cd ~/workspace && test -f "$1" && test "$(stat -f %z -- "$1")" -le 4194304 && cat -- "$1"', path);
+		if (result.exitCode) throw new MacError("Choose a readable Mac file up to 4 MiB.");
+		return bytes(result.stdout);
+	}
+}

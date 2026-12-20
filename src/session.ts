@@ -7,13 +7,15 @@ import { DurableObject } from "cloudflare:workers";
 import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
 import { ANTHROPIC_HOST, CLAUDE_ENV, CLAUDE_TITLE, claudeCommand, claudeInput } from "./claudeTurn";
 import { history, indexConversation, match } from "./conversations";
-import { GITHUB_HOSTS, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST } from "./egress";
+import { GITHUB_HOSTS, MAC_HOST, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST } from "./egress";
 import { LineReader, shellCall, shellResult, turnOutput, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
 import { JOBS } from "./jobs";
+import { MAC_LEASE, MacError, macToken, Namespace, type Mac } from "./mac";
+import { MAC_CLI } from "./macCli";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR } from "./process";
 import { MACHINES, type Project, type Setup } from "./projects";
-import { readerPrompt, SECRETS_PROMPT, slackPrompt } from "./prompt";
+import { MAC_PROMPT, readerPrompt, SECRETS_PROMPT, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
 import { privateHome } from "./runner";
 import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal } from "./secrets";
@@ -56,6 +58,7 @@ type Turn = {
 };
 
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number };
+type MacLease = { tag: string; instanceId?: string; ready?: Mac; used: number; stopping?: boolean };
 
 const TURN_TICK_MS = 15_000;
 // A container with no turn running is saved and stopped after this long.
@@ -78,14 +81,18 @@ const CONTAINER_ENV = {
 	IS_SANDBOX: "1",
 };
 
-const INSTALL_JOB = `
+const INSTALL_TOOLS = `
 cat > /usr/local/bin/job.new <<'JOB_SCRIPT'
 ${JOBS}
 JOB_SCRIPT
 chmod 755 /usr/local/bin/job.new && mv /usr/local/bin/job.new /usr/local/bin/job || exit 1
+cat > /usr/local/bin/mac.new <<'MAC_SCRIPT'
+${MAC_CLI}
+MAC_SCRIPT
+chmod 755 /usr/local/bin/mac.new && mv /usr/local/bin/mac.new /usr/local/bin/mac || exit 1
 `;
 
-const LAUNCH = INSTALL_JOB + `rm -rf -- "${TURNS_DIR}"/[0-9]*\n` + DETACH;
+const LAUNCH = INSTALL_TOOLS + `rm -rf -- "${TURNS_DIR}"/[0-9]*\n` + DETACH;
 
 // Trusts the certificate authority that signs the HTTPS this container sends to GitHubEgress. Cloudflare makes a
 // new one for every container, so this runs on each start and again when this object reattaches to a container.
@@ -107,6 +114,9 @@ export class Session extends DurableObject<Env> {
 	// The task that follows the running turn's output. At most one exists.
 	private following: Turn | undefined;
 	private readonly commands = new Set<AbortController>();
+	private mac?: MacLease;
+	private creatingMac?: Promise<string>;
+	private macBusy = false;
 	private queue: Promise<unknown> = Promise.resolve();
 	private readonly clients = new Set<Client>();
 	private keepAlive: ReturnType<typeof setInterval> | undefined;
@@ -117,6 +127,7 @@ export class Session extends DurableObject<Env> {
 		super(ctx, env);
 		this.sql = ctx.storage.sql;
 		this.kv = ctx.storage.kv;
+		this.mac = this.kv.get<MacLease>("mac");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, json TEXT NOT NULL)");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, message TEXT NOT NULL)");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS forks (turn INTEGER PRIMARY KEY, seq INTEGER NOT NULL, disk TEXT NOT NULL, until INTEGER NOT NULL)");
@@ -297,10 +308,11 @@ export class Session extends DurableObject<Env> {
 				}
 			}
 			let stdin = message.context ? `${message.context}\n${message.text}` : message.text;
+			if (await this.canUseMac()) stdin = MAC_PROMPT + stdin;
 			const images = message.images?.map(image => image.data);
 			if (turn.runnerKey) {
-				const installed = await this.run(INSTALL_JOB, []);
-				if (installed.exitCode !== 0) throw new Error("Couldn’t install the job command.");
+				const installed = await this.run(INSTALL_TOOLS, []);
+				if (installed.exitCode !== 0) throw new Error("Couldn’t install the session commands.");
 				const input = this.runnerInput(stdin, images);
 				const error = await this.runner().launch({ session: id, key: turn.runnerKey, user: this.owner()! }, { model: message.model, effort: message.effort }, input.text, origin, input.images);
 				if (error) {
@@ -336,6 +348,7 @@ export class Session extends DurableObject<Env> {
 		if (!turn || (runnerKey && turn.runnerKey !== runnerKey)) return { stopping: false };
 		turn.stopping = true;
 		this.kv.put("turn", turn);
+		if (this.macBusy) this.ctx.waitUntil(this.stopMac());
 		await this.exclusive(() => this.turn === turn ? this.settle() : Promise.resolve());
 		return { stopping: true };
 	}
@@ -404,7 +417,7 @@ export class Session extends DurableObject<Env> {
 		for (const { seq, at, json } of rows) {
 			const event = JSON.parse(json);
 			// A fork owns neither the original queue nor its name or actionable proposals.
-			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.secret", "harness.secret_answer"].includes(event.type)) continue;
+			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.secret", "harness.secret_answer", "harness.mac"].includes(event.type)) continue;
 			if (event.type === "harness.turn_end") delete event.continuing;
 			this.sql.exec("INSERT INTO events VALUES (?, ?, ?)", seq, at, JSON.stringify(event));
 		}
@@ -778,9 +791,118 @@ export class Session extends DurableObject<Env> {
 		this.append({ type: "harness.title", title });
 	}
 
+	private async canUseMac() {
+		const user = this.owner();
+		const setup = this.kv.get<Setup>("setup");
+		const id = this.kv.get<string>("name");
+		return user && macToken(this.env, user) && id && setup?.scope && !setup.reader
+			&& await this.env.REGISTRY.getByName(user).macAccess(setup.scope, id);
+	}
+
+	private touchMac(lease: MacLease) {
+		lease.used = Date.now();
+		this.kv.put("mac", lease);
+	}
+
+	async desktopMac(user: string) {
+		const lease = this.mac;
+		if (user !== this.owner() || !lease?.ready || !await this.canUseMac() || this.mac !== lease || lease.stopping || lease.ready.deadline <= Date.now()) return;
+		this.touchMac(lease);
+		return lease.ready.instanceId;
+	}
+
+	async stopMac() {
+		const lease = this.mac;
+		if (!lease) return true;
+		lease.stopping = true;
+		this.kv.put("mac", lease);
+		// Stop can arrive before Namespace returns an ID. Don't acknowledge it until
+		// we can destroy that instance or leave its ID for the alarm to retry.
+		if (this.creatingMac) await this.creatingMac.catch(() => undefined);
+		const token = macToken(this.env, this.owner());
+		if (lease.instanceId && (lease.ready?.deadline ?? lease.used + MAC_LEASE) > Date.now()) {
+			if (!token) return false;
+			try {
+				await new Namespace(token).destroy(lease.instanceId);
+			} catch {
+				return false; // The alarm retries even if the Linux container has stopped.
+			}
+		}
+		if (this.mac === lease) {
+			this.mac = undefined;
+			this.kv.delete("mac");
+			this.append({ type: "harness.mac", state: "stopped" });
+		}
+		return true;
+	}
+
+	// Don't hold the turn lock across startup, uploads or a build. Stop and the
+	// desktop remain available, but a second sync can't replace a running build's files.
+	async macCommand(user: string, action: "run" | "file" | "stop", value = "", body?: ReadableStream<Uint8Array>): Promise<Response> {
+		const token = macToken(this.env, user);
+		const turn = this.turn;
+		if (!token || user !== this.owner() || !turn || !await this.canUseMac() || this.turn !== turn || turn.stopping || turn.waiting || turn.runnerDone) {
+			return new Response("Use a Mac in an active session with Mac access enabled in project settings.", { status: 403 });
+		}
+		if (action === "stop") return await this.stopMac() ? new Response("Mac stopped.\n") : new Response("Couldn’t stop the Mac. Retrying.", { status: 502 });
+		if (this.macBusy || this.mac?.stopping) return new Response("The Mac is busy. Wait for the previous command to finish.", { status: 409 });
+		if (action === "file" && !this.mac?.ready) return new Response("The Mac isn’t running.", { status: 409 });
+		this.macBusy = true;
+		const provider = new Namespace(token);
+		const lease = this.mac ??= { tag: crypto.randomUUID(), used: Date.now() };
+		this.touchMac(lease);
+		try {
+			if (!lease.ready) {
+				this.append({ type: "harness.mac", state: "starting" });
+				if (!lease.instanceId) {
+					this.creatingMac = provider.create(lease.tag);
+					try {
+						lease.instanceId = await this.creatingMac;
+					} finally {
+						this.creatingMac = undefined;
+					}
+					this.kv.put("mac", lease);
+				}
+				if (lease.stopping) throw new MacError("Mac stopped.");
+				const mac = await provider.ready(lease.instanceId, lease.tag);
+				if (!await this.canUseMac() || this.mac !== lease || lease.stopping || this.turn !== turn || turn.stopping) throw new MacError("Mac stopped.");
+				lease.ready = mac;
+				this.touchMac(lease);
+				this.append({ type: "harness.mac", state: "ready" });
+			}
+			if (action === "file") return new Response(await provider.file(lease.ready, value));
+			await provider.sync(lease.ready, body!);
+			if (this.mac !== lease || lease.stopping || this.turn !== turn || turn.stopping) throw new MacError("Mac stopped.");
+			return Response.json(await provider.run(lease.ready, value));
+		} catch (error) {
+			if (this.mac === lease && !lease.stopping && (!lease.ready || action === "run")) await this.stopMac();
+			return new Response(error instanceof MacError ? error.message : "Lost contact with the Mac.", { status: 502 });
+		} finally {
+			if (this.mac === lease) this.touchMac(lease);
+			this.macBusy = false;
+		}
+	}
+
+	private async maintainMac() {
+		const lease = this.mac;
+		if (!lease) return;
+		const expired = lease.ready && lease.ready.deadline <= Date.now();
+		const idle = !this.macBusy && (!lease.ready || Date.now() >= lease.used + IDLE_STOP_MS);
+		if (lease.stopping || expired || idle || !await this.canUseMac()) {
+			if (this.mac === lease) await this.stopMac();
+		} else if (this.mac === lease && lease.ready && lease.ready.deadline - Date.now() < 20 * 60_000) {
+			const deadline = await new Namespace(macToken(this.env, this.owner())!).extend(lease.ready.instanceId);
+			if (this.mac === lease) {
+				lease.ready.deadline = deadline;
+				this.kv.put("mac", lease);
+			}
+		}
+	}
+
 	// Archiving ends the warm period early. Use the usual idle alarm so a failed save is retried
 	// and a new turn after a quick restore can take the machine back.
 	async endIdlePeriod(): Promise<void> {
+		await this.stopMac();
 		if (!this.container.running || this.turn) return;
 		this.kv.delete("idleSince");
 		await this.ctx.storage.setAlarm(Date.now());
@@ -788,6 +910,7 @@ export class Session extends DurableObject<Env> {
 
 	async erase(): Promise<void> {
 		await this.exclusive(async () => {
+			await this.stopMac();
 			for (const command of this.commands) command.abort();
 			if (this.provider() !== "claude") {
 				await this.runner().forget(this.kv.get<string>("name"));
@@ -821,7 +944,8 @@ export class Session extends DurableObject<Env> {
 					if (rows.length > 0) client.cursor = rows[rows.length - 1].seq;
 					else {
 						client.caughtUp = true;
-						controller.enqueue(frame(JSON.stringify({ type: "harness.caught_up", running: Boolean(this.turn) })));
+						const mac = this.mac && (this.mac.ready ? "ready" : "starting");
+						controller.enqueue(frame(JSON.stringify({ type: "harness.caught_up", running: Boolean(this.turn), mac })));
 					}
 				},
 				cancel: () => this.drop(client),
@@ -837,6 +961,8 @@ export class Session extends DurableObject<Env> {
 		// An alarm that throws is retried only a few times, so this one never throws and always decides its successor.
 		try {
 			await this.exclusive(() => this.tick());
+			await this.maintainMac();
+			if (this.mac && !this.turn) await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
 		} catch (error) {
 			this.problem("alarm", error);
 			await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
@@ -1141,6 +1267,7 @@ export class Session extends DurableObject<Env> {
 		const claude = this.provider() === "claude" ? user : undefined;
 		await this.container.interceptOutboundHttp(ANTHROPIC_HOST, this.ctx.exports.AnthropicEgress({ props: { user: claude } }));
 		const props = { session: this.ctx.id.toString(), user };
+		await this.container.interceptOutboundHttp(MAC_HOST, this.ctx.exports.MacEgress({ props }));
 		await this.container.interceptOutboundHttp(SECRETS_HOST, this.ctx.exports.SecretsEgress({ props }));
 		await this.container.interceptOutboundHttp(SCHEDULES_HOST, this.ctx.exports.SchedulesEgress({ props }));
 		await this.container.interceptOutboundHttp(THREADS_HOST, this.ctx.exports.ThreadsEgress({ props }));

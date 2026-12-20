@@ -1193,6 +1193,64 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(restored, edited)
 	}
 
+	func testMacOptInIsOnlySentWhenOfferedAndSurvivesArchive() async throws {
+		let ordinary = await TestApp.make()
+		let unavailable = try await ordinary.saveProject(nil, ["name": "Example", "mac": true])
+		XCTAssertNil(unavailable.fields["mac"])
+
+		let app = await TestApp.make(["mac"])
+		XCTAssertEqual(app.me?.mac, true)
+		let project = try await app.saveProject(nil, ["name": "Example", "mac": true])
+		let archived = try await app.saveProject(project, project.fields.merging(["archived": true]) { $1 })
+		XCTAssertEqual(archived.mac, true)
+		let edited = try await app.saveProject(archived, archived.fields.merging(["mac": false]) { $1 })
+		XCTAssertEqual(edited.mac, false)
+	}
+
+	func testMacFollowsTheSnapshotAndStopsIndependentlyOfTheTurn() async {
+		let app = await TestApp.make(["mac"])
+		let session = await opened("s-flaky", in: app)
+		XCTAssertEqual(session.mac, .starting)
+		let history = session.items
+		session.apply(["type": "harness.mac", "state": "ready"])
+		XCTAssertEqual(session.mac, .ready)
+		session.apply(["type": "harness.caught_up"])
+		XCTAssertNil(session.mac)
+		session.apply(["type": "harness.mac", "state": "starting"])
+		XCTAssertEqual(session.mac, .starting)
+		session.apply(["type": "harness.mac", "state": "stopped"])
+		XCTAssertNil(session.mac)
+		session.apply(["type": "harness.caught_up", "mac": "ready", "running": true])
+		XCTAssertEqual(session.mac, .ready)
+		Platform.confirm = { _ in
+			session.apply(["type": "harness.mac", "state": "stopped"])
+			session.apply(["type": "harness.mac", "state": "starting"])
+			return true
+		}
+		await session.stopMac()
+		XCTAssertEqual(session.mac, .starting)
+		Platform.confirm = { _ in true }
+		await session.stopMac()
+		XCTAssertNil(session.mac)
+		XCTAssertTrue(session.running)
+		XCTAssertEqual(session.items, history)
+	}
+
+	func testMacViewerKeepsTheSignInInAHostOnlyCookieAndNavigationOnOrigin() async throws {
+		let api = API(base: URL(string: "https://example.com:8443")!, token: "demo")
+		let viewer = try XCTUnwrap(MacViewer(api: api, session: "s-flaky"))
+		XCTAssertEqual(viewer.url.absoluteString, "https://example.com:8443/mac.html#s-flaky")
+		XCTAssertEqual(viewer.cookie.name, "__Host-th-session")
+		XCTAssertEqual(viewer.cookie.domain, "example.com")
+		XCTAssertEqual(viewer.cookie.path, "/")
+		XCTAssertEqual(viewer.cookie.value, "demo")
+		XCTAssertTrue(viewer.cookie.isSecure && viewer.cookie.isHTTPOnly)
+		XCTAssertTrue(viewer.allows(viewer.url))
+		XCTAssertFalse(viewer.allows(URL(string: "http://example.com:8443/")))
+		XCTAssertFalse(viewer.allows(URL(string: "https://example.com/")))
+		XCTAssertFalse(viewer.allows(URL(string: "https://other.example.com:8443/")))
+	}
+
 	// ---- Signing in ----
 
 	func testSigningInLoadsTheAccount() async {

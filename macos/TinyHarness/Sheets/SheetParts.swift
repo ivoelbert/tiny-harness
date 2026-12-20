@@ -22,6 +22,7 @@ struct SheetView: View {
 			case .plans: PlansSheet()
 			case .plan(let plan): PlanSheet(plan: plan)
 			case .settings: SessionSettingsSheet(session: app.current)
+			case .mac: MacSheet(session: app.current)
 			case .connections(let project): ConnectionsSheet(projectId: project)
 			case .channels(let project, let team): ChannelsSheet(model: ProjectChannels(app: app, project: project), team: team)
 			case .secrets(let project, let adding): SecretsSheet(projectId: project, adding: adding)
@@ -140,6 +141,16 @@ struct SheetField: View {
 }
 
 extension View {
+	// The desktop needs the same room while the Mac starts as once it is ready.
+	func desktopFrame() -> some View {
+		#if os(macOS)
+		let window = NSApp.windows.first { $0.identifier?.rawValue == "main" }?.frame.size ?? CGSize(width: 1000, height: 700)
+		return frame(width: min(1200, window.width - 80), height: min(800, window.height - 160))
+		#else
+		frame(maxWidth: .infinity, maxHeight: .infinity).navigationBarTitleDisplayMode(.inline)
+		#endif
+	}
+
 	// For a field that holds a name a machine reads, such as a branch or an address: nothing corrects it, and the
 	// iPhone's keyboard does not capitalize it.
 	func typedExactly() -> some View {

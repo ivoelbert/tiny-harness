@@ -35,6 +35,7 @@
 	<symbol id="i-archive" viewBox="0 0 24 24"><path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4"/></symbol>
 	<symbol id="i-restore" viewBox="0 0 24 24"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10h-3"/></symbol>
 	<symbol id="i-terminal" viewBox="0 0 24 24"><path d="m5 7 5 5-5 5M12.5 17.5H19"/></symbol>
+	<symbol id="i-desktop" viewBox="0 0 24 24"><path d="M2 4h20v13H2zM12 17v4M8 21h8"/></symbol>
 	<symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4.5 19.5h4l10-10a2.83 2.83 0 0 0-4-4l-10 10v4ZM13 7l4 4"/></symbol>
 	<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M5.5 7l1 12a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2l1-12M9 7V4.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V7"/></symbol>
 	<symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.25" fill="currentColor"/><circle cx="12" cy="12" r="1.25" fill="currentColor"/><circle cx="18.5" cy="12" r="1.25" fill="currentColor"/></symbol>
@@ -136,6 +137,10 @@
 			<span id="live-mark" class="morph small" hidden aria-hidden="true"></span>
 			<span class="grow"></span>
 			<button id="choose-project" class="chip" aria-haspopup="dialog" hidden></button>
+			<button id="open-mac" class="chip" aria-haspopup="dialog" hidden>
+				<svg class="icon" aria-hidden="true"><use href="#i-desktop"/></svg>
+				<span class="spinner" aria-hidden="true"></span>Mac
+			</button>
 			<button id="session-menu-button" type="button" class="icon-btn" aria-label="Session options" popovertarget="session-menu" hidden>
 				<svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>
 			</button>
@@ -383,6 +388,13 @@
 				<option value="standard-4">4 vCPU / 12 GiB</option>
 			</select>
 		</label>
+		<button type="button" name="mac" id="project-mac" role="switch" aria-checked="false" aria-labelledby="project-mac-label" aria-describedby="project-mac-help" hidden>
+			<span class="field">
+				<span class="field-label" id="project-mac-label">Allow a cloud Mac</span>
+				<span class="field-help" id="project-mac-help">The agent starts a Mac as needed and copies project files to it. Mac time is billed by the minute.</span>
+			</span>
+			<span class="switch"></span>
+		</button>
 	</form>
 	<footer class="project-actions">
 		<p id="project-error" class="field-error" role="alert"></p>
@@ -716,6 +728,15 @@
 	<button type="button" id="viewer-close" class="icon-btn floating" aria-label="Close">
 		<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
 	</button>
+</dialog>
+
+<dialog id="mac-desktop" aria-label="Cloud Mac">
+	<header>
+		<button class="chip" data-close><svg class="icon" aria-hidden="true"><use href="#i-chevron-left"/></svg>Conversation</button>
+		<button class="chip chip-danger" id="stop-mac">Stop Mac</button>
+	</header>
+	<p class="field-error" id="mac-error" role="alert"></p>
+	<p id="mac-starting" role="status"><span class="spinner" aria-hidden="true"></span>Starting Mac…</p>
 </dialog>
 
 <div id="toast" role="status" aria-live="polite"></div>

@@ -7,7 +7,7 @@ export const MACHINES = {
 	"standard-3": { cpu: 2, memory: 8 },
 	"standard-4": { cpu: 4, memory: 12 },
 };
-export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; defaultModel?: Preferences["model"] | null; machine?: keyof typeof MACHINES };
+export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; defaultModel?: Preferences["model"] | null; machine?: keyof typeof MACHINES; mac?: boolean };
 // Sessions created before project connections have no scope and use their original account grants.
 export type Setup = Pick<Project, "repo" | "branch" | "accountCheckout" | "machine"> & { scope?: string; connections: string[]; instructions?: string; reader?: string };
 export type NewSession = Partial<Preferences> & { projectId: string | null; branch?: string; connections?: string[]; off?: string[] };
@@ -22,15 +22,15 @@ export function validBranch(branch: unknown): branch is string {
 }
 
 export function parseProject(input: unknown, plans: Plans = PUBLIC_PLANS): Omit<Project, "id"> | { error: string } {
-	const { name, repo = "", branch = "main", archived = false, accountCheckout = false, defaultModel, machine } = (input ?? {}) as Partial<Project>;
+	const { name, repo = "", branch = "main", archived = false, accountCheckout = false, defaultModel, machine, mac } = (input ?? {}) as Partial<Project>;
 	const title = typeof name === "string" ? name.trim() : "";
 	if (!title || title.length > 64 || /\p{Cc}/u.test(title) || title.toLowerCase() === "no project") return { error: "Choose a project name of 1 to 64 characters other than “No project”." };
 	if (typeof repo !== "string" || (repo && (!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[\w.-]{1,100}$/.test(repo) || /\/\.{1,2}$/.test(repo)))) return { error: "Use a GitHub repository like owner/repo." };
 	if (!validBranch(branch)) return { error: "Enter a valid branch name." };
-	if (typeof archived !== "boolean" || typeof accountCheckout !== "boolean") return { error: "Check the project settings and try again." };
+	if (typeof archived !== "boolean" || typeof accountCheckout !== "boolean" || (mac !== undefined && typeof mac !== "boolean")) return { error: "Check the project settings and try again." };
 	if (defaultModel != null && !planFor(defaultModel, plans)) return { error: "Choose an available default model." };
 	if (machine !== undefined && (typeof machine !== "string" || !Object.hasOwn(MACHINES, machine))) return { error: "Choose a machine size." };
-	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout, ...(defaultModel !== undefined && { defaultModel }), ...(machine && { machine }) };
+	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout, ...(defaultModel !== undefined && { defaultModel }), ...(machine && { machine }), ...(mac !== undefined && { mac }) };
 }
 
 export function parseSession(input: unknown, plans: Plans = PUBLIC_PLANS): NewSession | undefined {

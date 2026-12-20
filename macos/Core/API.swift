@@ -40,12 +40,14 @@ struct Me: Decodable {
 	let providers: [ModelProvider]
 	private var connections: [Plan: PlanInfo] = [:]
 	let billing: Bool?
+	let mac: Bool?
 
-	private enum CodingKeys: CodingKey { case profile, providers, billing }
+	private enum CodingKeys: CodingKey { case profile, providers, billing, mac }
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)
 		profile = try c.decodeIfPresent(Profile.self, forKey: .profile)
 		billing = try c.decodeIfPresent(Bool.self, forKey: .billing)
+		mac = try c.decodeIfPresent(Bool.self, forKey: .mac)
 		let catalog = try c.decodeIfPresent([ModelProvider].self, forKey: .providers) ?? []
 		// A null connection offers sign-in. A missing key or an unfamiliar sign-in flow does not.
 		let plans = try decoder.container(keyedBy: Plan.self)
@@ -178,6 +180,7 @@ struct Project: Decodable, Identifiable, Hashable {
 	var branch: String
 	var defaultModel: String?
 	var machine: String
+	var mac: Bool?
 	// New sessions read the repository with the person's own GitHub sign-in (src/projects.ts). Archiving or restoring
 	// sends the whole project back, so it must keep this as it was. A fixture written before it existed has none.
 	var accountCheckout = false
@@ -191,10 +194,11 @@ struct Project: Decodable, Identifiable, Hashable {
 		branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? "main"
 		defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel)
 		machine = try c.decodeIfPresent(String.self, forKey: .machine) ?? Self.defaultMachine
+		mac = try c.decodeIfPresent(Bool.self, forKey: .mac)
 		accountCheckout = try c.decodeIfPresent(Bool.self, forKey: .accountCheckout) ?? false
 	}
 
-	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, defaultModel, machine, accountCheckout }
+	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, defaultModel, machine, mac, accountCheckout }
 }
 struct ProviderInfo: Decodable, Identifiable { let id: String; let title: String }
 // An MCP server as GET /api/mcp lists it (McpServerInfo in src/mcp.ts). `name` is the key the agent calls it by.
@@ -349,6 +353,28 @@ final class API {
 
 	func signOut() async {
 		_ = try? await transport.data(for: request("POST", "/auth/signout"))
+	}
+}
+
+// The shared desktop viewer authenticates like the page. Parse a host-only session cookie, never a URL with a token.
+struct MacViewer {
+	let url: URL
+	let cookie: HTTPCookie
+
+	@MainActor init?(api: API, session: String) {
+		guard let token = api.token, api.base.scheme == "https", api.base.host != nil,
+			let url = URL(string: "/mac.html#\(session)", relativeTo: api.base)?.absoluteURL else { return nil }
+		let headers = ["Set-Cookie": "__Host-th-session=\(token); Path=/; Secure; HttpOnly; SameSite=Lax"]
+		guard let cookie = HTTPCookie.cookies(withResponseHeaderFields: headers, for: url).first,
+			cookie.isHTTPOnly, cookie.isSecure, cookie.value == token else { return nil }
+		self.url = url
+		self.cookie = cookie
+	}
+
+	func allows(_ destination: URL?) -> Bool {
+		guard let destination else { return false }
+		return destination.scheme == url.scheme && destination.host?.lowercased() == url.host?.lowercased()
+			&& (destination.port ?? 443) == (url.port ?? 443)
 	}
 }
 

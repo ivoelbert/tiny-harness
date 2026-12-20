@@ -54,6 +54,7 @@ actor Demo: Transport {
 		me["providers"] = offered
 		catalog = (try? JSONDecoder().decode([ModelProvider].self, from: JSONSerialization.data(withJSONObject: offered))) ?? []
 		if state.contains("no-billing") { me["billing"] = false }
+		if state.contains("mac") { me["mac"] = true }
 		self.me = me
 		var bill = read("billing.json") as? [String: Any] ?? [:]
 		if state.contains("billing-pending") {
@@ -80,6 +81,9 @@ actor Demo: Transport {
 			}
 		}
 		projects = empty ? [] : read("projects.json") as? [[String: Any]] ?? []
+		if state.contains("mac"), let index = projects.firstIndex(where: { $0["id"] as? String == "p-harness" }) {
+			projects[index]["mac"] = true
+		}
 		servers = read("mcp.json") as? [[String: Any]] ?? []
 		channels = read("channels.json") as? [[String: Any]] ?? []
 		if !empty && !state.contains("slack-empty") && !state.contains("slack-disabled") { slack = ["p-harness": ["C2", "C4"]] }
@@ -200,6 +204,10 @@ actor Demo: Transport {
 			return [:] as [String: Any]
 		case ("POST", "sessions", 3) where at(2) == "messages": return try message(at(1)!, body)
 		case ("POST", "sessions", 3) where at(2) == "fork": return try fork(at(1)!, turn: body["turn"] as? Int)
+		case ("DELETE", "sessions", 3) where at(2) == "mac":
+			guard at(1) == "s-flaky", state.remove("mac") != nil else { throw none }
+			emit("s-flaky", ["type": "harness.mac", "state": "stopped"])
+			return ["stopped": true]
 		case ("DELETE", "sessions", 4) where at(2) == "queue":
 			let id = at(1)!, queued = at(3)!
 			guard let index = queues[id]?.firstIndex(where: { $0["id"] as? String == queued }) else { return ["removed": false] }
@@ -574,7 +582,10 @@ actor Demo: Transport {
 		let key = UUID()
 		let (stream, listener) = AsyncThrowingStream<String, Error>.makeStream()
 		for entry in log(id) where entry.seq > after { Self.send(listener, entry.seq, entry.event) }
-		Self.send(listener, nil, ["type": "harness.caught_up", "running": row["running"] as? Bool ?? false])
+		var snapshot: [String: Any] = ["type": "harness.caught_up", "running": row["running"] as? Bool ?? false]
+		// Stay at startup: a ready Mac would open a network connection to the desktop viewer.
+		if id == "s-flaky", state.contains("mac") { snapshot["mac"] = "starting" }
+		Self.send(listener, nil, snapshot)
 		listeners[id, default: [:]][key] = listener
 		// The Worker says it is still there every few seconds, and the app takes a silent stream for a dead one.
 		let alive = Task {
@@ -622,11 +633,12 @@ actor Demo: Transport {
 		let machine = body["machine"] as? String ?? Project.defaultMachine
 		guard Project.machines.contains(where: { $0.value == machine }) else { throw Refusal(message: "Choose a machine size.") }
 		let index = projects.firstIndex { $0["id"] as? String == id }
-		let saved: [String: Any] = [
+		var saved: [String: Any] = [
 			"id": id ?? self.id("project"), "name": name, "repo": body["repo"] ?? "", "branch": branch, "archived": body["archived"] ?? false,
 			"accountCheckout": body["accountCheckout"] ?? false, "machine": machine,
 			"defaultModel": body["defaultModel"] ?? index.flatMap { projects[$0]["defaultModel"] } ?? NSNull(),
 		]
+		saved["mac"] = body["mac"]
 		if let index { projects[index] = saved } else { projects.append(saved) }
 		return saved
 	}

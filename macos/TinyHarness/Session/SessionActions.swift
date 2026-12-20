@@ -24,6 +24,7 @@ struct SessionActions: View {
 			Button("Rename") { app.renaming = row.id }
 			if app.shown == row.id { Button("Session Settings…") { app.sheet = .settings } }
 		}
+		if app.shown == row.id, app.current.mac != nil { Button("Show Mac…") { app.sheet = .mac } }
 		// A thread stays with its session, so it does not move by itself.
 		if !thread && archive == nil {
 			Menu("Move to Project") {

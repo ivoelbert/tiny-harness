@@ -21,7 +21,7 @@ const hooks = registerHooks({
 const { Accounts } = await import("../src/accounts.ts");
 const { Session } = await import("../src/session.ts");
 const { Registry } = await import("../src/registry.ts");
-const { GitHubEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } = await import("../src/egress.ts");
+const { GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } = await import("../src/egress.ts");
 const { CHECKOUT, GitEgress, GIT_HOST } = await import("../src/checkout.ts");
 const { catalogEntry } = await import("../src/catalog.ts");
 const { default: worker, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
@@ -86,6 +86,7 @@ class Machine {
 	setInactivityTimeout() {}
 	interceptOutboundHttp(host, handler) {
 		if (host === GIT_HOST) this.git = handler;
+		if (host === "mac.internal") this.mac = handler;
 		if (host === "secrets.internal") this.secrets = handler;
 		if (host === "schedules.internal") this.schedules = handler;
 		if (host === "threads.internal") this.threads = handler;
@@ -161,7 +162,7 @@ function family() {
 	const ctx = { storage: storage(), waitUntil: (p) => { void p; } };
 	ctx.storage.kv.put("claude", { expiresAt: Date.now() + 60000 });
 	function get(id) {
-		const handlers = { GitEgress, GitHubEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress };
+		const handlers = { GitEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress };
 		const exports = new Proxy({}, { get: (_, name) => handlers[name] ? options => new handlers[name]({ ...options, waitUntil: ctx.waitUntil }, env) : () => ({}) });
 		if (!contexts.has(id)) contexts.set(id, { ...ctx, id, storage: storage(), container: new Machine(), exports, blockConcurrencyWhile: (f) => f() });
 		if (!sessions.has(id)) sessions.set(id, new Session(contexts.get(id), env));
@@ -185,6 +186,134 @@ function family() {
 	const store = (id = root) => contexts.get(id).storage.kv;
 	return { env, get, root, machine, events, registry, finish, api, store, registryStore: ctx.storage, rootStore: store(), restart(id = root) { sessions.delete(id); return get(id); } };
 }
+
+async function macSession(t, respond = () => undefined) {
+	const f = family();
+	const user = crypto.randomUUID(), token = crypto.randomUUID();
+	Object.assign(f.env, { MAC_USER_ID: user, NAMESPACE_TOKEN: token });
+	const secret = await f.registry.signedIn({ name: "Owner", email: "me@example.org", provider: "github" });
+	const settings = { name: "Mobile", repo: "", branch: "main", accountCheckout: false, archived: false };
+	const project = f.registry.saveProject(null, { ...settings, mac: true });
+	assert.equal(f.registry.saveProject(project.id, settings).mac, true);
+	const { session: { id }, setup } = f.registry.create({ projectId: project.id });
+	f.get(id).setOwner(user, { provider: "claude", setup });
+	const methods = [], commands = [];
+	const instance = { metadata: { instanceId: "one", deadline: new Date(Date.now() + 3600000) }, extendedMetadata: { commandServiceEndpoint: "https://us.compute.namespaceapis.com" } };
+	t.mock.method(globalThis, "fetch", async (url, options) => {
+		assert.equal(new URL(url).origin, "https://us.compute.namespaceapis.com");
+		assert.equal(options.headers.authorization, `Bearer ${token}`);
+		const op = url.split("/").at(-1), data = JSON.parse(options.body);
+		methods.push(op);
+		const response = await respond(op);
+		if (response) return response;
+		if (op === "CreateInstance") {
+			assert.deepEqual(data.workloadPermissions, [{ resourceType: "instance", actions: ["get"], resourceId: `unused-${data.experimental.uniqueTag.slice(3)}` }]);
+			instance.workloadPermissions ??= data.workloadPermissions;
+			return Response.json(instance);
+		}
+		assert.equal(data.instanceId, "one");
+		if (op === "DescribeInstance") return Response.json(instance);
+		if (op === "GetVNCConfig") return Response.json({ endpoint: "wss://internal.nscluster.cloud", username: "user", password: "temporary" });
+		if (op === "RunCommandSync") {
+			commands.push(data.command.command);
+			if (data.command.command.at(-1) === "echo ☀") return Response.json({ stdout: btoa("ok"), stderr: btoa("warning"), exitCode: 9 });
+		}
+		return Response.json({});
+	});
+	await f.get(id).send(message("build"), id);
+	const run = () => f.machine(id).mac.fetch(new Request("http://mac.internal/run", { method: "POST", body: "archive", headers: { "X-Mac-Command": Buffer.from("echo ☀").toString("base64") } }));
+	const api = (path, method = "POST", headers = {}) => worker.fetch(new Request(`https://h.example/api/sessions/${id}/mac${path}`, {
+		method, headers: { cookie: `__Host-th-session=${user}.${secret}`, ...headers },
+	}), f.env, {});
+	return { ...f, id, instance, methods, commands, run, api, revoke: () => f.registry.saveProject(project.id, { ...settings, mac: false }) };
+}
+
+test("Mac startup is lazy, the checkout precedes every command, and the desktop follows this session across eviction", async t => {
+	const f = await macSession(t);
+	assert.match(f.machine(f.id).launches[0], /mac run/);
+	assert.equal((await f.api("/desktop")).status, 409);
+	assert.deepEqual(f.methods, []);
+	assert.deepEqual(await (await f.run()).json(), { stdout: "ok", stderr: "warning", exitCode: 9 });
+	f.restart(f.id);
+	assert.equal((await f.run()).status, 200);
+	assert.equal(f.methods.filter(m => m === "CreateInstance").length, 1);
+	assert.equal(f.commands.length, 6);
+	for (const i of [0, 3]) {
+		assert.equal(atob(f.commands[i].at(-2)), "archive");
+		assert.match(f.commands[i+1][2], /rsync .*--delete/);
+		assert.equal(f.commands[i+2].at(-1), "echo ☀");
+	}
+	assert.equal((await f.api("/socket", "GET", { upgrade: "websocket", origin: "https://elsewhere.example" })).status, 403);
+	assert.deepEqual(await (await f.api("/desktop")).json(), { username: "user", password: "temporary" });
+	assert.equal((await f.api("/heartbeat")).status, 200);
+	f.revoke();
+	assert.equal((await f.run()).status, 403);
+	assert.equal((await f.api("/desktop")).status, 409);
+	await f.get(f.id).alarm();
+	assert.equal(f.methods.at(-1), "DestroyInstance");
+	assert.deepEqual(f.events(f.id).filter(e => e.type === "harness.mac").map(e => e.state), ["starting", "ready", "stopped"]);
+});
+
+test("unexpected Namespace grants destroy the Mac before the first byte of the checkout", async t => {
+	const f = await macSession(t);
+	f.instance.workloadPermissions = [{ resourceType: "instance", resourceId: "*", actions: ["get"] }];
+	assert.equal((await f.run()).status, 502);
+	assert.deepEqual(f.methods, ["CreateInstance", "DescribeInstance", "DestroyInstance"]);
+});
+
+test("stopping during Mac creation skips the upload and retries a failed destruction after eviction", async t => {
+	const started = Promise.withResolvers(), release = Promise.withResolvers();
+	let attempts = 0;
+	const f = await macSession(t, async op => {
+		if (op === "CreateInstance") {
+			started.resolve();
+			await release.promise;
+		}
+		if (op === "DestroyInstance" && ++attempts === 1) return new Response(null, { status: 503 });
+	});
+	const run = f.run();
+	await started.promise;
+	assert.equal((await f.run()).status, 409);
+	const stopped = f.get(f.id).stopMac();
+	release.resolve();
+	assert.equal(await stopped, false);
+	assert.equal((await run).status, 502);
+	await f.restart(f.id).alarm();
+	assert.deepEqual(f.methods, ["CreateInstance", "DestroyInstance", "DestroyInstance"]);
+	assert.equal(f.store(f.id).get("mac"), undefined);
+});
+
+test("the alarm renews an active Mac, then forgets it if the provider deadline passed", async t => {
+	const renewed = Date.now() + 3600000;
+	const f = await macSession(t, op => op === "ExtendInstance" ? Response.json({ newDeadline: new Date(renewed) }) : undefined);
+	f.instance.metadata.deadline = new Date(Date.now() + 60000);
+	await f.run();
+	await f.get(f.id).alarm();
+	const store = f.store(f.id), lease = store.get("mac");
+	assert.equal(lease.ready.deadline, renewed);
+	lease.ready.deadline = Date.now() - 1;
+	store.put("mac", lease);
+	await f.restart(f.id).alarm();
+	assert.equal(store.get("mac"), undefined);
+	assert.equal(f.methods.filter(m => m === "ExtendInstance").length, 1);
+});
+
+test("a Mac outlives the agent turn, but not the idle timeout or an explicit stop", async t => {
+	const f = await macSession(t);
+	await f.run();
+	assert.deepEqual(await (await f.api("", "DELETE")).json(), { stopped: true });
+	assert.equal(f.methods.at(-1), "DestroyInstance");
+	delete f.instance.workloadPermissions;
+	await f.run();
+	await f.finish(f.id);
+	assert.equal((await f.run()).status, 403);
+	assert.equal((await f.api("/heartbeat")).status, 200);
+	const store = f.store(f.id);
+	store.put("mac", { ...store.get("mac"), used: Date.now() - 600001 });
+	await f.restart(f.id).alarm();
+	assert.equal(store.get("mac"), undefined);
+	assert.equal(f.methods.filter(m => m === "DestroyInstance").length, 2);
+});
 
 // Slack's API and the stock CLI are the only extra stand-ins. Drive both clients' authorization paths,
 // signed events and the real Registry and Session over the same SQLite stores after eviction.

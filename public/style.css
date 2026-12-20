@@ -331,7 +331,9 @@ input:read-only { color: var(--ink-2); }
 #parent:not([hidden]) + #title::before { content: "/" / ""; margin: 0 10px; color: var(--ink-3); font-weight: 400; }
 #parent:not([hidden]) + #title.renaming { display: flex; align-items: center; }
 #parent:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
-#choose-project { flex: none; }
+#choose-project, #open-mac { flex: none; }
+#open-mac .spinner { margin-inline: 3.5px; }
+#open-mac.starting .icon, #open-mac:not(.starting) .spinner { display: none; }
 #poster { overflow-wrap: anywhere; }
 #starting-point { height: 34px; max-width: 100%; padding: 0 6px; margin: 0 0 18px -6px; gap: 8px; color: var(--ink-2); font-weight: 400; font-size: 14px; }
 #starting-point .branch { max-width: 36%; font-weight: 550; }
@@ -661,7 +663,7 @@ dialog {
 	opacity: 1; transform: none;
 	transition: opacity 0.2s var(--ease), transform 0.25s var(--ease-out), overlay 0.2s allow-discrete, display 0.2s allow-discrete;
 }
-dialog:not(#viewer) { border-top-width: 10px; border-image: linear-gradient(var(--red) 10px, var(--ink) 0) 10 2 2; }
+dialog:not(#viewer, #mac-desktop) { border-top-width: 10px; border-image: linear-gradient(var(--red) 10px, var(--ink) 0) 10 2 2; }
 dialog:not([open]) { opacity: 0; transform: translateY(10px); }
 @starting-style { dialog[open] { opacity: 0; transform: translateY(10px); } }
 dialog::backdrop { background: var(--scrim); opacity: 1; transition: opacity 0.2s, overlay 0.2s allow-discrete, display 0.2s allow-discrete; }
@@ -708,6 +710,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 #project-editor h2 { margin-bottom: 0; }
 #project-form { display: grid; gap: 10px; padding-bottom: 16px; }
 #project-form .field { min-width: 0; gap: 4px; }
+#project-mac { display: flex; align-items: center; gap: 16px; padding-block: 4px; }
+#project-mac:hover .field-help { color: var(--ink-2); }
 #schedule-message summary { min-height: 30px; font-weight: 500; }
 #schedule-message summary:hover { color: var(--ink); }
 #repo-help { overflow-wrap: anywhere; }
@@ -891,6 +895,22 @@ details.sub .form-grid { margin-top: 12px; }
 #viewer img { display: block; max-width: calc(100vw - 36px); max-height: calc(100dvh - 36px); }
 #viewer-close { position: absolute; top: -14px; right: -14px; }
 
+/* Give the Mac the whole screen without moving the conversation underneath. */
+#mac-desktop { width: 100%; height: 100dvh; max-width: none; max-height: none; border: 0; padding-bottom: env(safe-area-inset-bottom); }
+#mac-desktop[open] { display: flex; flex-direction: column; }
+/* The frame is removed on close; don't fade out an empty sheet. */
+#mac-desktop:not([open]), #mac-desktop:not([open])::backdrop { transition: none; }
+#mac-desktop header {
+	display: flex; align-items: center; justify-content: space-between; padding: 6px max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
+	border-bottom: var(--hair);
+}
+#mac-desktop .chip, #open-mac { height: 38px; }
+#stop-mac::before { content: ""; width: 9px; height: 9px; background: currentColor; }
+#stop-mac:disabled::before { animation: quarter 0.9s var(--ease) infinite; }
+#mac-error { margin: 0; padding: 8px 16px; background: var(--danger-soft); overflow-wrap: anywhere; }
+#mac-starting { display: flex; align-items: center; gap: 12px; margin: auto; color: var(--ink-2); }
+#mac-desktop iframe { width: 100%; flex: 1; min-height: 0; border: 0; }
+
 /* ---- Schedules ---- */
 
 /* The calendar takes the open session's place. Upcoming and finished runs are black: an outline until a run
@@ -898,7 +918,7 @@ details.sub .form-grid { margin-top: 12px; }
    is the red square. Schedules are told apart by name, never by color. */
 #calendar { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 #app:not(.schedules) :is(#calendar, #schedules-title) { display: none; }
-#app.schedules :is(.crumb, #live-mark, #choose-project, #session-menu-button, #scroll, #dock) { display: none; }
+#app.schedules :is(.crumb, #live-mark, #choose-project, #open-mac, #session-menu-button, #scroll, #dock) { display: none; }
 #schedules-title { margin: 0; font: 600 16.5px/1.2 var(--sans); letter-spacing: -0.015em; }
 a.side-link { text-decoration: none; }
 .side-link[aria-current] { background: var(--fill); box-shadow: inset 3px 0 0 var(--ink); }

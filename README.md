@@ -36,6 +36,8 @@ The fork starts its own project machine when you send a message. Queued messages
 
 New sessions default to **2 vCPUs and 8 GiB of memory** (Standard 3). Choose a different **Machine size** in project settings for new sessions and their threads. Larger machines cost more.
 
+For Apple development, the deployment owner can also turn on **Allow a cloud Mac** in project settings. Ask Claude, Codex or Gemini to build the app in Xcode or open it in Simulator. A **Mac** button appears when the agent starts the Mac. Open its desktop from the web, Mac or iPhone. **Stop Mac** deletes it immediately. Closing the desktop leaves it available for ten idle minutes. [Setup and limits](docs/mac.md).
+
 Connect services separately in each project, even when you use the same provider. A new session starts with that project's connected services, minus any you switch off. Moving a session only changes where it appears. Existing sessions keep their original connections, including account connections for sessions created before project-specific sign-ins.
 
 ## Project secrets
@@ -87,6 +89,7 @@ Keep unrelated work in separate projects. Agents can read other unarchived conve
 - **Providers** (`src/providers.ts`): the Worker decides which providers an account can use. The same catalog supplies models, effort levels, image and fork support, and usage labels to all three apps and validates choices for sessions, threads and schedules.
 - **Registry** (`src/registry.ts`): one Durable Object per account for its profile, sign-ins, sessions, projects and account MCP servers. It checks the selected plan before starting work. Each project stores its own MCP servers in a separate Registry named for the account and project.
 - **Session** (`src/session.ts`): one Durable Object per session. It owns the workspace container, streams events to the apps and keeps a SQLite log for replay.
+- **Cloud Mac** (`src/mac.ts`): the session can rent a disposable Namespace Mac. `mac run` copies the Linux working tree before each command, and `mac get` copies a file back. Only the Linux workspace gets a snapshot.
 - **Container** (`Dockerfile`): Debian with Node, Python, git, GitHub's `gh`, Claude Code, and Playwright with Chromium. Bash commands run in the foreground by default. Each turn installs `job` (`src/jobs.ts`) for explicit background work: start, wait, check status or stop. A job keeps the last 8 KiB of output and runs for at most an hour while the machine is awake.
 - **CLI location**: Claude Code runs in the workspace (`src/claudeTurn.ts`). Its login runs separately (`src/login.ts`). Codex and Antigravity each run in a private home (`src/runner.ts`) that keeps sign-in and conversation history outside the workspace. Their Bash calls go through the Worker to the session’s workspace. Claude uses this same route for turns with project secrets so the Worker can mask output before the CLI records it.
 - **Turn** (`src/process.ts`, `src/events.ts`): a detached process writes JSON events to a file. The Session translates the CLI’s output into the shared transcript and checks the process and file size every 15 seconds. After a disconnect it reads from the last saved byte rather than running the command again.
@@ -100,6 +103,8 @@ Keep unrelated work in separate projects. Agents can read other unarchived conve
 ## Security model
 
 The agent runs arbitrary commands with open internet access. The Worker keeps plan and connection credentials outside the session container. Project secrets are the explicit exception.
+
+- **Cloud Mac**: only an interactive session in its original, opted-in project can start a Mac. Namespace receives the synced files. The Worker verifies the guest's restricted permissions before syncing and keeps the Namespace token out of both machines and the desktop viewer. Don't put secrets in synced files or sign in on the remote desktop.
 
 - **Project secrets** (`src/secrets.ts`): the Worker derives a key per account and project from `MCP_KEY` with HKDF-SHA-256 and encrypts each value with AES-256-GCM, authenticating its name and version. The registry stores ciphertext and metadata. The settings API never returns a value. The Session checks the project and version for each command and passes values as environment variables only to that command.
 
@@ -243,6 +248,10 @@ The stock CLI manages its own login in a Linux keyring and keeps conversation hi
 
 The machine sleeps after ten idle minutes. After 30 days without a new save, its disk expires and you need to sign in again. Disconnecting ChatGPT stops Codex turns and discards the keyring password and private history. Messages and project files stay. Cloudflare can retain earlier snapshots for up to 30 days. Disconnect before running `npx wrangler secret delete CODEX_USER_ID`.
 
+### Personal cloud Macs, optional
+
+Set `MAC_USER_ID` and `NAMESPACE_TOKEN` as [described here](docs/mac.md). Namespace charges separately from Cloudflare. Without both secrets, no account can start a Mac.
+
 ### Cloudflare spend, optional
 
 On the web, Mac and iPhone, the account menu offers **Debug** to one tiny-harness account. Opening it reads the current Workers Paid subscription and [daily billable usage](https://developers.cloudflare.com/billing/manage/billable-usage/) from Cloudflare. The total includes the fixed Workers plan and reported Workers, Containers and Durable Objects charges **across the Cloudflare account**. It cannot separate applications sharing those products. It excludes other products, taxes and credits. A cycle with no reported usage shows “Pending” until Cloudflare posts a reading.
@@ -278,6 +287,8 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `POST /api/sessions/<id>/messages` while busy | Include `queue: true` and a fresh UUID in `followupId` to send into the running turn. Render `harness.followup` and any subsequent `harness.user` with that ID as one message. Without the UUID, `queue: true` requests a separate turn |
 | `DELETE /api/sessions/<id>/queue/<message>` | Remove a queued message by its `harness.queued` event's `id` |
 | `POST /api/sessions/<id>/stop` | Stop the running turn or wait and cancel pending messages |
+| `DELETE /api/sessions/<id>/mac` | Stop the cloud Mac independently of the turn |
+| `POST /api/sessions/<id>/mac/desktop`, `GET /api/sessions/<id>/mac/socket`, `POST /api/sessions/<id>/mac/heartbeat` | Connect to the running Mac, proxy its WebSocket and keep it awake while visible |
 | `GET /api/sessions/<id>/stream?after=<seq>` | Server-sent events: stored events after `seq`, then live ones |
 | `PUT /api/sessions/<id>/mcp` | Choose allowed servers with `{"on": ["datadog"]}` or exclude servers with `{"off": ["github"]}`. Moving the session never changes which connections it draws from |
 | `GET /api/schedules`, `POST /api/schedules` | List schedules with their settings, next run and pending proposal, or create one: `{"name", "prompt", "repeat", "timezone", "projectId", "model", "effort", "on"}`. `model` and `effort` accept the same choices as a new session on this account. `repeat` is `{"days": ["mon", "fri"], "at": "09:00"}`, `{"hours": 6, "at": "03:00"}`, or `{"monthDay": 1, "at": "08:00"}` |

@@ -13,6 +13,7 @@ struct ProjectEditorSheet: View {
 	@State private var accountCheckout = false
 	@State private var defaultModel: String?
 	@State private var machine = Project.defaultMachine
+	@State private var mac = false
 	@State private var error: String?
 	@State private var saving = false
 	@State private var picking = false
@@ -69,6 +70,14 @@ struct ProjectEditorSheet: View {
 			} footer: {
 				SheetNote(text: "For new sessions and Slack. With Last used, Slack picks a connected plan.")
 			}
+			if app.me?.mac == true {
+				Section {
+					Toggle("Allow a cloud Mac", isOn: $mac)
+						.accessibilityIdentifier("project-mac")
+				} footer: {
+					SheetNote(text: "The agent can copy project files to a temporary Mac. Namespace bills by the minute while it runs.")
+				}
+			}
 			Section {
 				Picker("Machine size", selection: $machine) {
 					ForEach(Project.machines, id: \.value) { Text($0.label).tag($0.value) }
@@ -97,8 +106,10 @@ struct ProjectEditorSheet: View {
 				accountCheckout = project.accountCheckout
 				defaultModel = project.defaultModel
 				machine = project.machine
+				mac = project.mac == true
 			}
-			naming = true
+			// Leave room for the settings below the name when editing on iPhone.
+			naming = project == nil || !Th.phone
 		}
 	}
 
@@ -123,7 +134,7 @@ struct ProjectEditorSheet: View {
 		guard !saving else { return }
 		save([
 			"name": name, "repo": repo, "accountCheckout": accountCheckout, "branch": branch.trimmingCharacters(in: .whitespacesAndNewlines),
-			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine,
+			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine, "mac": mac,
 		])
 	}
 

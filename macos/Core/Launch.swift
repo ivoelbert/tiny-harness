@@ -40,6 +40,7 @@ enum Launch {
 		switch env["TH_DEMO_SHEET"] {
 		case "plans": app.sheet = .plans
 		case "settings": app.sheet = .settings
+		case "mac": if app.me?.mac == true, app.shown == "s-flaky" { app.sheet = .mac }
 		case "connections": app.sheet = .connections(nil)
 		case "billing": if app.me?.billing == true { app.sheet = .billing }
 		case "project-connections": app.sheet = .connections(project)

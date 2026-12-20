@@ -49,6 +49,7 @@ async function follow(session) {
 			delay = 500;
 			const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
 			let buffer = "";
+			let caughtUp = false;
 			for (;;) {
 				const { value, done } = await reader.read();
 				if (done) break;
@@ -62,7 +63,17 @@ async function follow(session) {
 					const data = /^data: (.*)$/m.exec(frame)?.[1];
 					if (data === undefined) continue;
 					if (id) session.lastSeq = Number(id);
-					show(JSON.parse(data));
+					const event = JSON.parse(data);
+					// Replay can describe an old Mac, even on reconnect. Only the snapshot and later events count.
+					if (event.type === "harness.mac") {
+						if (caughtUp) setMac(event.state);
+						continue;
+					}
+					if (event.type === "harness.caught_up") {
+						caughtUp = true;
+						setMac(event.mac);
+					}
+					show(event);
 				}
 			}
 		} catch {
@@ -91,6 +102,7 @@ const SIGN_IN_ERRORS = {
 let signIns = null;
 async function showSignIn(reason = "") {
 	voice.cancel();
+	setMac();
 	state.current.stream?.abort();
 	state.current = blankSession(null);
 	opened.clear();
@@ -288,6 +300,62 @@ $("open-mcp").addEventListener("click", () => {
 	$("app").classList.remove("menu-open");
 	openConnections();
 });
+
+// ---- The open session’s cloud Mac ----
+
+const desktop = $("mac-desktop");
+const openMac = $("open-mac");
+const stopMac = $("stop-mac");
+let stoppingMac;
+
+function setMac(status) {
+	openMac.hidden = status !== "ready" && status !== "starting";
+	if (openMac.hidden) {
+		stoppingMac = null;
+		stopMac.disabled = false;
+		desktop.close();
+	}
+	const starting = status === "starting";
+	openMac.classList.toggle("starting", starting);
+	openMac.title = starting ? "Mac is starting" : "Open Mac desktop";
+	$("mac-starting").hidden = !starting;
+	renderDesktop();
+}
+
+// Leaving the desktop ends its connection and heartbeat, not the Mac. A stream reconnect keeps the same frame.
+function renderDesktop() {
+	const shown = desktop.querySelector("iframe");
+	if (!desktop.open || !$("mac-starting").hidden) return shown?.remove();
+	if (shown) return;
+	const frame = el("iframe");
+	frame.title = "Mac desktop";
+	frame.src = `/mac.html#${state.current.id}`;
+	desktop.append(frame);
+}
+
+openMac.onclick = () => {
+	voice.cancel();
+	$("mac-error").textContent = "";
+	desktop.showModal();
+	renderDesktop();
+};
+desktop.onclose = renderDesktop;
+stopMac.onclick = async () => {
+	stopMac.disabled = true;
+	$("mac-error").textContent = "";
+	const request = (stoppingMac = api("DELETE", `/sessions/${state.current.id}/mac`));
+	try {
+		const { stopped } = await request;
+		if (!stopped) throw new Error("Could not stop the Mac. Try again.");
+		if (stoppingMac === request) setMac();
+	} catch (error) {
+		if (stoppingMac !== request) return;
+		stoppingMac = null;
+		stopMac.disabled = false;
+		if (desktop.open) $("mac-error").textContent = error.message;
+		else toast(error.message, "alert");
+	}
+};
 
 // ---- Sessions ----
 
@@ -565,6 +633,7 @@ function renderWorkspace() {
 
 function openSession(id, { history: how = "replace", projectId = null, carryDraft = false } = {}) {
 	voice.cancel();
+	setMac();
 	state.view = "session";
 	$("app").classList.remove("schedules");
 	$("open-schedules").removeAttribute("aria-current");

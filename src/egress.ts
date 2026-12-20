@@ -6,6 +6,7 @@ import { appsOf, catalogEntry } from "./catalog";
 import { githubToken } from "./checkout";
 import { authorize, claudeFor } from "./claude";
 import { ANTHROPIC_HOST } from "./claudeTurn";
+import { MAC_LIMIT } from "./mac";
 import { MCP_HOST, parseRoute, redact, summary, toKey } from "./mcp";
 import { connectionRegistry } from "./projects";
 import { modelChoices, plansFor } from "./providers";
@@ -17,6 +18,32 @@ import { SECRET_LOOKAHEAD, parseSecretProposal } from "./secrets";
 import type { Session } from "./session";
 import { MAX_THREAD_PROMPT_CHARS, MAX_WAIT_SECONDS, parseThread, parseThreadMessage, threadChoices, waitSeconds, type NewThread } from "./threads";
 import { fallbackTitle } from "./title";
+
+export const MAC_HOST = "mac.internal";
+export class MacEgress extends WorkerEntrypoint<Env, { user: string; session: string }> {
+	async fetch(request: Request): Promise<Response> {
+		const { user, session } = this.ctx.props;
+		const target = this.env.SESSION.get(this.env.SESSION.idFromString(session));
+		const url = new URL(request.url);
+		if (request.method === "POST" && url.pathname === "/stop") return target.macCommand(user, "stop");
+		if (request.method === "GET" && url.pathname === "/file") {
+			const path = url.searchParams.get("path");
+			if (path && path.length <= 4096 && !path.includes("\0")) return target.macCommand(user, "file", path);
+		}
+		if (request.method === "POST" && url.pathname === "/run" && request.body) {
+			if (Number(request.headers.get("content-length")) > MAC_LIMIT) return new Response("Compressed workspace exceeds 32 MiB.", { status: 413 });
+			let command: string;
+			try {
+				const bytes = atob(request.headers.get("x-mac-command") ?? "");
+				command = bytes.length <= 8192 ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(bytes, c => c.charCodeAt(0))) : "";
+			} catch {
+				command = "";
+			}
+			if (command.trim() && !command.includes("\0")) return target.macCommand(user, "run", command, request.body);
+		}
+		return new Response("Use mac run 'command', mac get /tmp/file [local-path] or mac stop.", { status: url.pathname === "/" ? 200 : 400 });
+	}
+}
 
 // Receives what Claude Code sends to http://anthropic.internal and adds the session owner's Claude credential.
 export class AnthropicEgress extends WorkerEntrypoint<Env, { user?: string }> {

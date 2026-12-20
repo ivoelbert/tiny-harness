@@ -1,4 +1,5 @@
 node_modules/
+public/novnc.js
 .wrangler/
 .dev.vars*
 .env*

@@ -151,6 +151,13 @@ final class SessionModel {
 	var ready: Bool
 	var sending = false
 	var stopping = false
+	enum MacState: String { case starting, ready }
+	private(set) var mac: MacState? {
+		// A late confirmation or DELETE response must not stop or hide a replacement Mac.
+		didSet { if mac == nil { macStop = nil } }
+	}
+	private var macStop: UUID?
+	var stoppingMac: Bool { macStop != nil }
 	private(set) var forking: Int?
 	var started = false
 	var draft = ""
@@ -297,6 +304,7 @@ final class SessionModel {
 	func unfollow() {
 		task?.cancel()
 		task = nil
+		mac = nil
 	}
 
 	private func read(_ request: URLRequest) async throws {
@@ -310,13 +318,18 @@ final class SessionModel {
 		guard status == 200 else { throw APIError(message: "The stream failed (\(status)).") }
 		// A frame is "id: <seq>" then "data: <json>". Lines arrive without the blank line between frames.
 		var seq: Int?
+		var caughtUp = false
 		for try await line in lines {
 			heard = Date()
 			if line.hasPrefix("id: ") { seq = Int(line.dropFirst(4)) }
 			else if line.hasPrefix("data: ") {
 				if let seq { lastSeq = seq }
 				seq = nil
-				if let event = try? JSONSerialization.jsonObject(with: Data(line.utf8.dropFirst(6))) as? [String: Any] { apply(event) }
+				guard let event = try? JSONSerialization.jsonObject(with: Data(line.utf8.dropFirst(6))) as? [String: Any] else { continue }
+				// Even on reconnect, only the snapshot and events after it describe a Mac we can still reach.
+				if event["type"] as? String == "harness.caught_up" { caughtUp = true }
+				if !caughtUp && event["type"] as? String == "harness.mac" { continue }
+				apply(event)
 			}
 		}
 	}
@@ -465,7 +478,10 @@ final class SessionModel {
 			guard let turn = event["turn"] as? Int, let until = event["until"] as? Double,
 				let index = items.lastIndex(where: { $0.turn == turn }) else { break }
 			items[index].savedUntil = Date(timeIntervalSince1970: until / 1000)
+		case "harness.mac":
+			mac = (event["state"] as? String).flatMap(MacState.init(rawValue:))
 		case "harness.caught_up":
+			mac = (event["mac"] as? String).flatMap(MacState.init(rawValue:))
 			if sent == nil { setRunning(event["running"] as? Bool ?? false) }
 			if !running { settlePending(); summary = nil }
 			else if startedAt == nil { startedAt = Date() }
@@ -801,6 +817,21 @@ final class SessionModel {
 			queued[index].cancelling = false
 			app?.report(error)
 		}
+	}
+
+	func stopMac() async {
+		guard let app, let id, mac != nil, !stoppingMac else { return }
+		let request = UUID()
+		macStop = request
+		defer { if macStop == request { macStop = nil } }
+		let sure = await Platform.confirm(Question(title: "Stop this Mac?", message: "The Mac and any changes saved only on it will be lost.", confirm: "Stop Mac"))
+		guard sure, macStop == request else { return }
+		do {
+			let reply = try await app.api.object("DELETE", "/sessions/\(id)/mac")
+			guard macStop == request else { return }
+			guard reply["stopped"] as? Bool == true else { return app.report("The Mac couldn’t be stopped. Try again.") }
+			mac = nil
+		} catch { if macStop == request { app.report(error) } }
 	}
 
 	func stop() async {

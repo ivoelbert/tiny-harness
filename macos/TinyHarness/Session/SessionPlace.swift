@@ -45,6 +45,13 @@ struct SessionPlace: View {
 		// A thread is read under its session, and a session under its project.
 		.navigationSubtitle(parent.map { Words.title($0.title) } ?? project?.name ?? "")
 		.toolbar {
+			if let mac = session.mac {
+				ToolbarItem(placement: .primaryAction) {
+					Button("Mac", systemImage: "desktopcomputer") { app.sheet = .mac }
+						.help(mac == .starting ? "Cloud Mac starting" : "Show Mac desktop")
+						.accessibilityIdentifier("session-mac")
+				}
+			}
 			ToolbarItem(placement: .primaryAction) {
 				if let row {
 					Menu { SessionActions(app: app, row: row) } label: { Label("Session", systemImage: "ellipsis") }
