@@ -2,20 +2,31 @@ name: iPhone TestFlight
 
 on:
   workflow_call:
+    inputs:
+      verify_only:
+        type: boolean
+        required: true
+    secrets:
+      ASC_KEY_ID:
+        required: true
+      ASC_ISSUER_ID:
+        required: true
+      ASC_PRIVATE_KEY:
+        required: true
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: testflight
+  group: ${{ inputs.verify_only && 'testflight-check' || 'testflight' }}
   cancel-in-progress: false
 
 jobs:
   release:
     if: github.ref == 'refs/heads/main'
     environment: testflight
-    runs-on: macos-26
+    runs-on: ${{ inputs.verify_only && 'ubuntu-latest' || 'macos-26' }}
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v6
@@ -24,13 +35,15 @@ jobs:
           persist-credentials: false
       # Signing the archive would require a development profile and a registered device.
       - name: Archive without signing
+        if: ${{ !inputs.verify_only }}
         run: |
           build=$(git rev-list --count HEAD)
           echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
           xcodebuild -project macos/TinyHarness.xcodeproj -scheme Phone -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/Phone.xcarchive" CURRENT_PROJECT_VERSION="$build" CODE_SIGNING_ALLOWED=NO -quiet archive
-      - name: Sign, upload and verify Team access
+      - name: ${{ inputs.verify_only && 'Check App Store Connect access' || 'Sign, upload and verify Team access' }}
         env:
+          VERIFY_ONLY: ${{ inputs.verify_only }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}

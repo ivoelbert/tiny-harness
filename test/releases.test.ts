@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { changes } from "../.github/changes.mjs";
 
@@ -24,6 +25,48 @@ test("tests, fixtures and release automation exercise checks without deploying",
 	assert.deepEqual(selected("test/oauth.test.ts"), ["checkWeb"]);
 	assert.deepEqual(selected("macos/CoreTests/AppTests.swift"), ["checkCore"]);
 	assert.deepEqual(selected("macos/Fixtures/providers.json"), ["checkWeb", "checkCore"]);
-	assert.deepEqual(selected(".github/workflows/ci.yml"), ["checkWeb", "checkCore", "checkMac", "checkPhone"]);
-	assert.deepEqual(selected(".github/testflight.mjs"), ["checkWeb", "checkPhone"]);
+	assert.deepEqual(selected(".github/workflows/ci.yml"), ["verifyCloudflare", "verifyApple", "checkWeb", "checkCore", "checkMac", "checkPhone"]);
+	assert.deepEqual(selected(".github/workflows/deploy.yml"), ["verifyCloudflare", "checkWeb"]);
+	for (const file of [".github/workflows/phone.yml", ".github/testflight.mjs"]) {
+		assert.deepEqual(selected(file), ["verifyApple", "checkWeb", "checkPhone"]);
+	}
+	// A real release already exercises its own credentials.
+	assert.deepEqual(selected("public/app.js", ".github/workflows/deploy.yml"), ["web", "checkWeb"]);
+	assert.deepEqual(selected("macos/Phone/Home.swift", ".github/testflight.mjs"), ["phone", "checkWeb", "checkPhone"]);
+});
+
+// Use an isolated process so the release script never sees real credentials or reaches Apple.
+test("the TestFlight access check signs a single read and reports rejected credentials", () => {
+	const script = `
+		import assert from "node:assert/strict";
+		import { generateKeyPairSync, verify } from "node:crypto";
+		const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+		process.env.ASC_PRIVATE_KEY = privateKey.export({ format: "pem", type: "pkcs8" });
+		let requests = 0;
+		globalThis.fetch = async (url, { method, headers }) => {
+			assert.equal(++requests, 1);
+			assert.equal(method, "GET");
+			assert.equal(new URL(url).pathname, "/v1/builds");
+			const [header, payload, signature] = headers.Authorization.slice("Bearer ".length).split(".");
+			const decode = value => JSON.parse(Buffer.from(value, "base64url"));
+			assert.deepEqual(decode(header), { alg: "ES256", kid: "TEST123456", typ: "JWT" });
+			const { iss, iat, exp, aud } = decode(payload);
+			assert.equal(iss, "00000000-0000-0000-0000-000000000001");
+			assert.equal(aud, "appstoreconnect-v1");
+			assert.ok(iat <= Date.now() / 1000 && exp > Date.now() / 1000 && exp - iat <= 1200);
+			assert.ok(verify("sha256", Buffer.from(header + "." + payload), { key: publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url")));
+			return Response.json({ data: [] }, { status: Number(process.env.STATUS) });
+		};
+		await import("./.github/testflight.mjs");
+	`;
+	const check = (status: string) => spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+		cwd: new URL("..", import.meta.url), encoding: "utf8",
+		env: { VERIFY_ONLY: "true", STATUS: status, ASC_KEY_ID: " TEST123456\n", ASC_ISSUER_ID: "00000000-0000-0000-0000-000000000001\n" },
+	});
+	const ok = check("200");
+	assert.equal(ok.status, 0, ok.stderr);
+	assert.match(ok.stdout, /accepted/);
+	const denied = check("401");
+	assert.notEqual(denied.status, 0);
+	assert.match(denied.stderr, /401.*Team Key/);
 });
