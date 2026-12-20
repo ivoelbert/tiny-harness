@@ -57,6 +57,7 @@
 		"Registry": { "type": "durable-object", "storage": "sqlite" },
 		"Slack": { "type": "durable-object", "storage": "sqlite" },
 		"Accounts": { "type": "durable-object", "storage": "sqlite" },
+		"ClaudeLogin": { "type": "durable-object", "state": "deleted" },
 		"Claude": { "type": "durable-object", "storage": "sqlite" },
 		"Gemini": { "type": "durable-object", "storage": "sqlite" },
 		"Codex": { "type": "durable-object", "storage": "sqlite" }
