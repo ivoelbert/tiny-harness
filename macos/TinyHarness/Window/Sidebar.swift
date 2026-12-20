@@ -28,7 +28,14 @@ struct Sidebar: View {
 			}
 		} set: { item in
 			switch item {
-			case .session(let id): if app.shown != id { app.open(id) }
+			case .session(let id):
+				guard app.shown != id else { return }
+				// Release the list for the incoming composer while the click is still the current event.
+				// By MainWindow's onChange it can already be a mouse exit. Arrows keep focus here.
+				if let event = NSApp.currentEvent, event.type == .leftMouseDown || event.type == .leftMouseUp {
+					event.window?.makeFirstResponder(nil)
+				}
+				app.open(id)
 			case .schedules: if app.place != .schedules { app.showSchedules() }
 			case .projects: if app.place != .projects { app.show(.projects) }
 			case .project(let id): app.show(.project(id))
@@ -114,15 +121,25 @@ struct Sidebar: View {
 		}
 	}
 
+	// The list handles selection. Only a click on the already selected row needs a separate
+	// focus request, since the session won't change. Leave the rename field alone.
+	private func sessionRow(_ id: String, @ViewBuilder label: () -> some View) -> some View {
+		label()
+			.frame(maxWidth: .infinity, alignment: .leading)
+			.contentShape(Rectangle().inset(by: -8)) // Include the list’s padding around the label.
+			.simultaneousGesture(TapGesture().onEnded { shell.writing += 1 }, isEnabled: app.shown == id && app.renaming == nil)
+			.tag(SideItem.session(id))
+	}
+
 	private func rows(_ families: [Family]) -> some View {
 		ForEach(families) { family in
-			let label = SessionLabel(row: family.session, busy: family.busy).tag(SideItem.session(family.id))
+			let label = sessionRow(family.id) { SessionLabel(row: family.session, busy: family.busy) }
 			if family.threads.isEmpty {
 				label
 			} else {
 				DisclosureGroup(isExpanded: Binding { !app.isFolded(family) } set: { app.fold(family.id, !$0) }) {
 					ForEach(family.threads) { thread in
-						SessionLabel(row: thread, busy: thread.running).tag(SideItem.session(thread.id))
+						sessionRow(thread.id) { SessionLabel(row: thread, busy: thread.running) }
 					}
 				} label: { label }
 			}
@@ -141,7 +158,7 @@ struct Sidebar: View {
 		if !found.sessions.isEmpty {
 			Section("Sessions") {
 				ForEach(found.sessions) { row in
-					SessionName(row: row, showProject: true).tag(SideItem.session(row.id))
+					sessionRow(row.id) { SessionName(row: row, showProject: true) }
 				}
 			}
 		}
