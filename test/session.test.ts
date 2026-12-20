@@ -273,7 +273,7 @@ async function macSession(t, { mac = true, respond = () => undefined } = {}) {
 test("a project thread gets its own Mac and loses access on revocation", async t => {
 	const f = await macSession(t);
 	const child = await f.thread();
-	assert.match(f.machine(child).launches[0], /mac run/);
+	assert.match(f.machine(child).cli.launches[0], /mac run/);
 	assert.ok(f.registry.secretAccess(f.project.id, child).error);
 	assert.equal((await f.run()).status, 200);
 	assert.equal((await f.run(child)).status, 200);
@@ -294,7 +294,7 @@ test("a project thread gets its own Mac and loses access on revocation", async t
 test("only the parent can request Mac access, and moving the family removes it", async t => {
 	const f = await macSession(t, { mac: false });
 	const child = await f.thread();
-	assert.doesNotMatch(f.machine(child).launches[0], /mac request|mac run/);
+	assert.doesNotMatch(f.machine(child).cli.launches[0], /mac request|mac run/);
 	assert.equal((await f.request(child)).status, 403);
 	assert.equal((await f.run(child)).status, 403);
 	assert.ok(!f.events(child).some(event => event.type === "harness.mac_request"));
