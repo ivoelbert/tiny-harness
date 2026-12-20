@@ -48,7 +48,7 @@ struct SecretsSheet: View {
 		.interactiveDismissDisabled(busy && secrets != nil)
 		.sheet(item: $editing, onDismiss: { Task { await load() } }) { secret in
 			SheetStack {
-				SecretEditorSheet(project: project?.name ?? "Project", secret: secret) { entry, value in
+				SecretEditorSheet(project: project?.name ?? "Project", secret: secret) { entry, value, _ in
 					_ = try await app.changeSecret(entry, in: projectId, action: .save, value: value)
 				}
 			}
@@ -101,7 +101,19 @@ struct SecretEditorSheet: View {
 	@Environment(\.scenePhase) private var phase
 	let project: String
 	let secret: ProjectSecret
-	let save: (ProjectSecret, String) async throws -> Void
+	var request: SecretRequest? = nil
+	@State private var untilSleep = false
+	private var temporary: Bool { request?.ephemeral == true || untilSleep }
+	private var title: String {
+		if temporary { return "Share Temporary Secret" }
+		return secret.version == nil ? "Add Secret to \(project)" : "Replace Secret in \(project)"
+	}
+	private var notice: String {
+		if !temporary { return secretNotice }
+		return "From your next turn, commands in this chat can read the value until the machine sleeps. Project secrets stay unchanged."
+	}
+
+	let save: (ProjectSecret, String, SecretAction) async throws -> Void
 	@State private var name = ""
 	// Only the field owns this draft. Clear it before the request leaves, even if the Worker refuses the change.
 	@State private var value = ""
@@ -111,7 +123,7 @@ struct SecretEditorSheet: View {
 	@FocusState private var entering: Bool
 
 	var body: some View {
-		SheetPage(title: secret.version == nil ? "Add Secret to \(project)" : "Replace Secret in \(project)", lede: secretNotice) {
+		SheetPage(title: title, lede: notice) {
 			Section {
 				if secret.name.isEmpty {
 					SheetField("Name", text: $name, prompt: "SERVICE_TOKEN", focus: $naming)
@@ -119,21 +131,24 @@ struct SecretEditorSheet: View {
 				} else {
 					LabeledContent("Name") { Text(verbatim: secret.name).monospaced().fixedSize(horizontal: false, vertical: true) }
 				}
+				if request?.ephemeral == false {
+					Toggle("Only until this machine sleeps", isOn: $untilSleep)
+				}
 				LabeledContent("Value") {
-					SecureField("Value", text: $value, prompt: Text(secret.version == nil ? "Secret value" : "New value"))
+					SecureField("Value", text: $value, prompt: Text(temporary || secret.version == nil ? "Secret value" : "New value"))
 						.labelsHidden().privacySensitive().typedExactly().focused($entering)
 						.multilineTextAlignment(.trailing).onSubmit(submit).accessibilityIdentifier("secret-value")
 				}
 				SheetError(text: error)
 			} footer: {
-				SheetNote(text: "The value goes directly to the project, not into chat. You can’t view it here after saving.")
+				SheetNote(text: temporary ? "Send your next message within 10 minutes. Code can keep copies of the value." : "The value goes directly to the project, not into chat. You can’t view it here after saving.")
 			}
 			.disabled(saving)
 		}
 		.toolbar {
 			ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
 			ToolbarItem(placement: .confirmationAction) {
-				Button(action: submit) { BusyLabel(title: secret.version == nil ? "Save" : "Replace", busy: saving) }
+				Button(action: submit) { BusyLabel(title: temporary ? "Share" : secret.version == nil ? "Save" : "Replace", busy: saving) }
 					.disabled(saving || value.isEmpty).accessibilityIdentifier("save-secret")
 			}
 		}
@@ -158,7 +173,7 @@ struct SecretEditorSheet: View {
 		Task {
 			defer { saving = false }
 			do {
-				try await save(entry, input)
+				try await save(entry, input, temporary ? .ephemeral : .save)
 				dismiss()
 			} catch is SignedOut {} catch {
 				self.error = error.localizedDescription

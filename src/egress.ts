@@ -217,7 +217,7 @@ export class SecretsEgress extends WorkerEntrypoint<Env, { session: string; user
 		const result = await session.requestSecret(user, proposal);
 		if ("error" in result) return reply(409, result);
 		if (proposal) return reply(202, { message: "The user can answer on the card. No change yet. Continue after their next message." });
-		return reply(200, { names: result.names, usage: 'POST / with {"name":"SERVICE_KEY","reason":"Why this task needs it"} to request a value, or include "remove":true to request deletion. Never send a value. Changes apply next turn.' });
+		return reply(200, { names: result.names, ephemeral: result.ephemeral, usage: 'POST / with {"name":"SERVICE_KEY","reason":"Why this task needs it"} to request a project secret. Include "ephemeral":true for this session until sleep, or "remove":true to request deletion of a project secret. Never send a value. Changes apply next turn.' });
 	}
 }
 

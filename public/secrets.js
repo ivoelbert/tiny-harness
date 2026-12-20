@@ -11,6 +11,7 @@ const form = $("secret-form");
 const key = $("secret-name");
 const input = $("secret-value");
 const save = $("save-secret");
+const temporary = $("secret-temporary");
 const error = $("secret-error");
 const path = (id) => `/projects/${encodeURIComponent(id)}/secrets`;
 let managing, loading, editing;
@@ -71,16 +72,26 @@ function edit(info) {
 	form.reset();
 	error.textContent = "";
 	$("secrets-error").textContent = "";
-	$("secret-title").textContent = `${info.projectName} · ${info.version === null ? "add" : "replace"} secret`;
-	$("secret-help").textContent = $("secrets-help").textContent;
+	temporary.hidden = !info.card || !!info.ephemeral;
+	setTemporary(!!info.ephemeral);
 	$("secret-key").hidden = !info.name;
 	$("secret-key").textContent = info.name ?? "";
 	key.disabled = key.parentElement.hidden = !!info.name;
-	save.disabled = input.disabled = false;
-	save.textContent = info.version === null ? "Save secret" : "Replace secret";
+	temporary.disabled = save.disabled = input.disabled = false;
 	editor.showModal();
 	form.scrollTop = 0;
 }
+
+function setTemporary(enabled) {
+	temporary.setAttribute("aria-checked", String(enabled));
+	const adding = editing.version === null;
+	$("secret-title").textContent = enabled ? "share temporary secret" : `${editing.projectName} · ${adding ? "add" : "replace"} secret`;
+	$("secret-help").textContent = enabled
+		? "From your next turn, commands in this chat can read the value until the machine sleeps. Project secrets stay unchanged. Send your next message within 10 minutes. Code can keep copies."
+		: $("secrets-help").textContent;
+	save.textContent = enabled ? "Share secret" : adding ? "Save secret" : "Replace secret";
+}
+temporary.onclick = () => setTemporary(temporary.getAttribute("aria-checked") !== "true");
 
 // Clear immediately, and on close for browsers without beforetoggle on dialogs.
 editor.onbeforetoggle = () => { input.value = ""; };
@@ -111,15 +122,15 @@ form.onsubmit = async (event) => {
 		error.textContent = "Enter a single line of up to 4,096 bytes.";
 		return input.focus();
 	}
-	key.disabled = input.disabled = save.disabled = true;
+	key.disabled = input.disabled = save.disabled = temporary.disabled = true;
 	try {
-		await write({ ...info, name }, "save");
+		await write({ ...info, name }, temporary.getAttribute("aria-checked") === "true" ? "ephemeral" : "save");
 		if (!info.card && editing === info) editor.close();
 	} catch (err) {
 		if (editing !== info) return;
 		error.textContent = err.message;
 		key.disabled = !!info.name;
-		input.disabled = save.disabled = false;
+		input.disabled = save.disabled = temporary.disabled = false;
 		input.focus();
 	}
 };
@@ -149,8 +160,9 @@ async function act(info, row, action) {
 }
 
 async function write({ projectId, name, version, request, session, card }, action) {
-	const response = api("POST", path(projectId), { name, version, action, request, session, value: action === "save" ? input.value : undefined });
-	if (action === "save") input.value = "";
+	const sending = action === "save" || action === "ephemeral";
+	const response = api("POST", path(projectId), { name, version, action, request, session, value: sending ? input.value : undefined });
+	if (sending) input.value = "";
 	if (!(await response).ok) throw new Error("Couldn’t update this secret. Please try again.");
 	if (card) answered(card, action);
 	// A replacement needs the new version even though its name stayed the same.
@@ -163,14 +175,14 @@ export function secretCard(event, session) {
 	card.dataset.request = event.request;
 	const info = { ...event, session, card };
 	const foot = el("div", "proposal-foot");
-	const label = event.remove ? "Delete secret" : event.version === null ? "Add secret" : "Replace secret";
+	const label = event.remove ? "Delete secret" : event.ephemeral ? "Share secret" : event.version === null ? "Add secret" : "Replace secret";
 	const apply = el("button", event.remove ? "btn btn-danger" : "btn btn-primary", label);
 	const dismiss = el("button", "btn btn-ghost", "Dismiss");
 	apply.onclick = () => event.remove ? confirmDelete(info, foot) : edit(info);
 	dismiss.onclick = () => act(info, foot, "dismiss");
 	foot.append(apply, dismiss);
 	card.append(
-		el("p", "proposal-kind", event.remove ? "Secret deletion requested" : "Secret requested"),
+		el("p", "proposal-kind", event.remove ? "Secret deletion requested" : event.ephemeral ? "Temporary secret requested" : "Secret requested"),
 		el("p", "proposal-name", event.name),
 		el("p", "proposal-when", event.projectName),
 		el("p", "proposal-prompt", event.reason),
@@ -181,7 +193,7 @@ export function secretCard(event, session) {
 
 function answered(card, action) {
 	if (editing?.card === card) editor.close();
-	const status = { save: "Saved", delete: "Deleted", dismiss: "Dismissed" };
+	const status = { save: "Saved", ephemeral: "Shared until sleep", delete: "Deleted", dismiss: "Dismissed" };
 	card.lastElementChild.replaceChildren(el("span", action === "dismiss" ? "" : "badge badge-ok", status[action]));
 }
 

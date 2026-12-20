@@ -18,7 +18,7 @@ struct ProjectSecret: Identifiable, Decodable, Equatable {
 	}
 }
 
-enum SecretAction: String { case save, delete, dismiss }
+enum SecretAction: String { case save, ephemeral, delete, dismiss }
 
 struct SecretRequest: Equatable {
 	let request: String
@@ -26,6 +26,7 @@ struct SecretRequest: Equatable {
 	let projectName: String
 	let secret: ProjectSecret
 	let remove: Bool
+	let ephemeral: Bool
 	let reason: String
 	var answer: SecretAction?
 
@@ -40,6 +41,7 @@ struct SecretRequest: Equatable {
 		self.projectName = projectName
 		secret = ProjectSecret(name: name, version: event["version"] as? String)
 		self.remove = remove
+		ephemeral = event["ephemeral"] as? Bool ?? false
 		self.reason = reason
 	}
 }
@@ -62,7 +64,7 @@ extension AppModel {
 			body["request"] = answering.request
 			body["session"] = answering.session
 		}
-		if action == .save {
+		if action == .save || action == .ephemeral {
 			guard let value, ProjectSecret.validValue(value) else { throw APIError(message: "Enter a single line of up to 4,096 bytes.") }
 			body["value"] = value
 		} else if action == .delete {
@@ -79,6 +81,9 @@ extension SessionModel {
 	func answer(_ info: SecretRequest, action: SecretAction, value: String? = nil) async throws {
 		guard let app, let id, app.current === self, info.answer == nil, items.contains(where: { $0.secret == info }) else {
 			throw APIError(message: "This request is no longer waiting.")
+		}
+		guard action == .dismiss || (info.remove ? action == .delete : action == .ephemeral || (action == .save && !info.ephemeral)) else {
+			throw APIError(message: "Check the requested action.")
 		}
 		if try await app.changeSecret(info.secret, in: info.projectId, action: action, value: value, answering: (info.request, id)) {
 			settleSecret(info.request, action: action)

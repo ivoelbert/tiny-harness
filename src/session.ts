@@ -17,7 +17,7 @@ import { MACHINES, type Project, type Setup } from "./projects";
 import { MAC_PROMPT, MAC_REQUEST_PROMPT, readerPrompt, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
 import { privateHome } from "./runner";
-import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal } from "./secrets";
+import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal, type StoredSecret } from "./secrets";
 import { replyOf, type ThreadReply } from "./threads";
 
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
@@ -57,6 +57,7 @@ type Turn = {
 };
 
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number };
+type TemporarySecrets = { records: StoredSecret[]; pendingUntil?: number };
 type MacLease = { tag: string; instanceId?: string; ready?: Mac; used: number; stopping?: boolean };
 type MacRequest = { request: string; projectId: string; projectName: string; turn: number };
 
@@ -299,7 +300,10 @@ export class Session extends DurableObject<Env> {
 			if (setup?.scope && !setup.reader && !origin && !message.agent && !message.slack && !slack) {
 				const access = await this.env.REGISTRY.getByName(this.owner()!).secretAccess(setup.scope, id);
 				if (access.secrets) {
-					turn.secrets = { scope: setup.scope, versions: access.secrets };
+					// Pin a single version per name. A temporary value shadows the project value until sleep.
+					const versions = new Map(access.secrets.map(s => [s.name, s]));
+					for (const { name, version } of this.temporarySecrets()?.records ?? []) versions.set(name, { name, version });
+					turn.secrets = { scope: setup.scope, versions: [...versions.values()] };
 					this.kv.put("turn", turn);
 				}
 			}
@@ -475,7 +479,41 @@ export class Session extends DurableObject<Env> {
 		if (!turn?.secrets?.versions.length) return {};
 		const { scope, versions } = turn.secrets;
 		const records = await this.env.REGISTRY.getByName(user).shellSecrets(scope, turn.id, versions);
-		return secretEnvironment(this.env.MCP_KEY, user, scope, records);
+		if (!records) return {}; // Project access was revoked, including access to temporary values.
+		const env = await secretEnvironment(this.env.MCP_KEY, user, scope, records);
+		const temporary = this.temporarySecrets()?.records.filter(s => versions.some(v => v.name === s.name && v.version === s.version));
+		if (temporary?.length) Object.assign(env, await secretEnvironment(this.env.MCP_KEY, user, scope, temporary, turn.id));
+		return env;
+	}
+
+	// Ciphertext survives eviction of the Durable Object while its machine is still running.
+	// An answer entered while asleep has ten minutes to reach a new machine.
+	private temporarySecrets(): TemporarySecrets | undefined {
+		const saved = this.kv.get<TemporarySecrets>("temporarySecrets");
+		if (!saved) return;
+		if (saved.pendingUntil !== undefined ? Date.now() < saved.pendingUntil : this.container.running) return saved;
+		this.kv.delete("temporarySecrets");
+	}
+
+	async shareSecret(user: string, project: string, change: Extract<SecretChange, { action: "ephemeral" }>) {
+		return this.exclusive(async () => {
+			if (this.owner() !== user || this.kv.get("name") !== change.session || this.kv.get<Setup>("setup")?.scope !== project) {
+				return { error: "This request is no longer pending." };
+			}
+			const otherSecrets = () => this.temporarySecrets()?.records.filter(s => s.name !== change.name) ?? [];
+			if (otherSecrets().length >= 32) return { error: "A session can have up to 32 temporary secrets." };
+			const result = await this.env.REGISTRY.getByName(user).changeSecret(project, change);
+			if ("error" in result) return result;
+			const now = Date.now();
+			const pendingUntil = this.container.running ? undefined : now + IDLE_STOP_MS;
+			this.kv.put<TemporarySecrets>("temporarySecrets", { records: [...otherSecrets(), change.secret], pendingUntil });
+			this.recordSecretAnswer(change.request, change.action);
+			if (!this.turn) {
+				this.kv.put("idleSince", now);
+				await this.ctx.storage.setAlarm(now + TURN_TICK_MS);
+			}
+			return result;
+		});
 	}
 
 	async requestSecret(user: string, proposal?: SecretProposal) {
@@ -489,7 +527,10 @@ export class Session extends DurableObject<Env> {
 		const result = await this.env.REGISTRY.getByName(user).secretAccess(turn.secrets.scope, turn.id, proposal);
 		if (result.error) return { error: result.error };
 		if (result.card) this.append({ type: "harness.secret", ...result.card });
-		return { names: result.secrets?.map(s => s.name) };
+		const names = new Set(result.secrets?.map(s => s.name));
+		const ephemeral = this.temporarySecrets()?.records.map(s => s.name) ?? [];
+		for (const name of ephemeral) names.add(name);
+		return { names: [...names], ephemeral };
 	}
 
 	recordSecretAnswer(request: string, action: SecretChange["action"]) {
@@ -934,6 +975,7 @@ export class Session extends DurableObject<Env> {
 	// Archiving ends the warm period early. Use the usual idle alarm so a failed save is retried
 	// and a new turn after a quick restore can take the machine back.
 	async endIdlePeriod(): Promise<void> {
+		this.kv.delete("temporarySecrets");
 		await this.stopMac();
 		if (!this.container.running || this.turn) return;
 		this.kv.delete("idleSince");
@@ -1018,6 +1060,10 @@ export class Session extends DurableObject<Env> {
 
 	private async tick(): Promise<void> {
 		await this.reportRunning();
+		if (!this.container.running) {
+			const pending = this.temporarySecrets()?.pendingUntil;
+			if (pending && !this.turn && !this.kv.get("report")) await this.ctx.storage.setAlarm(pending);
+		}
 		if (this.turn) {
 			await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
 			if (!this.turn.waiting && this.container.running) await this.container.setInactivityTimeout(INACTIVITY_MS);
@@ -1034,6 +1080,7 @@ export class Session extends DurableObject<Env> {
 		}
 		if (!this.kv.get<boolean>("inspectOnly")) await this.snapshot();
 		this.kv.delete("inspectOnly");
+		this.kv.delete("temporarySecrets");
 		await this.container.destroy();
 	}
 
@@ -1178,6 +1225,7 @@ export class Session extends DurableObject<Env> {
 				this.append({ type: "harness.waiting", count: turn.watch.ids.length });
 			} else if (this.container.running && Date.now() - turn.waiting >= IDLE_STOP_MS) {
 				await this.snapshot();
+				this.kv.delete("temporarySecrets");
 				await this.container.destroy();
 			}
 			return;
@@ -1320,6 +1368,8 @@ export class Session extends DurableObject<Env> {
 		const container = this.container;
 		if (container.running) return;
 		await this.intercept();
+		const pending = this.temporarySecrets();
+		if (pending) this.kv.put<TemporarySecrets>("temporarySecrets", { records: pending.records });
 		const snapshot = this.snapshotId() ?? base;
 		container.start({
 			...(snapshot ? { containerSnapshot: { id: snapshot } } : { image: container.images.base }),
