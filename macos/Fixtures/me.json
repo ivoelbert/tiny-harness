@@ -7,7 +7,6 @@
 	},
 	"claude": {
 		"state": "connected",
-		"connectedAt": 1795521600000,
-		"expiresAt": 1826712000000
+		"connectedAt": 1795521600000
 	}
 }

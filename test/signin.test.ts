@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addressIn, authorize, outcomeOf } from "../src/claude.ts";
 import { githubIdentity, googleIdentity, mayJoin, nativeChallenge, nativeGrant, redeemGrant, safeNext, sessionOf, sha256 } from "../src/signin.ts";
 
 test("after signing in, the browser goes only to a path on this site", () => {
@@ -54,30 +53,4 @@ test("a Mac app grant opens only with its verifier, and only for two minutes", a
 	assert.equal(await redeemGrant("1".repeat(64), grant, verifier, now), undefined);
 	// The challenge itself is not the verifier.
 	assert.equal(await redeemGrant(key, grant, challenge, now), undefined);
-});
-
-test("the plan's token replaces whatever Claude Code in the container sent", () => {
-	const headers = new Headers({ authorization: "Bearer placeholder", "x-api-key": "from-container" });
-	authorize(headers, "sk-ant-oat01-real");
-	assert.equal(headers.get("authorization"), "Bearer sk-ant-oat01-real");
-	assert.equal(headers.get("x-api-key"), null);
-});
-
-// What `claude setup-token` 2.1.337 printed under a terminal, with its escape codes.
-const PROMPT = "\x1b[2GBrowser\x1b[10Gdidn't open?\r\n\x1b]8;id=u3tfb6;https://claude.ai/oauth/authorize?I3mRYehCj9eSbXB-oN5e\x07https://claude.ai/oauth/authorize?I3mRYehCj9eSbXB-oN5e\x1b]8;;\x07\r\n\x1b[2GPaste\x1b[8Gcode";
-
-test("the claude.ai address is read from what the CLI shows, without its terminal codes", () => {
-	assert.equal(addressIn(PROMPT), "https://claude.ai/oauth/authorize?I3mRYehCj9eSbXB-oN5e");
-	assert.equal(addressIn("Welcome to Claude Code"), undefined);
-});
-
-test("what the CLI makes of a code becomes a token, a refusal, or nothing yet", () => {
-	const now = 1_000_000;
-	assert.equal(outcomeOf(" · Finishing sign-i … ", now), undefined);
-	const token = "sk-ant-oat01-" + "a".repeat(80);
-	const made = outcomeOf(`✓ Long-lived authentication token created\r\nYour OAuth token (valid for 365 days):\r\n\x1b[33m${token}\x1b[39m`, now);
-	assert.deepEqual(made, { token, expiresAt: now + 365 * 86_400_000 });
-	assert.deepEqual(outcomeOf("✘ OAuth error: That code wasn't accepted. It may be incomplete, expired, already used", now), { refused: "code" });
-	assert.deepEqual(outcomeOf("setup-token creates a long-lived Claude.ai subscription token, which this policy does not permit.", now), { refused: "policy" });
-	assert.deepEqual(outcomeOf("Your account is on hold. You can close this window.", now), { refused: "on-hold" });
 });

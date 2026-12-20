@@ -40,7 +40,7 @@ export function planFor(model: unknown, plans: Plans = PROVIDERS) {
 	return plans.find(plan => plan.models.some(option => option.value === model));
 }
 
-// Private CLI homes are opt-in for one account per deployment, even after a session was created.
+// ChatGPT and Gemini are opt-in for one account per deployment, even after a session was created.
 export function enabled(env: Env, user: string, id: Provider) {
 	const owners = env as { GEMINI_USER_ID?: string; CODEX_USER_ID?: string };
 	switch (id) {

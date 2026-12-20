@@ -296,21 +296,19 @@ actor Demo: Transport {
 			let gemini: [String: Any] = ["state": "connected", "connectedAt": now()]
 			me["gemini"] = gemini
 			return ["step": "connected", "gemini": gemini]
-		case ("DELETE", let plan?, 1) where (plan == "gemini" || plan == "codex") && me[plan] != nil:
+		case ("DELETE", let plan?, 1) where (plan == "claude" || plan == "gemini" || plan == "codex") && me[plan] != nil:
 			me[plan] = NSNull()
 			for row in sessions where provider(of: row)?.id == plan {
 				if let id = row["id"] as? String { turns[id]?.cancel() }
 			}
 			return [:] as [String: Any]
-		case ("POST", "claude", 1) where me["claude"] != nil: return ["step": "open", "url": "https://claude.ai/demo"]
-		case ("POST", "claude", 2) where at(1) == "code" && me["claude"] != nil:
-			if body["code"] as? String == "wrong" { return ["step": "refused", "reason": "code", "again": "https://claude.ai/demo"] }
-			let claude: [String: Any] = ["state": "connected", "connectedAt": now(), "expiresAt": now() + 30 * 86_400_000]
-			me["claude"] = claude
-			return ["step": "connected", "claude": claude]
-		case ("DELETE", "claude", 1) where me["claude"] != nil:
-			me["claude"] = NSNull()
-			return [:] as [String: Any]
+		case ("POST", "claude", _) where me["claude"] != nil:
+			if at(1) == "check" && !state.contains("claude-pending") {
+				let info: [String: Any] = ["state": "connected", "connectedAt": now()]
+				me["claude"] = info
+				return ["step": "connected", "claude": info]
+			}
+			return ["step": "terminal", "path": "/api/claude/terminal/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/"]
 
 		case ("GET", "schedules", 1): return schedules.map(listed)
 		case ("POST", "schedules", 1): return try save(schedule: nil, body)

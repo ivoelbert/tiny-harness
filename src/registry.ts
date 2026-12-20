@@ -1,5 +1,5 @@
 // One account's Durable Object, named after the account's ID: who the person is, their browser sign-ins, their
-// Claude connection, their sessions, the MCP servers they connected, and their schedules, whose runs it starts.
+// sessions, the MCP servers they connected, and their schedules, whose runs it starts.
 import { DurableObject } from "cloudflare:workers";
 import { auth } from "@modelcontextprotocol/client";
 import { CATALOG, catalogEntry, ready, urlFor, urlsOf, type OAuthApp, type OAuthApps } from "./catalog";
@@ -22,10 +22,6 @@ import { seal, unseal } from "./vault";
 // Slack sessions stay writable while ephemeral. Keeping one removes its deadline, not its thread link.
 export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean; parentId: string | null; deleteAt?: number; ephemeralUntil?: number; slackThread?: string };
 export type Profile = { name: string; email: string; provider: Identity["provider"]; avatar: string | null };
-// The account's Claude connection, as the page may see it. `endedAt` is set once Anthropic refused the token,
-// such as after the person revoked it, so the page asks them to connect again.
-export type ClaudeInfo = { connectedAt: number; expiresAt: number; endedAt?: number };
-type StoredClaude = ClaudeInfo & { sealed: string };
 type PlanState = { state: string; connectedAt: number; expiresAt?: number } | null;
 
 type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number; parent_id: string | null; delete_at: number | null; ephemeral_until: number | null; slack_thread: string | null };
@@ -81,6 +77,8 @@ export class Registry extends DurableObject<Env> {
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		this.sql = ctx.storage.sql;
+		// Retire the old sealed setup credential without ever reading it, even for an expired plan.
+		this.retireClaudeLogin();
 		this.sql.exec(
 			`CREATE TABLE IF NOT EXISTS sessions (
 				id TEXT PRIMARY KEY,
@@ -179,13 +177,13 @@ export class Registry extends DurableObject<Env> {
 		return this.ctx.storage.kv.get<Profile>("profile");
 	}
 
+	retireClaudeLogin() {
+		this.ctx.storage.kv.delete("claude");
+	}
+
 	private async planInfo(user: string, id: Provider) {
 		if (!enabled(this.env, user, id)) return;
-		if (id !== "claude") return privateHome(this.env, id).getByName(user).info();
-		const info = this.claudeInfo();
-		if (!info) return null;
-		const ended = info.endedAt !== undefined || info.expiresAt <= Date.now();
-		return { state: ended ? "ended" : "connected", connectedAt: info.connectedAt, expiresAt: info.expiresAt };
+		return privateHome(this.env, id).getByName(user).info();
 	}
 
 	async planStates(user: string): Promise<Partial<Record<Provider, PlanState>>> {
@@ -211,36 +209,6 @@ export class Registry extends DurableObject<Env> {
 		const plans = plansFor(this.env, user);
 		const states = await this.planStates(user);
 		return (plans.find(plan => states[plan.id]?.state === "connected") ?? plans[0]).models[0].value;
-	}
-
-	claudeInfo(): ClaudeInfo | undefined {
-		const stored = this.ctx.storage.kv.get<StoredClaude>("claude");
-		return stored && { connectedAt: stored.connectedAt, expiresAt: stored.expiresAt, ...(stored.endedAt ? { endedAt: stored.endedAt } : {}) };
-	}
-
-	// `token` came from Claude Code's setup-token, through ClaudeLogin.
-	async claudeSet(token: string, expiresAt: number): Promise<ClaudeInfo> {
-		const info = { connectedAt: Date.now(), expiresAt };
-		this.ctx.storage.kv.put<StoredClaude>("claude", { ...info, sealed: await seal(this.env.MCP_KEY, "claude", token) });
-		return info;
-	}
-
-	// The token, readable, while it works. Only the Worker's model gateway and the session namer call this;
-	// no route returns it.
-	async claudeToken(): Promise<string | undefined> {
-		const stored = this.ctx.storage.kv.get<StoredClaude>("claude");
-		if (!stored || stored.endedAt || stored.expiresAt <= Date.now()) return undefined;
-		return unseal(this.env.MCP_KEY, "claude", stored.sealed);
-	}
-
-	// Anthropic refused the token. It stays ended until the person connects again.
-	claudeEnded(): void {
-		const stored = this.ctx.storage.kv.get<StoredClaude>("claude");
-		if (stored && !stored.endedAt) this.ctx.storage.kv.put<StoredClaude>("claude", { ...stored, endedAt: Date.now() });
-	}
-
-	claudeRemove(): void {
-		this.ctx.storage.kv.delete("claude");
 	}
 
 	// Slack owns the bot grant and channel routes. Keep only an index for the account's project picker.

@@ -31,7 +31,7 @@
 	<h2>What <span class="nowrap">tiny-harness</span> keeps</h2>
 	<ul>
 		<li><strong>Your account:</strong> the name, email address, and picture Google or GitHub shares when you sign in, and which of the two you used. The token Google or GitHub sends is used once to read these and then discarded.</li>
-		<li><strong>Your Claude connection, if you connect it:</strong> the token Claude Code creates for your plan. It is stored encrypted and sent only to Anthropic. No page or request ever shows it again.</li>
+		<li><strong>Your Claude connection, if you connect it</strong> lives on a private Cloudflare machine for your account. Claude Code saves its login and conversation history there, outside your projects. The browser terminal carries your sign-in interaction. The app keeps no terminal transcript or plan token. Cloudflare administrators with machine access can read the private disk, including login files.</li>
 		<li><strong>Your Gemini connection, if available:</strong> signing in to Google for Antigravity is separate from signing in to <span class="nowrap">tiny-harness</span>. Antigravity keeps your Google AI credentials and conversation memory on a separate machine, outside your sessions.</li>
 		<li><strong>ChatGPT, for the deployment owner only:</strong> Codex keeps its login in a Linux keyring and saves conversation history on a private Cloudflare machine, separate from the project files. Anyone with Cloudflare write access to that machine can open a shell on it.</li>
 		<li><strong>Your projects:</strong> names, repository and branch choices, default models, machine sizes and project connections. Older projects may also have saved instructions. Archiving a project hides it without deleting it.</li>
@@ -62,7 +62,7 @@
 	<h2>Removing it</h2>
 	<ul>
 		<li>Archiving a session moves it and its threads to Archived. You have seven days to restore it or delete it yourself. After that, <span class="nowrap">tiny-harness</span> automatically deletes the messages and machines. Cloudflare may keep saved copies of the files for up to 30 days from each save.</li>
-		<li>Manage your plans under AI providers in the account menu. Disconnecting Claude deletes its token. To revoke it at Anthropic too, open Settings on claude.ai and choose Claude Code.</li>
+		<li>In AI providers, disconnecting Claude stops active work and removes the private machine, login and native conversation history. Visible messages and project files stay. Cloudflare may retain earlier disks for up to 30 days. Revoke access, including any previous connection, in Claude Code settings on claude.ai. After a new sign-in, older sessions can continue using recent message text.</li>
 		<li>Remove an MCP server under Connections to delete its credentials.</li>
 		<li>Delete a project secret in Secrets to stop giving it to new commands. Running processes and saved files may keep copies. Revoke the old value with the service that issued it.</li>
 		<li>Choose Forget workspace in Channels to remove Tiny’s Slack token and links across all projects. Existing sessions and Slack messages remain.</li>

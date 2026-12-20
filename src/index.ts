@@ -4,7 +4,6 @@ import { billingFor, readBilling } from "./billing";
 import { appsOf } from "./catalog";
 import { repositories } from "./checkout";
 import { dictate } from "./dictation";
-import { looksLikeCode } from "./claude";
 import { privateHome } from "./runner";
 import { macToken, Namespace } from "./mac";
 import { validName, validateServer } from "./mcp";
@@ -39,9 +38,8 @@ import { TITLE_LENGTH, nameFor } from "./title";
 
 export { Accounts } from "./accounts";
 export { GitEgress } from "./checkout";
-export { AnthropicEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } from "./egress";
-export { Codex, Gemini, WorkspaceEgress } from "./runner";
-export { ClaudeLogin } from "./login";
+export { GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } from "./egress";
+export { Claude, Codex, Gemini, WorkspaceEgress } from "./runner";
 export { Registry } from "./registry";
 export { Session } from "./session";
 export { Slack } from "./slackWorkspace";
@@ -112,7 +110,7 @@ async function cleanUpSnapshots(env: Env): Promise<CleanupReport | undefined> {
 			const [sessions, projects] = await Promise.all([registry.list(), registry.projects()]);
 			// A session that cannot answer stops the cleanup: deleting without knowing its snapshot could delete its disk.
 			const current = await Promise.all(sessions.map((session) => env.SESSION.getByName(session.id).savedDisks()));
-			const homes = await Promise.all(plansFor(env, user).map(({ id }) => id === "claude" ? undefined : privateHome(env, id).getByName(user).snapshotId()));
+			const homes = await Promise.all(plansFor(env, user).map(({ id }) => privateHome(env, id).getByName(user).snapshotId()));
 			return [...current.flat(), ...homes, ...await prepareProjects(env, user, projects, true)];
 		}));
 		return lists.flat().filter((id) => id !== undefined);
@@ -236,6 +234,7 @@ async function handleOps(request: Request, env: Env, url: URL, collection?: stri
 
 export default {
 	async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+		ctx.waitUntil(env.ACCOUNTS.getByName("main").retireClaudeLogins());
 		ctx.waitUntil(
 			cleanUpSnapshots(env).then(
 				(report) => report && console.log("snapshot cleanup", JSON.stringify(report)),
@@ -263,6 +262,9 @@ export default {
 		const native = slackNative(url);
 		if (native) return native;
 		const user = await signedInUser(request, env);
+		if (!user && request.method === "GET" && /^\/api\/claude\/terminal\/[a-f0-9-]{36}\/$/.test(url.pathname)) {
+			return redirect("/signin?next=" + encodeURIComponent(url.pathname));
+		}
 		if (!user) return json({ error: "Sign in to continue." }, 401);
 		if (request.method !== "GET" && !sameOrigin(request, url)) return json({ error: "Forbidden" }, 403);
 		if (collection === "slack" && !action) return slackApi(request, url, env, user, id);
@@ -327,27 +329,21 @@ export default {
 			}
 		}
 
-		// Connecting the account's Claude plan through Claude Code's own sign-in (src/login.ts). POST starts it and
-		// answers the claude.ai address to open; POST .../code hands over the code claude.ai showed.
 		if (collection === "claude") {
-			const login = env.CLAUDE_LOGIN.getByName(user);
-			if (!id && method === "POST") return json(await login.open());
-			if (id === "code" && !action && method === "POST") {
-				const { code } = ((await request.json().catch(() => null)) ?? {}) as { code?: unknown };
-				const text = typeof code === "string" ? code.trim() : "";
-				if (!looksLikeCode(text)) return json({ step: "refused", reason: "code" });
-				const step = await login.paste(text);
-				if (step.step !== "connected") return json(step);
-				const info = await registry.claudeSet(step.token, step.expiresAt);
-				return json({ step: "connected", claude: { state: "connected", ...info } });
-			}
+			const claude = env.CLAUDE.getByName(user);
+			if (!action && method === "POST" && (!id || id === "check")) return json(await claude.prepareClaude());
 			if (!id && method === "DELETE") {
-				await Promise.all([registry.claudeRemove(), login.cancel()]);
+				await claude.disconnect();
 				return json({ removed: true });
 			}
-			if (id === "cancel" && !action && method === "POST") {
-				await login.cancel();
-				return json({ cancelled: true });
+			if (method === "GET" && id === "terminal" && /^\/api\/claude\/terminal\/[a-f0-9-]{36}\/(ws|token)?$/.test(url.pathname)) {
+				if (extra === "ws" && (request.headers.get("Origin") !== url.origin || request.headers.get("Upgrade")?.toLowerCase() !== "websocket")) {
+					return new Response(null, { status: 403 });
+				}
+				// Authorize every request with the current account. Never forward its cookie or query parameters.
+				return claude.fetch(new Request("http://terminal" + url.pathname, {
+					headers: extra === "ws" ? { Upgrade: "websocket", "Sec-WebSocket-Protocol": "tty" } : {},
+				}));
 			}
 			return json({ error: "Not found" }, 404);
 		}

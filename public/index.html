@@ -501,6 +501,27 @@
 				<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
 			</button>
 		</div>
+		<div id="claude-setup" hidden>
+			<h2 id="claude-title">connect Claude</h2>
+			<p class="sheet-lede">Use your own plan in Claude Code on a private machine, separate from your projects.</p>
+			<ol class="how">
+				<li>
+					<span class="how-title">Open Claude Code in your browser</span>
+					<a id="claude-open" class="btn btn-secondary plan-open" target="_blank" rel="noopener noreferrer">Open terminal</a>
+				</li>
+				<li>
+					<span class="how-title">Sign in from the terminal</span>
+					<p class="sheet-lede">Press Return and follow Claude Code’s instructions. Then come back here and check the connection.</p>
+				</li>
+			</ol>
+			<p id="claude-error" class="field-error" role="alert"></p>
+			<div class="sheet-actions">
+				<button type="button" id="claude-forget" class="btn btn-ghost btn-ghost-danger" hidden>Disconnect</button>
+				<span class="grow"></span>
+				<button type="button" class="btn btn-ghost" data-close>Not now</button>
+				<button type="button" id="claude-check" class="btn btn-primary">Check connection</button>
+			</div>
+		</div>
 		<div id="codex-setup" hidden>
 			<h2 id="codex-title">connect ChatGPT</h2>
 			<p class="sheet-lede">Sign in to Codex on your private Cloudflare machine.</p>

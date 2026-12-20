@@ -704,7 +704,7 @@ final class AppModel {
 		let message = switch plan {
 		case .codex: "This stops all Codex turns and erases its conversation memory. Your messages and project files stay."
 		case .gemini: "This stops all Gemini sessions and erases Gemini’s conversation memory. Your messages and project files stay."
-		case .claude: "Claude sessions stop running on your plan until you connect it again. Your sessions and their files stay. To revoke the connection at Anthropic too, open claude.ai, then Settings, then Claude Code."
+		case .claude: "This stops Claude turns and removes the private login, conversation memory and private fork points. Your messages and files stay. Revoke access separately in Claude Code settings on claude.ai."
 		}
 		let sure = await Platform.confirm(Question(
 			title: "Disconnect \(planName(plan))?",
