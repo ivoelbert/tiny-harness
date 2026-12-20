@@ -1,0 +1,37 @@
+name: iPhone TestFlight
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    environment: testflight
+    runs-on: macos-26
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Signing the archive would require a development profile and a registered device.
+      - name: Archive without signing
+        run: |
+          build=$(git rev-list --count HEAD)
+          echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
+          xcodebuild -project macos/TinyHarness.xcodeproj -scheme Phone -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Phone.xcarchive" CURRENT_PROJECT_VERSION="$build" CODE_SIGNING_ALLOWED=NO -quiet archive
+      - name: Sign, upload and verify Team access
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: node .github/testflight.mjs

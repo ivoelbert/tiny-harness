@@ -1,21 +1,11 @@
-# Only changes to the web app, Worker or its deployment inputs restart production sessions.
 name: Deploy
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - public/**
-      - src/**
-      - Dockerfile*
-      - scripts/install-agy.sh
-      - scripts/neon-turn.mjs
-      - scripts/codex-*
-      - package*.json
-      - tsconfig.json
-      - wrangler.jsonc
-      - .github/workflows/deploy.yml
+  workflow_call:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 # One deploy at a time. A push that lands while one runs waits, then deploys; main only grows, so the
 # newest waiting push contains every older one.
@@ -25,21 +15,21 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       # The whole history, to compare this commit with the one that is live.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@v6
         with:
           node-version: 26
           cache: npm
       - run: npm ci
-      # Generates the Worker's types, which are not in the repository, then type-checks.
-      - run: npm run check
-      - run: npm test
       # The version's message names the commit, so `wrangler deployments list` shows what is live.
       # Building and rolling out the container images takes minutes; the Worker alone takes seconds.
       # Rebuild only when an image input changed or the live commit is unknown.
@@ -47,6 +37,10 @@ jobs:
       - name: Deploy
         run: |
           live=$(npx wrangler deployments list --json | jq -r '[.[] | select(.annotations["workers/triggered_by"] != "secret")] | last | .annotations["workers/message"] // ""')
+          if [[ $live =~ ^[0-9a-f]{40}$ && $live != "$GITHUB_SHA" ]] && git merge-base --is-ancestor HEAD "$live"; then
+            echo "A newer commit is already live."
+            exit 0
+          fi
           rollout=()
           if [[ $live =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$live^{commit}" 2>/dev/null && git diff --quiet "$live" HEAD -- 'Dockerfile*' scripts/install-agy.sh scripts/neon-turn.mjs 'scripts/codex-*' src/codex.ts wrangler.jsonc; then
             echo "The container images are unchanged since $live, so only the Worker is deployed."
