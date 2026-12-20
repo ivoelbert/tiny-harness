@@ -1,9 +1,10 @@
-// Schedules: a saved message the harness sends on a recurrence, each time to a new session. This file has no
+// Schedules: a saved message the harness sends once or repeatedly, each time to a new session. This file has no
 // storage or network code. It checks what a schedule may hold, says in words when one runs, and works out the
 // instants of its runs in the person's timezone. The account's registry stores schedules and starts their runs.
 //
-// A recurrence is one of three shapes, never cron syntax, so every schedule reads back as a short phrase, a small
+// A schedule uses one of four shapes, never cron syntax, so every schedule reads back as a short phrase, a small
 // form can edit it, and none can run more often than once an hour:
+//   { date: "2027-01-15", at: "09:00" }    once, on this local date
 //   { days: ["mon", "wed"], at: "09:00" }  on these weekdays, and every day when all seven are named
 //   { hours: 6, at: "03:00" }              every 6 hours; `at` is the day's first run
 //   { monthDay: 31, at: "09:00" }          on that day of each month, or on the last day of a shorter month
@@ -16,7 +17,9 @@ export type Weekday = (typeof WEEKDAYS)[number];
 // The gaps that divide a day evenly, so a schedule runs at the same hours every day.
 export const HOUR_STEPS = [1, 2, 3, 4, 6, 8, 12];
 
-export type Repeat = { days: Weekday[]; at: string } | { hours: number; at: string } | { monthDay: number; at: string };
+type Once = { date: string; at: string };
+type Recurring = { days: Weekday[]; at: string } | { hours: number; at: string } | { monthDay: number; at: string };
+export type Repeat = Once | Recurring;
 export type ScheduleSettings = Preferences & { projectId: string | null; name: string; prompt: string; repeat: Repeat; timezone: string; on: boolean };
 
 // A run is "running" from its start to the end of its session's first turn. "skipped" is a run the harness did
@@ -30,7 +33,8 @@ const DAY_MS = 24 * HOUR_MS;
 
 // ---- Checking ----
 
-const REPEAT_HELP = `"repeat" is one of {"days": ["mon", "wed", "fri"], "at": "09:00"}, {"hours": 6, "at": "09:00"} with hours of ${HOUR_STEPS.join(", ")}, or {"monthDay": 1, "at": "09:00"}. Times are 24-hour HH:MM.`;
+export const PAST_DATE = "Choose a future date and time for a one-time run.";
+const REPEAT_HELP = `For a one-time run, use "repeat": {"date": "YYYY-MM-DD", "at": "09:00"}. For recurring runs, "repeat" is one of {"days": ["mon", "wed", "fri"], "at": "09:00"}, {"hours": 6, "at": "09:00"} with hours of ${HOUR_STEPS.join(", ")}, or {"monthDay": 1, "at": "09:00"}. Times are 24-hour HH:MM.`;
 
 const clock = (at: unknown) => (typeof at === "string" ? /^([01]\d|2[0-3]):([0-5]\d)$/.exec(at) : null);
 const two = (n: number) => String(n).padStart(2, "0");
@@ -38,9 +42,16 @@ const two = (n: number) => String(n).padStart(2, "0");
 // Returns the recurrence in its one stored form: weekdays in week order, and an hourly rule's first run of the day.
 export function parseRepeat(input: unknown): Repeat | undefined {
 	if (typeof input !== "object" || input === null) return undefined;
-	const { days, hours, monthDay, at } = input as Record<string, unknown>;
+	const { date, days, hours, monthDay, at } = input as Record<string, unknown>;
 	const time = clock(at);
-	if (!time || [days, hours, monthDay].filter((value) => value !== undefined).length !== 1) return undefined;
+	if (!time || [date, days, hours, monthDay].filter((value) => value !== undefined).length !== 1) return undefined;
+	if (date !== undefined) {
+		if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return undefined;
+		// Date.parse normalizes some impossible dates into the following month.
+		const midnight = Date.parse(date);
+		if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== date) return undefined;
+		return { date, at: time[0] };
+	}
 	if (days !== undefined) {
 		if (!Array.isArray(days) || days.length === 0 || !days.every((day) => WEEKDAYS.includes(day))) return undefined;
 		return { days: WEEKDAYS.filter((day) => days.includes(day)), at: time[0] };
@@ -74,6 +85,7 @@ export function parseSchedule(input: unknown, plans: Plans = PUBLIC_PLANS, defau
 	const rule = parseRepeat(repeat);
 	if (!rule) return { error: REPEAT_HELP };
 	if (!validTimezone(timezone)) return { error: `"timezone" is an IANA timezone, such as "America/Argentina/Cordoba".` };
+	if ("date" in rule && nextAfter(rule, timezone, Date.now()) === null) return { error: PAST_DATE };
 	if (projectId !== null && (typeof projectId !== "string" || !projectId)) return { error: "No such project." };
 	const choice = { model, effort };
 	if (!preferences(choice, plans)) return { error: modelChoices(plans) };
@@ -88,6 +100,10 @@ const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ([
 
 // When a schedule runs, as the page and the agent read it: "every day · 09:00".
 export function describe(repeat: Repeat): string {
+	if ("date" in repeat) {
+		const day = new Date(repeat.date).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
+		return `once on ${day} · ${repeat.at}`;
+	}
 	if ("hours" in repeat) return repeat.hours === 1 ? `every hour at :${repeat.at.slice(3)}` : `every ${repeat.hours} hours from ${repeat.at}`;
 	if ("monthDay" in repeat) return `monthly on the ${ordinal(repeat.monthDay)} · ${repeat.at}`;
 	const days = repeat.days.join(" ");
@@ -134,7 +150,7 @@ function instantOf(wall: number, timezone: string, before: number, after: number
 }
 
 // The times of day a recurrence runs on a calendar day, in minutes after midnight, or none when it skips the day.
-function minutesOn(repeat: Repeat, day: Date): number[] {
+function minutesOn(repeat: Recurring, day: Date): number[] {
 	const [hour, minute] = repeat.at.split(":").map(Number);
 	const start = hour * 60 + minute;
 	if ("hours" in repeat) return Array.from({ length: 24 / repeat.hours }, (_, index) => start + index * repeat.hours * 60);
@@ -143,8 +159,18 @@ function minutesOn(repeat: Repeat, day: Date): number[] {
 	return day.getUTCDate() === Math.min(repeat.monthDay, lastDay) ? [start] : [];
 }
 
-// Every run of a recurrence from `from` up to, not including, `to`, in order.
+// A one-time run may be years away. Resolve it directly with the same clock-change rules as recurring runs.
+function onceAt(repeat: Once, timezone: string): number {
+	const midnight = Date.parse(repeat.date);
+	return instantOf(Date.parse(`${repeat.date}T${repeat.at}Z`), timezone, offsetAt(midnight - DAY_MS, timezone), offsetAt(midnight + 2 * DAY_MS, timezone));
+}
+
+// Every run of a schedule from `from` up to, not including, `to`, in order.
 export function occurrences(repeat: Repeat, timezone: string, from: number, to: number): number[] {
+	if ("date" in repeat) {
+		const at = onceAt(repeat, timezone);
+		return at >= from && at < to ? [at] : [];
+	}
 	const found = new Set<number>();
 	// Calendar days are counted as UTC midnights of the timezone's own dates. A day early and a day late cover
 	// the hours by which the timezone's date differs from UTC's.
@@ -165,7 +191,11 @@ export function occurrences(repeat: Repeat, timezone: string, from: number, to: 
 }
 
 // The first run after `after`. Every recurrence runs at least once a month.
-export function nextAfter(repeat: Repeat, timezone: string, after: number): number {
+export function nextAfter(repeat: Repeat, timezone: string, after: number): number | null {
+	if ("date" in repeat) {
+		const at = onceAt(repeat, timezone);
+		return at > after ? at : null;
+	}
 	const soon = occurrences(repeat, timezone, after + 1, after + 2 * DAY_MS);
 	return soon[0] ?? occurrences(repeat, timezone, after + 1, after + 63 * DAY_MS)[0];
 }

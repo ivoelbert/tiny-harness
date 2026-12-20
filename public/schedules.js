@@ -246,7 +246,7 @@ function entriesByDay(data) {
 	const days = new Map();
 	const add = (id, at, runState) => {
 		const settings = byId(id)?.settings;
-		if (!settings || !shows(settings)) return;
+		if (!settings || !shows(settings) || (runState === "planned" && !settings.on)) return;
 		const key = dayKey(new Date(at));
 		if (!days.has(key)) days.set(key, new Map());
 		const day = days.get(key);
@@ -362,6 +362,7 @@ function scheduleList(mine) {
 		open.addEventListener("click", () => openSchedule(schedule.id));
 		const toggle = el("button", "sched-switch");
 		toggle.type = "button";
+		toggle.hidden = !!schedule.elapsed;
 		toggle.setAttribute("role", "switch");
 		toggle.setAttribute("aria-checked", String(settings.on));
 		toggle.setAttribute("aria-label", `Run ${settings.name} on its schedule`);
@@ -373,7 +374,7 @@ function scheduleList(mine) {
 	$("cal-schedules").replaceChildren(...(rows.length ? [el("p", "group-label", "Schedules"), ...rows] : []));
 }
 
-const nextText = (schedule) => (!schedule.settings.on ? "Off" : schedule.next ? `Next ${whenText(schedule.next)}` : "Project archived");
+const nextText = (schedule) => (schedule.elapsed ? "Ended" : !schedule.settings.on ? "Off" : schedule.next ? `Next ${whenText(schedule.next)}` : "Project archived");
 
 function renderCalendar() {
 	const mode = modeNow();
@@ -489,6 +490,7 @@ function paintSchedule() {
 	else if (!connected(plan)) facts.push(`${plan.name} not connected`);
 	$("schedule-run").hidden = !plan;
 	$("schedule-when").textContent = facts.filter(Boolean).join(" · ");
+	$("schedule-switch").hidden = !!schedule.elapsed;
 	$("schedule-switch").setAttribute("aria-checked", String(settings.on));
 	$("schedule-state").textContent = settings.on && schedule.next ? `Next run ${whenText(schedule.next)}` : nextText(schedule);
 	$("schedule-prompt").textContent = settings.prompt;
@@ -594,7 +596,7 @@ $("schedule-delete").addEventListener("click", async () => {
 
 const form = $("schedule-form");
 const fields = form.elements;
-const KINDS = [["days", "Days"], ["hours", "Hours"], ["month", "Monthly"]];
+const KINDS = [["once", "Once"], ["days", "Days"], ["hours", "Hours"], ["month", "Monthly"]];
 let editing = null;
 let kind = "days";
 let days = new Set();
@@ -662,10 +664,11 @@ $("repeat-days").replaceChildren(
 	}),
 );
 
-// The three ways to repeat share one row, so choosing another moves nothing.
+// The timing options share one row, so choosing another moves nothing.
 function paintRepeat() {
 	for (const button of $("repeat-kind").children) button.setAttribute("aria-checked", String(button.dataset.kind === kind));
 	for (const button of $("repeat-days").children) button.setAttribute("aria-pressed", String(days.has(button.dataset.day)));
+	$("repeat-date-field").hidden = fields.date.disabled = kind !== "once";
 	$("repeat-days-field").hidden = kind !== "days";
 	$("repeat-hours-field").hidden = fields.hours.disabled = kind !== "hours";
 	$("repeat-month-field").hidden = fields.monthDay.disabled = kind !== "month";
@@ -676,7 +679,7 @@ function edit(schedule) {
 	editing = schedule;
 	const settings = schedule?.settings;
 	$("schedule-heading").textContent = schedule ? "Edit schedule" : "New schedule";
-	$("schedule-submit").textContent = schedule ? "Save changes" : "Create schedule";
+	$("schedule-submit").textContent = schedule?.elapsed ? "Reschedule" : schedule ? "Save changes" : "Create schedule";
 	$("schedule-error").textContent = "";
 	fields.name.value = settings?.name ?? "";
 	fields.prompt.value = settings?.prompt ?? "";
@@ -685,7 +688,11 @@ function edit(schedule) {
 	fields.project.replaceChildren(option("", "No project"), ...projects.map((project) => option(project.id, project.name)));
 	fields.project.value = (settings ? settings.projectId : cal.project) ?? "";
 	const repeat = settings?.repeat ?? { days: ["mon", "tue", "wed", "thu", "fri"], at: "09:00" };
-	kind = "hours" in repeat ? "hours" : "monthDay" in repeat ? "month" : "days";
+	// Add a calendar day in the schedule's timezone, even across a clock change.
+	const today = new Date().toLocaleDateString("sv-SE", { timeZone: settings?.timezone ?? ZONE });
+	fields.date.min = today;
+	fields.date.value = repeat.date ?? new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10);
+	kind = "date" in repeat ? "once" : "hours" in repeat ? "hours" : "monthDay" in repeat ? "month" : "days";
 	days = new Set(repeat.days ?? ["mon", "tue", "wed", "thu", "fri"]);
 	fields.hours.value = String(repeat.hours ?? 6);
 	fields.monthDay.value = String(repeat.monthDay ?? 1);
@@ -693,7 +700,7 @@ function edit(schedule) {
 	pinnedModel = settings?.model;
 	preferredEffort = settings?.effort ?? localStorage.getItem("effort");
 	paintModels();
-	$("schedule-zone").textContent = `Times are in ${settings && elsewhere(settings.timezone) ? zoneName(settings.timezone) : "your timezone"}. A schedule runs once an hour at most.`;
+	$("schedule-zone").textContent = `Times are in ${settings && elsewhere(settings.timezone) ? zoneName(settings.timezone) : "your timezone"}.`;
 	paintRepeat();
 	form.scrollTop = 0;
 	$("schedule-editor").showModal();
@@ -704,7 +711,11 @@ form.addEventListener("submit", async (event) => {
 	const at = fields.at.value.slice(0, 5);
 	if (kind === "days" && !days.size) return void ($("schedule-error").textContent = "Choose at least one day.");
 	if (!fields.effort.value) return void ($("schedule-error").textContent = "Choose an available model for this schedule.");
-	const repeat = kind === "hours" ? { hours: Number(fields.hours.value), at } : kind === "month" ? { monthDay: Number(fields.monthDay.value), at } : { days: WEEKDAYS.filter((day) => days.has(day)), at };
+	const repeat =
+		kind === "once" ? { date: fields.date.value, at }
+		: kind === "hours" ? { hours: Number(fields.hours.value), at }
+		: kind === "month" ? { monthDay: Number(fields.monthDay.value), at }
+		: { days: WEEKDAYS.filter((day) => days.has(day)), at };
 	const schedule = editing;
 	const settings = {
 		name: fields.name.value,
@@ -714,7 +725,7 @@ form.addEventListener("submit", async (event) => {
 		projectId: fields.project.value || null,
 		model: fields.model.value,
 		effort: fields.effort.value,
-		on: schedule?.settings.on ?? true,
+		on: schedule?.elapsed || (schedule?.settings.on ?? true),
 	};
 	$("schedule-submit").disabled = true;
 	try {

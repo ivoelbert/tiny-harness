@@ -330,9 +330,11 @@ private struct ScheduleList: View {
 							.buttonStyle(.row)
 							.accessibilityIdentifier("schedule-\(schedule.id)")
 							// Blue when on: the person turned it on.
-							Toggle("Run \(settings.name) on its schedule", isOn: Binding { settings.on } set: { on in Task { await app.schedules.setOn(schedule.id, on) } })
-								.toggleStyle(.paper)
-								.labelsHidden()
+							if schedule.elapsed != true {
+								Toggle("Run \(settings.name) on its schedule", isOn: Binding { settings.on } set: { on in Task { await app.schedules.setOn(schedule.id, on) } })
+									.toggleStyle(.paper)
+									.labelsHidden()
+							}
 						}
 					}
 				}

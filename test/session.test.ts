@@ -1571,6 +1571,76 @@ test("a GPT session proposes a schedule on its own model, and only approval lets
 	assert.equal((await conversation.json()).reply, "Reviewed");
 });
 
+test("a proposal for tomorrow previews one run and switches off before another alarm can repeat it", async t => {
+	let now = Date.parse("2027-01-01T22:00Z");
+	t.mock.method(Date, "now", () => now);
+	const { request, connect, machine, registry, events, runner } = await personalRunner();
+	await connect();
+	const { id } = await (await request("sessions", neon)).json();
+	await request(`sessions/${id}/messages`, { text: "Review tomorrow at 9.", timezone: "America/Argentina/Cordoba" });
+	const gateway = machine(id).schedules;
+	const body = JSON.stringify({ ...daily, repeat: { date: "2027-01-02", at: "09:00" } });
+	const proposal = await (await gateway.fetch(new Request("http://schedules.internal/", { method: "POST", body }))).json();
+	assert.deepEqual(proposal["first runs once started"], ["Sat 2 Jan 2027, 09:00"]);
+	const card = events(id).find(e => e.type === "harness.schedule");
+	assert.equal(card.when, "once on 2 Jan 2027 · 09:00");
+	const due = Date.parse("2027-01-02T12:00Z");
+	assert.deepEqual(registry.calendar(now, due + 1).planned, {});
+	const { schedule } = await (await request(`schedules/${card.schedule}/start`, { proposal: card.proposal })).json();
+	assert.equal(schedule.next, due);
+	assert.deepEqual(registry.calendar(now, due + 1).planned, { [schedule.id]: [due] });
+	now = due;
+	await registry.alarm();
+	await registry.alarm();
+	const [run] = registry.runsOf(schedule.id, Infinity, 10);
+	assert.equal(run.state, "running", run.reason);
+	assert.equal(runner.launches.at(-1), daily.prompt);
+	const detail = await (await gateway.fetch(new Request("http://schedules.internal/" + schedule.id))).json();
+	assert.equal(detail.state, "ended");
+	assert.equal(detail.next, undefined);
+	const [saved] = registry.schedules();
+	assert.equal(saved.settings.on, false);
+	assert.equal(saved.next, null);
+	assert.equal(saved.elapsed, true);
+	assert.deepEqual(registry.calendar(now, now + 86400000).planned, {});
+	now += 86400000;
+	await registry.alarm();
+	assert.equal(registry.runsOf(schedule.id, Infinity, 10).length, 1);
+});
+
+test("a one-time proposal that expires before approval stays dismissible", async t => {
+	const settings = { ...daily, repeat: { date: "2030-01-01", at: "10:00" }, timezone: "UTC", on: true, ...neon };
+	const due = Date.parse("2030-01-01T10:00Z");
+	let now = due - 1000;
+	t.mock.method(Date, "now", () => now);
+	const { request, registry } = await personalRunner();
+	const { schedule, proposal } = registry.schedulePropose("owner", null, settings, "source");
+	now = due;
+	assert.equal((await request("schedules", settings)).status, 400);
+	assert.equal((await request(`schedules/${schedule.id}/start`, { proposal })).status, 409);
+	assert.equal(registry.schedules()[0].settings, null);
+	assert.equal((await request(`schedules/${schedule.id}/dismiss`, { proposal })).status, 200);
+	assert.deepEqual(registry.schedules(), []);
+});
+
+test("a missed one-time run is skipped once and can be rescheduled without losing its history", async t => {
+	const due = Date.parse("2028-02-29T12:00Z");
+	let now = due - 60_000;
+	t.mock.method(Date, "now", () => now);
+	const { request, registry } = await personalRunner();
+	const settings = { ...daily, repeat: { date: "2028-02-29", at: "12:00" }, timezone: "UTC" };
+	const saved = await (await request("schedules", settings)).json();
+	assert.equal(saved.next, due);
+	now = due + 3_600_001;
+	await registry.alarm();
+	await registry.alarm();
+	assert.equal(registry.schedules()[0].next, null);
+	const edit = { ...settings, repeat: { date: "2028-03-01", at: "12:00" } };
+	const changed = await (await request(`schedules/${saved.id}`, edit, "PUT")).json();
+	assert.equal(changed.next, Date.parse("2028-03-01T12:00Z"));
+	assert.deepEqual(registry.runsOf(saved.id, Infinity, 10).map(run => run.state), ["skipped"]);
+});
+
 test("Run now and automatic runs use the schedule's plan even when Claude is connected", async t => {
 	const { request, connect, registry, runner, machine, events, launches } = await personalRunner();
 	const settings = { ...daily, ...neon, timezone: "UTC" };

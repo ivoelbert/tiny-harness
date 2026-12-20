@@ -112,3 +112,36 @@ test("a schedule needs a name, a prompt, a recurrence, and a real timezone", () 
 		assert.ok("error" in parseSchedule(bad), JSON.stringify(bad));
 	}
 });
+
+test("a specific date has one local occurrence, even beyond the recurring search window", () => {
+	const repeat = { date: "2028-02-29", at: "08:30" };
+	const due = at("2028-02-28T23:30Z");
+	assert.deepEqual(parseRepeat(repeat), repeat);
+	assert.equal(describe(repeat), "once on 29 Feb 2028 · 08:30");
+	assert.equal(nextAfter(repeat, "Asia/Tokyo", at("2026-01-01T00:00Z")), due);
+	assert.equal(nextAfter(repeat, "Asia/Tokyo", due), null);
+	assert.deepEqual(occurrences(repeat, "Asia/Tokyo", due - 1, due), []);
+	assert.deepEqual(occurrences(repeat, "Asia/Tokyo", due, due + 1), [due]);
+	assert.deepEqual(occurrences(repeat, "Asia/Tokyo", due + 1, at("2033-01-01T00:00Z")), []);
+});
+
+test("a one-time run follows the same daylight saving rules as a repeating run", () => {
+	const from = at("2026-01-01T00:00Z");
+	assert.equal(nextAfter({ date: "2026-03-08", at: "02:30" }, NEW_YORK, from), at("2026-03-08T07:30Z"));
+	const fall = { date: "2026-11-01", at: "01:30" };
+	assert.deepEqual(occurrences(fall, NEW_YORK, from, at("2026-12-01T00:00Z")), [at("2026-11-01T05:30Z")]);
+});
+
+test("a one-time run needs a real, unambiguous date and a future time", t => {
+	for (const date of [null, 20260101, "2027-02-29", "2027-01-32", "2027-13-01", "2027-2-01", "2027-01-01Z"]) {
+		assert.equal(parseRepeat({ date, at: "09:00" }), undefined);
+	}
+	const repeat = { date: "2027-01-01", at: "09:00" };
+	for (const other of [{ days: ["fri"] }, { monthDay: 1 }, { hours: 6 }]) {
+		assert.equal(parseRepeat({ ...repeat, ...other }), undefined);
+	}
+	t.mock.method(Date, "now", () => at("2027-01-01T12:00Z"));
+	const input = { name: "Review", prompt: "Review changes.", repeat, timezone: CORDOBA };
+	assert.ok("error" in parseSchedule(input));
+	assert.ok(!("error" in parseSchedule({ ...input, timezone: NEW_YORK })));
+});
