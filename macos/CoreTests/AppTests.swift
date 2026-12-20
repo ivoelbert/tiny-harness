@@ -108,6 +108,27 @@ final class AppTests: XCTestCase {
 		XCTAssertNil(app.projectHere)
 	}
 
+	func testOneTimeScheduleKeepsItsLocalDateWhenEditedAndPaused() async throws {
+		let app = await TestApp.make()
+		var form = ScheduleForm(app: app)
+		form.name = "Review"
+		form.prompt = "Review changes."
+		form.kind = .once
+		form.date = Times.add(Date(), days: 100)
+		form.at = "09:30"
+		let saved = try await app.schedules.save(nil, form.body())
+		let next = Times.date(try XCTUnwrap(saved.next))
+		XCTAssertTrue(Times.calendar.isDate(next, inSameDayAs: form.date))
+		let edit = ScheduleForm(app: app, schedule: saved)
+		XCTAssertEqual(edit.kind, .once)
+		XCTAssertTrue(Times.calendar.isDate(edit.date, inSameDayAs: form.date))
+		XCTAssertEqual(edit.at, "09:30")
+		await app.schedules.setOn(saved.id, false)
+		let paused = try XCTUnwrap(app.schedules.byId(saved.id))
+		XCTAssertNil(paused.next)
+		XCTAssertEqual(paused.settings?.repeat, saved.settings?.repeat)
+	}
+
 	func testSchedulesKeepTheChosenModelAndLimitNeonEffortLikeTheComposer() async throws {
 		let app = await TestApp.make(["gemini", "codex"])
 		app.choose(model: "gpt-6.2-sol", effort: "max")

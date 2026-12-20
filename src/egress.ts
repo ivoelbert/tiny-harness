@@ -321,9 +321,10 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 				now: localLabel(Date.now(), timezone),
 				schedules: mine.map(view),
 				usage: [
-					"A schedule sends a saved prompt to a new session on a recurrence. Each run is its own session in this session's project, on a new machine with the project's repository and connections. It sees nothing of this conversation.",
+					"A schedule sends a saved prompt to a new session once or repeatedly. Each run is its own session in this session's project, on a new machine with the project's repository and connections. It sees nothing of this conversation.",
 					`POST ${SCHEDULES}/ proposes a schedule. The body is one JSON object, for example: curl -s ${SCHEDULES}/ -d '{"name": "Close stale issues", "prompt": "In owner/repo, close every open issue with no activity for two months, with a comment that says why. Reply with the issues you closed.", "repeat": {"days": ["mon", "tue", "wed", "thu", "fri"], "at": "09:00"}}'`,
-					`"repeat" is one of: {"days": [...], "at": "HH:MM"} with days from ${WEEKDAYS.join(", ")}, all seven for every day; {"hours": N, "at": "HH:MM"} for every N hours, with N of ${HOUR_STEPS.join(", ")}; or {"monthDay": D, "at": "HH:MM"} for day D of each month. No schedule runs more often than hourly.`,
+					'For a one-time task, use "repeat": {"date": "YYYY-MM-DD", "at": "HH:MM"}. Choose a future local date and time. The schedule turns off after that run. For another run after it ends, propose a new schedule.',
+					`For recurring tasks, "repeat" is one of: {"days": [...], "at": "HH:MM"} with days from ${WEEKDAYS.join(", ")}, all seven for every day; {"hours": N, "at": "HH:MM"} for every N hours, with N of ${HOUR_STEPS.join(", ")}; or {"monthDay": D, "at": "HH:MM"} for day D of each month. No schedule runs more often than hourly.`,
 					known
 						? `Times are 24-hour and in the user's timezone, ${timezone}. Send "timezone" with an IANA name only when the user names another one.`
 						: `The user's timezone is not known yet, so times are read as UTC. Ask the user where they are and send "timezone" with the IANA name, such as "Europe/Berlin".`,
@@ -358,7 +359,12 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 		const { name, model, effort, prompt } = settings;
 		await session.recordSchedule({ schedule: proposed.schedule.id, proposal: proposal.id, change, name, when: proposal.settings.when, prompt, model, effort });
 		const runs: number[] = [];
-		for (let after = Date.now(); runs.length < 3; after = runs[runs.length - 1]) runs.push(nextAfter(settings.repeat, settings.timezone, after));
+		for (let after = proposal.at; runs.length < 3;) {
+			const next = nextAfter(settings.repeat, settings.timezone, after);
+			if (next === null) break;
+			runs.push(next);
+			after = next;
+		}
 		return reply(existing ? 200 : 201, {
 			id: proposed.schedule.id,
 			state: change ? "waiting for the user to apply the change" : "waiting for the user to start it",
@@ -372,7 +378,7 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 }
 
 // A schedule as the agent reads it.
-function view({ id, settings, proposal, next }: ScheduleInfo) {
+function view({ id, settings, proposal, next, elapsed }: ScheduleInfo) {
 	const current = (settings ?? proposal?.settings)!;
 	return {
 		id,
@@ -380,7 +386,7 @@ function view({ id, settings, proposal, next }: ScheduleInfo) {
 		repeat: current.repeat,
 		when: current.when,
 		timezone: current.timezone,
-		state: !settings ? "waiting for the user to start it" : settings.on ? "on" : "off",
+		state: !settings ? "waiting for the user to start it" : elapsed ? "ended" : settings.on ? "on" : "off",
 		...(settings && next !== null ? { next: localLabel(next, settings.timezone) } : {}),
 		...(settings && proposal ? { change: "a change you proposed waits for the user" } : {}),
 	};

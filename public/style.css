@@ -1001,8 +1001,8 @@ a.side-link { text-decoration: none; }
 #schedule-form { display: grid; gap: 14px; padding-bottom: 20px; }
 #schedule-form .field { min-width: 0; }
 #schedule-form textarea { display: block; height: 132px; min-height: 72px; padding: 8px 12px; resize: vertical; font: 14.5px/1.5 var(--text); }
-#schedule-form .segmented { justify-self: start; }
-#schedule-form .segmented button { height: 30px; padding: 0 14px; white-space: nowrap; }
+#schedule-form .segmented { width: min(100%, 320px); grid-auto-columns: minmax(0, 1fr); }
+#schedule-form .segmented button { height: 30px; padding: 0; text-align: center; white-space: nowrap; }
 .weekdays { display: grid; grid-template-columns: repeat(7, 1fr); height: 38px; box-shadow: inset 0 0 0 2px var(--ink); }
 .weekdays button { font-size: 12.5px; font-weight: 500; text-align: center; color: var(--ink-2); transition: background-color 0.15s, color 0.15s; }
 .weekdays button:hover { color: var(--ink); }

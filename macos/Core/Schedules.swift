@@ -180,6 +180,7 @@ final class Schedules {
 	var waitingCount: Int { all.filter { $0.proposal != nil }.count }
 
 	func next(_ schedule: Schedule) -> String {
+		if schedule.elapsed == true { return "Ended" }
 		guard let settings = schedule.settings, settings.on else { return "Off" }
 		return schedule.next.map { "Next \(Times.when($0))" } ?? "Project archived"
 	}
@@ -439,7 +440,7 @@ final class Schedules {
 // The form that makes or changes a schedule: what the person entered, and what the Worker takes of it.
 @MainActor
 struct ScheduleForm {
-	enum Kind: Hashable { case days, hours, month }
+	enum Kind: Hashable { case once, days, hours, month }
 
 	var name: String
 	var prompt: String {
@@ -455,6 +456,8 @@ struct ScheduleForm {
 	var days: Set<String>
 	var hours: Int
 	var monthDay: String
+	var date: Date
+	private let dateFormat: DateFormatter
 	var at: String
 	// A new schedule follows the project picker until the person picks a model. An existing one keeps its choice.
 	private let app: AppModel
@@ -481,7 +484,16 @@ struct ScheduleForm {
 		name = settings?.name ?? ""
 		prompt = settings?.prompt ?? ""
 		projectId = (settings == nil ? project : settings?.projectId) ?? ""
-		kind = rule?.hours != nil ? .hours : rule?.monthDay != nil ? .month : .days
+		let zone = TimeZone(identifier: settings?.timezone ?? Times.zone) ?? .current
+		let formatter = DateFormatter()
+		formatter.locale = Locale(identifier: "en_US_POSIX")
+		formatter.timeZone = zone
+		formatter.dateFormat = "yyyy-MM-dd"
+		dateFormat = formatter
+		var calendar = Calendar(identifier: .gregorian)
+		calendar.timeZone = zone
+		date = rule?.date.flatMap(formatter.date(from:)) ?? calendar.date(byAdding: .day, value: 1, to: Date())!
+		kind = rule?.date != nil ? .once : rule?.hours != nil ? .hours : rule?.monthDay != nil ? .month : .days
 		days = Set(rule?.days ?? ["mon", "tue", "wed", "thu", "fri"])
 		hours = rule?.hours ?? 6
 		monthDay = String(rule?.monthDay ?? 1)
@@ -489,7 +501,7 @@ struct ScheduleForm {
 		chosenModel = settings?.model
 		chosenEffort = settings?.effort ?? app.effort
 		timezone = settings?.timezone ?? Times.zone
-		on = settings?.on ?? true
+		on = schedule?.elapsed == true || (settings?.on ?? true)
 	}
 
 	// What POST and PUT /api/schedules take. It throws what is wrong, in words for the person.
@@ -501,6 +513,8 @@ struct ScheduleForm {
 		guard let time = Times.time(at) else { throw APIError(message: "Enter the time on a 24-hour clock, such as 09:00.") }
 		let rule: Repeat
 		switch kind {
+		case .once:
+			rule = Repeat(date: dateFormat.string(from: date), at: time)
 		case .days:
 			if days.isEmpty { throw APIError(message: "Choose at least one day.") }
 			rule = Repeat(days: Times.weekdays.filter(days.contains), at: time)

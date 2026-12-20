@@ -8,7 +8,7 @@ import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch
 import { connectionRegistry, startingPoint, type Project, type NewSession, type Setup } from "./projects";
 import { LEGACY_MODEL, enabled, planFor, plansFor, type Preferences, type Provider } from "./providers";
 import { privateHome } from "./runner";
-import { describe, nextAfter, occurrences, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
+import { describe, nextAfter, occurrences, PAST_DATE, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
 import type { SecretChange, SecretInfo, SecretProposal, StoredSecret } from "./secrets";
 import type { Connections } from "./session";
 import { SESSION_MS, mayJoin, randomToken, sha256, type Identity } from "./signin";
@@ -39,9 +39,9 @@ const RENEW_BEFORE_MS = 60_000;
 
 // A schedule as the page sees it. `settings` is null until the person starts a schedule the agent proposed, and
 // `proposal` holds what the agent asked for, a new schedule or a change, until the person answers. `when` says the
-// recurrence in words. `next` is the next run, or null while the schedule is off or its project is archived.
+// timing in words. `next` is null while off or archived. An elapsed one-time schedule needs a new time to run again.
 type Shown = ScheduleSettings & { when: string };
-export type ScheduleInfo = { id: string; createdAt: number; settings: Shown | null; proposal: { id: string; at: number; settings: Shown } | null; next: number | null };
+export type ScheduleInfo = { id: string; createdAt: number; settings: Shown | null; proposal: { id: string; at: number; settings: Shown } | null; next: number | null; elapsed?: boolean };
 type ScheduleRow = { id: string; settings: string | null; proposal: string | null; next: number | null; created_at: number };
 // A proposal as stored. `session` is the Durable Object ID of the session whose agent made it, which is told the answer.
 type Proposal = { id: string; at: number; session: string; settings: ScheduleSettings };
@@ -663,7 +663,12 @@ export class Registry extends DurableObject<Env> {
 			const settings = row.settings ? (JSON.parse(row.settings) as ScheduleSettings) : null;
 			const proposal = row.proposal ? (JSON.parse(row.proposal) as Proposal) : null;
 			const idle = !!settings?.projectId && !active.has(settings.projectId);
-			return { id: row.id, createdAt: row.created_at, settings: settings && shown(settings), proposal: proposal && { id: proposal.id, at: proposal.at, settings: shown(proposal.settings) }, next: idle ? null : row.next };
+			const elapsed = settings && !settings.on && "date" in settings.repeat && nextAfter(settings.repeat, settings.timezone, Date.now()) === null;
+			return {
+				id: row.id, createdAt: row.created_at, settings: settings && shown(settings),
+				proposal: proposal && { id: proposal.id, at: proposal.at, settings: shown(proposal.settings) },
+				next: idle ? null : row.next, ...(elapsed && { elapsed: true }),
+			};
 		});
 	}
 
@@ -674,7 +679,10 @@ export class Registry extends DurableObject<Env> {
 		if (settings.projectId && !this.activeProject(settings.projectId)) return { error: "This project is no longer available." };
 		if (id ? !this.scheduleRow(id) : this.scheduleCount() >= MAX_SCHEDULES) return { error: id ? "No such schedule." : `An account holds up to ${MAX_SCHEDULES} schedules. Delete one first.` };
 		const key = id ?? crypto.randomUUID();
-		const next = settings.on ? nextAfter(settings.repeat, settings.timezone, Date.now()) : null;
+		// A one-time proposal can expire while it waits for approval.
+		const due = nextAfter(settings.repeat, settings.timezone, Date.now());
+		if (due === null) return { error: PAST_DATE };
+		const next = settings.on ? due : null;
 		this.sql.exec(
 			"INSERT INTO schedules (id, settings, next, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings, proposal = NULL, next = excluded.next",
 			key, JSON.stringify(settings), next, Date.now(),
@@ -775,8 +783,12 @@ export class Registry extends DurableObject<Env> {
 		for (const row of this.sql.exec<ScheduleRow>("SELECT * FROM schedules WHERE settings IS NOT NULL AND next <= ?", now).toArray()) {
 			const settings = JSON.parse(row.settings!) as ScheduleSettings;
 			const at = row.next!;
-			// The run after this one is stored first, so nothing that fails below can start this one again.
-			this.sql.exec("UPDATE schedules SET next = ? WHERE id = ?", settings.on ? nextAfter(settings.repeat, settings.timezone, Math.max(now, at)) : null, row.id);
+			// Advance or turn off the schedule first, so nothing that fails below can start this run again.
+			if ("date" in settings.repeat) {
+				this.sql.exec("UPDATE schedules SET next = NULL, settings = ? WHERE id = ?", JSON.stringify({ ...settings, on: false }), row.id);
+			} else {
+				this.sql.exec("UPDATE schedules SET next = ? WHERE id = ?", settings.on ? nextAfter(settings.repeat, settings.timezone, Math.max(now, at)) : null, row.id);
+			}
 			// A schedule of an archived project rests without a word, as its project does.
 			if (!settings.on || (settings.projectId && !this.activeProject(settings.projectId))) continue;
 			const blocked = now - at > LATE_MS ? "tiny-harness could not start it on time." : this.running(row.id) ? "The previous run was still going." : null;

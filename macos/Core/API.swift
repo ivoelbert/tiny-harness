@@ -119,15 +119,16 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 		case id, title, createdAt, updatedAt, projectId, running, model, effort, scheduleId, run, parentId, deleteAt, ephemeralUntil, slackThread
 	}
 }
-// A schedule's recurrence, one of three shapes (src/schedules.ts): on weekdays, every few hours, or on a day of the
-// month. `at` is a 24-hour HH:MM in the schedule's timezone.
+// A local date or a recurrence (src/schedules.ts). `at` is a 24-hour HH:MM in the schedule's timezone.
 struct Repeat: Decodable, Equatable {
 	var days: [String]?
 	var hours: Int?
 	var monthDay: Int?
+	var date: String?
 	var at: String
 
 	var json: [String: Any] {
+		if let date { return ["date": date, "at": at] }
 		if let hours { return ["hours": hours, "at": at] }
 		if let monthDay { return ["monthDay": monthDay, "at": at] }
 		return ["days": days ?? [], "at": at]
@@ -157,6 +158,7 @@ struct Schedule: Decodable, Identifiable, Equatable {
 	var settings: ScheduleSettings?
 	var proposal: Proposal?
 	var next: Double?
+	var elapsed: Bool?
 }
 // One run: "running", "done", "failed", "stopped", or "skipped", which is a run the harness did not start. `session`
 // is nil once the run's session is gone.

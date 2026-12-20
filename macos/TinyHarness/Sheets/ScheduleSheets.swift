@@ -45,7 +45,9 @@ struct ScheduleSheet: View {
 		let facts = [settings.when, Times.elsewhere(settings.timezone) ? Times.zoneName(settings.timezone) : nil, app.projectName(settings.projectId), meta]
 		return SheetPage(title: settings.name, lede: facts.compactMap { $0 }.joined(separator: " · "), width: 520) {
 			Section {
-				Toggle("Run on its schedule", isOn: Binding { settings.on } set: { on in Task { await schedules.setOn(id, on) } })
+				if schedule.elapsed != true {
+					Toggle("Run on its schedule", isOn: Binding { settings.on } set: { on in Task { await schedules.setOn(id, on) } })
+				}
 				LabeledContent(settings.on && schedule.next != nil ? "Next run" : "Runs", value: settings.on && schedule.next != nil ? Times.when(schedule.next ?? 0) : schedules.next(schedule)) 
 				LabeledContent("Start a run now") {
 					Button("Run Now") {
@@ -183,13 +185,17 @@ private struct ScheduleEditor: View {
 				SheetNote(text: "Each run is a new session that starts with this message. It sees nothing of earlier runs.")
 			}
 			Section {
-				Picker("Repeats", selection: $form.kind) {
+				Picker("Frequency", selection: $form.kind) {
+					Text("Once").tag(ScheduleForm.Kind.once)
 					Text("Days").tag(ScheduleForm.Kind.days)
 					Text("Hours").tag(ScheduleForm.Kind.hours)
 					Text("Monthly").tag(ScheduleForm.Kind.month)
 				}
 				.pickerStyle(.segmented)
 				switch form.kind {
+				case .once:
+					DatePicker("Date", selection: $form.date, displayedComponents: .date)
+						.environment(\.timeZone, TimeZone(identifier: form.timezone) ?? .current)
 				case .days:
 					// In the order of the person's week. A phone's row is the seven days and nothing else, each two
 					// letters wide, so none is broken across lines.
@@ -217,7 +223,7 @@ private struct ScheduleEditor: View {
 				SheetField(form.kind == .hours ? "First run of the day" : "At", text: $form.at, prompt: "09:00")
 					.accessibilityIdentifier("schedule-at")
 			} footer: {
-				SheetNote(text: "Times are on a 24-hour clock in \(Times.elsewhere(form.timezone) ? Times.zoneName(form.timezone) : "your timezone"). A schedule runs once an hour at most.")
+				SheetNote(text: "Times are on a 24-hour clock in \(Times.elsewhere(form.timezone) ? Times.zoneName(form.timezone) : "your timezone").")
 			}
 			Section {
 				let models = app.newSessionModels
@@ -242,7 +248,7 @@ private struct ScheduleEditor: View {
 		}
 		.toolbar {
 			ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-			ToolbarItem(placement: .confirmationAction) { Button(schedule == nil ? "Create" : "Save", action: submit).disabled(saving || form.model.isEmpty) }
+			ToolbarItem(placement: .confirmationAction) { Button(schedule == nil ? "Create" : schedule?.elapsed == true ? "Reschedule" : "Save", action: submit).disabled(saving || form.model.isEmpty) }
 		}
 		.sheet(item: $connection) { SheetView(sheet: $0) }
 		.onAppear { naming = true }

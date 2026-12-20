@@ -58,7 +58,9 @@ Ask the agent in any session: "every weekday at 9, close the issues older than t
 
 Open **Scheduled Runs** in the session list to see recent runs across projects, newest first. You can also find a run by its schedule or project name. Replying moves the session into its project and keeps it there.
 
-A schedule repeats on chosen weekdays at a time, every 1, 2, 3, 4, 6, 8, or 12 hours, or on a day of the month. In a month without that day it runs on the month's last day. Times are in the timezone the schedule was made in, and follow its daylight saving.
+Choose **Once** to run on a specific date, or ask the agent to do something “tomorrow at 9.” The date and time must still be in the future when you approve it. After that time the schedule turns off, even if the run was skipped. Its history stays available.
+
+A recurring schedule runs on chosen weekdays at a time, every 1, 2, 3, 4, 6, 8, or 12 hours, or on a day of the month. In a month without that day it runs on the month's last day. Times are in the timezone the schedule was made in, and follow its daylight saving.
 
 A run uses the selected model's plan. The calendar shows a skipped run and the reason when that plan is disconnected, the previous run is still going, or the harness could not start it within an hour of its time. A run still going after an hour is stopped. Each schedule keeps the sessions of its 20 newest runs and the record of each run for a year. An account can have 50 schedules.
 
@@ -292,7 +294,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `POST /api/sessions/<id>/mac/desktop`, `GET /api/sessions/<id>/mac/socket`, `POST /api/sessions/<id>/mac/heartbeat` | Connect to the running Mac, proxy its WebSocket and keep it awake while visible |
 | `GET /api/sessions/<id>/stream?after=<seq>` | Server-sent events: stored events after `seq`, then live ones |
 | `PUT /api/sessions/<id>/mcp` | Choose allowed servers with `{"on": ["datadog"]}` or exclude servers with `{"off": ["github"]}`. Moving the session never changes which connections it draws from |
-| `GET /api/schedules`, `POST /api/schedules` | List schedules with their settings, next run and pending proposal, or create one: `{"name", "prompt", "repeat", "timezone", "projectId", "model", "effort", "on"}`. `model` and `effort` accept the same choices as a new session on this account. `repeat` is `{"days": ["mon", "fri"], "at": "09:00"}`, `{"hours": 6, "at": "03:00"}`, or `{"monthDay": 1, "at": "08:00"}` |
+| `GET /api/schedules`, `POST /api/schedules` | List schedules with their settings, next run and pending proposal, or create one: `{"name", "prompt", "repeat", "timezone", "projectId", "model", "effort", "on"}`. `model` and `effort` accept the same choices as a new session on this account. `repeat` is `{"date": "YYYY-MM-DD", "at": "09:00"}` for one run, `{"days": ["mon", "fri"], "at": "09:00"}`, `{"hours": 6, "at": "03:00"}`, or `{"monthDay": 1, "at": "08:00"}` |
 | `PUT /api/schedules/<id>`, `DELETE /api/schedules/<id>` | Replace a schedule's settings; delete it with its runs and their sessions |
 | `GET /api/schedules/calendar?from=<ms>&to=<ms>` | The runs that started in a span of up to 62 days, and the times each schedule will run in it |
 | `GET /api/schedules/<id>/runs?before=<ms>` | A schedule's runs, 30 at a time, the newest first |

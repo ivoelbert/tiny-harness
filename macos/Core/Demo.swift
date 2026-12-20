@@ -756,6 +756,15 @@ actor Demo: Transport {
 	// When a schedule is due between two times, as the Worker works it out from its recurrence.
 	private func due(_ settings: [String: Any], from: Double, to: Double) -> [Double] {
 		guard let rule = settings["repeat"] as? [String: Any], let at = rule["at"] as? String, to > from else { return [] }
+		if let date = rule["date"] as? String {
+			let format = DateFormatter()
+			format.locale = Locale(identifier: "en_US_POSIX")
+			format.timeZone = TimeZone(identifier: settings["timezone"] as? String ?? "") ?? .current
+			format.dateFormat = "yyyy-MM-dd HH:mm"
+			guard let instant = format.date(from: "\(date) \(at)") else { return [] }
+			let ms = instant.timeIntervalSince1970 * 1000
+			return ms >= from && ms < to ? [ms] : []
+		}
 		let calendar = Calendar.current
 		let clock = at.split(separator: ":").compactMap { Int($0) }
 		guard clock.count == 2 else { return [] }
@@ -814,7 +823,8 @@ actor Demo: Transport {
 	private func listed(_ schedule: [String: Any]) -> [String: Any] {
 		var schedule = schedule
 		if let settings = schedule["settings"] as? [String: Any], settings["on"] as? Bool == true {
-			schedule["next"] = due(settings, from: now(), to: now() + 62 * 86_400_000).first ?? NSNull()
+			let once = (settings["repeat"] as? [String: Any])?["date"] != nil
+			schedule["next"] = due(settings, from: now(), to: once ? .infinity : now() + 62 * 86_400_000).first ?? NSNull()
 		} else {
 			schedule["next"] = NSNull()
 		}
@@ -823,6 +833,7 @@ actor Demo: Transport {
 
 	private static func words(_ rule: [String: Any]) -> String {
 		let at = rule["at"] as? String ?? ""
+		if let date = rule["date"] as? String { return "Once on \(date) at \(at)" }
 		if let hours = rule["hours"] as? Int { return hours == 1 ? "Every hour from \(at)" : "Every \(hours) hours from \(at)" }
 		if let day = rule["monthDay"] as? Int { return "Day \(day) of every month at \(at)" }
 		let days = rule["days"] as? [String] ?? []
