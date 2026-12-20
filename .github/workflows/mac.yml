@@ -4,17 +4,10 @@
 name: Mac app
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - macos/Core/**
-      - macos/TinyHarness/**
-      - macos/TinyHarness.xcodeproj/**
-      - macos/package.sh
-      - .github/workflows/mac.yml
+  workflow_call:
   workflow_dispatch:
 
-# One release at a time, in the order they were pushed, so the newest release is always the newest build.
+# Serialize publication. A delayed run must not replace a newer release.
 concurrency:
   group: mac-release
   cancel-in-progress: false
@@ -24,17 +17,24 @@ permissions:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
       # The whole history, whose length is the build number.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          persist-credentials: false
       - run: macos/package.sh
       - name: Publish
         run: |
           build=$(git rev-list --count HEAD)
+          latest=$(git tag --list 'mac-[0-9]*' --sort=-version:refname | head -1)
+          if [[ $latest =~ ^mac-([0-9]+)$ ]] && (( BASH_REMATCH[1] >= build )); then
+            echo "$latest already covers this build."
+            exit 0
+          fi
           gh release create "mac-$build" macos/tiny-harness-arm64.dmg --target "$GITHUB_SHA" --latest \
             --title "tiny-harness for Mac, build $build" \
             --notes "Requires Apple silicon and macOS 26 or later. Open tiny-harness-arm64.dmg and drag tiny-harness to Applications. The app is not notarized yet, so the first time you open it, macOS stops it: choose Open Anyway in System Settings, Privacy & Security. After that, the app updates itself. Built from $GITHUB_SHA."

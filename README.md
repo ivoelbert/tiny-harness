@@ -194,7 +194,7 @@ npm run sign-in github   # callback URL: <your address>/auth/github/callback
 
 Optional: `ALLOWED_EMAILS` limits who may sign in, such as `ana@example.com, @acme.dev`. Empty lets anyone with a verified email in. Store it as a secret, `npx wrangler secret put ALLOWED_EMAILS`, so the list stays out of the repository; putting it again replaces the whole list. Taking someone off ends their sign-ins at once.
 
-When a push to `main` changes the web app, Worker or deployment inputs, `.github/workflows/deploy.yml` type-checks, runs the tests, and deploys, one push at a time. Native-only changes skip this workflow. It needs one repository secret, `CLOUDFLARE_API_TOKEN`, and the workflow names the account. Deploying only from `main` means a deploy never drops work someone else already pushed. A deploy does not stop running containers; a session picks up a new image the next time its container starts from the image, which is only for new sessions.
+GitHub checks pull requests before merging and [releases the affected apps from `main`](docs/releases.md). The web and Worker deployment uses `CLOUDFLARE_API_TOKEN` in the `production` environment. A deploy does not stop running containers. Only new sessions start from a new image.
 
 ### GitHub, once per deployment
 

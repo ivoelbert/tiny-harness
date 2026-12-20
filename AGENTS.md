@@ -31,10 +31,9 @@ The Mac and iPhone apps share views in `macos/`. See `macos/AGENTS.md` for the n
 
 # Shipping
 
-- A release covers every affected surface unless the user narrows it. For shared native changes, ship both the Mac app and an iPhone TestFlight build. Follow `macos/AGENTS.md` and verify each release before calling it live.
-- When asked to ship, commit the finished work, `git pull --rebase origin main`, then `git push origin HEAD:main`. If another thread pushed first, rebase and retry. Never force-push `main` or run `wrangler deploy` from a checkout.
-- Reuse checks from development. Recheck only behavior affected by edits or overlapping changes from `main`. Start a Mac for an iPhone upload if needed.
-- GitHub checks and deploys Worker and web changes, and packages Mac releases independently. Use CI notifications for the pushed commit. Say “pushed” while a release is pending, “live” when its workflow succeeds. Fix failures you caused. Docs and test-only pushes need no release.
+- When asked to ship, commit on a feature branch, push it, and open or update a PR to `main`. For ordinary changes use `gh pr merge --auto --squash --match-head-commit "$(git rev-parse HEAD)"`. If the PR falls behind, use `gh pr update-branch` and follow the new checks. Leave changes to paths in `.github/CODEOWNERS` for the owner's review. Never bypass rules or push to `main`.
+- GitHub releases every affected surface on merge. If the user wants only part of a release, split the PR before merging. Never run `wrangler deploy` or upload a build from a session to ship a PR.
+- Follow checks on the PR and releases on the squash commit. Say “merged” while a release is pending and “live” only for a successful release job. Fix failures you caused. Docs and test-only changes need no release. See `docs/releases.md` for setup and recovery.
 - Worker secrets are separate from code and safe to change from any checkout: `npm run sign-in`, `npm run oauth-app`, `npx wrangler secret put`.
 
 # Inspecting sessions

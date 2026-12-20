@@ -124,6 +124,4 @@ xcrun simctl io booted screenshot /tmp/phone.png
 
 ## Shipping
 
-Follow the root shipping instructions. `Mac app` builds and publishes the Apple silicon disk image for changes to `Core/`, `TinyHarness/`, the Xcode project or packaging. Phone-only work does not publish a Mac release.
-
-The iPhone app reaches people through TestFlight, and nothing in CI uploads it. Its bundle ID is `dev.tinyharness.ios`. A build is an archive of the `Phone` scheme, uploaded to App Store Connect with a build number larger than the last one's. Archive it with `CODE_SIGNING_ALLOWED=NO` and let `xcodebuild -exportArchive` sign it: a signed archive wants a development profile, which Apple refuses while the team has no registered device. For a requested iPhone build or a release that includes iPhone, make the build available to the internal Team group and verify the TestFlight install link.
+Follow the root shipping instructions. Shared changes need both the Mac disk image and a TestFlight build for the internal Team group. GitHub checks both targets before merging and publishes them independently afterward. A Mac frame change needs only the disk image. A `Phone/` change needs only TestFlight.

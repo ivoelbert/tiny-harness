@@ -1,0 +1,33 @@
+# Shipping a change
+
+Open a PR to `main` and enable squash auto-merge. GitHub runs the checks in parallel on the proposed merge. New commits cancel obsolete PR checks. **Ready to merge** requires every selected check to pass, even when the others skip. Update the branch if another PR lands first.
+
+| Change | Before merge | After merge |
+| --- | --- | --- |
+| Web, Worker, container inputs | Type check and Node tests | Deploy to Cloudflare. Rebuild images only if their inputs changed since the live commit. |
+| Shared Core or Xcode project file | Core tests and both builds | Mac disk image and TestFlight |
+| Shared views | Both builds | Mac disk image and TestFlight |
+| Mac frame or packaging | Mac build | Mac disk image |
+| Phone frame | Simulator build | TestFlight |
+| Tests or fixtures | Corresponding suite | Nothing |
+| Documentation | Change detection only | Nothing |
+
+The [selector](../.github/changes.mjs) reads the Phone target's exclusions from Xcode. Workflow edits exercise the relevant checks without publishing an app. Releases run independently. Each destination finishes its current release before starting another. GitHub can replace a pending run with a newer one that includes the same changes.
+
+## One-time setup for ivoelbert/tiny-harness
+
+Use a trusted checkout of the reviewed setup PR with Node and `gh` signed in as the repository owner. The normal agent connection doesn't need administration or secret permissions. Pause other merges during the switch.
+
+1. Run `node .github/setup.mjs prepare`. It creates `production` and `testflight` and verifies that only the `main` branch can deploy to either. It stops if an existing environment has broader access.
+2. In [GitHub Environments](https://github.com/ivoelbert/tiny-harness/settings/environments), add `CLOUDFLARE_API_TOKEN` to `production`. Use the original token or issue a replacement for the account in `deploy.yml`. GitHub cannot display the old value. Keep the old repository secret until the setup PR merges so the old workflow still works.
+3. In `testflight`, set `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_PRIVATE_KEY` (the complete `.p8` text, including line breaks). Use a dedicated App Store Connect team key with provisioning and distribution access for team `MHPUSV6BZN`. Never put the key in the repository, a PR or a chat. The key connected to Amp is separate.
+4. Once the setup PR passes, run `node .github/setup.mjs protect <PR-number>` from that exact revision. It checks the environment restrictions, secret names and green PR run before applying [two rulesets](https://github.com/ivoelbert/tiny-harness/settings/rules) and enabling auto-merge. Repeating it updates those same rulesets. Squash-merge the setup PR and remove the old **repository** secret `CLOUDFLARE_API_TOKEN`. Revoke the old token if replaced.
+5. Confirm that an ordinary PR offers auto-merge and a change to a [release input](../.github/CODEOWNERS) requires owner review. Verify the first actual release of each app in Actions. Setup itself doesn't deploy or upload anything.
+
+`Main checks` blocks direct pushes, force pushes and deletion, including for admins. It requires an up-to-date PR and the GitHub Actions check. `Release owners` separately requests code-owner approval. An admin can explicitly bypass only that review on a PR they authored, since GitHub forbids self-approval. GitHub treats sessions using the owner's OAuth identity as the owner. Use a separate non-admin identity for untrusted contributors. Protecting secrets on PRs doesn't make untrusted code safe to merge.
+
+## If a release fails
+
+Check the failed job under **Check and release**. For a transient error, rerun the failed job. To release the current `main` manually, dispatch just `Deploy`, `Mac app` or `iPhone TestFlight` on `main`. Fix code in a new PR. Never retry uploads in a loop.
+
+Both native apps use the count of commits on `main` for the build number. TestFlight signs at export because the team has no registered development devices. It uses the squash title for What to Test, waits for Apple to process the build and verifies the internal Team group can test it. If Apple is slow, check App Store Connect before rerunning. The job resumes an existing build of that number. If Apple rejects the binary, fix it and merge a new revision.
