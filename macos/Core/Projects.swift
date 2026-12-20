@@ -19,6 +19,7 @@ struct Repo: Decodable {
 }
 
 extension Project {
+	static let macDisclosure = "The agent can copy project files to a temporary Mac. Namespace bills by the minute while it runs."
 	static let defaultMachine = "standard-3"
 	static let machines: [(value: String, label: String)] = [
 		("standard-1", "½ vCPU · 4 GiB"),

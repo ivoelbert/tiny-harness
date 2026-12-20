@@ -75,7 +75,7 @@ struct ProjectEditorSheet: View {
 					Toggle("Allow a cloud Mac", isOn: $mac)
 						.accessibilityIdentifier("project-mac")
 				} footer: {
-					SheetNote(text: "The agent can copy project files to a temporary Mac. Namespace bills by the minute while it runs.")
+					SheetNote(text: Project.macDisclosure)
 				}
 			}
 			Section {
@@ -111,6 +111,7 @@ struct ProjectEditorSheet: View {
 			// Leave room for the settings below the name when editing on iPhone.
 			naming = project == nil || !Th.phone
 		}
+		.onChange(of: project?.mac) { mac = project?.mac == true }
 	}
 
 	private func choose(_ item: Repo, _ account: Bool) {

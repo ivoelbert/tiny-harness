@@ -986,6 +986,10 @@ a.side-link { text-decoration: none; }
 .proposal .proposal-prompt, #schedule-prompt { max-height: 172px; overflow-y: auto; font: 14px/1.55 var(--text); color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .proposal .proposal-prompt { margin-top: 8px; padding: 2px 0 2px 12px; box-shadow: inset 2px 0 0 var(--line); }
 .proposal-foot { display: flex; align-items: center; gap: 8px; min-height: 34px; margin-top: 12px; font-size: 13.5px; color: var(--ink-3); }
+.mac-request .proposal-kind { text-transform: none; }
+.mac-request .proposal-prompt { text-wrap: balance; }
+.mac-request .proposal-foot { flex-wrap: wrap; row-gap: 0; line-height: 1.25; }
+.mac-request .field-error { margin-top: 6px; overflow-wrap: anywhere; }
 
 #schedule { width: min(560px, calc(100vw - 24px)); }
 #schedule-title { margin-bottom: 4px; text-transform: none; overflow-wrap: anywhere; }

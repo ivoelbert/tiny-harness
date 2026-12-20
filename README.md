@@ -36,7 +36,7 @@ The fork starts its own project machine when you send a message. Queued messages
 
 New sessions default to **2 vCPUs and 8 GiB of memory** (Standard 3). Choose a different **Machine size** in project settings for new sessions and their threads. Larger machines cost more.
 
-For Apple development, the deployment owner can also turn on **Allow a cloud Mac** in project settings. Ask Claude, Codex or Gemini to build the app in Xcode or open it in Simulator. A **Mac** button appears when the agent starts the Mac. Open its desktop from the web, Mac or iPhone. **Stop Mac** deletes it immediately. Closing the desktop leaves it available for ten idle minutes. [Setup and limits](docs/mac.md).
+Ask Claude, Codex or Gemini to build an app in Xcode or open it in Simulator. If the deployment owner has configured cloud Macs, the agent can ask for project access in the conversation. Choose **Enable Mac access** and ask the agent to continue, or turn on **Allow a cloud Mac** in project settings ahead of time. A **Mac** button appears when the agent starts the Mac. Open its desktop from the web, Mac or iPhone. **Stop Mac** deletes it immediately. Closing the desktop leaves it available for ten idle minutes. [Setup and limits](docs/mac.md).
 
 Connect services separately in each project, even when you use the same provider. A new session starts with that project's connected services, minus any you switch off. Moving a session only changes where it appears. Existing sessions keep their original connections, including account connections for sessions created before project-specific sign-ins.
 
@@ -287,6 +287,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `POST /api/sessions/<id>/messages` while busy | Include `queue: true` and a fresh UUID in `followupId` to send into the running turn. Render `harness.followup` and any subsequent `harness.user` with that ID as one message. Without the UUID, `queue: true` requests a separate turn |
 | `DELETE /api/sessions/<id>/queue/<message>` | Remove a queued message by its `harness.queued` event's `id` |
 | `POST /api/sessions/<id>/stop` | Stop the running turn or wait and cancel pending messages |
+| `POST /api/sessions/<id>/mac/access` | Answer a `harness.mac_request` with its `request` and an `action` of `enable` or `dismiss`. Enabling grants project access without starting a Mac. |
 | `DELETE /api/sessions/<id>/mac` | Stop the cloud Mac independently of the turn |
 | `POST /api/sessions/<id>/mac/desktop`, `GET /api/sessions/<id>/mac/socket`, `POST /api/sessions/<id>/mac/heartbeat` | Connect to the running Mac, proxy its WebSocket and keep it awake while visible |
 | `GET /api/sessions/<id>/stream?after=<seq>` | Server-sent events: stored events after `seq`, then live ones |

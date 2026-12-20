@@ -56,7 +56,7 @@ struct Step: Identifiable, Equatable {
 
 // Items and what they hold are Equatable so the transcript can tell which rows changed and draw only those.
 struct Item: Identifiable, Equatable {
-	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal, secret }
+	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal, secret, macRequest }
 	let id: Int
 	var kind: Kind
 	var text = ""
@@ -71,6 +71,7 @@ struct Item: Identifiable, Equatable {
 	// The schedule the agent proposed here, which the person answers on its card (Schedules.swift).
 	var proposal: ProposalInfo?
 	var secret: SecretRequest?
+	var macRequest: MacRequest?
 	// Messages between a session and a thread are not the person's, so they are not set in their blue.
 	var fromAgent = false
 	// Arrived while the person watched, so it animates in. History drawn while the session loads appears whole.
@@ -328,8 +329,7 @@ final class SessionModel {
 				guard let event = try? JSONSerialization.jsonObject(with: Data(line.utf8.dropFirst(6))) as? [String: Any] else { continue }
 				// Even on reconnect, only the snapshot and events after it describe a Mac we can still reach.
 				if event["type"] as? String == "harness.caught_up" { caughtUp = true }
-				if !caughtUp && event["type"] as? String == "harness.mac" { continue }
-				apply(event)
+				apply(event, replay: !caughtUp)
 			}
 		}
 	}
@@ -349,7 +349,7 @@ final class SessionModel {
 		return nil
 	}
 
-	func apply(_ event: [String: Any], at stored: Double? = nil) {
+	func apply(_ event: [String: Any], at stored: Double? = nil, replay: Bool = false) {
 		let at = Self.time(event) ?? stored
 		if ["stream_event", "assistant", "user"].contains(event["type"] as? String ?? "") {
 			finishing?.cancel()
@@ -449,6 +449,16 @@ final class SessionModel {
 			if let request = event["request"] as? String, let action = event["action"] as? String, let answer = SecretAction(rawValue: action) {
 				settleSecret(request, action: answer)
 			}
+		case "harness.mac_request":
+			guard let info = MacRequest(event), !items.contains(where: { $0.macRequest?.request == info.request }) else { break }
+			if let index = items.lastIndex(where: { $0.macRequest != nil }), items[index].macRequest?.answer == nil {
+				items[index].macRequest?.stale = true
+			}
+			var item = make(.macRequest)
+			item.macRequest = info
+			items.append(item)
+		case "harness.mac_answer":
+			settleMac(event, live: ready && !replay)
 		case "harness.notice":
 			items.append(make(.note, text: event["message"] as? String ?? ""))
 		case "harness.turn_end":
@@ -479,7 +489,7 @@ final class SessionModel {
 				let index = items.lastIndex(where: { $0.turn == turn }) else { break }
 			items[index].savedUntil = Date(timeIntervalSince1970: until / 1000)
 		case "harness.mac":
-			mac = (event["state"] as? String).flatMap(MacState.init(rawValue:))
+			if !replay { mac = (event["state"] as? String).flatMap(MacState.init(rawValue:)) }
 		case "harness.caught_up":
 			mac = (event["mac"] as? String).flatMap(MacState.init(rawValue:))
 			if sent == nil { setRunning(event["running"] as? Bool ?? false) }

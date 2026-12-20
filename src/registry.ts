@@ -305,7 +305,16 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	macAccess(project: string, session: string) {
-		return this.interactiveProject(project, session)?.mac === true;
+		const active = this.interactiveProject(project, session);
+		if (active) return { projectId: project, projectName: active.name, enabled: active.mac === true };
+	}
+
+	// A card approves the named project only. Read the current settings so an older
+	// conversation cannot overwrite a change made in the project editor.
+	enableMac(project: string, session: string, name: string) {
+		const active = this.interactiveProject(project, session);
+		if (!active || active.name !== name) return false;
+		return !("error" in this.saveProject(project, { ...active, mac: true }));
 	}
 
 	// A turn can lose a secret but never gain a new value halfway through a command sequence.

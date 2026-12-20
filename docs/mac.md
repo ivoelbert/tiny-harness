@@ -16,12 +16,13 @@ The working copy and the agent stay on Cloudflare. For Xcode, Simulator and othe
    ```
 
    Rotate before 30 days by repeating the command, then revoke the previous token in Namespace. The separate `ingress` grant lets the Worker connect to the desktop. No workspace listing, SSH or registry access is needed.
-4. In project settings, enable **Allow a cloud Mac**. Ask the agent to run `mac run 'xcodebuild -version'`. Open **Mac** in the session toolbar to use the desktop. Closing the viewer disconnects it. **Stop Mac** destroys the machine, including anything you saved only there.
+4. Ask the agent to check the Xcode version in a project session. Choose **Enable Mac access** in the conversation, then ask the agent to continue. You can also enable **Allow a cloud Mac** in project settings ahead of time. Open **Mac** in the session toolbar to use the desktop. Closing the viewer disconnects it. **Stop Mac** destroys the machine, including anything you saved only there.
 
 Only interactive sessions in their original project can use this. Schedules, Slack sessions, readers and agent-created child threads cannot. Turn the switch off to block new requests and have the next session alarm stop a running Mac. Stop running Macs before removing either secret. Check the [Namespace terms](https://namespace.so/terms) and Apple licensing before offering this to other users.
 
 ## What the agent can do
 
+- `mac request` asks for access without uploading files or starting a Mac. A blocked `mac run` also shows the card. Only the signed-in owner can approve the named project. **Dismiss** keeps access off and suppresses further requests that turn.
 - `mac run 'command'` starts the Mac on demand. Before each command, it mirrors `/workspace` to `~/workspace` and runs zsh there in the logged-in user's desktop session. XCTest needs that session to reach the test manager. Edit files on Linux. The next sync removes Mac-only files in the mirror, so keep derived data and build outputs in `/tmp` or elsewhere outside it.
 - Sync includes tracked files and nonignored new files, up to 32 MiB compressed. It skips symlinks, Git metadata, `.amp`, `.env`, `.env.*` and `node_modules`. Namespace receives those project files and commands. Keep credentials out of them. This integration does not install signing material or forward provider or project environment variables.
 - One command runs at a time. For long builds use `job start` and `job wait` from Linux. Each Mac command request has a 15-minute timeout and returns the last 100,000 bytes of each output stream and the exit status.

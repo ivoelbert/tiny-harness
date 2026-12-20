@@ -15,7 +15,7 @@ import { MAC_LEASE, MacError, macToken, Namespace, type Mac } from "./mac";
 import { MAC_CLI } from "./macCli";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR } from "./process";
 import { MACHINES, type Project, type Setup } from "./projects";
-import { MAC_PROMPT, readerPrompt, SECRETS_PROMPT, slackPrompt } from "./prompt";
+import { MAC_PROMPT, MAC_REQUEST_PROMPT, readerPrompt, SECRETS_PROMPT, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
 import { privateHome } from "./runner";
 import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal } from "./secrets";
@@ -59,6 +59,7 @@ type Turn = {
 
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number };
 type MacLease = { tag: string; instanceId?: string; ready?: Mac; used: number; stopping?: boolean };
+type MacRequest = { request: string; projectId: string; projectName: string; turn: number };
 
 const TURN_TICK_MS = 15_000;
 // A container with no turn running is saved and stopped after this long.
@@ -308,7 +309,8 @@ export class Session extends DurableObject<Env> {
 				}
 			}
 			let stdin = message.context ? `${message.context}\n${message.text}` : message.text;
-			if (await this.canUseMac()) stdin = MAC_PROMPT + stdin;
+			const access = await this.macAccess();
+			if (access) stdin = (access.enabled ? MAC_PROMPT : MAC_REQUEST_PROMPT) + stdin;
 			const images = message.images?.map(image => image.data);
 			if (turn.runnerKey) {
 				const installed = await this.run(INSTALL_TOOLS, []);
@@ -417,7 +419,7 @@ export class Session extends DurableObject<Env> {
 		for (const { seq, at, json } of rows) {
 			const event = JSON.parse(json);
 			// A fork owns neither the original queue nor its name or actionable proposals.
-			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.secret", "harness.secret_answer", "harness.mac"].includes(event.type)) continue;
+			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.secret", "harness.secret_answer", "harness.mac", "harness.mac_request", "harness.mac_answer"].includes(event.type)) continue;
 			if (event.type === "harness.turn_end") delete event.continuing;
 			this.sql.exec("INSERT INTO events VALUES (?, ?, ?)", seq, at, JSON.stringify(event));
 		}
@@ -791,12 +793,32 @@ export class Session extends DurableObject<Env> {
 		this.append({ type: "harness.title", title });
 	}
 
-	private async canUseMac() {
+	private async macAccess() {
 		const user = this.owner();
 		const setup = this.kv.get<Setup>("setup");
 		const id = this.kv.get<string>("name");
-		return user && macToken(this.env, user) && id && setup?.scope && !setup.reader
-			&& await this.env.REGISTRY.getByName(user).macAccess(setup.scope, id);
+		if (!user || !macToken(this.env, user) || !id || !setup?.scope || setup.reader) return;
+		return this.env.REGISTRY.getByName(user).macAccess(setup.scope, id);
+	}
+
+	// The agent can ask, but only the signed-in client can answer. A pending card
+	// survives the end of the turn, including when the user answers on another device.
+	async answerMacRequest(request: string, action: "enable" | "dismiss") {
+		return this.exclusive(async () => {
+			const card = this.kv.get<MacRequest>("macRequest");
+			if (!card || card.request !== request) return { error: "This request is no longer pending." };
+			const { projectId, projectName } = card;
+			if (action === "enable") {
+				const registry = this.env.REGISTRY.getByName(this.owner()!);
+				if (!await registry.enableMac(projectId, this.kv.get<string>("name")!, projectName)) {
+					return { error: "This project changed. Ask the agent to request Mac access again." };
+				}
+			} else if (this.turn) this.kv.put("macDismissed", this.turn.n);
+			const answer = { request, projectId, action };
+			this.kv.delete("macRequest");
+			this.append({ type: "harness.mac_answer", ...answer });
+			return answer;
+		});
 	}
 
 	private touchMac(lease: MacLease) {
@@ -806,7 +828,7 @@ export class Session extends DurableObject<Env> {
 
 	async desktopMac(user: string) {
 		const lease = this.mac;
-		if (user !== this.owner() || !lease?.ready || !await this.canUseMac() || this.mac !== lease || lease.stopping || lease.ready.deadline <= Date.now()) return;
+		if (user !== this.owner() || !lease?.ready || !(await this.macAccess())?.enabled || this.mac !== lease || lease.stopping || lease.ready.deadline <= Date.now()) return;
 		this.touchMac(lease);
 		return lease.ready.instanceId;
 	}
@@ -838,13 +860,28 @@ export class Session extends DurableObject<Env> {
 
 	// Don't hold the turn lock across startup, uploads or a build. Stop and the
 	// desktop remain available, but a second sync can't replace a running build's files.
-	async macCommand(user: string, action: "run" | "file" | "stop", value = "", body?: ReadableStream<Uint8Array>): Promise<Response> {
+	async macCommand(user: string, action: "request" | "run" | "file" | "stop", value = "", body?: ReadableStream<Uint8Array>): Promise<Response> {
 		const token = macToken(this.env, user);
 		const turn = this.turn;
-		if (!token || user !== this.owner() || !turn || !await this.canUseMac() || this.turn !== turn || turn.stopping || turn.waiting || turn.runnerDone) {
-			return new Response("Use a Mac in an active session with Mac access enabled in project settings.", { status: 403 });
+		const access = await this.macAccess();
+		if (!token || user !== this.owner() || !turn || !access || this.turn !== turn || turn.stopping || turn.waiting || turn.runnerDone) {
+			return new Response("Mac access isn’t available in this session.", { status: 403 });
 		}
 		if (action === "stop") return await this.stopMac() ? new Response("Mac stopped.\n") : new Response("Couldn’t stop the Mac. Retrying.", { status: 502 });
+		if (!access.enabled) {
+			if (action === "file") return new Response("The Mac isn’t running.", { status: 409 });
+			if (this.kv.get("macDismissed") === turn.n) return new Response("The user dismissed the Mac request. Continue without a Mac.", { status: 403 });
+			const { projectId, projectName } = access;
+			const pending = this.kv.get<MacRequest>("macRequest");
+			// Keep the button beside the current request, even in a long conversation.
+			if (pending?.turn !== turn.n || pending.projectName !== projectName) {
+				const card = { request: crypto.randomUUID(), projectId, projectName };
+				this.kv.put("macRequest", { ...card, turn: turn.n });
+				this.append({ type: "harness.mac_request", ...card });
+			}
+			return new Response("No Mac started. Tell the user what you can test if they choose Enable Mac access on the card in this conversation. Wait for their next message before retrying.\n", { status: action === "request" ? 200 : 403 });
+		}
+		if (action === "request") return new Response("Mac access is enabled. Use mac run 'command'.\n");
 		if (this.macBusy || this.mac?.stopping) return new Response("The Mac is busy. Wait for the previous command to finish.", { status: 409 });
 		if (action === "file" && !this.mac?.ready) return new Response("The Mac isn’t running.", { status: 409 });
 		this.macBusy = true;
@@ -865,7 +902,7 @@ export class Session extends DurableObject<Env> {
 				}
 				if (lease.stopping) throw new MacError("Mac stopped.");
 				const mac = await provider.ready(lease.instanceId, lease.tag);
-				if (!await this.canUseMac() || this.mac !== lease || lease.stopping || this.turn !== turn || turn.stopping) throw new MacError("Mac stopped.");
+				if (!(await this.macAccess())?.enabled || this.mac !== lease || lease.stopping || this.turn !== turn || turn.stopping) throw new MacError("Mac stopped.");
 				lease.ready = mac;
 				this.touchMac(lease);
 				this.append({ type: "harness.mac", state: "ready" });
@@ -888,7 +925,7 @@ export class Session extends DurableObject<Env> {
 		if (!lease) return;
 		const expired = lease.ready && lease.ready.deadline <= Date.now();
 		const idle = !this.macBusy && (!lease.ready || Date.now() >= lease.used + IDLE_STOP_MS);
-		if (lease.stopping || expired || idle || !await this.canUseMac()) {
+		if (lease.stopping || expired || idle || !(await this.macAccess())?.enabled) {
 			if (this.mac === lease) await this.stopMac();
 		} else if (this.mac === lease && lease.ready && lease.ready.deadline - Date.now() < 20 * 60_000) {
 			const deadline = await new Namespace(macToken(this.env, this.owner())!).extend(lease.ready.instanceId);

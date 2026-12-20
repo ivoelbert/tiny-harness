@@ -37,6 +37,9 @@ async function fixture(t: TestContext) {
 			res.end(file);
 		} else if (call === "POST /stop") {
 			res.end("Stopped.\n");
+		} else if (call === "POST /request") {
+			assert.equal((await buffer(req)).length, 0);
+			res.end("Requested.\n");
 		} else {
 			res.writeHead(404).end("File not found.\n");
 		}
@@ -111,6 +114,13 @@ test("mac get writes raw bytes to stdout or a caller-relative path; errors leave
 	assert.equal(missing.stdout.length, 0);
 	assert.deepEqual(readFileSync(join(cwd, "shot.png")), file);
 	assert.equal((await mac(0, "stop")).stdout.toString(), "Stopped.\n");
+});
+
+test("mac request asks for access without archiving or uploading project files", async (t) => {
+	const { workspace, calls, mac } = await fixture(t);
+	writeFileSync(join(workspace, ".git"), "invalid git file"); // Archiving this checkout would fail.
+	assert.equal((await mac(0, "request")).stdout.toString(), "Requested.\n");
+	assert.deepEqual(calls, ["POST /request"]);
 });
 
 test("mac rejects malformed commands and oversized UTF-8 or compressed payloads before sending", async (t) => {

@@ -1207,6 +1207,70 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(edited.mac, false)
 	}
 
+	func testMacRequestChangesOnlyProjectAccessAndReplaysWithoutTurningItBackOn() async throws {
+		let app = await TestApp.make(["mac-request"])
+		let session = await opened("s-mac", in: app)
+		let info = try XCTUnwrap(session.items.compactMap(\.macRequest).first)
+		let count = session.items.count
+		session.draft = "Keep this draft"
+		await session.answer(info, action: .enable)
+		XCTAssertEqual(session.items.compactMap { $0.macRequest?.answer }, [.enable])
+		XCTAssertEqual(session.items.count, count)
+		XCTAssertEqual(session.draft, "Keep this draft")
+		XCTAssertNil(session.mac)
+		XCTAssertFalse(session.running)
+		let project = try XCTUnwrap(app.project)
+		XCTAssertEqual(project.mac, true)
+
+		_ = try await app.saveProject(project, project.fields.merging(["mac": false]) { $1 })
+		let replay = SessionModel(id: session.id, projectId: session.projectId, model: session.model, effort: session.effort, app: app)
+		replay.follow()
+		defer { replay.unfollow() }
+		await TestApp.wait("the Mac answer") { replay.ready }
+		XCTAssertEqual(replay.items.compactMap(\.macRequest), session.items.compactMap(\.macRequest))
+		let answered = try XCTUnwrap(session.items.compactMap(\.macRequest).first)
+		XCTAssertEqual(session.macStatus(for: answered), .previouslyEnabled)
+		XCTAssertEqual(app.project?.mac, false)
+	}
+
+	func testMacCardCannotEnableAccessAfterAMoveOrARefusal() async throws {
+		let app = await TestApp.make(["mac-request"])
+		let session = await opened("s-mac", in: app)
+		let info = try XCTUnwrap(session.items.compactMap(\.macRequest).first)
+		await app.move("s-mac", to: "p-site")
+		XCTAssertEqual(session.macStatus(for: info), .unavailable)
+		await app.move("s-mac", to: info.projectId)
+		// The project was archived elsewhere, but this device still offers the request.
+		let project = try XCTUnwrap(app.project)
+		try await app.api.call("PUT", "/projects/\(project.id)", project.fields.merging(["archived": true]) { $1 })
+		await session.answer(info, action: .enable)
+		let refused = try XCTUnwrap(session.items.compactMap(\.macRequest).first)
+		XCTAssertFalse(refused.busy)
+		XCTAssertEqual(session.macStatus(for: refused), .stale)
+		XCTAssertEqual(reported.count, 1)
+		XCTAssertNotEqual(app.project?.mac, true)
+	}
+
+	func testMacAnswersMatchOnePendingRequestAndLiveApprovalUpdatesTheProject() async throws {
+		let app = await TestApp.make(["mac-request"])
+		let session = await opened("s-mac", in: app)
+		let info = try XCTUnwrap(session.items.compactMap(\.macRequest).first)
+		await session.answer(info, action: .dismiss)
+		let other = ["type": "harness.mac_request", "request": "other", "projectId": info.projectId, "projectName": info.projectName]
+		session.apply(other)
+		session.apply(other)
+		let enable = ["type": "harness.mac_answer", "request": "other", "projectId": info.projectId, "action": "enable"]
+		session.apply(enable.merging(["request": info.request]) { $1 })
+		session.apply(enable.merging(["projectId": "p-site"]) { $1 })
+		XCTAssertEqual(session.items.compactMap(\.macRequest).map(\.answer), [.dismiss, nil])
+		XCTAssertNotEqual(app.project?.mac, true)
+		session.apply(other.merging(["request": "latest"]) { $1 })
+		XCTAssertEqual(session.items.compactMap(\.macRequest).map(session.macStatus), [.dismissed, .stale, .waiting])
+		session.apply(enable.merging(["request": "latest"]) { $1 })
+		XCTAssertEqual(session.items.compactMap(\.macRequest).map(\.answer), [.dismiss, nil, .enable])
+		XCTAssertEqual(app.project?.mac, true)
+	}
+
 	func testMacFollowsTheSnapshotAndStopsIndependentlyOfTheTurn() async {
 		let app = await TestApp.make(["mac"])
 		let session = await opened("s-flaky", in: app)

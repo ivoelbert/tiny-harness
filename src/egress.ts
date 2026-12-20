@@ -25,6 +25,7 @@ export class MacEgress extends WorkerEntrypoint<Env, { user: string; session: st
 		const { user, session } = this.ctx.props;
 		const target = this.env.SESSION.get(this.env.SESSION.idFromString(session));
 		const url = new URL(request.url);
+		if (request.method === "POST" && url.pathname === "/request") return target.macCommand(user, "request");
 		if (request.method === "POST" && url.pathname === "/stop") return target.macCommand(user, "stop");
 		if (request.method === "GET" && url.pathname === "/file") {
 			const path = url.searchParams.get("path");
@@ -41,7 +42,7 @@ export class MacEgress extends WorkerEntrypoint<Env, { user: string; session: st
 			}
 			if (command.trim() && !command.includes("\0")) return target.macCommand(user, "run", command, request.body);
 		}
-		return new Response("Use mac run 'command', mac get /tmp/file [local-path] or mac stop.", { status: url.pathname === "/" ? 200 : 400 });
+		return new Response("Use mac request to ask for project access, mac run 'command', mac get /tmp/file [local-path] or mac stop.", { status: url.pathname === "/" ? 200 : 400 });
 	}
 }
 

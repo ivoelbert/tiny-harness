@@ -54,7 +54,8 @@ actor Demo: Transport {
 		me["providers"] = offered
 		catalog = (try? JSONDecoder().decode([ModelProvider].self, from: JSONSerialization.data(withJSONObject: offered))) ?? []
 		if state.contains("no-billing") { me["billing"] = false }
-		if state.contains("mac") { me["mac"] = true }
+		let macRequest = !state.isDisjoint(with: ["mac-request", "mac-enabled", "mac-dismissed"])
+		if state.contains("mac") || macRequest { me["mac"] = true }
 		self.me = me
 		var bill = read("billing.json") as? [String: Any] ?? [:]
 		if state.contains("billing-pending") {
@@ -70,6 +71,9 @@ actor Demo: Transport {
 		if !empty && state.contains("secret-request") {
 			sessions.insert(["id": "s-secrets", "title": "Switch to the operator API", "projectId": "p-harness", "updatedAt": Date().timeIntervalSince1970 * 1000], at: 0)
 		}
+		if !empty && macRequest {
+			sessions.insert(["id": "s-mac", "title": "Test the iPhone app", "projectId": "p-harness", "updatedAt": Date().timeIntervalSince1970 * 1000], at: 0)
+		}
 		if state.contains("archived"), let index = sessions.firstIndex(where: { $0["id"] as? String == "s-hello" }) {
 			sessions[index]["deleteAt"] = Date().timeIntervalSince1970 * 1000 + Self.week
 		}
@@ -81,7 +85,7 @@ actor Demo: Transport {
 			}
 		}
 		projects = empty ? [] : read("projects.json") as? [[String: Any]] ?? []
-		if state.contains("mac"), let index = projects.firstIndex(where: { $0["id"] as? String == "p-harness" }) {
+		if state.contains("mac") || state.contains("mac-enabled"), let index = projects.firstIndex(where: { $0["id"] as? String == "p-harness" }) {
 			projects[index]["mac"] = true
 		}
 		servers = read("mcp.json") as? [[String: Any]] ?? []
@@ -204,6 +208,19 @@ actor Demo: Transport {
 			return [:] as [String: Any]
 		case ("POST", "sessions", 3) where at(2) == "messages": return try message(at(1)!, body)
 		case ("POST", "sessions", 3) where at(2) == "fork": return try fork(at(1)!, turn: body["turn"] as? Int)
+		case ("POST", "sessions", 4) where at(2) == "mac" && at(3) == "access":
+			let id = at(1)!
+			let row = sessions[try session(id)]
+			guard let request = body["request"] as? String, let action = body["action"] as? String, MacRequest.Action(rawValue: action) != nil,
+				let event = log(id).last(where: { $0.event["request"] as? String == request })?.event, let info = MacRequest(event),
+				row["projectId"] as? String == info.projectId, row["deleteAt"] == nil,
+				let index = projects.firstIndex(where: { $0["id"] as? String == info.projectId && $0["archived"] as? Bool != true }) else {
+				throw Refusal(message: "This request is no longer waiting.", status: 409)
+			}
+			if action == "enable" { projects[index]["mac"] = true }
+			let answer = ["request": request, "projectId": info.projectId, "action": action]
+			emit(id, answer.merging(["type": "harness.mac_answer"]) { $1 })
+			return answer
 		case ("DELETE", "sessions", 3) where at(2) == "mac":
 			guard at(1) == "s-flaky", state.remove("mac") != nil else { throw none }
 			emit("s-flaky", ["type": "harness.mac", "state": "stopped"])
@@ -364,6 +381,10 @@ actor Demo: Transport {
 				log.append((log.count + 1, saved(turn)))
 			}
 		}
+		if id == "s-mac", state.contains("mac-enabled") || state.contains("mac-dismissed") {
+			let action = state.contains("mac-enabled") ? "enable" : "dismiss"
+			log.append((log.count + 1, ["type": "harness.mac_answer", "request": "test-ios", "projectId": "p-harness", "action": action]))
+		}
 		logs[id] = log
 		return log
 	}
@@ -382,7 +403,8 @@ actor Demo: Transport {
 		let id = try create(row)["id"] as! String
 		sessions[0]["title"] = "Fork of \(row["title"] as? String ?? "Untitled session")"
 		choices[id] = choices[source]
-		let omitted = ["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.secret", "harness.secret_answer"]
+		let omitted = ["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer",
+			"harness.secret", "harness.secret_answer", "harness.mac_request", "harness.mac_answer"]
 		logs[id] = history[...end].filter { !omitted.contains($0.event["type"] as? String ?? "") }
 		return sessions[0]
 	}

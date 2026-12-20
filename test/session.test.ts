@@ -187,14 +187,14 @@ function family() {
 	return { env, get, root, machine, events, registry, finish, api, store, registryStore: ctx.storage, rootStore: store(), restart(id = root) { sessions.delete(id); return get(id); } };
 }
 
-async function macSession(t, respond = () => undefined) {
+async function macSession(t, { mac = true, respond = () => undefined } = {}) {
 	const f = family();
 	const user = crypto.randomUUID(), token = crypto.randomUUID();
 	Object.assign(f.env, { MAC_USER_ID: user, NAMESPACE_TOKEN: token });
 	const secret = await f.registry.signedIn({ name: "Owner", email: "me@example.org", provider: "github" });
 	const settings = { name: "Mobile", repo: "", branch: "main", accountCheckout: false, archived: false };
-	const project = f.registry.saveProject(null, { ...settings, mac: true });
-	assert.equal(f.registry.saveProject(project.id, settings).mac, true);
+	const project = f.registry.saveProject(null, { ...settings, mac });
+	assert.equal(f.registry.saveProject(project.id, settings).mac, mac);
 	const { session: { id }, setup } = f.registry.create({ projectId: project.id });
 	f.get(id).setOwner(user, { provider: "claude", setup });
 	const methods = [], commands = [];
@@ -222,11 +222,85 @@ async function macSession(t, respond = () => undefined) {
 	});
 	await f.get(id).send(message("build"), id);
 	const run = () => f.machine(id).mac.fetch(new Request("http://mac.internal/run", { method: "POST", body: "archive", headers: { "X-Mac-Command": Buffer.from("echo ☀").toString("base64") } }));
-	const api = (path, method = "POST", headers = {}) => worker.fetch(new Request(`https://h.example/api/sessions/${id}/mac${path}`, {
-		method, headers: { cookie: `__Host-th-session=${user}.${secret}`, ...headers },
+	const api = (path, method = "POST", headers = {}, body?) => worker.fetch(new Request(`https://h.example/api/sessions/${id}/mac${path}`, {
+		method, headers: { cookie: `__Host-th-session=${user}.${secret}`, ...headers }, body: JSON.stringify(body),
 	}), f.env, {});
-	return { ...f, id, instance, methods, commands, run, api, revoke: () => f.registry.saveProject(project.id, { ...settings, mac: false }) };
+	const request = () => f.machine(id).mac.fetch(new Request("http://mac.internal/request", { method: "POST" }));
+	const answer = (request, action, headers = {}) => api("/access", "POST", { "content-type": "application/json", ...headers }, { request, action });
+	return { ...f, id, project, instance, methods, commands, run, api, request, answer, revoke: () => f.registry.saveProject(project.id, { ...settings, mac: false }) };
 }
+
+test("a blocked Mac command offers one project approval, which works after the turn without starting a Mac", async t => {
+	const f = await macSession(t, { mac: false });
+	assert.match(f.machine(f.id).launches[0], /mac request/);
+	assert.doesNotMatch(f.machine(f.id).launches[0], /mac run/);
+	const denied = await f.run();
+	assert.equal(denied.status, 403);
+	assert.match(await denied.text(), /Enable Mac access/);
+	assert.equal((await f.request()).status, 200);
+	const cards = f.events(f.id).filter(e => e.type === "harness.mac_request");
+	assert.equal(cards.length, 1);
+	const { request, projectId, projectName } = cards[0];
+	assert.equal(projectId, f.project.id);
+	assert.equal(projectName, "Mobile");
+	await f.finish(f.id);
+	f.restart(f.id);
+	assert.equal((await f.answer(request, "enable", { origin: "https://elsewhere.example" })).status, 403);
+	assert.equal((await f.answer(request, "start")).status, 400);
+	assert.equal((await f.answer("other", "enable")).status, 409);
+	assert.equal(f.registry.projects()[0].mac, false);
+	f.registry.saveProject(projectId, { ...f.project, branch: "release" });
+	const answer = { request, projectId, action: "enable" };
+	assert.deepEqual(await (await f.answer(request, "enable")).json(), answer);
+	assert.deepEqual(f.events(f.id).at(-1), { type: "harness.mac_answer", ...answer });
+	assert.equal(f.registry.projects()[0].branch, "release");
+	assert.equal(f.registry.projects()[0].mac, true);
+	assert.deepEqual(f.methods, []);
+	await f.get(f.id).send(message("test it"), f.id);
+	assert.match(f.machine(f.id).launches.at(-1), /mac run/);
+	assert.equal((await f.run()).status, 200);
+	f.revoke();
+	assert.equal((await f.answer(request, "enable")).status, 409);
+	assert.equal(f.registry.projects()[0].mac, false);
+});
+
+test("a new turn can replace an unanswered Mac request, and renaming a project invalidates approval", async t => {
+	const f = await macSession(t, { mac: false });
+	await f.request();
+	const first = f.events(f.id).at(-1);
+	await f.finish(f.id);
+	await f.get(f.id).send(message("test in Simulator"), f.id);
+	await f.request();
+	const current = f.events(f.id).at(-1);
+	assert.equal(current.type, "harness.mac_request");
+	assert.notEqual(first.request, current.request);
+	assert.equal((await f.answer(first.request, "enable")).status, 409);
+	f.registry.saveProject(f.project.id, { ...f.project, name: "Renamed" });
+	assert.equal((await f.answer(current.request, "enable")).status, 409);
+	assert.equal(f.registry.projects()[0].mac, false);
+});
+
+test("dismissal suppresses repeat requests this turn and a moved session cannot enable a Mac", async t => {
+	const f = await macSession(t, { mac: false });
+	await f.request();
+	const card = f.events(f.id).at(-1);
+	assert.equal(card.type, "harness.mac_request");
+	const replies = await Promise.all([f.answer(card.request, "dismiss"), f.answer(card.request, "enable")]);
+	assert.deepEqual(replies.map(r => r.status), [200, 409]);
+	assert.match(await (await f.run()).text(), /dismissed/);
+	assert.equal(f.events(f.id).at(-1).action, "dismiss");
+	await f.finish(f.id);
+	await f.get(f.id).send(message("try again"), f.id);
+	await f.request();
+	const next = f.events(f.id).at(-1);
+	assert.equal(next.type, "harness.mac_request");
+	assert.notEqual(card.request, next.request);
+	f.registry.move(f.id, null);
+	assert.equal((await f.answer(next.request, "enable")).status, 409);
+	assert.equal((await f.request()).status, 403);
+	assert.equal(f.registry.projects()[0].mac, false);
+	assert.deepEqual(f.methods, []);
+});
 
 test("Mac startup is lazy, the checkout precedes every command, and the desktop follows this session across eviction", async t => {
 	const f = await macSession(t);
@@ -264,13 +338,13 @@ test("unexpected Namespace grants destroy the Mac before the first byte of the c
 test("stopping during Mac creation skips the upload and retries a failed destruction after eviction", async t => {
 	const started = Promise.withResolvers(), release = Promise.withResolvers();
 	let attempts = 0;
-	const f = await macSession(t, async op => {
+	const f = await macSession(t, { respond: async op => {
 		if (op === "CreateInstance") {
 			started.resolve();
 			await release.promise;
 		}
 		if (op === "DestroyInstance" && ++attempts === 1) return new Response(null, { status: 503 });
-	});
+	} });
 	const run = f.run();
 	await started.promise;
 	assert.equal((await f.run()).status, 409);
@@ -285,7 +359,7 @@ test("stopping during Mac creation skips the upload and retries a failed destruc
 
 test("the alarm renews an active Mac, then forgets it if the provider deadline passed", async t => {
 	const renewed = Date.now() + 3600000;
-	const f = await macSession(t, op => op === "ExtendInstance" ? Response.json({ newDeadline: new Date(renewed) }) : undefined);
+	const f = await macSession(t, { respond: op => op === "ExtendInstance" ? Response.json({ newDeadline: new Date(renewed) }) : undefined });
 	f.instance.metadata.deadline = new Date(Date.now() + 60000);
 	await f.run();
 	await f.get(f.id).alarm();

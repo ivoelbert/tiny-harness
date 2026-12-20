@@ -1,0 +1,5 @@
+{"type":"harness.user","turn":1,"text":"Run the iPhone tests and check the new sign-in screen.","model":"opus","effort":"high"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"I need a Mac to run the tests in Xcode and check the screen in the iPhone simulator."}]}}
+{"type":"harness.mac_request","request":"test-ios","projectId":"p-harness","projectName":"harness"}
+{"type":"result","subtype":"success","is_error":false,"duration_ms":6000,"num_turns":1}
+{"type":"harness.turn_end","turn":1,"exitCode":0}

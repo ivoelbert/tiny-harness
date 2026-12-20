@@ -505,6 +505,12 @@ export default {
 		if (action === "mac") {
 			const token = macToken(env, user);
 			if (!token) return json({ error: "Mac access is unavailable." }, 403);
+			if (method === "POST" && extra === "access") {
+				const { request: card, action: answer } = (await request.json().catch(() => null) ?? {}) as { request?: unknown; action?: unknown };
+				if (typeof card !== "string" || (answer !== "enable" && answer !== "dismiss")) return json({ error: "Choose Enable Mac access or Dismiss." }, 400);
+				const result = await session.answerMacRequest(card, answer);
+				return json(result, "error" in result ? 409 : 200);
+			}
 			if (method === "DELETE" && !extra) return await session.stopMac() ? json({ stopped: true }) : json({ error: "Couldn’t stop the Mac. Retrying." }, 502);
 			const socket = method === "GET" && extra === "socket" && request.headers.get("upgrade")?.toLowerCase() === "websocket";
 			if (socket && request.headers.get("origin") !== url.origin) return json({ error: "Forbidden" }, 403);

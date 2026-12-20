@@ -4,7 +4,7 @@ import base64, errno, http.client, io, json, os, shutil, subprocess, sys, tarfil
 from pathlib import Path
 from urllib.parse import quote
 
-usage = "usage: mac run 'command' | get /tmp/file [local-path] | stop"
+usage = "usage: mac request | run 'command' | get /tmp/file [local-path] | stop"
 excluded = ('.git', '.amp', 'node_modules', '.env')
 
 def files():
@@ -91,8 +91,8 @@ def main():
                     shutil.copyfileobj(response, dest)
             else:
                 shutil.copyfileobj(response, sys.stdout.buffer)
-        case ['stop']:
-            sys.stdout.buffer.write(request('POST', '/stop').read())
+        case ['stop' | 'request' as action]:
+            sys.stdout.buffer.write(request('POST', '/' + action).read())
         case _:
             sys.exit(usage)
 

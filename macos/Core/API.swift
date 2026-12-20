@@ -237,6 +237,7 @@ struct Server: Decodable, Identifiable, Equatable {
 struct APIError: LocalizedError {
 	var message: String
 	var code: String?
+	var status: Int?
 	var errorDescription: String? { message }
 }
 // The Worker refused the sign-in. The app goes back to signing in.
@@ -319,7 +320,7 @@ final class API {
 		}
 		guard (200 ..< 300).contains(status) else {
 			let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-			throw APIError(message: object?["error"] as? String ?? "The request failed (\(status)).", code: object?["code"] as? String)
+			throw APIError(message: object?["error"] as? String ?? "The request failed (\(status)).", code: object?["code"] as? String, status: status)
 		}
 		return data
 	}

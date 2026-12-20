@@ -7,6 +7,7 @@ import { recordUsage } from "./plans.js";
 import { sessionServers, titleOf, MARKS } from "./connections.js";
 import { showProposal, settleProposal } from "./schedules.js";
 import { secretCard, settleSecret } from "./secrets.js";
+import { macRequestCard, settleMacRequest } from "./projects.js";
 
 // What the rest of the page does when the transcript learns something; app.js sets them.
 export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {}, threads: () => {}, openThread: () => {}, fork: () => {} };
@@ -524,7 +525,7 @@ function settlePending() {
 
 // ---- One stored event ----
 
-export function show(event) {
+export function show(event, live) {
 	const { current } = state;
 	const at = timeOf(event);
 	// The first timestamped event of a turn sets when it started, so a reloaded page shows the right time.
@@ -614,6 +615,14 @@ export function show(event) {
 			break;
 		case "harness.secret_answer":
 			settleSecret(current.log, event);
+			break;
+		case "harness.mac_request": {
+			const card = macRequestCard(current, event);
+			if (card) append(current.log, card);
+			break;
+		}
+		case "harness.mac_answer":
+			settleMacRequest(current, event, live);
 			break;
 		case "harness.title":
 			hooks.title(event.title);

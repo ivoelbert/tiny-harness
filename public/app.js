@@ -9,7 +9,7 @@ import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText,
 import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { openChannels } from "./channels.js";
-import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, refreshProjectModels, showSetup, find } from "./projects.js";
+import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
 import { scheduleHooks, setSchedules, openCalendar, calendarPath, runDetail, timezone, refreshScheduleModels } from "./schedules.js";
 import { hooks, blankSession, show, mount, readingPosition, loader, pictureButton, showUserMessage, setRunning, paintRunning, setLive, setStatus, updateAct, stopTimer } from "./transcript.js";
 
@@ -73,7 +73,7 @@ async function follow(session) {
 						caughtUp = true;
 						setMac(event.mac);
 					}
-					show(event);
+					show(event, caughtUp);
 				}
 			}
 		} catch {
@@ -1164,6 +1164,7 @@ function renderModelMenu() {
 	renderPlan();
 	current.log.classList.toggle("no-forks", !planFor(model)?.forks);
 	const hidden = current.id ? !selected || !!archivedBy(listed(current.id)) : !!project?.archived || (!models.length && !hasDraft(current));
+	refreshMacRequests();
 	voice.available(!hidden && providers().some(connected));
 	if ($("composer").hidden !== hidden) {
 		$("composer").hidden = hidden;

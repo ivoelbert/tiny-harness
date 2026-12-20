@@ -1,5 +1,5 @@
 import { api } from "./api.js";
-import { state, listed, archivedBy, hasDraft, modelText } from "./state.js";
+import { state, listed, archivedBy, hasDraft, modelText, planFor } from "./state.js";
 import { $, el, icon, plural, toast, titleText, fillModels } from "./ui.js";
 import { enabledServers, openConnections, startOAuth, titleOf } from "./connections.js";
 import { openChannels } from "./channels.js";
@@ -180,6 +180,110 @@ async function saveProject(project, data) {
 	} finally {
 		$("project-submit").disabled = $("archive").disabled = $("project-start").disabled = false;
 	}
+}
+
+// ---- Mac access in a conversation ----
+
+export function macRequestCard(session, { request, projectId, projectName }) {
+	if (![request, projectId, projectName].every(value => typeof value === "string" && value)) return;
+	const requests = session.macRequests ??= new Map();
+	if (requests.has(request)) return;
+	// Only one request can be pending. A rename can replace it without an answer.
+	for (const previous of requests.values()) {
+		if (previous.action || previous.replaced) continue;
+		previous.replaced = true;
+		paintMacRequest(previous);
+	}
+	const card = el("div", "proposal mac-request");
+	const foot = el("div", "proposal-foot");
+	foot.setAttribute("aria-live", "polite");
+	const error = el("p", "field-error");
+	error.setAttribute("role", "alert");
+	card.append(
+		el("p", "proposal-kind", "Mac access requested"),
+		el("p", "proposal-name", projectName),
+		el("p", "proposal-prompt", "The agent can copy project files to a temporary Mac. Namespace bills by the minute while it runs."),
+		foot, error,
+	);
+	const info = { session, request, projectId, projectName, foot, error };
+	requests.set(request, info);
+	paintMacRequest(info);
+	return card;
+}
+
+// A cached transcript can outlive a move, an archive or a change in project settings.
+export function refreshMacRequests() {
+	state.current.macRequests?.forEach(paintMacRequest);
+}
+
+function macRequestStatus({ session, projectId, projectName, action, replaced, stale }) {
+	if (action === "dismiss") return "Dismissed";
+	if (replaced) return "No longer waiting";
+	const project = projectOf(projectId);
+	const row = listed(session.id);
+	if (!state.me?.mac || !project || project.archived || project.name !== projectName || row?.projectId !== projectId
+		|| row.parentId || row.scheduleId || row.slackThread || row.deleteAt || !planFor(session.model)) return "Mac access unavailable";
+	if (project.mac) return "enabled";
+	if (action === "enable") return "Mac access was enabled";
+	return stale || "waiting";
+}
+
+function paintMacRequest(info) {
+	const { foot } = info;
+	const status = macRequestStatus(info);
+	if (info.status === status) return;
+	info.status = status;
+	info.error.textContent = "";
+	if (status === "waiting") {
+		const enable = el("button", "btn btn-primary", "Enable Mac access");
+		const dismiss = el("button", "btn btn-ghost", "Dismiss");
+		enable.onclick = () => answerMacRequest(info, "enable");
+		dismiss.onclick = () => answerMacRequest(info, "dismiss");
+		foot.replaceChildren(enable, dismiss);
+	} else if (status === "enabled") {
+		foot.replaceChildren(el("span", "badge badge-ok", "Mac access enabled"), "Ask the agent to continue.");
+	} else foot.textContent = status;
+}
+
+async function answerMacRequest(info, action) {
+	const { session, request, foot } = info;
+	paintMacRequest(info);
+	if (info.status !== "waiting" || foot.ariaBusy === "true") return;
+	foot.ariaBusy = "true";
+	info.error.textContent = "";
+	for (const button of foot.children) button.disabled = true;
+	try {
+		const answer = await api("POST", `/sessions/${session.id}/mac/access`, { request, action });
+		if (answer.request !== request || answer.action !== action || answer.projectId !== info.projectId) {
+			throw new Error("Couldn’t confirm the answer. Check the project’s Mac access.");
+		}
+		settleMacRequest(session, answer, true);
+	} catch (error) {
+		if (info.action || info.status !== "waiting") return;
+		if ([403, 404, 409].includes(error.status)) {
+			info.stale = error.message;
+			paintMacRequest(info);
+		} else info.error.textContent = error.message;
+	} finally {
+		foot.ariaBusy = "false";
+		for (const button of foot.querySelectorAll("button")) button.disabled = false;
+	}
+}
+
+// The POST and stream may race. Replay settles the card, but even a cached session can be
+// catching up on an answer from before the person switched Mac access off again.
+export function settleMacRequest(session, { request, projectId, action }, live) {
+	const info = session.macRequests?.get(request);
+	if (!info || info.action || info.replaced || info.projectId !== projectId || !["enable", "dismiss"].includes(action)) return;
+	info.action = action;
+	info.foot.ariaBusy = "false";
+	const project = projectOf(projectId);
+	if (live && action === "enable" && project) {
+		project.mac = true;
+		if (editing === project && $("project-editor").open) fields.mac.ariaChecked = "true";
+		if (state.current !== session) refreshMacRequests();
+	}
+	paintMacRequest(info);
 }
 
 const repoQuery = $("repo-query");
