@@ -59,17 +59,24 @@ final class SecretTests: XCTestCase {
 		await TestApp.wait("the requests") { session.ready }
 		let requests = session.items.compactMap(\.secret)
 		let removal = try XCTUnwrap(requests.first(where: \.remove))
-		let addition = try XCTUnwrap(requests.first { !$0.remove })
+		let addition = try XCTUnwrap(requests.first { !$0.remove && !$0.ephemeral })
+		let temporary = try XCTUnwrap(requests.first(where: \.ephemeral))
 		let count = session.items.count
 		session.draft = "Check again"
 		try await session.answer(addition, action: .save, value: UUID().uuidString)
+		do {
+			try await session.answer(temporary, action: .save, value: UUID().uuidString)
+			XCTFail("A temporary request cannot save a project secret.")
+		} catch is APIError {}
+		try await session.answer(temporary, action: .ephemeral, value: UUID().uuidString)
 		try await session.answer(removal, action: .dismiss)
 		XCTAssertEqual(session.draft, "Check again")
 		XCTAssertEqual(session.items.count, count)
-		XCTAssertEqual(session.items.compactMap { $0.secret?.answer }, [.dismiss, .save])
+		XCTAssertEqual(session.items.compactMap { $0.secret?.answer }, [.dismiss, .save, .ephemeral])
 		let listed = try await app.secrets(in: addition.projectId)
 		XCTAssertTrue(listed.contains(removal.secret))
 		XCTAssertTrue(listed.contains { $0.name == addition.secret.name })
+		XCTAssertFalse(listed.contains { $0.name == temporary.secret.name })
 
 		let replay = SessionModel(id: session.id, projectId: session.projectId, model: session.model, effort: session.effort, app: app)
 		replay.follow()

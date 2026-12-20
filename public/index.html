@@ -335,6 +335,10 @@
 		<p id="secret-help" class="sheet-lede"></p>
 		<label class="field"><span class="field-label">Name</span><input id="secret-name" placeholder="API_TOKEN" required spellcheck="false" autocapitalize="characters" autocorrect="off"></label>
 		<code id="secret-key"></code>
+		<button type="button" id="secret-temporary" role="switch" aria-checked="false" hidden>
+			<span class="field-label">Only until this machine sleeps</span>
+			<span class="switch"></span>
+		</button>
 		<label class="field"><span class="field-label">Value</span><input id="secret-value" type="password" required autocomplete="off" spellcheck="false" aria-describedby="secret-help"></label>
 		<p id="secret-error" class="field-error" role="alert"></p>
 		<div class="sheet-actions">

@@ -41,7 +41,7 @@ export type ScheduleInfo = { id: string; createdAt: number; settings: Shown | nu
 type ScheduleRow = { id: string; settings: string | null; proposal: string | null; next: number | null; created_at: number };
 // A proposal as stored. `session` is the Durable Object ID of the session whose agent made it, which is told the answer.
 type Proposal = { id: string; at: number; session: string; settings: ScheduleSettings };
-type SecretRequest = { request: string; projectId: string; projectName: string; version: string | null; remove: boolean; at: number };
+type SecretRequest = { request: string; projectId: string; projectName: string; version: string | null; remove: boolean; ephemeral?: boolean; at: number };
 type RunRow = { id: number; schedule_id: string; at: number; state: RunState; session_id: string | null; reason: string | null; started_at: number | null; ended_at: number | null; live: string | null };
 
 const HOUR_MS = 3_600_000;
@@ -290,7 +290,7 @@ export class Registry extends DurableObject<Env> {
 
 	// A turn can lose a secret but never gain a new value halfway through a command sequence.
 	shellSecrets(project: string, session: string, versions: SecretInfo[]) {
-		if (!this.interactiveProject(project, this.sessionRow(session))) return [];
+		if (!this.interactiveProject(project, this.sessionRow(session))) return;
 		const records: StoredSecret[] = [];
 		for (const { name, version } of versions) {
 			const record = this.ctx.storage.kv.get<StoredSecret>(`secret:${project}:${name}`);
@@ -316,7 +316,7 @@ export class Registry extends DurableObject<Env> {
 			else count++;
 		}
 		if (count >= MAX_WAITING) return { error: "Too many secret requests are waiting for an answer." };
-		const card = { request: crypto.randomUUID(), projectId: project, projectName: active.name, version, remove };
+		const card = { request: crypto.randomUUID(), projectId: project, projectName: active.name, version, remove, ephemeral: proposal.ephemeral };
 		kv.put(prefix + name, { ...card, at: Date.now() });
 		return { card: { ...card, name, reason: proposal.reason } };
 	}
@@ -329,16 +329,18 @@ export class Registry extends DurableObject<Env> {
 		if (request && session) {
 			const card = kv.get<SecretRequest>(pending);
 			if (!card || card.request !== request || card.projectId !== project || card.version !== version) return { error: "This request is no longer pending." };
+			if (card.ephemeral && action === "save") return { error: "Update the app to share a temporary secret." };
 			if (action !== "dismiss" && (card.remove !== (action === "delete") || Date.now() - card.at >= DAY_MS
 				|| this.interactiveProject(project, this.sessionRow(session))?.name !== card.projectName)) return { error: "This request is out of date. Open the project’s secrets instead." };
 		}
 		if (action !== "dismiss") {
 			if (!this.activeProject(project)) return { error: "Restore the project to change secrets." };
 			if ((kv.get<StoredSecret>(key)?.version ?? null) !== version) return { error: "This secret changed. Reopen the project’s secrets to see the latest version." };
+			// A temporary answer only consumes the approval. The Session holds its ciphertext.
 			if (action === "save") {
 				if (!version && this.secretList(project).length >= 32) return { error: "A project can have up to 32 secrets." };
 				kv.put(key, change.secret);
-			} else kv.delete(key);
+			} else if (action === "delete") kv.delete(key);
 		}
 		if (request) kv.delete(pending);
 		return { ok: true };
