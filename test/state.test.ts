@@ -1,13 +1,49 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PROVIDERS } from "../src/providers.ts";
-import { state, readyToSend, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows } from "../public/state.js";
+import { state, sessionListing, readyToSend, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows } from "../public/state.js";
 
 const claude = PROVIDERS.find(plan => plan.id === "claude")!;
 const gemini = PROVIDERS.find(plan => plan.id === "gemini")!;
 const codex = PROVIDERS.find(plan => plan.id === "codex")!;
 const active = { state: "connected" };
 const ended = { state: "ended" };
+
+test("the sidebar keeps projects and sessions in place across replies and refreshes", () => {
+	const projects = [{ id: "first" }, { id: "empty" }, { id: "second" }];
+	const older = { id: "old", projectId: "second", createdAt: 1, updatedAt: 1 };
+	const sessions = [
+		{ id: "unfiled", createdAt: 5 },
+		{ id: "b", projectId: "second", createdAt: 3 },
+		{ id: "a", projectId: "second", createdAt: 3 },
+		{ id: "one", projectId: "first", createdAt: 2 },
+		older,
+	];
+	const rows = () => sessionListing(sessions, projects, null).groups.map(group => group.rows.map(row => row.id));
+	const expected = [["one"], ["a", "b", "old"], ["unfiled"]];
+	assert.deepEqual(rows(), expected);
+	older.updatedAt = 10;
+	sessions.reverse();
+	assert.deepEqual(rows(), expected);
+	assert.equal(sessions[0], older);
+	sessions.push({ id: "new", projectId: "second", createdAt: 6 });
+	assert.deepEqual(rows(), [["one"], ["new", "a", "b", "old"], ["unfiled"]]);
+});
+
+test("the sidebar keeps threads with their parent and archived threads separate", () => {
+	const projects = [{ id: "hidden", archived: true }];
+	const sessions = [
+		{ id: "last", parentId: "parent", createdAt: 4 },
+		{ id: "archived", parentId: "parent", createdAt: 3, deleteAt: 20 },
+		{ id: "first", parentId: "parent", createdAt: 2 },
+		{ id: "parent", projectId: "hidden", createdAt: 1 },
+	];
+	assert.deepEqual(sessionListing(sessions, projects, null).groups, []);
+	const { groups, threads, archived } = sessionListing(sessions, projects, "last");
+	assert.deepEqual(groups[0].rows.map(row => row.id), ["parent"]);
+	assert.deepEqual(threads.get("parent").map(row => row.id), ["first", "last"]);
+	assert.deepEqual(archived.map(row => row.id), ["archived"]);
+});
 
 test("the web pickers and transcript use the account's catalog in the order sent, including new models", () => {
 	const extra = { ...codex, models: [{ value: "new", label: "New model", hint: "New hint" }], efforts: ["low", "high"] };

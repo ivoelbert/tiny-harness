@@ -15,6 +15,44 @@ export function readyToSend({ text, images = [], dictating } = {}) {
 	return !dictating && !!(text?.trim() || images.length) && images.length <= 4 && images.every(image => image.data);
 }
 
+// Keep the sidebar in project directory order, with unfiled sessions last. The index itself stays in
+// recent activity order for search and project pages.
+export function sessionListing(sessions, projects, open) {
+	const ids = new Set(sessions.map(row => row.id));
+	const threads = new Map();
+	const roots = [];
+	for (const row of sessions) {
+		if (row.deleteAt || !ids.has(row.parentId)) {
+			roots.push(row);
+			continue;
+		}
+		if (!threads.has(row.parentId)) threads.set(row.parentId, []);
+		threads.get(row.parentId).push(row);
+	}
+	// Even sessions started in the same millisecond keep their places across refreshes.
+	const byId = (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+	roots.sort((a, b) => b.createdAt - a.createdAt || byId(a, b));
+	for (const list of threads.values()) list.sort((a, b) => a.createdAt - b.createdAt || byId(a, b));
+
+	const groups = new Map(projects.map(project => [project.id, { project, rows: [] }]));
+	const unfiled = { project: null, rows: [] };
+	const runs = [];
+	const ephemeral = [];
+	const archived = [];
+	for (const row of roots) {
+		if (row.deleteAt) archived.push(row);
+		else if (row.ephemeralUntil) ephemeral.push(row);
+		else if (row.run) runs.push(row);
+		else {
+			const group = groups.get(row.projectId) ?? unfiled;
+			if (group.project?.archived && row.id !== open && !threads.get(row.id)?.some(thread => thread.id === open)) continue;
+			group.rows.push(row);
+		}
+	}
+	archived.sort((a, b) => b.deleteAt - a.deleteAt);
+	return { groups: [...groups.values(), unfiled].filter(group => group.rows.length), threads, runs, ephemeral, archived };
+}
+
 // /me lists eligible plans in picker order, whether or not they're connected. A saved session
 // can only change models within its own plan. Without access its history stays read-only.
 export const providers = () => state.me?.providers ?? [];

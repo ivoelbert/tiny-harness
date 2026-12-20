@@ -18,10 +18,9 @@ struct SessionGroup: Identifiable {
 }
 
 extension AppModel {
-	// Projects in the order of their newest session. A session of an archived project stays out unless it or a
-	// thread of it is on show. Runs, ephemeral and archived families each have their own group.
+	// Keep directory order and file sessions by creation so activity never moves a row or its whole project.
+	// A session of an archived project stays out unless it or a thread of it is on show.
 	var listing: (groups: [SessionGroup], runs: [Family], ephemeral: [Family], archived: [Family]) {
-		var order: [String] = []
 		var families: [String: [Family]] = [:]
 		var runs: [Family] = []
 		var ephemeral: [Family] = []
@@ -35,19 +34,21 @@ extension AppModel {
 				threads[parent, default: []].append(session)
 			} else { roots.append(session) }
 		}
+		roots.sort { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt }
 		for session in roots {
-			let under = (threads[session.id] ?? []).sorted { $0.createdAt < $1.createdAt }
+			let under = (threads[session.id] ?? []).sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt }
 			let family = Family(session: session, threads: under)
 			if session.deleteAt != nil { archived.append(family); continue }
 			if session.ephemeralUntil != nil { ephemeral.append(family); continue }
 			if session.run { runs.append(family); continue }
 			let project = projects.first { $0.id == session.projectId }
 			if project?.archived == true && session.id != shown && !under.contains(where: { $0.id == shown }) { continue }
-			let key = project?.id ?? ""
-			if families[key] == nil { order.append(key) }
-			families[key, default: []].append(family)
+			families[project?.id ?? "", default: []].append(family)
 		}
-		let groups = order.map { key in SessionGroup(project: projects.first { $0.id == key }, families: families[key]!) }
+		var groups = projects.compactMap { project in
+			families[project.id].map { SessionGroup(project: project, families: $0) }
+		}
+		if let unfiled = families[""] { groups.append(SessionGroup(project: nil, families: unfiled)) }
 		return (groups, runs, ephemeral, archived.sorted { $0.session.deleteAt! > $1.session.deleteAt! })
 	}
 
