@@ -398,6 +398,10 @@ export default {
 			if (Number(request.headers.get("content-length")) > 32_768) return json({ error: "Secret too large." }, 413);
 			const change = await secretChange(env.MCP_KEY, user, id, await request.json().catch(() => null));
 			if ("error" in change) return json(change, 400);
+			if (change.action === "ephemeral") {
+				const result = await env.SESSION.getByName(change.session).shareSecret(user, id, change);
+				return json(result, "error" in result ? 409 : 200);
+			}
 			const result = await registry.changeSecret(id, change);
 			if ("error" in result) return json(result, 409);
 			if (change.session && change.request) {

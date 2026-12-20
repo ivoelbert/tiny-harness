@@ -627,19 +627,20 @@ actor Demo: Transport {
 		let invalid = Refusal(message: "Invalid secret change.")
 		guard let name = body["name"] as? String, let action = body["action"] as? String,
 			body["version"] is String || body["version"] is NSNull,
-			action == "save" ? body["value"] is String : body["value"] == nil else { throw invalid }
+			(action == "save" || action == "ephemeral") ? body["value"] is String : body["value"] == nil else { throw invalid }
 		let version = body["version"] as? String
 		let request = body["request"] as? String
 		let session = body["session"] as? String
 		if let request, let session {
 			guard let event = log(session).last(where: { $0.event["request"] as? String == request })?.event,
 				let info = SecretRequest(event), info.projectId == project, info.secret.name == name, info.secret.version == version,
-				action == "dismiss" || info.remove == (action == "delete") else { throw invalid }
-		} else if request != nil || session != nil || action == "dismiss" { throw invalid }
+				action == "dismiss" || (info.remove == (action == "delete") && (!info.ephemeral || action == "ephemeral")) else { throw invalid }
+		} else if request != nil || session != nil || action == "dismiss" || action == "ephemeral" { throw invalid }
 		if action != "dismiss" {
 			guard secretVersions[project]?[name] == version else { throw Refusal(message: "This secret has changed. Check the project’s secrets.", status: 409) }
-			let next = action == "save" ? id("version") : nil
-			secretVersions[project, default: [:]][name] = next
+			if action != "ephemeral" {
+				secretVersions[project, default: [:]][name] = action == "save" ? id("version") : nil
+			}
 		}
 		if let request, let session { emit(session, ["type": "harness.secret_answer", "request": request, "action": action]) }
 		return ["ok": true]

@@ -2,10 +2,14 @@ import { projectKey, seal, unseal } from "./vault.ts";
 
 export type SecretInfo = { name: string; version: string };
 export type StoredSecret = SecretInfo & { sealed: string };
-export type SecretProposal = { name: string; reason: string; remove: boolean };
+export type SecretProposal = { name: string; reason: string; remove: boolean; ephemeral?: boolean };
 export type SecretChange = {
 	name: string; version: string | null; request?: string; session?: string;
-} & ({ action: "save"; secret: StoredSecret } | { action: "delete" | "dismiss" });
+} & (
+	| { action: "save"; secret: StoredSecret }
+	| { action: "ephemeral"; secret: StoredSecret; session: string; request: string }
+	| { action: "delete" | "dismiss" }
+);
 
 // These control the shell, loaders, credential routing or the harness itself. Never let a
 // suggested name turn the value a person enters into a startup command or a proxy address.
@@ -18,38 +22,49 @@ const invalidName = { error: "Use up to 64 uppercase letters, digits or undersco
 
 // The machine can ask, but it cannot supply a value, choose a project, or answer a card.
 export function parseSecretProposal(body: unknown): SecretProposal | { error: string } {
-	const { name, reason, remove = false } = (body ?? {}) as Record<string, unknown>;
+	const { name, reason, remove = false, ephemeral = false } = (body ?? {}) as Record<string, unknown>;
 	if (!validName(name)) return invalidName;
-	if (typeof remove !== "boolean" || typeof reason !== "string" || !reason.trim() || reason.length > 300 || /[\p{Cc}\p{Cf}]/u.test(reason)
-		|| Object.keys(body as object).some(key => !["name", "reason", "remove"].includes(key))) {
-		return { error: "Send only a name, a one-line reason (up to 300 characters) and optionally remove: true." };
+	if (typeof ephemeral !== "boolean" || typeof remove !== "boolean" || (ephemeral && remove)
+		|| typeof reason !== "string" || !reason.trim() || reason.length > 300 || /[\p{Cc}\p{Cf}]/u.test(reason)
+		|| Object.keys(body as object).some(key => !["name", "reason", "remove", "ephemeral"].includes(key))) {
+		return { error: "Send only a name, a one-line reason (up to 300 characters) and optionally ephemeral: true or remove: true." };
 	}
-	return { name, reason: reason.trim(), remove };
+	return { name, reason: reason.trim(), remove, ephemeral };
 }
 
-// Seal before crossing the Registry RPC boundary. Neither the change nor the response
+function secretLabel(name: string, version: string, session?: string) {
+	return session ? `session:${session}:${name}:${version}` : `${name}:${version}`;
+}
+
+// Seal before crossing the Durable Object RPC boundary. Neither the change nor the response
 // contains the cleartext, even if the write conflicts with another device.
 export async function secretChange(root: string, user: string, project: string, body: unknown): Promise<SecretChange | { error: string }> {
-	const { name, version = null, action, value, request, session } = (body ?? {}) as Record<string, unknown>;
+	const { name, version = null, action, value, request, session, ephemeral } = (body ?? {}) as Record<string, unknown>;
+	// A client must opt in with a distinct action that an older server would also refuse to save.
+	if (ephemeral !== undefined) return { error: "Use the ephemeral action to share a temporary secret." };
 	if (!validName(name)) return invalidName;
 	const id = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9-]{36}$/.test(v);
 	if (version !== null && !id(version)) return { error: "Check the secret version." };
 	const card = id(request) && id(session) ? { request, session } : undefined;
-	if (!card && (request !== undefined || session !== undefined || action === "dismiss")) return { error: "Check the secret request." };
+	if (!card && (request !== undefined || session !== undefined || action === "dismiss" || action === "ephemeral")) return { error: "Check the secret request." };
 	if (action === "dismiss" || (action === "delete" && version)) return { ...card, name, version, action };
-	if (action !== "save" || typeof value !== "string" || !value.trim() || /[\0\r\n\p{Cs}]/u.test(value) || new TextEncoder().encode(value).length > 4096) {
+	if ((action !== "save" && action !== "ephemeral") || typeof value !== "string" || !value.trim()
+		|| /[\0\r\n\p{Cs}]/u.test(value) || new TextEncoder().encode(value).length > 4096) {
 		return { error: "Enter a single-line value of 1 to 4096 bytes." };
 	}
 	const next = crypto.randomUUID();
-	const sealed = await seal(await projectKey(root, user, project), `${name}:${next}`, value);
-	return { ...card, name, version, action, secret: { name, version: next, sealed } };
+	const label = secretLabel(name, next, action === "ephemeral" ? card!.session : undefined);
+	const sealed = await seal(await projectKey(root, user, project), label, value);
+	const secret = { name, version: next, sealed };
+	if (action === "ephemeral") return { ...card!, name, version, action, secret };
+	return { ...card, name, version, action, secret };
 }
 
-export async function secretEnvironment(root: string, user: string, project: string, records: StoredSecret[]) {
+export async function secretEnvironment(root: string, user: string, project: string, records: StoredSecret[], session?: string) {
 	const key = await projectKey(root, user, project);
 	const env: Record<string, string> = {};
 	for (const { name, version, sealed } of records) {
-		env[name] = await unseal(key, `${name}:${version}`, sealed);
+		env[name] = await unseal(key, secretLabel(name, version, session), sealed);
 	}
 	return env;
 }

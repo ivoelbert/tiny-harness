@@ -1210,6 +1210,111 @@ test("a secret card binds the owner’s decision to one session, project, operat
 	assert.equal((await agent()).status, 409);
 });
 
+test("temporary answers follow one warm session across turns, never the project or restored disk", async () => {
+	const { request, registry, get, machine, store, events, finish, restart } = await personalRunner();
+	const { id: projectId } = await (await request("projects", { name: "Tools" })).json();
+	const path = `projects/${projectId}/secrets`;
+	const create = async () => (await (await request("sessions", { projectId })).json()).id;
+	const session = await create(), other = await create();
+	const start = (id = session) => get(id).send(message("Check"), id);
+	const agent = (data?) => machine(session).secrets.fetch(new Request("http://secrets.internal/", { method: data ? "POST" : "GET", body: JSON.stringify(data) }));
+	const name = "SERVICE_KEY", value = crypto.randomUUID(), reason = "Check status";
+	await request(path, { name, value: "persistent", action: "save" });
+	const original = registry.secretList(projectId);
+	const shell = async (id = session) => {
+		const { owner, turn } = get(id).diagnosis();
+		const response = await get(id).workspaceShell(owner, turn.runnerKey, "check");
+		return response.content[0].text;
+	};
+	let inherited;
+	for (const id of [session, other]) {
+		const workspace = machine(id), exec = workspace.exec.bind(workspace);
+		workspace.exec = async (args, options) => {
+			if (args[0] !== "timeout") return exec(args, options);
+			inherited = options.env;
+			return { exitCode: 0, stdout: [Buffer.from(inherited.SERVICE_KEY ?? "absent")] };
+		};
+	}
+	await start();
+	assert.equal((await agent({ name, reason, ephemeral: "true" })).status, 400);
+	assert.equal((await agent({ name, reason, ephemeral: true, remove: true })).status, 400);
+	assert.equal((await agent({ name, reason, ephemeral: true })).status, 202);
+	const card = events(session).at(-1);
+	assert.equal(card.ephemeral, true);
+	const answer = { action: "ephemeral", name, value, session, version: card.version, request: card.request };
+	assert.equal((await request(path, { name, value, action: "ephemeral" })).status, 400);
+	assert.equal((await request(path, { ...answer, session: other })).status, 409);
+	assert.equal((await request(path, { ...answer, action: "save" })).status, 409);
+	assert.equal((await request(path, answer)).status, 200);
+	assert.equal((await request(path, answer)).status, 409);
+	assert.equal(events(session).at(-1).action, "ephemeral");
+	assert.deepEqual(registry.secretList(projectId), original);
+	await shell();
+	assert.equal(inherited.SERVICE_KEY, "persistent");
+	await finish(session);
+	await start(other);
+	await shell(other);
+	assert.equal(inherited.SERVICE_KEY, "persistent");
+	await finish(other);
+	for (let i = 0; i < 2; i++) {
+		await start();
+		restart(session);
+		assert.deepEqual((await (await agent()).json()).ephemeral, [name]);
+		assert.equal(await shell(), "[redacted]");
+		assert.equal(inherited.SERVICE_KEY, value);
+		assert.equal(inherited.TINY_INTERNAL_SECRET_NAMES, name);
+		assert.equal((await agent({ name: "OTHER", reason: value })).status, 409);
+		assert.ok(!JSON.stringify([events(session), store(session).list({ prefix: "" }), get(session).diagnosis()]).includes(value));
+		if (i === 1) {
+			registry.move(session, null);
+			assert.equal(await shell(), "absent");
+			registry.move(session, projectId);
+		}
+		await finish(session);
+	}
+	store(session).put("idleSince", Date.now() - 600001);
+	await get(session).alarm();
+	assert.equal(machine(session).running, false);
+	assert.equal(store(session).get("temporarySecrets"), undefined);
+	await start();
+	assert.deepEqual((await (await agent()).json()).ephemeral, []);
+	await shell();
+	assert.equal(inherited.SERVICE_KEY, "persistent");
+});
+
+test("a regular card can be answered temporarily while asleep, with a deadline and no automatic wake", async () => {
+	const { request, registry, get, machine, store, events, finish } = await personalRunner();
+	const { id: projectId } = await (await request("projects", { name: "Tools" })).json();
+	const { id } = await (await request("sessions", { projectId })).json();
+	const name = "API_KEY";
+	for (const expire of [true, false]) {
+		await get(id).send(message("Check"), id);
+		await get(id).requestSecret(get(id).owner(), { name, reason: "Status", remove: false });
+		const card = events(id).at(-1);
+		await finish(id);
+		store(id).put("idleSince", Date.now() - 600001);
+		await get(id).alarm();
+		assert.equal((await request(`projects/${projectId}/secrets`, {
+			action: "ephemeral", name, value: crypto.randomUUID(), session: id, request: card.request,
+		})).status, 200);
+		assert.equal(machine(id).running, false);
+		assert.deepEqual(registry.secretList(projectId), []);
+		const saved = store(id).get("temporarySecrets");
+		assert.ok(saved.pendingUntil > Date.now());
+		if (expire) {
+			store(id).put("temporarySecrets", { ...saved, pendingUntil: Date.now() - 1 });
+			await get(id).alarm();
+			assert.equal(store(id).get("temporarySecrets"), undefined);
+		}
+		await get(id).send(message("Continue"), id);
+		assert.deepEqual(get(id).diagnosis().turn.secrets.versions.map(s => s.name), expire ? [] : [name]);
+		await finish(id);
+	}
+	machine(id).destroy();
+	await get(id).send(message("Resume after an unexpected stop"), id);
+	assert.deepEqual(get(id).diagnosis().turn.secrets.versions, []);
+});
+
 test("project secrets stay out of scheduled, Slack and agent turns", async () => {
 	const { request, registry, get, machine } = await personalRunner();
 	const { id: projectId } = await (await request("projects", { name: "Tools" })).json();

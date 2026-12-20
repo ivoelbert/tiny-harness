@@ -746,6 +746,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 .secret-row code { font-size: 13px; }
 .secret-row .icon-btn:hover { color: var(--danger); background: var(--danger-soft); }
 #add-secret, #secrets-list .secret-row + p, #secret-form .field, #secret-key { margin-top: 14px; }
+#secret-temporary { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; margin-top: 14px; padding-block: 4px; }
 #secret-key { display: block; font-size: 14px; font-weight: 600; }
 #secret-name, .secret-request .proposal-name { font-family: var(--mono); }
 
