@@ -1,13 +1,31 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PROVIDERS } from "../src/providers.ts";
-import { state, sessionListing, readyToSend, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows } from "../public/state.js";
+import { state, beginTurn, sessionListing, readyToSend, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows } from "../public/state.js";
 
 const claude = PROVIDERS.find(plan => plan.id === "claude")!;
 const gemini = PROVIDERS.find(plan => plan.id === "gemini")!;
 const codex = PROVIDERS.find(plan => plan.id === "codex")!;
 const active = { state: "connected" };
 const ended = { state: "ended" };
+
+test("confirming a send keeps the clock from Send, while a new turn starts its own", () => {
+	const sent = { text: "Look", previews: ["image"], confirmed: false };
+	const session = { ready: true, startedAt: 100, sent };
+	assert.equal(beginTurn(session, { text: "Look", previews: ["image"] }), true);
+	assert.equal(session.startedAt, 100);
+	assert.equal(session.sent, null);
+	assert.equal(sent.confirmed, true);
+
+	for (const change of [{ followupId: "next" }, { queuedId: "q" }, { agent: true }, { scheduled: true }, { text: "Other" }, { previews: [] }]) {
+		const next = { ready: true, startedAt: 100, sent: { ...sent, confirmed: false } };
+		assert.equal(beginTurn(next, { text: "Look", previews: ["image"], ...change }), false);
+		assert.ok(next.startedAt > 100);
+	}
+	const replay = { ready: false, startedAt: 100 };
+	assert.equal(beginTurn(replay, { text: "Look" }), false);
+	assert.equal(replay.startedAt, -1);
+});
 
 test("the sidebar keeps projects and sessions in place across replies and refreshes", () => {
 	const projects = [{ id: "first" }, { id: "empty" }, { id: "second" }];

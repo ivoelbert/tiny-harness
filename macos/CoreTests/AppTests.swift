@@ -350,6 +350,29 @@ final class AppTests: XCTestCase {
 		XCTAssertTrue(reported.isEmpty)
 	}
 
+	func testWorkspaceSetupAndTheConfirmedTurnShareOneClock() async throws {
+		let app = await TestApp.make()
+		// Leave the stream closed so we can deliver the confirmation after the POST.
+		let session = SessionModel(id: "s-flaky", projectId: "p-harness", model: "opus", effort: "low", app: app)
+		session.ready = true
+		session.setup = ("acme/harness", "main")
+		session.draft = "Check the project"
+		await session.send()
+		let sent = try XCTUnwrap(session.startedAt)
+		XCTAssertEqual(session.status, "Preparing workspace")
+		session.apply(["type": "harness.caught_up", "running": false])
+		session.apply(["type": "harness.user", "text": "Check the project"], at: (sent.timeIntervalSince1970 + 5) * 1000)
+		XCTAssertEqual(session.startedAt, sent)
+		XCTAssertEqual(session.status, "Working")
+		XCTAssertEqual(session.items.map(\.text), ["Check the project"])
+
+		session.apply(["type": "harness.followup", "followupId": "next", "text": "Continue"])
+		XCTAssertEqual(session.startedAt, sent)
+		session.apply(["type": "harness.turn_end", "exitCode": 0, "continuing": true])
+		session.apply(["type": "harness.user", "followupId": "next", "text": "Continue"], at: 123000)
+		XCTAssertEqual(session.startedAt, Date(timeIntervalSince1970: 123))
+	}
+
 	func testFollowUpsAppearImmediatelyAndStartNewTurnsWithoutRepeating() async {
 		let app = await TestApp.make()
 		let session = await opened("s-hello", in: app)

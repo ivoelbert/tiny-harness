@@ -1203,7 +1203,7 @@ $("composer").addEventListener("submit", async (event) => {
 	renderProjectHeader();
 	renderSessionMcp();
 	renderModelMenu();
-	if (!followupId) setRunning(true, branch ? `Checking out ${branch}` : "Starting");
+	if (!followupId) setRunning(true, branch ? "Preparing workspace" : "Starting");
 	// A follow-up leaves the running turn, its status and its clock alone, even if the request fails.
 	delete current.draft.images;
 	renderImages();
@@ -1293,8 +1293,7 @@ $("composer").addEventListener("submit", async (event) => {
 		current.sendingImages = 0;
 		if (state.current === current) {
 			renderWorkspace();
-			if (followupId) updateAct();
-			else paintRunning();
+			updateAct();
 		}
 	}
 });
