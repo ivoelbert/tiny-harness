@@ -9,7 +9,7 @@ import { history, indexConversation, match } from "./conversations";
 import { GITHUB_HOSTS, MAC_HOST, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST } from "./egress";
 import { LineReader, shellCall, shellResult, turnOutput, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
-import { MAC_LEASE, MacError, macToken, Namespace, type Mac } from "./mac";
+import { Desktops, MAC_LEASE, MacError, MacRefused, macToken, Namespace, type Mac } from "./mac";
 import { INSTALL_TINY } from "./tiny";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR } from "./process";
 import { MACHINES, type Project, type Setup } from "./projects";
@@ -60,7 +60,7 @@ type Turn = {
 
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number };
 type TemporarySecrets = { records: StoredSecret[]; pendingUntil?: number };
-type MacLease = { tag: string; instanceId?: string; ready?: Mac; used: number; stopping?: boolean };
+type MacLease = { tag: string; instanceId?: string; uncertainUntil?: number; ready?: Mac; used: number; stopping?: boolean };
 type MacRequest = { request: string; projectId: string; projectName: string; turn: number };
 
 const TURN_TICK_MS = 15_000;
@@ -108,6 +108,9 @@ export class Session extends DurableObject<Env> {
 	private readonly commands = new Set<AbortController>();
 	private mac?: MacLease;
 	private creatingMac?: Promise<string>;
+	private destroyingMac?: Promise<boolean>;
+	private readonly desktops = new Desktops();
+	private macStops = 0;
 	private macBusy = false;
 	private queue: Promise<unknown> = Promise.resolve();
 	private readonly clients = new Set<Client>();
@@ -355,8 +358,22 @@ export class Session extends DurableObject<Env> {
 	// This can be called by the account sweep or the session's own alarm after eviction.
 	async revoke() {
 		this.closeStreams();
+		this.kv.delete("temporarySecrets");
+		// Cut off desktops immediately, even if stopping the runner or saving the
+		// workspace fails. The registry must keep revocation pending until both finish.
+		const [mac, workspace] = await Promise.allSettled([this.stopMac(), this.revokeWorkspace()]);
+		if (workspace.status === "rejected" || mac.status === "rejected" || !mac.value) {
+			await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
+			throw new Error("Session shutdown is incomplete. Retrying.");
+		}
+	}
+
+	private async revokeWorkspace() {
 		await this.stop();
-		await this.endIdlePeriod();
+		await this.exclusive(async () => {
+			if (this.turn) throw new Error("The turn is still stopping.");
+			if (this.container.running) await this.sleepWorkspace();
+		});
 	}
 
 	async stop(runnerKey?: string): Promise<{ stopping: boolean }> {
@@ -862,7 +879,7 @@ export class Session extends DurableObject<Env> {
 		const user = this.owner();
 		const setup = this.kv.get<Setup>("setup");
 		const id = this.kv.get<string>("name");
-		if (!user || !macToken(this.env, user) || !id || !setup?.scope || setup.reader || !await canWork(this.env, user)) return;
+		if (!user || !macToken(this.env) || !id || !setup?.scope || setup.reader || !await canWork(this.env, user)) return;
 		return this.env.REGISTRY.getByName(user).macAccess(setup.scope, id);
 	}
 
@@ -893,22 +910,69 @@ export class Session extends DurableObject<Env> {
 
 	async desktopMac(user: string) {
 		const lease = this.mac;
-		if (user !== this.owner() || !lease?.ready || !(await this.macAccess())?.enabled || this.mac !== lease || lease.stopping || lease.ready.deadline <= Date.now()) return;
+		if (user !== this.owner() || !lease?.ready || lease.stopping) return;
+		const allowed = (await this.macAccess())?.enabled && !await reserve(this.env);
+		if (this.mac !== lease || lease.stopping) return;
+		if (!allowed || lease.ready.deadline <= Date.now()) {
+			await this.stopMac();
+			return;
+		}
 		this.touchMac(lease);
 		return lease.ready.instanceId;
 	}
 
-	async stopMac() {
+	private async desktop(user: string, action: string) {
+		const json = (value: object, status = 200) => Response.json(value, { status, headers: { "cache-control": "no-store" } });
+		const stopped = () => json({ error: "The Mac isn’t running." }, 409);
+		const lease = this.mac;
+		if (!lease?.ready) return stopped();
+		const ready = lease.ready;
+		const current = () => lease === this.mac && !lease.stopping && ready.deadline > Date.now();
+		if (!await this.desktopMac(user) || !current()) return stopped();
+		if (action === "heartbeat") return json({ ready: true });
+		let upstream: WebSocket | undefined;
+		try {
+			const provider = new Namespace(macToken(this.env)!);
+			const { username, password, endpoint } = await provider.desktop(ready.instanceId);
+			// Namespace may have responded after a stop, permission change or restart.
+			if (!(await this.macAccess())?.enabled || !current()) return stopped();
+			if (action === "desktop") return json({ username, password });
+			upstream = await provider.socket(endpoint);
+			if (!(await this.macAccess())?.enabled || !current()) return stopped();
+			const response = this.desktops.connect(upstream);
+			upstream = undefined;
+			return response;
+		} catch {
+			return json({ error: "Couldn’t connect to the Mac desktop." }, 502);
+		} finally {
+			if (upstream) {
+				try { upstream.accept(); } catch {}
+				try { upstream.close(); } catch {}
+			}
+		}
+	}
+
+	async stopMac(): Promise<boolean> {
+		// Invalidate a run that is still awaiting its project check, before it has a lease.
+		this.macStops++;
 		const lease = this.mac;
 		if (!lease) return true;
+		if (this.destroyingMac) return this.destroyingMac;
 		lease.stopping = true;
 		this.kv.put("mac", lease);
+		this.desktops.close();
+		this.destroyingMac = this.destroyMac(lease).finally(() => { this.destroyingMac = undefined; });
+		return this.destroyingMac;
+	}
+
+	private async destroyMac(lease: MacLease) {
 		// Stop can arrive before Namespace returns an ID. Don't acknowledge it until
-		// we can destroy that instance or leave its ID for the alarm to retry.
+		// we can destroy that instance or the last possible lease has expired.
 		if (this.creatingMac) await this.creatingMac.catch(() => undefined);
-		const token = macToken(this.env, this.owner());
-		if (lease.instanceId && (lease.ready?.deadline ?? lease.used + MAC_LEASE) > Date.now()) {
-			if (!token) return false;
+		const token = macToken(this.env);
+		const deadline = lease.uncertainUntil ?? lease.ready?.deadline ?? lease.used + MAC_LEASE;
+		if (deadline > Date.now() && (lease.instanceId || lease.uncertainUntil)) {
+			if (!token || !lease.instanceId) return false;
 			try {
 				await new Namespace(token).destroy(lease.instanceId);
 				await closeMac(this.env, lease.tag);
@@ -927,12 +991,14 @@ export class Session extends DurableObject<Env> {
 	// Don't hold the turn lock across startup, uploads or a build. Stop and the
 	// desktop remain available, but a second sync can't replace a running build's files.
 	async macCommand(user: string, action: "request" | "run" | "file" | "stop", value = "", body?: ReadableStream<Uint8Array>): Promise<Response> {
-		const token = macToken(this.env, user);
+		const token = macToken(this.env);
 		const turn = this.turn;
+		const stops = this.macStops;
 		const access = await this.macAccess();
 		if (!token || user !== this.owner() || !turn || !access || this.turn !== turn || turn.stopping || turn.waiting || turn.runnerDone) {
 			return new Response("Mac access isn’t available in this session.", { status: 403 });
 		}
+		if (stops !== this.macStops) return new Response("Mac stopped.", { status: 409 });
 		if (action === "stop") return await this.stopMac() ? new Response("Mac stopped.\n") : new Response("Couldn’t stop the Mac. Retrying.", { status: 502 });
 		if (!access.enabled) {
 			if (action === "file") return new Response("The Mac isn’t running.", { status: 409 });
@@ -948,43 +1014,63 @@ export class Session extends DurableObject<Env> {
 			return new Response("No Mac started. Tell the user what you can test if they choose Enable Mac access on the card in this conversation. Wait for their next message before retrying.\n", { status: action === "request" ? 200 : 403 });
 		}
 		if (action === "request") return new Response("Mac access is enabled. Use tiny mac run 'command'.\n");
-		if (this.macBusy || this.mac?.stopping) return new Response("The Mac is busy. Wait for the previous command to finish.", { status: 409 });
+		if (this.macBusy || this.mac?.stopping || (this.mac?.uncertainUntil && !this.mac.instanceId)) return new Response("The Mac is busy. Wait for the previous command to finish.", { status: 409 });
 		if (action === "file" && !this.mac?.ready) return new Response("The Mac isn’t running.", { status: 409 });
 		this.macBusy = true;
 		const provider = new Namespace(token);
-		const lease = this.mac ??= { tag: crypto.randomUUID(), used: Date.now() };
+		const lease: MacLease = this.mac ??= { tag: crypto.randomUUID(), used: Date.now() };
+		const check = () => {
+			if (lease.stopping || this.mac !== lease || this.turn !== turn || turn.stopping || (lease.ready && lease.ready.deadline <= Date.now())) throw new MacError("Mac stopped.");
+		};
 		this.touchMac(lease);
 		try {
 			const reason = lease.instanceId ? await reserve(this.env) : await reserve(this.env, { mac: lease.tag });
-			if (reason) throw new MacError(reason);
-			if (lease.stopping || this.mac !== lease || this.turn !== turn || turn.stopping) throw new MacError("Mac stopped.");
+			if (reason) {
+				if (this.mac === lease) await this.stopMac();
+				throw new MacError(reason);
+			}
+			check();
 			if (!lease.ready) {
 				this.append({ type: "harness.mac", state: "starting" });
 				if (!lease.instanceId) {
-					this.creatingMac = provider.create(lease.tag);
+					lease.uncertainUntil = Date.now() + MAC_LEASE;
+					this.kv.put("mac", lease);
+					this.creatingMac = provider.create(lease.tag, lease.uncertainUntil);
 					try {
 						lease.instanceId = await this.creatingMac;
+					} catch (error) {
+						if (error instanceof MacRefused) delete lease.uncertainUntil;
+						throw error;
 					} finally {
 						this.creatingMac = undefined;
 					}
 					this.kv.put("mac", lease);
 				}
-				if (lease.stopping) throw new MacError("Mac stopped.");
+				check();
 				const mac = await provider.ready(lease.instanceId, lease.tag);
-				if (!(await this.macAccess())?.enabled || this.mac !== lease || lease.stopping || this.turn !== turn || turn.stopping) throw new MacError("Mac stopped.");
+				if (!(await this.macAccess())?.enabled) throw new MacError("Mac stopped.");
 				lease.ready = mac;
+				delete lease.uncertainUntil;
+				check();
 				this.touchMac(lease);
 				this.append({ type: "harness.mac", state: "ready" });
 			}
-			if (action === "file") return new Response(await provider.file(lease.ready, value));
-			await provider.sync(lease.ready, body!);
-			if (this.mac !== lease || lease.stopping || this.turn !== turn || turn.stopping) throw new MacError("Mac stopped.");
-			return Response.json(await provider.run(lease.ready, value));
+			if (action === "run") {
+				await provider.sync(lease.ready, body!, check);
+				if (!(await this.macAccess())?.enabled) throw new MacError("Mac stopped.");
+				check();
+			}
+			const response = action === "file" ? new Response(await provider.file(lease.ready, value)) : Response.json(await provider.run(lease.ready, value));
+			if (!(await this.macAccess())?.enabled) throw new MacError("Mac stopped.");
+			check();
+			return response;
 		} catch (error) {
 			if (this.mac === lease && !lease.stopping && (!lease.ready || action === "run")) await this.stopMac();
+			// Cancel only a start that was never sent or was explicitly refused.
+			if (!lease.instanceId && !lease.uncertainUntil) await closeMac(this.env, lease.tag, "not-created");
 			return new Response(error instanceof MacError ? error.message : "Lost contact with the Mac.", { status: 502 });
 		} finally {
-			if (this.mac === lease) this.touchMac(lease);
+			if (this.mac === lease && !lease.stopping) this.touchMac(lease);
 			this.macBusy = false;
 		}
 	}
@@ -1004,9 +1090,13 @@ export class Session extends DurableObject<Env> {
 				await this.stopMac();
 				return;
 			}
-			const deadline = await new Namespace(macToken(this.env, this.owner())!).extend(lease.ready.instanceId);
-			if (this.mac === lease) {
+			// A lost extension response must not make cleanup forget a live instance.
+			lease.uncertainUntil = Date.now() + MAC_LEASE + 60_000;
+			this.kv.put("mac", lease);
+			const deadline = await new Namespace(macToken(this.env)!).extend(lease.ready.instanceId);
+			if (this.mac === lease && !lease.stopping) {
 				lease.ready.deadline = deadline;
+				delete lease.uncertainUntil;
 				this.kv.put("mac", lease);
 			}
 		}
@@ -1024,7 +1114,7 @@ export class Session extends DurableObject<Env> {
 
 	async erase(): Promise<void> {
 		await this.exclusive(async () => {
-			await this.stopMac();
+			if (!await this.stopMac()) throw new Error("Mac shutdown is incomplete. Retry deletion.");
 			for (const command of this.commands) command.abort();
 			if (this.owner() && this.kv.get("name")) await this.runner().forget(this.kv.get<string>("name"));
 			this.closeStreams();
@@ -1037,8 +1127,10 @@ export class Session extends DurableObject<Env> {
 
 	// The page's event stream: every stored event after `after`, then events as they happen.
 	async fetch(request: Request): Promise<Response> {
+		const url = new URL(request.url);
+		if (url.pathname.startsWith("/mac/")) return this.desktop(request.headers.get("X-Account") ?? "", url.pathname.slice(5));
 		this.follow();
-		const after = Number(new URL(request.url).searchParams.get("after")) || 0;
+		const after = Number(url.searchParams.get("after")) || 0;
 		let client: Client;
 		const stream = new ReadableStream<Uint8Array>(
 			{
@@ -1071,8 +1163,11 @@ export class Session extends DurableObject<Env> {
 	async pauseSpending(reason: string, key?: string) {
 		if (key && this.turn?.runnerKey !== key) return;
 		if (this.turn && !this.turn.stopping) this.append({ type: "harness.notice", message: reason });
-		await this.stop(key);
-		await this.endIdlePeriod();
+		try {
+			await this.stop(key);
+		} finally {
+			await this.endIdlePeriod();
+		}
 	}
 
 	async alarm(): Promise<void> {
@@ -1134,6 +1229,10 @@ export class Session extends DurableObject<Env> {
 			await this.ctx.storage.setAlarm(Math.min(due, Date.now() + 60_000));
 			return;
 		}
+		await this.sleepWorkspace();
+	}
+
+	private async sleepWorkspace() {
 		if (!this.kv.get<boolean>("inspectOnly")) await this.snapshot();
 		this.kv.delete("inspectOnly");
 		this.kv.delete("temporarySecrets");

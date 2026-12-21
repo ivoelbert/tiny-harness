@@ -1,12 +1,13 @@
 // The Worker: signs people in with Google or GitHub, and routes API requests to the account's registry and its
 // session Durable Objects. Files in public/ are served before this code runs, and they hold no secrets.
+import type { InvitationChange } from "./accounts";
 import { billingAccess, billingConfig, readBilling } from "./billing";
 import { spendingRefusal } from "./spending";
 import { appsOf } from "./catalog";
 import { repositories } from "./checkout";
 import { dictate } from "./dictation";
 import { privateHome } from "./runner";
-import { macToken, Namespace } from "./mac";
+import { macToken } from "./mac";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { connectionRegistry, parseProject, parseSession, serverNames, validBranch, type Project } from "./projects";
@@ -172,7 +173,7 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 	try {
 		account = await env.ACCOUNTS.getByName("main").signIn(finished.identity);
 		if ("refused" in account) return back(account.refused, finished.next);
-		secret = await env.REGISTRY.getByName(account.user).signedIn(finished.identity, account.user);
+		secret = await env.REGISTRY.getByName(account.user).signedIn(finished.identity, account.user, account.generation);
 		if (!secret) return back("not-invited", finished.next);
 	} catch {
 		return back("failed", finished.next);
@@ -186,7 +187,7 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 // and let the operator apply the new list immediately, without waiting for client traffic.
 async function reconcileAccess(env: Env) {
 	const users = await env.ACCOUNTS.getByName("main").users();
-	await Promise.all(users.map(user => env.REGISTRY.getByName(user).reconcileAccess(user)));
+	await Promise.all(users.map(user => env.ACCOUNTS.getByName("main").reconcile(user)));
 }
 
 // The operator can inspect sessions and apply the deployment's current email allowlist.
@@ -206,7 +207,9 @@ async function handleOps(request: Request, env: Env, url: URL, collection?: stri
 	}
 	if (url.pathname === "/ops/access/owner" && method === "POST") {
 		const body = await request.json<{ email?: string }>().catch(() => null);
-		if (!body?.email || !await env.ACCOUNTS.getByName("main").setOwner(body.email)) return json({ error: "Enter one verified email address." }, 400);
+		const result = body?.email && await env.ACCOUNTS.getByName("main").setOwner(body.email);
+		if (result === "pending") return json({ error: "Finish cleanup through /ops/access before restoring this owner." }, 409);
+		if (!result) return json({ error: "Enter one verified email address." }, 400);
 		return json({ configured: true });
 	}
 	if (url.pathname === "/ops/access" && method === "POST") {
@@ -332,19 +335,42 @@ export default {
 			return json(result, "error" in result ? 502 : 200);
 		}
 
-		// Plans are connected, ended, or null. Omit personal runners outside their owner's account.
+		if (collection === "invitations" && !id && (method === "GET" || method === "POST")) {
+			const directory = env.ACCOUNTS.getByName("main");
+			try {
+				const result = method === "GET" ? await directory.invitationList(user)
+					: await directory.changeInvitation(user, await request.json<InvitationChange>().catch(() => null));
+				return json(result, result.status);
+			} catch {
+				return accessUnavailable();
+			}
+		}
+
+		// Each enabled plan reports only the signed-in account’s connection.
 		if (collection === "me" && !id && method === "GET") {
 			const [profile, states] = await Promise.all([registry.profile(), registry.planStates(user)]);
 			const access = await billingAccess(env, user);
+			// The administrator also manages invitations on installations without billing.
+			let admin = access === "admin";
+			if (!billingConfig(env)) {
+				try { admin = await env.ACCOUNTS.getByName("main").isAdmin(user); }
+				catch { return accessUnavailable(); }
+			}
 			return json({
-				profile: profile ?? null, providers: plans, ...states, mac: macToken(env, user) ? true : undefined,
-				billing: access === "admin" || access === "viewer", billingReadOnly: access === "viewer" || undefined,
+				profile: profile ?? null, providers: plans, ...states, mac: macToken(env) ? true : undefined,
+				admin, billing: access === "admin" || access === "viewer", billingReadOnly: access === "viewer" || undefined,
 			});
 		}
 
 		if (collection === "codex" && enabled(env, user, collection) && !action) {
 			const codex = env.CODEX.getByName(user);
-			if (method === "POST" && (!id || id === "check")) return paid(async () => json(await codex.prepareCodex(user, id === "check")));
+			if (method === "POST" && !id) return paid(async () => json(await codex.prepareCodex(user, "start")));
+			if (method === "POST" && (id === "check" || id === "cancel")) {
+				const body = await request.json<{ attempt?: unknown }>().catch(() => null);
+				if (typeof body?.attempt !== "string") return json({ step: "refused", reason: "expired" });
+				const attempt = body.attempt;
+				return paid(async () => json(await codex.prepareCodex(user, id, attempt)));
+			}
 			if (!id && method === "DELETE") {
 				await codex.disconnect();
 				return json({ removed: true });
@@ -358,9 +384,10 @@ export default {
 				return paid(async () => json(await gemini.open(user, typeof reset === "number" ? reset : undefined)));
 			}
 			if (id === "code" && method === "POST") {
-				const { code } = (await request.json().catch(() => null) ?? {}) as { code?: unknown };
-				if (typeof code !== "string" || !/^[\w./~+-]{8,2048}$/.test(code)) return json({ step: "refused", reason: "code" });
-				return paid(async () => json(await gemini.paste(user, code)));
+				const { attempt, code } = await request.json<{ attempt?: unknown; code?: unknown }>().catch(() => null) ?? {};
+				if (typeof attempt !== "string" || !/^[a-f0-9-]{36}$/.test(attempt)) return json({ step: "refused", reason: "expired" });
+				const value = typeof code === "string" && /^[\w./~+-]{8,2048}$/.test(code) ? code : undefined;
+				return paid(async () => json(await gemini.paste(user, attempt, value)));
 			}
 			if (!id && method === "DELETE") {
 				await gemini.disconnect();
@@ -477,7 +504,7 @@ export default {
 			if ((!id && method === "POST") || (id && method === "PUT")) {
 				const data = parseProject(await request.json().catch(() => null), plans);
 				if ("error" in data) return json(data, 400);
-				if (data.mac && !macToken(env, user)) return json({ error: "Mac access is unavailable." }, 403);
+				if (data.mac && !macToken(env)) return json({ error: "Mac access is unavailable." }, 403);
 				const project = await registry.saveProject(id ?? null, data);
 				if (!("error" in project)) ctx.waitUntil(prepareProjects(env, user, [project]));
 				return json(project, "error" in project ? 409 : id ? 200 : 201);
@@ -562,8 +589,7 @@ export default {
 		const plan = planFor(defaults.model ?? LEGACY_MODEL, plans);
 
 		if (action === "mac") {
-			const token = macToken(env, user);
-			if (!token) return json({ error: "Mac access is unavailable." }, 403);
+			if (!macToken(env)) return json({ error: "Mac access is unavailable." }, 403);
 			if (method === "POST" && extra === "access") {
 				const { request: card, action: answer } = (await request.json().catch(() => null) ?? {}) as { request?: unknown; action?: unknown };
 				if (typeof card !== "string" || (answer !== "enable" && answer !== "dismiss")) return json({ error: "Choose Enable Mac access or Dismiss." }, 400);
@@ -574,22 +600,10 @@ export default {
 			const socket = method === "GET" && extra === "socket" && request.headers.get("upgrade")?.toLowerCase() === "websocket";
 			if (socket && request.headers.get("origin") !== url.origin) return json({ error: "Forbidden" }, 403);
 			if (!socket && !(method === "POST" && (extra === "desktop" || extra === "heartbeat"))) return json({ error: "Not found" }, 404);
-			const instanceId = await session.desktopMac(user);
-			if (!instanceId) return json({ error: "The Mac isn’t running." }, 409);
-			if (extra === "heartbeat") return json({ ready: true });
-			try {
-				const { username, password, endpoint } = await new Namespace(token).desktop(instanceId);
-				if (!socket) return json({ username, password });
-				const target = new URL(endpoint.includes("://") ? endpoint : `wss://${endpoint}`);
-				if (target.protocol === "wss:" && target.hostname.endsWith(".nscluster.cloud")) {
-					target.protocol = "https:";
-					const upstream = await fetch(target, { redirect: "manual", headers: { Upgrade: "websocket", "x-nsc-ingress-auth": `Bearer ${token}` } });
-					if (upstream.webSocket) return new Response(null, { status: 101, webSocket: upstream.webSocket });
-				}
-			} catch {
-				// Never forward the provider's response or endpoint to the browser.
-			}
-			return json({ error: "Couldn’t connect to the Mac desktop." }, 502);
+			// Only the session that owns the lease may open or relay a desktop.
+			const headers = new Headers({ "X-Account": user });
+			if (socket) headers.set("Upgrade", "websocket");
+			return session.fetch(new Request(`https://session/mac/${extra}`, { headers }));
 		}
 
 		if (action === "fork" && method === "POST") {

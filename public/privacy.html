@@ -32,8 +32,8 @@
 	<ul>
 		<li><strong>Your account:</strong> the name, email address, and picture Google or GitHub shares when you sign in, and which of the two you used. The token Google or GitHub sends is used once to read these and then discarded.</li>
 		<li><strong>Your Claude connection, if you connect it</strong> lives on a private Cloudflare machine for your account. Claude Code saves its login and conversation history there, outside your projects. The browser terminal carries your sign-in interaction. The app keeps no terminal transcript or plan token. Cloudflare administrators with machine access can read the private disk, including login files.</li>
-		<li><strong>Your Gemini connection, if available:</strong> signing in to Google for Antigravity is separate from signing in to <span class="nowrap">tiny-harness</span>. Antigravity keeps your Google AI credentials and conversation memory on a separate machine, outside your sessions.</li>
-		<li><strong>ChatGPT, for the deployment owner only:</strong> Codex keeps its login in a Linux keyring and saves conversation history on a private Cloudflare machine, separate from the project files. Anyone with Cloudflare write access to that machine can open a shell on it.</li>
+		<li><strong>Your Gemini connection</strong> is optional for every invited account. You sign in separately with Google. The service passes your one-time code to Antigravity on a private Cloudflare machine for your account. The sign-in link expires after ten minutes. Antigravity saves its Linux keyring and conversation history there, outside your projects. The service stores the keyring password encrypted. Administrators with machine access can read the disk and access the unlocked keyring.</li>
+		<li><strong>Your ChatGPT connection</strong> runs on a private Cloudflare machine for your account. During setup the service passes a one-time code from Codex to your app. Enter it only on OpenAI’s site. Codex manages your login in a Linux keyring and saves conversation history on that machine. The service stores the encrypted keyring password. Your project and chat never receive the login. Anyone with Cloudflare write access to that machine can open a shell on it.</li>
 		<li><strong>Your projects:</strong> names, repository and branch choices, default models, machine sizes and project connections. Older projects may also have saved instructions. Archiving a project hides it without deleting it.</li>
 		<li><strong>Secrets</strong> are stored by name with encrypted values. Project secrets stay with the project. A temporary secret belongs to one session until its machine sleeps. If you share it while the machine is asleep, it expires unless you wake the machine within 10 minutes. The value you enter in the form stays out of chat.</li>
 		<li><strong>Your sessions:</strong> the messages you send, what the agent does and answers, and the session’s files, including private source code and local changes. The service saves a disk snapshot after each turn.</li>
@@ -47,7 +47,7 @@
 	<ul>
 		<li><strong>Anthropic</strong> receives what the agent sends to Claude, on your plan and under Anthropic's own terms and privacy policy, as Claude Code on your computer would.</li>
 		<li><strong>Google</strong> handles the Antigravity sign-in and receives what the agent sends to Gemini, under Google’s terms and privacy policy. Antigravity uses your Google AI Pro or Ultra allowance, not extra credits.</li>
-		<li><strong>OpenAI</strong> handles the owner’s ChatGPT sign-in and receives the messages and tool results Codex sends to GPT models under OpenAI’s terms and privacy policy.</li>
+		<li><strong>OpenAI</strong> handles your ChatGPT sign-in and receives the messages and tool results Codex sends to GPT models under OpenAI’s terms and privacy policy.</li>
 		<li><strong>The MCP servers you connect</strong> receive the calls the agent makes to them.</li>
 		<li><strong>Slack</strong> receives Tiny’s answers and session links. Everyone who can read the thread can see those replies, including anything they say about your repository. The session itself stays private.</li>
 		<li><strong>GitHub</strong> receives public repository searches and requests to list or clone repositories. Browsing your repositories and cloning one you picked from that list use your account’s GitHub connection. The checkout has read access to the selected repository. If you also enable GitHub in a session, commands can act as you across the repositories your connection can reach.</li>
@@ -55,7 +55,7 @@
 		<li><strong>Ivo Elbert</strong>, who runs <span class="nowrap">tiny-harness</span>, can read your conversations and logs and run commands in your workspace to diagnose problems. This gives him access to private source code and any secrets in files or running processes. The service keeps provider logins and MCP credentials outside the workspace.</li>
 		<li><strong>Dictation</strong> sends audio to Cloudflare’s Whisper model to transcribe it. The apps discard the recording after transcription or cancellation. The server keeps a shared daily count of seconds and saves no audio. Only the draft you send becomes part of your session.</li>
 		<li><strong>Cloudflare</strong> hosts <span class="nowrap">tiny-harness</span>. Its machines run your sessions and store everything above, and it keeps request logs for a few days.</li>
-		<li><strong>Namespace</strong> hosts disposable cloud Macs for the deployment owner. If you enable this for a project and the agent starts a Mac, Namespace receives a copy of the project files, Mac commands and desktop activity. Stopping the Mac deletes its disk.</li>
+		<li><strong>Namespace</strong> hosts disposable cloud Macs. If you enable Mac access for a project, each session and thread can start its own Mac. Namespace receives the files copied to that Mac, the commands run there and your desktop activity. Stopping the Mac deletes its disk.</li>
 	</ul>
 	<p><span class="nowrap">tiny-harness</span> does not sell your data and uses it only to run your sessions and fix problems in them.</p>
 
@@ -70,8 +70,8 @@
 		<li>Remove an MCP server under Connections to delete its credentials.</li>
 		<li>Delete a project secret in Secrets to stop giving it to new commands. Running processes and saved files may keep copies. Revoke the old value with the service that issued it.</li>
 		<li>Choose Forget workspace in Channels to remove Tiny’s Slack token and links across all projects. Existing sessions and Slack messages remain.</li>
-		<li>Disconnecting Gemini or resetting an expired connection removes the Antigravity machine and its keyring password. Gemini starts fresh next time. Your visible messages and project files stay. Cloudflare may keep older copies of the Antigravity disk for up to 30 days.</li>
-		<li>Disconnecting ChatGPT removes the Codex machine and its keyring password. Visible messages and project files stay. Cloudflare may keep earlier copies of the Codex disk for up to 30 days.</li>
+		<li>Disconnecting Gemini stops your Gemini sessions. Disconnecting or resetting an ended connection removes the Antigravity machine, keyring password and private fork points. Your messages and project files stay. Each saved Antigravity disk expires after 30 days. To revoke Google’s grant, remove Antigravity’s access in your Google Account.</li>
+		<li>Disconnecting ChatGPT stops your Codex turns and removes the private machine, keyring password and private conversation history. Visible messages and project files stay. Cloudflare may keep earlier copies of the Codex disk for up to 30 days.</li>
 		<li>Sign out to end the sign-in on that browser.</li>
 		<li>To delete your account and everything in it, email <a href="mailto:ivo.elbert1@gmail.com">ivo.elbert1@gmail.com</a> from the address you sign in with.</li>
 	</ul>

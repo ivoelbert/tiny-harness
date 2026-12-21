@@ -102,6 +102,7 @@ struct TinyHarnessApp: App {
 				Button("Connections…") { app.sheet = .connections(nil) }
 					.disabled(!signedIn)
 				if app.me?.billing == true { Button("Spending…") { app.sheet = .billing } }
+				if app.me?.admin == true { Button("Invitations…") { app.sheet = .invitations } }
 				Divider()
 				Button("Sign Out") { Task { await app.signOut() } }
 					.disabled(!signedIn)
@@ -160,7 +161,6 @@ extension Launch {
 	static func platform() {
 		Platform.isActive = { NSApp.isActive }
 		Platform.open = { NSWorkspace.shared.open($0) }
-		Platform.signInCodex = CodexLogin.run
 		Platform.anchor = { NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first ?? NSWindow() }
 		Platform.requestAttention = { NSApp.requestUserAttention(.informationalRequest) }
 		Platform.confirm = { await Alerts.ask($0) }

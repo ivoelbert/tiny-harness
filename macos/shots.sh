@@ -13,7 +13,7 @@ typeset -A states=(
 	plans "TH_DEMO_STATE=no-gemini,codex-ended TH_DEMO_SHEET=plans"
 	claude "TH_DEMO_STATE=no-claude"
 	gemini "TH_DEMO_STATE=no-gemini TH_DEMO_SHEET=gemini"
-	codex "TH_DEMO_STATE=no-codex TH_DEMO_SHEET=codex"
+	codex "TH_DEMO_STATE=no-codex,codex-pending TH_DEMO_SHEET=codex"
 	chatgpt "TH_DEMO_STATE=codex,gemini TH_DEMO_SHEET=codex"
 	reconnect "TH_DEMO_STATE=gemini-ended TH_DEMO_SHEET=gemini"
 	connected "TH_DEMO_STATE=gemini TH_DEMO_SHEET=gemini"

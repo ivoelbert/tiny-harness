@@ -20,8 +20,6 @@ enum Platform {
 	// so its app asks for no permission to send notifications it could never send.
 	static var notifies = true
 	static var open: (URL) -> Void = { _ in }
-	// Only a Mac can run Wrangler. It reports the browser link and waits for the remote CLI to finish.
-	static var signInCodex: ((_ instance: String, _ loginToCloudflare: Bool, _ opened: (URL) -> Void) async throws -> Void)?
 	// The window a browser sign-in sheet attaches to.
 	static var anchor: () -> ASPresentationAnchor = { preconditionFailure("The app sets Platform.anchor when it starts.") }
 	// Asks for the person's attention when the app is in the background, as a bouncing Dock icon does.

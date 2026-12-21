@@ -682,7 +682,9 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(app.current.model, "neon")
 		XCTAssertEqual(form.model, "neon")
 		XCTAssertEqual(ScheduleForm(app: app).model, "gpt-6.2-sol")
-		await PlanConnect(app: app, plan: .codex).prepare(check: true)
+		let device = PlanConnect(app: app, plan: .codex)
+		await device.prepareCodex()
+		await device.prepareCodex()
 		await app.refresh()
 		XCTAssertEqual(form.model, "neon")
 		form.prompt = ""
@@ -827,7 +829,7 @@ final class AppTests: XCTestCase {
 		XCTAssertNil(other.me?[.claude]?.expiresAt)
 	}
 
-	func testCodexRequiresAnOfferAndTerminalSignInBeforeSending() async {
+	func testCodexRequiresAnOfferAndDeviceSignInBeforeSending() async {
 		let ordinary = await TestApp.make(["gemini"])
 		ordinary.choose(model: "gpt-6.3-astra", effort: "max")
 		XCTAssertEqual(ordinary.current.model, "opus")
@@ -840,11 +842,11 @@ final class AppTests: XCTestCase {
 		await session.send()
 		XCTAssertEqual(app.sheet, .plan(.codex))
 		let connect = PlanConnect(app: app, plan: .codex)
-		await connect.prepare()
-		XCTAssertTrue(connect.command?.hasSuffix(" -- sh /opt/codex-login.sh") == true)
+		await connect.prepareCodex()
+		XCTAssertEqual(connect.code, "DEMO-1234")
 		XCTAssertNil(connect.link)
-		await connect.prepare(check: true)
-		XCTAssertNotNil(connect.error)
+		await connect.prepareCodex()
+		XCTAssertNil(connect.error)
 		XCTAssertNil(app.me?[.codex])
 		app.me = ordinary.me
 		app.sheet = nil
@@ -863,24 +865,14 @@ final class AppTests: XCTestCase {
 	func testChatGPTWaitsForBothBrowserApprovalAndCodexConfirmation() async {
 		let app = await TestApp.make(["no-codex", "codex-pending"])
 		let connect = PlanConnect(app: app, plan: .codex)
-		defer { Platform.signInCodex = nil }
-		var attempts = 0
-		Platform.signInCodex = { id, cloudflare, opened in
-			XCTAssertEqual(id.count, 64)
-			attempts += 1
-			if !cloudflare { throw CodexSignInError.cloudflare }
-			opened(URL(string: "https://auth.openai.com/")!)
-			XCTAssertTrue(connect.sending)
-			XCTAssertNotNil(connect.link)
-			await connect.signInCodex()
-		}
-		await connect.signInCodex()
-		XCTAssertEqual(connect.codexIssue, .cloudflare)
-		XCTAssertNil(app.me?[.codex])
-		await connect.signInCodex()
-		XCTAssertEqual(attempts, 2)
-		XCTAssertNil(connect.link)
-		XCTAssertFalse(connect.sending)
+		let other = PlanConnect(app: app, plan: .codex)
+		await connect.prepareCodex()
+		await other.prepareCodex()
+		XCTAssertEqual(connect.code, other.code)
+		await other.cancelCodex()
+		XCTAssertTrue(other.code.isEmpty)
+		await connect.prepareCodex()
+		XCTAssertTrue(connect.code.isEmpty)
 		XCTAssertNotNil(connect.error)
 		XCTAssertNil(app.me?[.codex])
 	}
@@ -890,15 +882,16 @@ final class AppTests: XCTestCase {
 		let phone = AppModel(transport: app.api.transport, web: Demo.web, defaults: UserDefaults(suiteName: UUID().uuidString)!, token: .some("demo"))
 		await phone.start()
 		let connect = PlanConnect(app: app, plan: .codex)
-		defer { Platform.signInCodex = nil }
-		var signIns = 0
-		Platform.signInCodex = { _, _, _ in signIns += 1 }
-		await connect.signInCodex()
+		await connect.prepareCodex()
+		XCTAssertNil(app.me?[.codex])
+		await connect.prepareCodex()
 		await phone.refresh()
 		XCTAssertEqual(phone.me?[.codex]?.state, "connected")
 		// A stale sheet on another device must not replace an existing connection.
-		await PlanConnect(app: phone, plan: .codex).signInCodex()
-		XCTAssertEqual(signIns, 1)
+		let stale = PlanConnect(app: phone, plan: .codex)
+		await stale.prepareCodex()
+		XCTAssertTrue(stale.code.isEmpty)
+		XCTAssertEqual(phone.me?[.codex]?.connectedAt, app.me?[.codex]?.connectedAt)
 		phone.choose(model: "gpt-6.3-astra", effort: "max")
 		XCTAssertEqual(ScheduleForm(app: phone).model, "gpt-6.3-astra")
 		phone.current.draft = "slow task"
@@ -926,7 +919,26 @@ final class AppTests: XCTestCase {
 		XCTAssertTrue(phone.current.models.isEmpty)
 	}
 
-	func testGeminiIsOptInAndARefusedCodeKeepsTheDraft() async {
+	func testReplacedGeminiSignInCannotUseTheNewAttempt() async {
+		let app = await TestApp.make(["no-gemini", "no-claude"])
+		let first = PlanConnect(app: app, plan: .gemini)
+		let second = PlanConnect(app: app, plan: .gemini)
+		await first.prepare()
+		await second.prepare()
+		first.code = "earlier-code"
+		await first.submit()
+		XCTAssertNil(first.link)
+		XCTAssertTrue(first.error?.contains("expired") == true)
+		XCTAssertEqual(first.code, "")
+		XCTAssertNil(app.me?[.gemini])
+		second.code = "current-code"
+		await second.submit()
+		XCTAssertEqual(second.code, "")
+		XCTAssertEqual(app.connectedPlans, [.gemini])
+		XCTAssertEqual(app.current.model, "neon")
+	}
+
+	func testUnavailableGeminiAndARefusedCodeKeepTheDraft() async {
 		let ordinary = await TestApp.make()
 		ordinary.defaults.set("neon", forKey: "model")
 		ordinary.choose(model: "neon", effort: "low")

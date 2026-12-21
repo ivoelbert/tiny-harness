@@ -27,6 +27,7 @@ struct SheetView: View {
 			case .channels(let project, let team): ChannelsSheet(model: ProjectChannels(app: app, project: project), team: team)
 			case .secrets(let project, let adding): SecretsSheet(projectId: project, adding: adding)
 			case .billing: BillingSheet()
+			case .invitations: InvitationsSheet()
 			case .projectEditor(let id): ProjectEditorSheet(projectId: id)
 			case .schedule(let id): ScheduleSheet(id: id)
 			case .scheduleEditor: ScheduleEditorSheet()

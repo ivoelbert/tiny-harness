@@ -80,7 +80,9 @@ export class Slack extends DurableObject<Env> {
 	}
 
 	cancelPending(user: string) {
-		if (this.installation()?.user === user) this.sql.exec("UPDATE inbox SET state = 'done', data = '' WHERE state <> 'done'");
+		if (this.installation()?.user !== user) return;
+		this.kv.put("suspended", user);
+		this.sql.exec("UPDATE inbox SET state = 'done', data = '' WHERE state <> 'done'");
 	}
 
 	async disconnect(user: string) {
@@ -158,6 +160,12 @@ export class Slack extends DurableObject<Env> {
 		if (!invite) {
 			if (!user || user === current.bot || event.bot_id || (event.subtype && event.subtype !== "file_share") || !ts) return;
 			if (direct(channel) ? event.type !== "message" || event.channel_type !== "im" : event.type !== "app_mention") return;
+		}
+		// Don't queue a new message during revocation for delivery after a
+		// later reinvitation. A fresh sign-in resumes normal dispatch.
+		if (this.kv.get("suspended") === current.user) {
+			if (!await this.env.REGISTRY.getByName(current.user).invited() || current.version !== this.installation()?.version) return;
+			this.kv.delete("suspended");
 		}
 		const root = invite ? id : event.thread_ts ?? ts;
 		const text = (event.text ?? "").replaceAll(`<@${current.bot}>`, "").trim();

@@ -11,7 +11,7 @@ test("a PR only publishes the platforms that build its files", () => {
 	for (const file of ["public/style.css", "src/index.ts", "Dockerfile.codex-home", "scripts/codex-turn.mjs", "wrangler.jsonc"]) {
 		assert.deepEqual(selected(file), ["web", "checkWeb"]);
 	}
-	for (const file of ["Window/Sidebar.swift", "CodexLogin.swift", "codex-login.mjs", "Updater.swift"]) {
+	for (const file of ["Window/Sidebar.swift", "TinyHarnessApp.swift", "Updater.swift"]) {
 		assert.deepEqual(selected(`macos/TinyHarness/${file}`), ["mac", "checkMac"]);
 	}
 	assert.deepEqual(selected("macos/Phone/Home.swift"), ["phone", "checkPhone"]);

@@ -227,6 +227,7 @@ private struct AccountMenu: View {
 				Button("AI Providers…", systemImage: "sparkles") { app.sheet = .plans }
 				Button("Connections…", systemImage: "powerplug") { app.sheet = .connections(nil) }
 				if app.me?.billing == true { Button("Spending…", systemImage: "chart.bar") { app.sheet = .billing } }
+				if app.me?.admin == true { Button("Invitations…", systemImage: "person.badge.plus") { app.sheet = .invitations } }
 				Picker("Appearance", systemImage: "circle.lefthalf.filled", selection: $shell.appearance) {
 					Text("Auto").tag("auto")
 					Text("Light").tag("light")

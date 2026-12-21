@@ -39,13 +39,15 @@ struct Me: Decodable {
 	var profile: Profile?
 	let providers: [ModelProvider]
 	private var connections: [Plan: PlanInfo] = [:]
+	let admin: Bool?
 	let billing: Bool?
 	let mac: Bool?
 
-	private enum CodingKeys: CodingKey { case profile, providers, billing, mac }
+	private enum CodingKeys: CodingKey { case profile, providers, billing, mac, admin }
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)
 		profile = try c.decodeIfPresent(Profile.self, forKey: .profile)
+		admin = try c.decodeIfPresent(Bool.self, forKey: .admin)
 		billing = try c.decodeIfPresent(Bool.self, forKey: .billing)
 		mac = try c.decodeIfPresent(Bool.self, forKey: .mac)
 		let catalog = try c.decodeIfPresent([ModelProvider].self, forKey: .providers) ?? []
@@ -62,6 +64,18 @@ struct Me: Decodable {
 		set { connections[plan] = newValue }
 	}
 }
+struct Invitations: Decodable {
+	struct Account: Decodable {
+		enum State: String, Decodable { case owner, active, invited, revoked }
+		let email: String
+		let state: State
+		let pending: Bool
+	}
+	let accounts: [Account]
+	let revision: Int
+	let managed: Bool
+}
+
 struct Bill: Decodable {
 	struct Spending: Decodable {
 		let limitCents: Int?
@@ -318,7 +332,7 @@ final class API {
 			request.timeoutInterval = 5 * 60
 		}
 		// Starting a private machine and saving its first snapshot can take a few minutes.
-		if method == "POST", ["/api/claude", "/api/claude/check", "/api/gemini", "/api/codex", "/api/codex/check"].contains(path) { request.timeoutInterval = 5 * 60 }
+		if method == "POST", ["/api/claude", "/api/claude/check", "/api/gemini", "/api/gemini/code", "/api/codex", "/api/codex/check"].contains(path) { request.timeoutInterval = 5 * 60 }
 		if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
 		if let pcm = body as? Data {
 			request.setValue("audio/pcm", forHTTPHeaderField: "content-type")
@@ -351,6 +365,11 @@ final class API {
 	func object(_ method: String, _ path: String, _ body: Any? = nil) async throws -> [String: Any] {
 		let data = try await call(method, path, body)
 		return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+	}
+
+	func changeInvitation(_ action: String, email: String, revision: Int) async throws -> Invitations {
+		let body: [String: Any] = ["action": action, "email": email, "revision": revision]
+		return try JSONDecoder().decode(Invitations.self, from: await call("POST", "/invitations", body))
 	}
 
 	func setSpendingLimit(_ cents: Int?) async throws -> Bill {

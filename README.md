@@ -2,7 +2,7 @@
 
 Use cloud coding agents to develop private repositories, review pull requests and ship changes. Start a session on the web, Mac or iPhone and follow it from any of them. Each session gets its own Linux workspace on the deployment’s Cloudflare account. The agent works through a single tool, the shell.
 
-Sign in with Google or GitHub, then open **AI Providers** to connect a plan once for all your devices. Each provider’s own CLI uses your subscription. Each invited account can connect its own subscription through [Claude Code](#personal-claude-sessions). On a private deployment you can also enable [Gemini on Google AI Pro or Ultra](#personal-gemini-4-neon-preview) through Antigravity and [GPT models on ChatGPT](#personal-codex-sessions) through Codex for your own account. Neither requires a Claude connection.
+Sign in with Google or GitHub, then open **AI Providers** to connect a plan once for all your devices. Every invited account can use its own subscriptions through [Claude Code](#personal-claude-sessions), [Codex on ChatGPT](#personal-codex-sessions) and [Gemini through Antigravity](#gemini-4-neon). You can connect any one or a combination.
 
 New sessions and schedules use the project’s default model if it has one. Otherwise the app prefers the last model you chose on that device if its plan is connected, then the first connected plan. A session stays on its original provider. If its connection ends, the app asks you to reconnect before sending anything else.
 
@@ -244,7 +244,11 @@ npm run sign-in github   # callback URL: <your address>/auth/github/callback
 
 **Before upgrading**, replace any `@domain` entries with the specific people who should keep access, including yourself. An old domain rule grants no access. Accounts covered only by that rule are blocked, with logins and schedules preserved until you resolve the list. If you are locked out, the operator can set the owner even while the list needs repair.
 
-To revoke access, replace the list. Once the change is live, send an operator-authenticated `POST /ops/access` with no body to apply it to all accounts, including inactive ones. This works even after removing the last invitation. Wait for success before adding someone back. The Worker also checks every 30 minutes. A removal reversed between checks may go unnoticed.
+**Manage invitations** from the owner's account menu on web, Mac or iPhone. Review the list and choose **Import invitations** once. This permanently switches the directory to managed access. Existing individual grants and the owner remain in place. Even an empty managed list takes precedence over `ALLOWED_EMAILS`. Keep the secret current until import, then it can be removed.
+
+Enter one address per invitation and share the app link yourself. Google or GitHub must verify the address at sign-in. Cancel an unused invitation or revoke an active account. Access ends immediately. If cleanup is pending, choose **Retry** before reinviting the person. The Worker also retries every 30 minutes. The directory records each change, the actor, time and revocation completion in its `access_log`.
+
+Before import, replace the secret list to revoke access. An operator-authenticated `POST /ops/access` with no body applies current access to all accounts, including inactive ones, both before and after import. Wait for success before adding anyone back. A secret removal reversed between checks may go unnoticed.
 
 API requests and scheduled starts check access independently. Active sessions and setup terminals check every 15 seconds, and idle workspaces check at least once a minute. A temporary lookup failure blocks access and can interrupt work. Logins and schedules survive the outage. Revocation invalidates existing sign-ins, stops work and queued replies, and switches off schedules. A fresh sign-in after reinvitation keeps the saved work and private CLI homes. Schedules stay off until the account owner enables them again.
 
@@ -284,35 +288,36 @@ Cleanup runs every 30 minutes. [Check recent runs and recover from a missed or f
 
 One connection covers all devices. If it ends, reconnect to keep private history while its disk still exists. Disconnect stops active turns, removes the private login and discards native conversation history and fork points. Messages and workspace files stay. [Upgrading from the old connection](docs/claude.md) requires a new sign-in.
 
-### Personal Gemini 4 Neon preview
+### Gemini 4 Neon
 
-Neon is off by default. This preview is for one person using their own plan. Google's [Antigravity terms, section 6](https://antigravity.google/terms/) cover tools built around the stock CLI. Don't offer this as a shared hosted service without clearing that use with Google.
+Every invited account can use its own Google AI Pro or Ultra plan on the web, Mac and iPhone. No Google API key, extra OAuth app or deployment credential is needed. Existing connections, sessions and model choices carry over. The Worker ignores the old `GEMINI_USER_ID` setting. Use an updated app or reload the page before starting a new sign-in. See Google’s [Antigravity terms](https://antigravity.google/terms/).
 
-1. Find your tiny-harness `account.id` on one of your sessions in `GET /ops/sessions`. Run `npx wrangler secret put GEMINI_USER_ID` and enter that ID. No Google API key or extra OAuth app is needed.
-2. Open **AI Providers** in the account menu and choose **Connect** beside Gemini. Sign in on Google's page and paste the returned code into the app. This is `agy login --no-browser`, separate from signing in to tiny-harness. Connect once, then use the same tiny-harness account on all three devices.
-3. Choose **Gemini 4 Neon** for a new session or schedule. Choose low, medium, high or extra high effort. A session keeps its provider. You can run several Neon sessions and threads at once and send follow-ups in each. They share your plan quota, but each has its own conversation and workspace. Picture output remains a Claude feature.
+1. Open **AI Providers** in your account menu and choose **Connect** beside Gemini. Your private machine downloads the pinned Antigravity CLI from Google and runs `agy login --no-browser`.
+2. Choose **Open Google** and sign in with the account that has your plan. Paste the code into that same dialog within ten minutes. Starting another sign-in on your tiny-harness account replaces the pending one. This is separate from signing in to tiny-harness. Once connected, you can use the plan across your devices.
+3. Choose **Gemini 4 Neon** as a project default or for a new session or schedule. Choose low, medium, high or extra high effort. Sessions, forks and threads have separate conversations and workspaces and share your plan quota. [Extra credits](https://antigravity.google/docs/cli/credits/) are disabled, including for titles.
 
-The first connection downloads the pinned CLI from Google. A separate Standard 1 machine runs it and holds its Linux keyring and conversation history. The Worker seals the keyring password with `MCP_KEY`. The CLI calls a single remote Bash tool bound to the current turn. Commands run in the usual project machine, which never gets the login. [Extra credits](https://antigravity.google/docs/cli/credits/) are disabled. Cloudflare still charges for both machines and their snapshots.
+The Worker forwards the code to the CLI on your account’s private Standard 1 machine. Antigravity stores credentials in a Linux keyring and saves its conversation history on that machine. The Worker seals the keyring password with `MCP_KEY`. A remote Bash tool bound to the current turn runs commands in the project machine, which never receives your login. The [shared spending limit](docs/spending.md) covers both machines.
 
-The private machine sleeps after ten idle minutes. Its saved disk expires after 30 days without a new save. Stopping one session leaves the others running. Disconnecting Gemini stops all Neon sessions and discards the keyring password and Antigravity history. Session messages and project files stay, but Gemini starts with fresh context. Old disk snapshots can remain at Cloudflare for up to 30 days. To turn off the preview, disconnect first, then run `npx wrangler secret delete GEMINI_USER_ID`.
+The private machine sleeps after ten idle minutes. Its saved disk expires after 30 days without a new save. Stopping a session leaves the others running. Disconnecting Gemini stops your Gemini turns. Disconnecting or explicitly resetting an ended connection discards your keyring password, Antigravity history and private fork points. Your messages and project files stay. Reconnecting starts fresh on the same model. Cloudflare can retain earlier disk snapshots for up to 30 days. To revoke Google’s grant, remove Antigravity’s access in your Google Account.
 
 ### Personal Codex sessions
 
-This is off by default. Use it only for your own account on a private deployment you administer. OpenAI documents [running Codex on a private dev box](https://learn.chatgpt.com/docs/environments/dev-box) and [device sign-in](https://developers.openai.com/codex/auth). That does not establish approval for a hosted integration. Don't enable it for other users. See OpenAI's [Sign in with ChatGPT guidance](https://developers.openai.com/siwc/token-sharing-open-source) before offering a service.
+Each invited account can use its own ChatGPT plan through [Codex device sign-in](https://developers.openai.com/codex/auth). You don’t need Claude, an API key, a local CLI or Cloudflare access.
 
-1. Restrict sign-in to your own email with `ALLOWED_EMAILS`. Find your tiny-harness `account.id` in `GET /ops/sessions`. Run `npx wrangler secret put CODEX_USER_ID` and enter that ID. No OpenAI API key is needed.
-2. Open **AI Providers** in the account menu and choose **Connect** beside ChatGPT.
-   - On the Mac app's default deployment, choose **Sign In with ChatGPT** and approve in your browser. The app uses Node.js 22.12 or newer and your [Wrangler access](https://developers.cloudflare.com/containers/guides/ssh/). If Wrangler needs a login, choose **Sign In to Cloudflare** first. The Mac runs `codex login` on your private machine over SSH, forwards the [browser callback](https://developers.openai.com/codex/auth) from `127.0.0.1:1455` for this sign-in only, and checks the connection automatically.
-   - On the web, iPhone, or another deployment, run the displayed command in a terminal with Node and Wrangler. This runs `codex login --device-auth` directly on your private machine. Enable device code login in ChatGPT's security settings if prompted. Only use the code from your own terminal on OpenAI's page. Choose **Check connection** within ten minutes.
-3. Choose a GPT model for a new session or schedule on the web, Mac or iPhone. One connection covers all three. Availability and usage limits depend on your ChatGPT plan. You can change GPT models and send follow-ups. Codex runs sessions and threads in parallel, even with your computer off. It reports completed messages and workspace commands. Picture output remains a Claude feature.
+1. On the web, Mac or iPhone, open **AI Providers** in the account menu and choose **Connect** beside ChatGPT.
+2. Copy the one-time code and choose **Open OpenAI**. Enter only the code you requested, only at `auth.openai.com`. Never share it or paste it into a conversation. Enable device code login in ChatGPT’s security settings if prompted.
+3. Return to the app within ten minutes. It checks for approval automatically. Your devices share one pending sign-in. **Cancel** ends it for all of them. If setup expires, try again for a new code.
+4. Choose a GPT model for a project, session or schedule. One connection covers all your devices. Sessions, forks, threads and scheduled runs use your allowance. Availability and limits depend on your ChatGPT plan.
 
-The stock CLI manages its own login in a Linux keyring and keeps conversation history on a separate Standard 1 machine. The Worker seals the keyring password with `MCP_KEY`. The Worker never receives the browser callback or a ChatGPT token. Codex uses the current turn's remote Bash tool in the project machine. Cloudflare charges for both machines and their snapshots. Limit Cloudflare write access to yourself: account administrators can open a shell on the private machine.
+The stock Codex CLI handles sign-in and renewal on a separate Standard 1 machine for your account. Its app-server returns a one-time user code through the Worker. The CLI keeps credentials in a Linux keyring and conversation history on its private disk. The Worker seals the keyring password with `MCP_KEY`. ChatGPT tokens stay off the Worker and project machines. Cloudflare administrators with machine access can open a shell on the private machine. The shared spending limit applies to startup and setup.
 
-The machine sleeps after ten idle minutes. After 30 days without a new save, its disk expires and you need to sign in again. Disconnecting ChatGPT stops Codex turns and discards the keyring password and private history. Messages and project files stay. Cloudflare can retain earlier snapshots for up to 30 days. Disconnect before running `npx wrangler secret delete CODEX_USER_ID`.
+The machine sleeps after ten idle minutes. If your login ends, reconnect to keep the history on an unexpired disk. After 30 days without a save the disk expires. Disconnecting ChatGPT stops your Codex turns and discards the keyring password, private history and fork points. Visible messages and project files stay. Cloudflare may retain older snapshots for up to 30 days.
 
-### Personal cloud Macs, optional
+Upgrading keeps the same private homes, including the original owner’s. `CODEX_USER_ID` no longer controls access. Update native clients for device sign-in. Existing connections continue working.
 
-Set `MAC_USER_ID` and `NAMESPACE_TOKEN` as [described here](docs/mac.md). Namespace charges separately from Cloudflare. Without both secrets, no account can start a Mac.
+### Cloud Macs, optional
+
+Set [`NAMESPACE_TOKEN`](docs/mac.md) to offer cloud Macs to every invited account. Each project starts with Mac access off. Namespace bills separately from Cloudflare, and the [shared spending limit](docs/spending.md) covers both.
 
 ### Shared spending limit, optional
 
@@ -332,8 +337,8 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | Route | What it does |
 |---|---|
 | `GET /api/me` | The profile and the account’s `providers` catalog in picker order. Each provider’s `id` also names a top-level connection: `null`, `connected` or `ended` (the latter two have a `state` and dates). An unavailable provider is omitted from both. |
-| `POST /api/codex`, `POST /api/codex/check`, `DELETE /api/codex` | Start the owner's private machine, check the CLI sign-in, or disconnect |
-| `POST /api/gemini`, `POST /api/gemini/code`, `DELETE /api/gemini` | Start Antigravity sign-in, submit the one-time code, or disconnect. Only the opted-in account can use these routes |
+| `POST /api/codex`, `POST /api/codex/check`, `POST /api/codex/cancel`, `DELETE /api/codex` | Start or resume device sign-in, check or cancel with the returned `attempt`, or disconnect your ChatGPT plan |
+| `POST /api/gemini`, `POST /api/gemini/code`, `DELETE /api/gemini` | Start Antigravity sign-in for the caller, submit the returned `attempt` with the one-time `code`, or disconnect. Reset an ended home with `reset` set to its `connectedAt` |
 | `GET /api/billing` | The configured viewer gets Cloudflare cycle and charges. The administrator also gets the limit, commitments and pause reason. |
 | `PUT /api/billing` | Administrator only. Send `{"limitCents":0}` to pause, a positive integer in USD cents to set the shared limit, or `{"limitCents":null}` to remove it. Returns the updated billing view. |
 | `POST /api/claude` | Prepare a private terminal. Returns a same-origin path or connected state |

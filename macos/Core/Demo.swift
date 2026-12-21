@@ -11,7 +11,17 @@ actor Demo: Transport {
 	// A failed billing request succeeds the next time, so Try Again works in the demo.
 	private var state: Set<String>
 	private var me: [String: Any]
+	private var geminiAttempt: String?
 	private let catalog: [ModelProvider]
+	private var codexAttempt: String?
+	private var invitations: [[String: Any]] = [
+		["email": "ada@example.com", "state": "owner", "pending": false],
+		["email": "max@example.com", "state": "active", "pending": false],
+		["email": "an-invitation-for-a-very-long-address@example.com", "state": "invited", "pending": false],
+		["email": "jin@example.com", "state": "revoked", "pending": true],
+		["email": "ali@example.com", "state": "revoked", "pending": false],
+	]
+	private var revision = 0
 	private var bill: [String: Any]
 	private var sessions: [[String: Any]]
 	private var projects: [[String: Any]]
@@ -53,6 +63,7 @@ actor Demo: Transport {
 		let offered = definitions.filter { me[$0["id"] as? String ?? ""] != nil }
 		me["providers"] = offered
 		catalog = (try? JSONDecoder().decode([ModelProvider].self, from: JSONSerialization.data(withJSONObject: offered))) ?? []
+		if state.contains("admin") { me["admin"] = true }
 		if state.contains("no-billing") { me["billing"] = false }
 		let macRequest = !state.isDisjoint(with: ["mac-request", "mac-enabled", "mac-dismissed"])
 		if state.contains("mac") || macRequest { me["mac"] = true }
@@ -159,6 +170,18 @@ actor Demo: Transport {
 		switch (method, at(0), path.count) {
 		case ("GET", "me", 1): return me
 		case ("POST", "dictation", 1): return ["text": "This is a sample transcript from the demo."]
+		case ("GET", "invitations", 1), ("POST", "invitations", 1):
+			guard me["admin"] as? Bool == true else { throw none }
+			if method == "POST", let email = body["email"] as? String, let action = body["action"] as? String {
+				if action == "migrate" { state.remove("legacy") }
+				else {
+					guard email.contains("@") else { throw Refusal(message: "Enter one email address.", status: 400) }
+					invitations.removeAll { $0["email"] as? String == email }
+					invitations.append(["email": email, "state": action == "invite" ? "invited" : "revoked", "pending": false])
+				}
+				revision += 1
+			}
+			return ["accounts": invitations, "managed": !state.contains("legacy"), "revision": revision]
 		case ("PUT", "billing", 1):
 			guard me["billing"] as? Bool == true, var spend = bill["spending"] as? [String: Any] else { throw none }
 			spend["limitCents"] = body["limitCents"]
@@ -284,25 +307,39 @@ actor Demo: Transport {
 			if let info = me["codex"] as? [String: Any], info["state"] as? String == "connected" {
 				return ["step": "connected", "codex": info]
 			}
-			if at(1) == "check" && !state.contains("codex-pending") {
-				let info: [String: Any] = ["state": "connected", "connectedAt": now()]
-				me["codex"] = info
-				return ["step": "connected", "codex": info]
+			if at(1) == nil {
+				let id = codexAttempt ?? UUID().uuidString
+				codexAttempt = id
+				return ["step": "device", "attempt": id, "code": "DEMO-1234"]
 			}
-			return ["step": "terminal", "instance": String(repeating: "45a1bd72f073ce90", count: 4)]
+			guard let id = codexAttempt, id == body["attempt"] as? String else { return ["step": "refused", "reason": "expired"] }
+			if at(1) == "cancel" {
+				codexAttempt = nil
+				return ["step": "cancelled"]
+			}
+			if state.contains("codex-pending") { return ["step": "pending"] }
+			let info: [String: Any] = ["state": "connected", "connectedAt": now()]
+			me["codex"] = info
+			codexAttempt = nil
+			return ["step": "connected", "codex": info]
 		case ("POST", "gemini", 1) where me["gemini"] != nil:
 			if let info = me["gemini"] as? [String: Any], let state = info["state"] as? String,
 				state == "connected" || body["reset"] as? Double != info["connectedAt"] as? Double {
 				return ["step": state, "gemini": info]
 			}
 			me["gemini"] = NSNull()
-			return ["step": "open", "url": "https://accounts.google.com/demo"]
+			let attempt = UUID().uuidString.lowercased()
+			geminiAttempt = attempt
+			return ["step": "open", "url": "https://accounts.google.com/demo", "attempt": attempt]
 		case ("POST", "gemini", 2) where at(1) == "code" && me["gemini"] != nil:
+			guard let attempt = body["attempt"] as? String, attempt == geminiAttempt else { return ["step": "refused", "reason": "expired"] }
+			geminiAttempt = nil
 			guard let code = body["code"] as? String, code.count >= 8 else { return ["step": "refused", "reason": "code"] }
 			let gemini: [String: Any] = ["state": "connected", "connectedAt": now()]
 			me["gemini"] = gemini
 			return ["step": "connected", "gemini": gemini]
 		case ("DELETE", let plan?, 1) where (plan == "claude" || plan == "gemini" || plan == "codex") && me[plan] != nil:
+			if plan == "gemini" { geminiAttempt = nil }
 			me[plan] = NSNull()
 			for row in sessions where provider(of: row)?.id == plan {
 				if let id = row["id"] as? String { turns[id]?.cancel() }

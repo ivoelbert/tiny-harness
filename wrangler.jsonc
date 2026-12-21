@@ -28,7 +28,7 @@
 			"scheduling_policy": "durable_object",
 			"images": { "agent": { "dockerfile": "./Dockerfile.claude" } }
 		},
-		// Private Antigravity home, separate from the untrusted project disk. Opt in with GEMINI_USER_ID.
+		// One private Antigravity home per account, separate from project disks.
 		{
 			"class_name": "Gemini",
 			"scheduling_policy": "durable_object",

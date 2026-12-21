@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { sha256 } from "../src/signin.ts";
 import { CodexTranscript } from "../src/codex.ts";
-import { CODEX_TURN } from "../src/privateCodex.ts";
+import { CODEX_TURN, START_DEVICE } from "../src/privateCodex.ts";
 import { GEMINI_TITLE } from "../src/privateGemini.ts";
 
 // Run the actual gateway, registry and session against SQLite. Only the Worker runtime and machine are
@@ -67,7 +67,7 @@ function spending(env = {}) {
 test("the configured viewer can read the Cloudflare report without being an administrator", async (t) => {
 	const owner = crypto.randomUUID(), other = crypto.randomUUID();
 	const registries = new Map();
-	const env = { ALLOWED_EMAILS: "person@example.org", CLAUDE: { getByName: () => ({ info: () => null }) }, REGISTRY: { getByName: (user) => registries.get(user) }, BILLING_USER_ID: owner, BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "private" };
+	const env = { ALLOWED_EMAILS: "person@example.org", CODEX: { getByName: () => ({ info: () => null }) }, CLAUDE: { getByName: () => ({ info: () => null }) }, REGISTRY: { getByName: (user) => registries.get(user) }, BILLING_USER_ID: owner, BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "private" };
 	const accounts = new Accounts({ storage: storage() }, env);
 	env.ACCOUNTS = { getByName: () => accounts };
 	env.SPENDING = spending(env);
@@ -274,6 +274,7 @@ function family(account = "owner") {
 	const context = { id: account, storage: privateStore, container: home, blockConcurrencyWhile: f => f(),
 		exports: { WorkspaceEgress: ctx => routes.push(new WorkspaceEgress(ctx, env)) } };
 	const claude = new Claude(context, env);
+	env.CODEX = { getByName: () => ({ info: () => null, sleep() {} }) };
 	env.CLAUDE = { getByName: () => claude, get: () => claude, idFromString: String, idFromName: String };
 	privateStore.kv.put("home", { disk: "claude-disk", connectedAt: Date.now(), savedAt: Date.now() });
 	const exec = home.exec.bind(home);
@@ -573,6 +574,257 @@ test("a Mac outlives the agent turn, but not the idle timeout or an explicit sto
 	await f.restart(f.id).alarm();
 	assert.equal(store.get("mac"), undefined);
 	assert.equal(f.methods.filter(m => m === "DestroyInstance").length, 2);
+});
+
+test("two invited accounts sync files, fetch artifacts and control independent Mac desktops", async t => {
+	const { a, b, one, two, change, guest } = await managedPair();
+	await change("migrate");
+	const pendingCleanup = async action => (await (await change(action)).json()).accounts.find(row => row.email === guest.email).pending;
+	const token = crypto.randomUUID(), ledger = spending();
+	const machines = new Map(), sockets = new Map();
+	// Only the runtime upgrade and Namespace are synthetic. Use the real account,
+	// registry, session, egress and shared spending objects on both sides.
+	class Socket extends EventTarget {
+		sent = [];
+		closed = false;
+		accept() {}
+		send(data) { this.sent.push(data); }
+		receive(data) { this.dispatchEvent(new MessageEvent("message", { data })); }
+		close() { this.closed = true; this.dispatchEvent(new Event("close")); }
+	}
+	const original = Response;
+	t.after(() => { globalThis.Response = original; delete globalThis.WebSocketPair; });
+	globalThis.Response = class extends original {
+		constructor(body, init) {
+			super(body, init?.status === 101 ? {} : init);
+			if (init?.status === 101) Object.defineProperties(this, { status: { value: 101 }, webSocket: { value: init.webSocket } });
+		}
+	};
+	globalThis.WebSocketPair = class {
+		0 = new Socket();
+		1 = this[0];
+	};
+	let failDestroy = false;
+	const opening = Promise.withResolvers(), release = Promise.withResolvers();
+	let delaySocket = false;
+	t.mock.method(globalThis, "fetch", async (url, options) => {
+		const target = new URL(url);
+		assert.equal(options.redirect, "manual");
+		if (target.hostname.endsWith(".nscluster.cloud")) {
+			assert.deepEqual(options.headers, { Upgrade: "websocket", "x-nsc-ingress-auth": "Bearer " + token });
+			const socket = new Socket();
+			if (delaySocket) {
+				opening.resolve(socket);
+				await release.promise;
+			}
+			sockets.set(target.hostname.split(".")[0], socket);
+			return { webSocket: socket };
+		}
+		assert.equal(target.origin, "https://us.compute.namespaceapis.com");
+		assert.equal(options.headers.authorization, "Bearer " + token);
+		const data = JSON.parse(options.body), op = target.pathname.split("/").at(-1);
+		if (op === "CreateInstance") {
+			const instanceId = data.experimental.uniqueTag;
+			assert.ok(!machines.has(instanceId));
+			const instance = { metadata: { instanceId, deadline: data.deadline }, workloadPermissions: data.workloadPermissions,
+				extendedMetadata: { commandServiceEndpoint: target.origin } };
+			machines.set(instanceId, instance);
+			return Response.json(instance);
+		}
+		const id = data.instanceId, machine = machines.get(id);
+		assert.ok(machine);
+		if (op === "DescribeInstance") return Response.json(machine);
+		if (op === "DestroyInstance") {
+			if (failDestroy) return new Response(null, { status: 503 });
+			machines.delete(id);
+		}
+		if (op === "GetVNCConfig") return Response.json({ endpoint: id + ".nscluster.cloud", username: "user", password: machine.file });
+		if (op === "RunCommandSync") {
+			const command = data.command.command;
+			if (command[2].includes("base64 -D")) machine.file = atob(command.at(-2));
+			if (command.at(-1) === "/tmp/result") return Response.json({ stdout: btoa(machine.file) });
+		}
+		return Response.json({});
+	});
+	async function account(f, user, email, file) {
+		Object.assign(f.env, { NAMESPACE_TOKEN: token, SPENDING: ledger });
+		const secret = await f.registry.signedIn({ provider: "github", email }, user);
+		const api = (path, method = "POST", body?) => worker.fetch(new Request("https://h.example/api/" + path, {
+			method, body: JSON.stringify(body), headers: { cookie: `__Host-th-session=${user}.${secret}`, "content-type": "application/json",
+				...(path.endsWith("/socket") ? { origin: "https://h.example", upgrade: "websocket" } : {}) },
+		}), f.env, { waitUntil() {} });
+		assert.equal((await (await api("me", "GET")).json()).mac, true);
+		const project = await (await api("projects", "POST", { name: "Mobile", repo: "", branch: "main", accountCheckout: false, archived: false, mac: true })).json();
+		assert.equal(project.mac, true);
+		const { session: { id }, setup } = f.registry.create({ projectId: project.id });
+		const session = f.get(id);
+		session.setOwner(user, { provider: "claude", setup });
+		await session.send(message("build"), id);
+		const mac = f.machine(id).mac;
+		const run = () => mac.fetch(new Request("http://mac.internal/run", { method: "POST", body: file, headers: { "X-Mac-Command": btoa("build") } }));
+		const get = async () => (await mac.fetch(new Request("http://mac.internal/file?path=/tmp/result"))).text();
+		const desktop = (action, other = id) => api(`sessions/${other}/mac` + action, action === "/socket" ? "GET" : action ? "POST" : "DELETE");
+		const socket = async () => {
+			const response = await desktop("/socket");
+			assert.equal(response.status, 101);
+			const upstream = sockets.get(await session.desktopMac(user));
+			return { upstream, browser: response.webSocket };
+		};
+		return { id, session, run, get, desktop, socket };
+	}
+	const [x, y] = await Promise.all([account(two, b, "b@example.org", "alpha"), account(one, a, "a@example.org", "beta")]);
+	assert.deepEqual((await Promise.all([x.run(), y.run()])).map(r => r.status), [200, 200]);
+	assert.equal(machines.size, 2);
+	assert.deepEqual(await Promise.all([x.get(), y.get()]), ["alpha", "beta"]);
+	assert.deepEqual(await (await x.desktop("/desktop")).json(), { username: "user", password: "alpha" });
+	assert.deepEqual(await (await y.desktop("/desktop")).json(), { username: "user", password: "beta" });
+	for (const action of ["/desktop", "/socket", "/heartbeat", ""]) assert.equal((await x.desktop(action, y.id)).status, 404);
+	assert.equal((await x.session.macCommand(a, "file", "/tmp/result")).status, 403);
+	const [first, other] = await Promise.all([x.socket(), y.socket()]);
+	first.browser.receive("keys");
+	other.upstream.receive("pixels");
+	assert.deepEqual(first.upstream.sent, ["keys"]);
+	assert.deepEqual(first.browser.sent, []);
+	assert.deepEqual(other.upstream.sent, []);
+	assert.deepEqual(other.browser.sent, ["pixels"]);
+	assert.equal((await x.desktop("")).status, 200);
+	assert.ok(first.browser.closed && first.upstream.closed);
+	assert.equal(machines.size, 1);
+	assert.equal((await x.run()).status, 200);
+	const active = await x.socket();
+	delaySocket = true;
+	const pending = x.desktop("/socket");
+	const connecting = await opening.promise;
+	await two.finish(x.id);
+	failDestroy = true;
+	assert.equal(await pendingCleanup("revoke"), true);
+	assert.ok(active.browser.closed && active.upstream.closed);
+	release.resolve();
+	assert.equal((await pending).status, 409);
+	assert.ok(connecting.closed);
+	assert.equal(two.machine(x.id).running, false);
+	assert.equal((await x.desktop("/desktop")).status, 401);
+	assert.equal(two.store(x.id).get("mac").stopping, true);
+	failDestroy = false;
+	two.restart(x.id);
+	assert.equal(await pendingCleanup("retry"), false);
+	assert.equal(machines.size, 1);
+	assert.equal(await y.get(), "beta");
+	assert.ok(!other.upstream.closed && !other.browser.closed);
+	other.browser.receive("continue");
+	assert.deepEqual(other.upstream.sent, ["continue"]);
+	one.env.SPENDING = { getByName: () => ({ reserve: () => "Limit reached.", closeMac() {} }) };
+	assert.equal((await y.desktop("")).status, 200);
+	assert.equal(machines.size, 0);
+	assert.ok(other.browser.closed && other.upstream.closed);
+});
+
+test("a stop during project authorization cancels the pending Mac command", async t => {
+	const f = await macSession(t);
+	const run = f.get(f.id).macCommand(f.user, "run", "build", new Response("archive").body);
+	await f.get(f.id).stopMac();
+	assert.equal((await run).status, 409);
+	assert.deepEqual(f.methods, []);
+});
+
+test("revocation destroys the Mac even if saving an idle workspace needs a retry", async t => {
+	const f = await macSession(t);
+	await f.run();
+	await f.finish(f.id);
+	const save = t.mock.method(f.machine(f.id), "snapshotContainer", () => { throw new Error("offline"); });
+	await assert.rejects(f.get(f.id).revoke(), /shutdown/);
+	assert.equal(f.store(f.id).get("mac"), undefined);
+	save.mock.restore();
+	await f.get(f.id).revoke();
+	assert.equal(f.machine(f.id).running, false);
+	assert.equal(f.methods.filter(op => op === "DestroyInstance").length, 1);
+});
+
+test("revoke waits for a pending Mac, shares the destroy attempt and retries after eviction", async t => {
+	const started = Promise.withResolvers(), release = Promise.withResolvers();
+	let attempts = 0;
+	const f = await macSession(t, { respond: async op => {
+		if (op === "CreateInstance") {
+			started.resolve();
+			await release.promise;
+		}
+		if (op === "DestroyInstance" && ++attempts === 1) return new Response(null, { status: 503 });
+	} });
+	const run = f.run();
+	await started.promise;
+	delete f.env.ALLOWED_EMAILS;
+	const revoking = f.get(f.id).revoke();
+	const stopping = f.get(f.id).stopMac();
+	release.resolve();
+	await assert.rejects(revoking, /shutdown/);
+	assert.equal(await stopping, false);
+	assert.equal((await run).status, 502);
+	assert.deepEqual(f.methods, ["CreateInstance", "DestroyInstance"]);
+	assert.equal(f.machine(f.id).running, false);
+	await f.restart(f.id).revoke();
+	assert.equal(attempts, 2);
+	assert.equal(f.store(f.id).get("mac"), undefined);
+});
+
+test("a rejected Mac start releases its full reservation on each retry", async t => {
+	const f = await macSession(t, { respond: () => new Response(null, { status: 429 }) });
+	const ctx = { storage: storage() };
+	const ledger = new Spending(ctx, f.env);
+	f.env.SPENDING = { getByName: () => ledger };
+	for (let i = 0; i < 2; i++) {
+		assert.match(await (await f.run()).text(), /no Mac available/);
+		assert.deepEqual(ctx.storage.kv.get("ledger").macs, {});
+		assert.deepEqual(ctx.storage.kv.get("ledger").closed, {});
+	}
+	assert.deepEqual(f.methods, ["CreateInstance", "CreateInstance"]);
+});
+
+test("a lost Mac creation response holds revocation pending until the provider deadline", async t => {
+	const f = await macSession(t, { respond: op => { if (op === "CreateInstance") throw new Error("lost response"); } });
+	const ctx = { storage: storage() };
+	const ledger = new Spending(ctx, f.env);
+	f.env.SPENDING = { getByName: () => ledger };
+	assert.equal((await f.run()).status, 502);
+	assert.equal(Object.keys(ctx.storage.kv.get("ledger").macs).length, 1);
+	await assert.rejects(f.restart(f.id).revoke(), /shutdown/);
+	const lease = f.store(f.id).get("mac");
+	assert.ok(lease.uncertainUntil > Date.now());
+	t.mock.method(Date, "now", () => lease.uncertainUntil + 1);
+	await f.get(f.id).revoke();
+	assert.equal(f.store(f.id).get("mac"), undefined);
+	assert.deepEqual(f.methods, ["CreateInstance"]);
+});
+
+test("desktop credentials from a stopped lease cannot reach a replacement desktop", async t => {
+	const opened = Promise.withResolvers(), release = Promise.withResolvers();
+	const f = await macSession(t, { respond: async op => {
+		if (op === "GetVNCConfig") {
+			opened.resolve();
+			await release.promise;
+			return Response.json({ username: "old", password: "stale" });
+		}
+	} });
+	await f.run();
+	const desktop = f.api("/desktop");
+	await opened.promise;
+	await f.get(f.id).stopMac();
+	await f.run();
+	release.resolve();
+	assert.equal((await desktop).status, 409);
+});
+
+for (const Agent of [Codex, Gemini]) test(`${Agent.name} can use the same Mac commands in an opted-in project`, async () => {
+	const { request, runner, connect, machine, registry, env } = await personalRunner(Agent);
+	env.NAMESPACE_TOKEN = crypto.randomUUID();
+	if (Agent === Codex) {
+		await connectCodex(request, runner);
+	} else await connect();
+	const project = registry.saveProject(null, { name: "Mobile", repo: "", branch: "main", mac: true, archived: false });
+	const { id } = await (await request("sessions", { projectId: project.id, model: Agent === Codex ? "gpt-6.2-sol" : "neon", effort: "high" })).json();
+	assert.equal((await request(`sessions/${id}/messages`, { text: "build" })).status, 202);
+	assert.match(runner.launches[0], /tiny mac run/);
+	const response = await machine(id).mac.fetch(new Request("http://mac.internal/request", { method: "POST" }));
+	assert.match(await response.text(), /Mac access is enabled/);
 });
 
 // Slack's API and the stock CLI are the only extra stand-ins. Drive both clients' authorization paths,
@@ -927,10 +1179,10 @@ test("Slack investigation, private follow-up and work use one live session and o
 
 const neon = { model: "neon", effort: "xhigh" };
 
-async function personalRunner(Agent = Gemini, familyState = family(crypto.randomUUID())) {
+async function personalRunner(Agent = Gemini, familyState = family(crypto.randomUUID()), email = "person@example.org") {
 	const { env, registry } = familyState;
 	const user = familyState.get(familyState.root).owner();
-	const secret = await registry.signedIn({ name: "Someone", email: "person@example.org", provider: "github" }, user);
+	const secret = await registry.signedIn({ name: "Someone", email, provider: "github" }, user);
 	const pending = [];
 	const request = async (path, data?, method = data ? "POST" : "GET") => {
 		const response = await worker.fetch(new Request(`https://h.example/api/${path}`, {
@@ -948,6 +1200,10 @@ async function personalRunner(Agent = Gemini, familyState = family(crypto.random
 	runner.exec = async (args, options) => {
 		if (args[2].includes("agy login --no-browser")) return { output: () => ({ exitCode: 0, stdout: Buffer.from("https://accounts.google.com/example") }) };
 		if (args[2].includes("cat >code")) assert.equal(await new Response(options.stdin).text(), "one-time-example\n");
+		if (args[2] === START_DEVICE || args[2] === "cat /run/agent/device") {
+			const text = args[2] !== START_DEVICE && runner.signedIn ? "approved" : runner.code ?? "DEMO-1234";
+			return { output: () => ({ exitCode: 0, stdout: Buffer.from(text) }) };
+		}
 		if (args[2].includes("codex login status")) return { output: () => ({ exitCode: runner.signedIn ? 0 : 1, stdout: Buffer.alloc(0) }) };
 		if (args[2].includes("setsid bash") && args.includes(Agent === Gemini ? "/opt/neon-turn.mjs" : CODEX_TURN)) {
 			launches.push(args.slice(Agent === Gemini ? -3 : -4));
@@ -971,11 +1227,18 @@ async function personalRunner(Agent = Gemini, familyState = family(crypto.random
 	env[`${binding}_USER_ID`] = user;
 	env.MCP_KEY = "ab".repeat(32);
 	const connect = async (reset?: number) => {
-		assert.equal((await (await request("gemini", { reset })).json()).url, "https://accounts.google.com/example");
-		assert.equal((await (await request("gemini/code", { code: "one-time-example" })).json()).gemini.state, "connected");
+		const { url, attempt } = await (await request("gemini", { reset })).json();
+		assert.equal(url, "https://accounts.google.com/example");
+		assert.equal((await (await request("gemini/code", { attempt, code: "one-time-example" })).json()).gemini.state, "connected");
 	};
 	const call = (url, command = "pwd") => routes.at(-1).fetch(new Request(url, { method: "POST", body: JSON.stringify({ id: 1, method: "tools/call", params: { name: "bash", arguments: { command } } }) }));
 	return { ...familyState, user, request, connect, runner, gemini: agent, call, launches, turns, restartRunner() { agent = new Agent(context, env); } };
+}
+
+async function connectCodex(request, runner) {
+	const { attempt } = await (await request("codex", {})).json();
+	runner.signedIn = true;
+	assert.equal((await (await request("codex/check", { attempt })).json()).codex.state, "connected");
 }
 
 const jpeg = (label: string) => btoa(`\xff\xd8\xff${label}\xff\xd9`);
@@ -1127,6 +1390,252 @@ test("migration preserves individual logins, freezes domain-only accounts for re
 	assert.equal(await one.registry.authenticate(alice), false);
 	assert.equal(await two.registry.authenticate(bob), false);
 	assert.equal(accounts.access("owner@example.org"), "admin");
+});
+
+// The family fixtures already have stable user IDs. Link those exact IDs in
+// the real SQLite directory so the admin routes can find both registries.
+function linkAccount(directory, user, email) {
+	const sql = directory.ctx.storage.sql;
+	sql.exec("INSERT INTO users VALUES (?, ?, ?)", user, email, Date.now());
+	sql.exec("INSERT INTO identities VALUES ('google', ?, ?)", email, user);
+	return { provider: "google", subject: email, email };
+}
+
+async function managedPair() {
+	const pair = invitedPair();
+	const { a, b, one, two, shared } = pair;
+	const directory = shared.ACCOUNTS.getByName("main");
+	const owner = linkAccount(directory, a, "a@example.org");
+	const guest = linkAccount(directory, b, "b@example.org");
+	directory.setOwner(owner.email);
+	const [admin, web, native] = await Promise.all([
+		one.registry.signedIn(owner, a), two.registry.signedIn(guest, b), two.registry.signedIn(guest, b),
+	]);
+	const call = (headers, data?, path = "invitations") => worker.fetch(new Request("https://h.example/api/" + path, {
+		method: data ? "POST" : "GET", headers, body: JSON.stringify(data),
+	}), shared, {});
+	const manage = (data?, path?) => call({ authorization: "Bearer " + a + "." + admin }, data, path);
+	const read = async () => (await manage()).json();
+	const change = async (action, email = guest.email) => manage({ action, email, revision: (await read()).revision });
+	const browser = { cookie: "__Host-th-session=" + b + "." + web };
+	const phone = { authorization: "Bearer " + b + "." + native };
+	return { ...pair, directory, owner, guest, call, manage, read, change, browser, phone };
+}
+
+test("invitations are owner-only with or without billing and import individual grants just once", async () => {
+	const { owner, guest, allow, shared, directory, b, call, manage, read, change, browser, phone } = await managedPair();
+	const initial = await read();
+	allow(owner.email + " @example.org");
+	assert.equal((await manage()).status, 409);
+	assert.equal((await manage({ action: "migrate", revision: initial.revision })).status, 409);
+	allow(owner.email + ", " + guest.email + ", waiting@example.org");
+	assert.equal((await (await manage(undefined, "me")).json()).admin, true);
+	assert.equal((await read()).managed, false);
+	const list = await (await change("migrate")).json();
+	assert.equal(list.managed, true);
+	assert.deepEqual(list.accounts.map(row => row.state), ["owner", "active", "invited"]);
+	allow("attacker@example.org,waiting@example.org");
+	assert.equal(directory.access("attacker@example.org"), "denied");
+	assert.equal((await change("revoke", owner.email)).status, 409);
+	for (const email of ["@example.org", "*@example.org", "x@example.org,y@example.org", {}, null]) {
+		assert.equal((await change("invite", email)).status, 400);
+	}
+	for (const headers of [phone, browser]) {
+		assert.equal((await (await call(headers, undefined, "me")).json()).admin, false);
+		assert.equal((await call(headers)).status, 403);
+		for (const action of ["migrate", "invite", "revoke", "retry"]) {
+			assert.equal((await call(headers, { action, email: owner.email, revision: list.revision, user: owner.email })).status, 403);
+		}
+	}
+	assert.equal(directory.isAdmin(b), false);
+	assert.equal((await change("revoke", "waiting@example.org")).status, 200);
+	assert.equal(directory.access("waiting@example.org"), "denied");
+	assert.equal((await change("invite", " NEW@example.org ")).status, 200);
+	assert.equal(directory.access("new@example.org"), "invited");
+	assert.equal((await manage({ action: "invite", email: "waiting@example.org", revision: list.revision })).status, 409);
+	assert.equal((await change("migrate")).status, 200);
+	assert.equal(directory.access("waiting@example.org"), "denied");
+	Object.assign(shared, { BILLING_USER_ID: b, BILLING_ACCOUNT_ID: "test", BILLING_API_TOKEN: "test" });
+	const viewer = await (await call(browser, undefined, "me")).json();
+	assert.equal(viewer.billing, true);
+	assert.equal(viewer.admin, false);
+	assert.equal((await call(browser)).status, 403);
+	directory.ctx.storage.kv.delete("invitations");
+	const restart = new Accounts(directory.ctx, shared);
+	assert.throws(() => restart.access("waiting@example.org"), /Missing/);
+	assert.equal(restart.access(owner.email), "admin");
+});
+
+test("a pending invitation cannot be canceled by a stale client after the first verified sign-in", async () => {
+	const { change, manage, directory, allow } = await managedPair();
+	const email = "new@example.org";
+	allow("a@example.org,b@example.org," + email);
+	const preview = await (await change("migrate")).json();
+	assert.ok(directory.signIn({ provider: "github", subject: "new", email }).user);
+	const stale = await manage({ action: "revoke", email, revision: preview.revision });
+	assert.equal(stale.status, 409);
+	assert.equal(directory.access(email), "invited");
+});
+
+test("an interrupted admin revocation stays denied through restarts, retries idle sessions and requires fresh login", async t => {
+	const { a, b, one, two, shared, directory, guest, call, browser, phone, change, read, allow } = await managedPair();
+	await change("migrate");
+	allow(guest.email);
+	const stale = directory.signIn(guest);
+	const row = list => list.accounts.find(account => account.email === guest.email);
+	await Promise.all([one, two].map(f => f.get(f.root).send(message("first"), f.root)));
+	await two.get(two.root).send(message("later"), two.root);
+	const { id: thread } = await (await two.api(two.root, "", { name: "Check", prompt: "Review" })).json();
+	const schedule = await two.registry.scheduleSave(b, null, { ...daily, projectId: null, model: "opus", effort: "high", on: true, timezone: "UTC" });
+	const run = await two.registry.scheduleRun(schedule.id);
+	const idle = two.registry.create({ projectId: null }).session.id;
+	two.get(idle).setOwner(b, { provider: "claude" });
+	const idleStop = t.mock.method(two.get(idle), "revoke");
+	const root = two.get(two.root);
+	const stop = root.revoke.bind(root);
+	const started = Promise.withResolvers(), finish = Promise.withResolvers();
+	const fault = t.mock.method(root, "revoke", async () => {
+		await stop();
+		started.resolve();
+		await finish.promise;
+		throw new Error("private failure after stop");
+	});
+	const changing = change("revoke");
+	await started.promise;
+	assert.equal(row(await read()).pending, true);
+	assert.equal((await change("invite")).status, 409);
+	assert.equal(directory.setOwner(guest.email), "pending");
+	assert.ok(directory.signIn(guest).refused);
+	for (const headers of [browser, phone]) assert.equal((await call(headers, undefined, "me")).status, 401);
+	assert.equal(one.get(one.root).reply().state, "running");
+	assert.equal(one.home.running, true);
+	finish.resolve();
+	const failure = await (await changing).json();
+	assert.deepEqual(row(failure), { email: guest.email, pending: true, state: "revoked" });
+	assert.doesNotMatch(JSON.stringify(failure), /private failure/);
+	for (const id of [two.root, thread, run.session]) assert.equal(two.get(id).reply().state, "stopped");
+	assert.equal(two.home.running, false);
+	assert.ok(two.events().some(event => event.type === "harness.unqueued"));
+	assert.equal(two.registry.schedules()[0].next, null);
+	assert.equal(two.registryStore.kv.get("revoked"), "pending");
+	fault.mock.restore();
+	const restarted = new Accounts(directory.ctx, shared);
+	shared.ACCOUNTS.getByName = () => restarted;
+	two.registry = new Registry(two.registry.ctx, two.env);
+	assert.equal((await change("invite")).status, 409);
+	const retried = t.mock.method(root, "revoke");
+	const result = await (await change("retry")).json();
+	assert.equal(row(result).pending, false);
+	assert.equal(retried.mock.callCount(), 1);
+	assert.equal(idleStop.mock.callCount(), 2);
+	assert.equal((await change("invite")).status, 200);
+	assert.equal(row(await read()).state, "invited");
+	assert.equal(await two.registry.invited(), false);
+	assert.equal(await two.registry.signedIn(guest, b, stale.generation), undefined);
+	const fresh = restarted.signIn(guest);
+	assert.equal(fresh.user, b);
+	const token = await two.registry.signedIn(guest, b, fresh.generation);
+	assert.ok(await two.registry.authenticate(token));
+	for (const headers of [browser, phone]) assert.equal((await call(headers, undefined, "me")).status, 401);
+	assert.equal(two.registry.schedules()[0].settings.on, false);
+	// A late duplicate removal cannot stop the fresh login.
+	await two.registry.reconcileAccess(b, fresh.generation);
+	assert.ok(await two.registry.authenticate(token));
+	assert.equal(row(await read()).state, "active");
+	assert.equal(two.registry.list().length, 4);
+	assert.ok(two.claude.info());
+	assert.equal((await root.send(message("again"), two.root)).accepted, true);
+	assert.equal(two.machine().cli.launches.length, 2);
+	assert.match(two.machine().cli.launches[1], /again$/);
+	const audit = restarted.ctx.storage.sql.exec("SELECT * FROM access_log WHERE email = ? ORDER BY id", guest.email).toArray();
+	assert.deepEqual(audit.map(row => row.action), ["import", "revoke", "retry", "invite", "active"]);
+	assert.ok(audit.slice(0, 4).every(row => row.actor === a && row.at > 0));
+	assert.ok(audit[1].completed_at >= audit[1].at);
+});
+
+test("cron retries a lost registry response and failures sleeping disabled private runners", async t => {
+	const { b, two, shared, change, read, guest } = await managedPair();
+	await change("migrate");
+	const pending = async () => (await read()).accounts.find(account => account.email === guest.email).pending;
+	const unavailable = t.mock.method(two.registry, "reconcileAccess", async () => { throw new Error("offline"); });
+	await change("revoke");
+	assert.ok(await pending());
+	unavailable.mock.restore();
+	const calls = [];
+	for (const binding of ["CODEX", "GEMINI"]) {
+		two.env[binding] = { getByName: user => ({ sleep() {
+			assert.equal(user, b);
+			calls.push(binding);
+			if (calls.length === 1) throw new Error("restart");
+		} }) };
+	}
+	const sweep = () => worker.fetch(new Request("https://h.example/ops/access", {
+		method: "POST", headers: { authorization: "Bearer " + shared.OPERATOR_KEY },
+	}), shared, {});
+	assert.equal((await sweep()).status, 503);
+	assert.ok(await pending());
+	const tasks = [];
+	await worker.scheduled({}, shared, { waitUntil: task => tasks.push(task) });
+	await Promise.all(tasks);
+	assert.equal(await pending(), false);
+	assert.deepEqual(calls.sort(), ["CODEX", "CODEX", "GEMINI", "GEMINI"]);
+});
+
+for (const Agent of [Gemini, Codex]) test(`admin revocation stops ${Agent.name} work, preserving its private home for a fresh login`, async () => {
+	const { b, one, two, guest, change, directory } = await managedPair();
+	const { request, runner, connect, restartRunner, registry, get } = await personalRunner(Agent, two, guest.email);
+	await change("migrate");
+	if (Agent === Codex) {
+		await connectCodex(request, runner);
+	} else await connect();
+	const model = Agent === Codex ? "gpt-6.3-astra" : "neon";
+	const { id } = await (await request("sessions", { model, effort: "high" })).json();
+	const path = `sessions/${id}/messages`;
+	assert.equal((await request(path, { text: "first" })).status, 202);
+	assert.equal((await request(path, { text: "later", queue: true })).status, 202);
+	await one.get(one.root).send(message("unrelated"), one.root);
+	const list = await (await change("revoke")).json();
+	assert.equal(list.accounts.find(row => row.email === guest.email).pending, false);
+	assert.equal((await request(path, { text: "denied" })).status, 401);
+	assert.equal(get(id).reply().state, "stopped");
+	assert.equal(runner.running, false);
+	assert.equal(runner.launches.length, 1);
+	assert.equal(one.get(one.root).reply().state, "running");
+	restartRunner();
+	await change("invite");
+	assert.equal((await request(path, { text: "still denied" })).status, 401);
+	const fresh = directory.signIn(guest);
+	const token = await registry.signedIn(guest, b, fresh.generation);
+	assert.ok(await registry.authenticate(token));
+	assert.ok((await registry.requirePlan(b, model)).provider);
+	assert.equal((await get(id).send({ text: "again", model, effort: "high" }, id)).accepted, true);
+	assert.equal(runner.launches.length, 2);
+});
+
+test("admin revocation drops Slack requests before and during suspension", async t => {
+	const { user, env, one, link, tick, mention, sessions, registry } = await slackFixture(t);
+	const directory = env.ACCOUNTS.getByName("main");
+	const guest = linkAccount(directory, user, "me@example.org");
+	directory.setOwner("admin@example.org");
+	const { user: admin } = directory.signIn({ email: "admin@example.org", provider: "google", subject: "admin" });
+	directory.migrateAccess(admin);
+	await link(one);
+	await mention("2.0", "Queued");
+	const change = action => directory.changeInvitation(admin, { action, email: guest.email, revision: directory.invitationList(admin).revision });
+	const slack = env.SLACK.getByName("T1");
+	const failure = t.mock.method(slack, "cancelPending", () => { throw new Error("lost Slack RPC"); });
+	const failed = await change("revoke");
+	assert.equal(failed.accounts.find(row => row.email === guest.email).pending, true);
+	failure.mock.restore();
+	await change("retry");
+	await mention("2.1", "During suspension");
+	await change("invite");
+	await registry.signedIn(guest, user);
+	await tick();
+	assert.deepEqual(sessions(), []);
+	await mention("2.2", "Fresh");
+	await tick();
+	assert.equal(sessions().length, 1);
 });
 
 test("an unavailable lookup blocks web, workspace and a due schedule without revoking the account", async t => {
@@ -1333,7 +1842,7 @@ for (const Agent of [Gemini, Codex]) test(`${Agent.name} setup checks the invita
 	delete env.ALLOWED_EMAILS;
 	await agent.alarm();
 	assert.equal(runner.running, false);
-	const setup = Agent === Codex ? agent.prepareCodex(user, false) : agent.open(user);
+	const setup = Agent === Codex ? agent.prepareCodex(user, "start") : agent.open(user);
 	assert.equal((await setup).step, "refused");
 	assert.equal(runner.running, false);
 });
@@ -1515,8 +2024,9 @@ test("/me offers only eligible models, in the same order and with the same capab
 	delete env.GEMINI_USER_ID;
 	delete env.CODEX_USER_ID;
 	const other = await me();
-	assert.deepEqual(other.providers.map(p => p.id), ["claude"]);
-	assert.equal("codex" in other || "gemini" in other, false);
+	assert.deepEqual(other.providers, fixture);
+	assert.equal(other.gemini, null);
+	assert.equal(other.codex, null);
 });
 
 for (const Agent of [Gemini, Codex]) test(`${Agent.name} alone can start sessions and schedules, and names only on its private machine`, async t => {
@@ -1524,9 +2034,7 @@ for (const Agent of [Gemini, Codex]) test(`${Agent.name} alone can start session
 	await registry.env.CLAUDE.getByName("owner").disconnect();
 	const codex = Agent === Codex;
 	if (codex) {
-		await request("codex", {});
-		runner.signedIn = true;
-		await request("codex/check", {});
+		await connectCodex(request, runner);
 	} else await connect();
 	const model = codex ? "gpt-6.3-astra" : "neon";
 	const schedule = await (await request("schedules", { ...daily, timezone: "UTC" })).json();
@@ -1812,9 +2320,7 @@ for (const model of ["opus", "neon", "gpt-6.3-astra"]) test(`${model}: only proj
 	const { request, registry, get, machine, restart, events, connect, call, launches, runner, routes } = await personalRunner(model === "neon" ? Gemini : Codex);
 	if (model === "neon") await connect();
 	if (model === "gpt-6.3-astra") {
-		await request("codex", {});
-		runner.signedIn = true;
-		await request("codex/check", {});
+		await connectCodex(request, runner);
 	}
 	const { id: projectId } = await (await request("projects", { name: "Tools" })).json();
 	const path = `projects/${projectId}/secrets`;
@@ -1949,9 +2455,7 @@ for (const Agent of [Codex, Gemini]) test(`Slack resumes the same ${Agent.name} 
 	const f = await slackFixture(t);
 	const { request, connect, runner, launches, turns, call } = await personalRunner(Agent, f);
 	if (Agent === Codex) {
-		await request("codex", {});
-		runner.signedIn = true;
-		await request("codex/check", {});
+		await connectCodex(request, runner);
 	} else await connect();
 	await f.claude.disconnect();
 	const model = Agent === Codex ? "gpt-6.3-astra" : "neon";
@@ -1985,9 +2489,7 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} forks the selected repl
 	const { request, runner, launches, turns, get, machine, events, connect, restart, restartRunner, registry } = await personalRunner(Agent);
 	const codex = Agent === Codex;
 	if (codex) {
-		await request("codex", {});
-		runner.signedIn = true;
-		await request("codex/check", {});
+		await connectCodex(request, runner);
 	} else await connect();
 	const choice = codex ? { model: "gpt-6.2-sol", effort: "high" } : neon;
 	const { id } = await (await request("sessions", choice)).json();
@@ -2397,9 +2899,7 @@ test("peer messages survive retries, queue behind work and track the exact reply
 for (const Agent of [Codex, Gemini]) test(`${Agent.name} reads on the asking plan and messages on the recipient’s plan`, async () => {
 	const { request, runner, turns, connect, get, machine, registry, api, events, finish } = await personalRunner(Agent);
 	if (Agent === Codex) {
-		await request("codex", {});
-		runner.signedIn = true;
-		await request("codex/check", {});
+		await connectCodex(request, runner);
 	} else await connect();
 	const { id: projectId } = registry.saveProject(null, { name: "Review", repo: "", branch: "main", archived: false, accountCheckout: false });
 	const choice = Agent === Codex ? { model: "gpt-6.3-astra", effort: "max" } : neon;
@@ -2422,9 +2922,7 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} reads on the asking pla
 test("a GPT session proposes a schedule on its own model, and only approval lets the alarm start it", async t => {
 	const { request, runner, registry, machine, events, launches, get, turns } = await personalRunner(Codex);
 	await registry.env.CLAUDE.getByName("owner").disconnect();
-	await request("codex", {});
-	runner.signedIn = true;
-	await request("codex/check", {});
+	await connectCodex(request, runner);
 	const choice = { model: "gpt-6.3-astra", effort: "high" };
 	const { id: projectId } = registry.saveProject(null, { name: "Review", repo: "", branch: "main", archived: false, accountCheckout: false });
 	const { id } = await (await request("sessions", { ...choice, projectId })).json();
@@ -2539,7 +3037,7 @@ test("Run now and automatic runs use the schedule's plan even when Claude is con
 	const { request, connect, registry, runner, machine, events, launches } = await personalRunner();
 	const settings = { ...daily, ...neon, timezone: "UTC" };
 	assert.equal((await request("schedules", { ...settings, effort: "max" })).status, 400);
-	assert.equal((await request("schedules", { ...settings, model: "gpt-6.2-sol" })).status, 400);
+	assert.equal((await request("schedules", { ...settings, model: "retired" })).status, 400);
 	const { id, next } = await (await request("schedules", settings)).json();
 	const run = () => request(`schedules/${id}/run`, {});
 	assert.match((await (await run()).json()).error, /Connect Gemini/);
@@ -2580,20 +3078,135 @@ test("a Gemini session can propose a Claude run without changing its own model",
 	assert.equal(runner.launches.length, 1);
 });
 
-test("only the configured owner can start Codex, and a browser request alone cannot connect the plan", async () => {
+test("Codex device setup is single-use, bounded, cancellable and funded", async t => {
+	const { request, env, runner, restartRunner } = await personalRunner(Codex);
+	delete env.CODEX_USER_ID;
+	const start = async () => (await request("codex", {})).json();
+	const action = async (attempt, method = "check") => (await request("codex/" + method, { attempt })).json();
+	const [first, other] = await Promise.all([start(), start()]);
+	assert.deepEqual(first, other);
+	assert.equal(first.step, "device");
+	restartRunner();
+	assert.equal((await action(first.attempt, "cancel")).step, "cancelled");
+	assert.equal(runner.running, false);
+	const next = await start();
+	assert.notEqual(next.attempt, first.attempt);
+	assert.equal((await action(first.attempt, "cancel")).step, "refused");
+	assert.equal((await action(next.attempt)).step, "pending");
+	const deadline = Date.now() + 600001;
+	const clock = t.mock.method(Date, "now", () => deadline);
+	runner.signedIn = true;
+	assert.equal((await action(next.attempt)).reason, "expired");
+	clock.mock.restore();
+	assert.equal(runner.running, false);
+	assert.equal((await (await request("me")).json()).codex, null);
+	runner.code = "unexpected private output";
+	assert.deepEqual(await start(), { step: "refused", reason: "failed" });
+	assert.equal(runner.running, false);
+	runner.code = undefined;
+	const last = await start();
+	delete env.SPENDING;
+	assert.equal((await request("codex/check", { attempt: last.attempt })).status, 409);
+	assert.equal(runner.running, false);
+	assert.equal((await request("codex", {})).status, 409);
+	assert.equal(runner.running, false);
+});
+
+test("Codex cannot publish an approved home if the invitation is revoked during the snapshot", async () => {
+	const { request, runner, env, user } = await personalRunner(Codex);
+	const { attempt } = await (await request("codex", {})).json();
+	runner.signedIn = true;
+	runner.snapshotContainer = () => {
+		delete env.ALLOWED_EMAILS;
+		return { id: "unpublished" };
+	};
+	assert.equal((await (await request("codex/check", { attempt })).json()).step, "refused");
+	assert.equal(env.CODEX.getByName(user).info(), null);
+	assert.equal(runner.running, false);
+});
+
+test("concurrent invitees isolate Codex setup, usage, history, renewal and teardown", async () => {
+	const pair = invitedPair();
+	const one = await personalRunner(Codex, pair.one, "a@example.org");
+	const two = await personalRunner(Codex, pair.two, "b@example.org");
+	const people = [one, two];
+	const bindings = new Map(people.map(p => [p.user, p.env.CODEX]));
+	for (const p of people) {
+		delete p.env.CODEX_USER_ID;
+		p.env.CODEX = { ...p.env.CODEX, getByName: id => bindings.get(id).getByName(id), get: id => bindings.get(id).get(id) };
+		await p.claude.disconnect();
+		p.runner.snapshotContainer = () => ({ id: "private-" + p.user });
+	}
+	one.runner.code = "TEST-1111";
+	two.runner.code = "TEST-2222";
+	const start = async p => (await (await p.request("codex", {})).json());
+	const [a, b] = await Promise.all(people.map(start));
+	assert.equal(a.code, one.runner.code);
+	assert.equal(b.code, two.runner.code);
+	assert.notEqual(a.attempt, b.attempt);
+	assert.equal((await one.gemini.prepareCodex(two.user, "start")).step, "refused");
+	assert.equal((await (await two.request("codex/cancel", { attempt: a.attempt })).json()).step, "refused");
+	assert.equal((await (await one.request("codex/check", { attempt: b.attempt })).json()).step, "refused");
+	const work = await Promise.all(people.map(async (p, i) => {
+		p.runner.signedIn = true;
+		const { attempt } = i ? b : a;
+		const approval = await (await p.request("codex/check", { attempt })).json();
+		assert.equal(approval.codex.state, "connected");
+		const project = await (await p.request("projects", { name: "Private", defaultModel: "gpt-6.2-sol" })).json();
+		assert.ok(project.id);
+		const { id, model } = await (await p.request("sessions", { projectId: project.id, connections: [] })).json();
+		assert.equal(model, "gpt-6.2-sol");
+		const send = () => p.request("sessions/" + id + "/messages", { text: "Work" });
+		assert.equal((await send()).status, 202);
+		const conversation = crypto.randomUUID();
+		const utilization = i ? 0.2 : 0.5;
+		p.turns[0].log = [{ type: "tiny.open", conversation, model }, { type: "tiny.usage", windows: { five_hour: { utilization } } }]
+			.map(event => JSON.stringify(event) + "\n").join("") + result("ok");
+		p.turns[0].status = "0";
+		await p.get(id).alarm();
+		const readings = p.events(id).filter(event => event.type === "harness.usage");
+		assert.deepEqual(readings.map(event => event.rate_limit_info.unifiedWindows.five_hour.utilization), [utilization]);
+		assert.doesNotMatch(JSON.stringify(p.events(id)), /TEST-/);
+		await p.gemini.sleep();
+		p.restartRunner();
+		assert.equal((await send()).status, 202);
+		assert.equal(p.runner.options.containerSnapshot.id, "private-" + p.user);
+		assert.equal(p.launches[1].at(-1), conversation);
+		return { id, send, conversation };
+	}));
+	assert.equal((await one.call(two.launches[1][2])).status, 404);
+	one.turns[1].status = "11";
+	await one.get(work[0].id).alarm();
+	assert.equal((await (await one.request("me")).json()).codex.state, "ended");
+	const renewal = await start(one);
+	assert.equal((await (await one.request("codex/check", { attempt: renewal.attempt })).json()).step, "connected");
+	assert.equal((await work[0].send()).status, 202);
+	assert.equal(one.launches[2].at(-1), work[0].conversation);
+	await one.request("codex", undefined, "DELETE");
+	assert.equal(one.runner.running, false);
+	assert.equal((await two.call(two.launches[1][2])).status, 200);
+	await start(one);
+	pair.allow("b@example.org");
+	await one.registry.reconcileAccess(one.user);
+	assert.equal(one.runner.running, false);
+	assert.equal((await one.request("codex", {})).status, 401);
+	assert.equal((await two.call(two.launches[1][2])).status, 200);
+	assert.equal((await (await two.request("me")).json()).codex.state, "connected");
+});
+
+test("every invitee can start Codex, but a browser request alone cannot connect the plan", async () => {
 	const { env, request, runner, root } = await personalRunner(Codex);
-	const owner = env.CODEX_USER_ID;
 	const gpt = { model: "gpt-6.3-astra", effort: "high" };
 	env.CODEX_USER_ID = crypto.randomUUID();
-	assert.equal((await (await request("me")).json()).codex, undefined);
-	assert.equal((await request("sessions", gpt)).status, 400);
-	assert.equal((await request("codex", {})).status, 404);
-	assert.equal((await request("codex/check", {})).status, 404);
-	assert.equal(runner.running, false);
-	env.CODEX_USER_ID = owner;
 	assert.equal((await (await request("me")).json()).codex, null);
-	assert.deepEqual(await (await request("codex", {})).json(), { step: "terminal", instance: owner });
-	assert.equal((await (await request("codex/check", {})).json()).step, "terminal");
+	assert.equal((await (await request("codex/check", {})).json()).step, "refused");
+	assert.equal(runner.running, false);
+	const response = await request("codex", {});
+	assert.equal(response.headers.get("cache-control"), "no-store");
+	const device = await response.json();
+	const { attempt } = device;
+	assert.deepEqual(device, { step: "device", code: "DEMO-1234", attempt });
+	assert.equal((await (await request("codex/check", { attempt, code: "approved" })).json()).step, "pending");
 	assert.equal((await request(`sessions/${root}`, gpt, "PATCH")).status, 400);
 	const { id } = await (await request("sessions", gpt)).json();
 	const send = `sessions/${id}/messages`;
@@ -2608,9 +3221,7 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} starts sibling threads 
 	await registry.env.CLAUDE.getByName("owner").disconnect();
 	const codex = Agent === Codex;
 	if (codex) {
-		await request("codex", {});
-		runner.signedIn = true;
-		await request("codex/check", {});
+		await connectCodex(request, runner);
 	} else await connect();
 	const choice = codex ? { model: "gpt-6.3-astra", effort: "max" } : neon;
 	const { id } = await (await request("sessions", choice)).json();
@@ -2662,9 +3273,7 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} starts sibling threads 
 test("Codex keeps the conversation on a queued model change, never uses Claude and stops on disconnect", async t => {
 	const { request, runner, registry, turns, launches, call, get, machine } = await personalRunner(Codex);
 	const claude = t.mock.method(registry.env.CLAUDE.getByName("owner"), "suggestTitle");
-	await request("codex", {});
-	runner.signedIn = true;
-	assert.equal((await (await request("codex/check", {})).json()).codex.state, "connected");
+	await connectCodex(request, runner);
 	const { id } = await (await request("sessions", { model: "gpt-6.3-astra", effort: "max" })).json();
 	const send = `sessions/${id}/messages`;
 	assert.equal((await (await request(send, { text: "private work" })).json()).accepted, true);
@@ -2688,14 +3297,9 @@ test("Codex keeps the conversation on a queued model change, never uses Claude a
 	assert.equal((await call(launches[1][2])).status, 404);
 });
 
-test("only the opted-in account sees Neon, and a session never switches providers or titles a Gemini prompt with Claude", async (t) => {
+test("a legacy Gemini owner setting no longer limits Neon, and a session never switches providers or titles a Gemini prompt with Claude", async (t) => {
 	const { env, registry, root, request, connect } = await personalRunner();
-	const owner = env.GEMINI_USER_ID;
 	env.GEMINI_USER_ID = crypto.randomUUID();
-	assert.equal((await (await request("me")).json()).gemini, undefined);
-	assert.equal((await request("gemini", {})).status, 404);
-	assert.equal((await request("sessions", neon)).status, 400);
-	env.GEMINI_USER_ID = owner;
 	assert.equal((await (await request("me")).json()).gemini, null);
 	assert.equal((await request("sessions", { ...neon, effort: "max" })).status, 400);
 	assert.equal((await request(`sessions/${root}`, neon, "PATCH")).status, 400);
@@ -2708,6 +3312,145 @@ test("only the opted-in account sees Neon, and a session never switches provider
 	assert.equal((await (await request(send, { text: "check\nthis" })).json()).accepted, true);
 	assert.equal(claude.mock.callCount(), 0);
 	assert.equal(registry.list().find(s => s.id === id).title, "check this");
+});
+
+test("two invitees connect Gemini concurrently and keep their own keyrings, disks and conversations through sleep and revocation", async () => {
+	const { a, b, one, two, allow } = invitedPair();
+	const [alice, bob] = await Promise.all([personalRunner(Gemini, one, "a@example.org"), personalRunner(Gemini, two, "b@example.org")]);
+	const homes = new Map([[a, alice.gemini], [b, bob.gemini]]);
+	const lookup = id => homes.get(id);
+	const binding = { getByName: lookup, get: lookup, idFromName: String, idFromString: String };
+	const passwords = new Map();
+	for (const account of [alice, bob]) {
+		const { env, runner, user } = account;
+		env.GEMINI_USER_ID = a;
+		env.GEMINI = binding;
+		env.SPENDING = one.env.SPENDING;
+		// A fork allocates its destination before it appears in either registry.
+		const { getByName } = env.SESSION;
+		env.SESSION = { ...env.SESSION, getByName: id => getByName(id) ?? account.get(id) };
+		await account.claude.disconnect();
+		runner.snapshotContainer = () => ({ id: "disk-" + user });
+		const exec = runner.exec.bind(runner);
+		runner.exec = async (args, options) => {
+			if (args[2].startsWith("exec timeout 20 node")) {
+				assert.equal(args[4], "gemini");
+				assert.ok([user, "fork-" + user].includes(args[5]));
+				return { output: () => ({ exitCode: 0, stdout: Buffer.from(args[6] ? "fork-" + user : "point-" + user) }) };
+			}
+			if (args[2].includes("gnome-keyring-daemon")) {
+				const password = await new Response(options.stdin).text();
+				if (passwords.has(user)) assert.equal(password, passwords.get(user));
+				passwords.set(user, password);
+			}
+			return exec(args, options);
+		};
+	}
+	const start = async account => (await account.request("gemini", {})).json();
+	const submit = async (account, attempt) => (await account.request("gemini/code", { attempt, code: "one-time-example" })).json();
+	const [first, second] = await Promise.all([start(alice), start(bob)]);
+	assert.ok(first.attempt && second.attempt && first.attempt !== second.attempt);
+	assert.ok(passwords.get(a) && passwords.get(b) && passwords.get(a) !== passwords.get(b));
+	assert.equal((await alice.gemini.open(b)).step, "refused");
+	assert.equal((await submit(alice, second.attempt)).reason, "expired");
+	assert.equal((await submit(bob, first.attempt)).reason, "expired");
+	const connected = await Promise.all([submit(alice, first.attempt), submit(bob, second.attempt)]);
+	assert.deepEqual(connected.map(step => step.step), ["connected", "connected"]);
+	assert.equal((await submit(alice, first.attempt)).reason, "expired");
+	const send = (account, id) => account.request(`sessions/${id}/messages`, { text: "Review" });
+	const [left, right] = await Promise.all([alice, bob].map(async account => {
+		const { request, user, runner, gemini, turns, get, launches } = account;
+		const project = await (await request("projects", { name: "Review", defaultModel: "neon" })).json();
+		assert.equal(project.defaultModel, "neon");
+		const session = await (await request("sessions", { projectId: project.id, connections: [] })).json();
+		assert.equal(session.model, "neon");
+		assert.equal(session.projectId, project.id);
+		assert.equal((await send(account, session.id)).status, 202);
+		turns[0].log = JSON.stringify({ type: "tiny.open", model: "neon", conversation: user }) + "\n" + result("done");
+		turns[0].status = "0";
+		await get(session.id).alarm();
+		const before = gemini.info();
+		await gemini.sleep();
+		delete account.env.GEMINI_USER_ID;
+		assert.equal(runner.running, false);
+		assert.deepEqual((await start(account)).gemini, before);
+		const child = await (await request(`sessions/${session.id}/fork`, { turn: 1 })).json();
+		assert.equal(child.model, "neon");
+		assert.equal((await send(account, session.id)).status, 202);
+		assert.equal(runner.options.containerSnapshot.id, "disk-" + user);
+		assert.equal(launches[1][2], user);
+		return session.id;
+	}));
+	const bobUrl = bob.launches[1][1];
+	assert.equal((await alice.call(bobUrl)).status, 404);
+	assert.equal((await send(alice, right)).status, 404);
+	allow("b@example.org");
+	await one.registry.reconcileAccess(a);
+	assert.equal((await alice.request("me")).status, 401);
+	assert.equal((await alice.gemini.open(a)).step, "refused");
+	assert.equal(alice.runner.running, false);
+	assert.equal(one.registry.list().find(s => s.id === left).running, false);
+	assert.equal((await bob.call(bobUrl)).status, 200);
+	assert.equal(bob.turns[1].status, "running");
+	allow("a@example.org,b@example.org");
+	const secret = await one.registry.signedIn({ provider: "github", email: "a@example.org" }, a);
+	const removed = await worker.fetch(new Request("https://h.example/api/gemini", {
+		method: "DELETE", headers: { authorization: "Bearer " + a + "." + secret },
+	}), one.env, {});
+	assert.equal(removed.status, 200);
+	assert.equal(alice.gemini.info(), null);
+	assert.equal(bob.gemini.snapshotId(), "disk-" + b);
+	assert.equal((await bob.call(bobUrl)).status, 200);
+});
+
+test("Gemini only accepts the active, unexpired login and never saves a login revoked during code exchange", async t => {
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	const { env, request, gemini, runner, restartRunner } = await personalRunner();
+	const start = async () => (await request("gemini", {})).json();
+	const submit = async attempt => (await request("gemini/code", { attempt, code: "one-time-example" })).json();
+	const first = await start();
+	const second = await start();
+	assert.notEqual(first.attempt, second.attempt);
+	assert.equal((await submit(undefined)).reason, "expired");
+	assert.equal((await submit(first.attempt)).reason, "expired");
+	assert.equal((await (await request("gemini/code", { attempt: first.attempt, code: "bad" })).json()).reason, "expired");
+	assert.equal(runner.running, true);
+	now += 10 * 60_000;
+	assert.equal((await submit(second.attempt)).reason, "expired");
+	assert.equal(runner.running, false);
+	const third = await start();
+	restartRunner();
+	assert.equal((await submit(third.attempt)).step, "connected");
+	await gemini.sleep();
+	now += 30 * 86_400_000;
+	assert.equal((await start()).step, "ended");
+	assert.equal(gemini.snapshotId(), "private");
+	const next = await (await request("gemini", { reset: gemini.info().connectedAt })).json();
+	const exec = runner.exec.bind(runner);
+	runner.exec = async (args, options) => {
+		if (args[2].includes("cat >code")) delete env.ALLOWED_EMAILS;
+		return exec(args, options);
+	};
+	assert.equal((await submit(next.attempt)).step, "refused");
+	assert.equal(gemini.snapshotId(), undefined);
+	assert.equal(runner.running, false);
+});
+
+test("the spending limit guards both stages of Gemini setup", async t => {
+	const meter = metered(t);
+	const { request, env, runner, gemini } = await personalRunner();
+	env.SPENDING = meter.binding;
+	await meter.ledger.billing(0);
+	assert.equal((await request("gemini", {})).status, 409);
+	assert.equal(runner.running, false);
+	await meter.ledger.billing(null);
+	const { attempt } = await (await request("gemini", {})).json();
+	assert.equal(runner.running, true);
+	await meter.ledger.billing(0);
+	assert.equal((await request("gemini/code", { attempt, code: "one-time-example" })).status, 409);
+	assert.equal(gemini.info(), null);
+	assert.equal(runner.running, false);
 });
 
 test("parallel Neon sessions keep their shells, histories and queues when one stops or is erased", async () => {
@@ -3221,6 +3964,7 @@ test("dictation requires a connected account and hands Whisper only a bounded mo
 		SPENDING: spending(),
 		ACCOUNTS: { getByName: () => accounts },
 		CLAUDE: { getByName: () => ({ info: () => null }) },
+		CODEX: { getByName: () => ({ info: () => null }) },
 		REGISTRY: { getByName: () => registry },
 		AI: { async run(model, input) {
 			calls++;
@@ -3487,4 +4231,36 @@ test("failed spending RPCs deny new work while stop and cleanup still run", asyn
 	assert.equal(session.snapshotId(), "disk");
 	assert.equal(f.machine().running, false);
 	await session.erase();
+});
+
+test("two invitees see the same provider catalog and start sessions on their own connected plan", async () => {
+	const { a, b, one, two, shared } = invitedPair();
+	const fixture = JSON.parse(readFileSync(new URL("../macos/Fixtures/providers.json", import.meta.url), "utf8"));
+	const provider = user => ({ getByName: id => ({ info: () => id === user ? { state: "connected" } : null }) });
+	const plans = { CODEX: provider(a), GEMINI: provider(b), CLAUDE: provider(null) };
+	for (const env of [shared, one.env, two.env]) Object.assign(env, plans);
+	const request = async (registry, user, email) => {
+		const secret = await registry.signedIn({ provider: "google", email }, user);
+		const headers = { authorization: "Bearer " + user + "." + secret };
+		const read = async (path, method) => {
+			const response = await worker.fetch(new Request("https://h.example/api/" + path, { method, headers }), shared, {});
+			assert.equal(response.status, method === "GET" ? 200 : 201);
+			return response.json();
+		};
+		return Promise.all([read("me", "GET"), read("sessions", "POST")]);
+	};
+	const [[alice, first], [bob, second]] = await Promise.all([
+		request(one.registry, a, "a@example.org"),
+		request(two.registry, b, "b@example.org"),
+	]);
+	assert.deepEqual(alice.providers, fixture);
+	assert.deepEqual(bob.providers, fixture);
+	assert.equal(alice.codex.state, "connected");
+	assert.equal(alice.gemini, null);
+	assert.equal(bob.gemini.state, "connected");
+	assert.equal(bob.codex, null);
+	assert.equal(first.model, "gpt-6.3-astra");
+	assert.equal(second.model, "neon");
+	assert.equal(one.get(first.id).diagnosis().provider, "codex");
+	assert.equal(two.get(second.id).diagnosis().provider, "gemini");
 });

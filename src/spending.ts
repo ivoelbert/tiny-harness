@@ -42,9 +42,11 @@ export async function reserve(env: Env, ...costs: Cost[]) {
 	}
 }
 
-export async function closeMac(env: Env, tag: string) {
+type MacOutcome = "stopped" | "not-created";
+
+export async function closeMac(env: Env, tag: string, outcome: MacOutcome = "stopped") {
 	try {
-		await env.SPENDING.getByName("main").closeMac(tag);
+		await env.SPENDING.getByName("main").closeMac(tag, outcome);
 	} catch {
 		// The whole deadline remains charged. Never prevent a stop.
 	}
@@ -113,10 +115,11 @@ export class Spending extends DurableObject<Env> {
 		return ledger;
 	}
 
-	closeMac(tag: string) {
+	closeMac(tag: string, outcome: MacOutcome = "stopped") {
 		const now = Date.now();
 		const ledger = this.ledger(now);
-		close(ledger, tag, now);
+		if (outcome === "not-created") delete ledger.macs[tag];
+		else close(ledger, tag, now);
 		this.ctx.storage.kv.put("ledger", ledger);
 	}
 

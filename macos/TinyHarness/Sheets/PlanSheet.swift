@@ -62,124 +62,63 @@ struct PlanSheet: View {
 	var body: some View {
 		if app.me?[plan]?.state == "connected" { ConnectedPlan(plan: plan) }
 		else if plan == .codex {
-			let connect = PlanConnect(app: app, plan: plan)
-			if connect.browserSignIn { CodexBrowser(connect: connect) }
-			else { CodexSteps(connect: connect) }
+			CodexSteps(connect: PlanConnect(app: app, plan: plan))
 		} else if plan == .claude {
 			ClaudeSteps(connect: PlanConnect(app: app, plan: plan))
 		} else { ConnectSteps(connect: PlanConnect(app: app, plan: plan)) }
 	}
 }
 
-private struct CodexBrowser: View {
-	@Environment(AppModel.self) private var app
-	@Environment(\.dismiss) private var dismiss
-	@State var connect: PlanConnect
-	@State private var attempt = 0
-
-	private var action: String {
-		if connect.link != nil { return "Reopen Browser" }
-		if connect.codexIssue == .cloudflare { return "Sign In to Cloudflare" }
-		return connect.error == nil ? "Sign In with ChatGPT" : "Try Again"
-	}
-
-	private var status: String {
-		if connect.link != nil { return "Finish signing in with OpenAI" }
-		if connect.codexIssue == .cloudflare { return "Sign in to Cloudflare first" }
-		if !connect.sending { return "Sign in on OpenAI’s website" }
-		return connect.needsCheck ? "Saving your connection…" : "Preparing sign-in…"
-	}
-
-	var body: some View {
-		let ended = app.me?[.codex]?.state == "ended"
-		SheetPage(title: ended ? "Reconnect ChatGPT" : "Connect ChatGPT",
-			lede: "Use your ChatGPT plan on Mac, iPhone, and the web. Your sessions keep running even when your Mac is asleep.") {
-			Section {
-				LabeledContent {
-					if connect.sending { ProgressView().controlSize(.small) }
-				} label: {
-					Label(status, systemImage: "safari")
-				}
-				if connect.codexIssue == .cloudflare, let message = connect.error {
-					Text(message).fixedSize(horizontal: false, vertical: true)
-				} else {
-					SheetError(text: connect.error)
-				}
-				if !connect.sending && connect.codexIssue == .node { Link("Get Node.js", destination: URL(string: "https://nodejs.org/en/download")!) }
-			} footer: {
-				SheetNote(text: "Codex keeps your login on your private Cloudflare machine, separate from your projects.", symbol: "lock")
-			}
-		}
-		.toolbar {
-			if ended {
-				ToolbarItem(placement: .sheetAside) { DisconnectPlan(plan: .codex).disabled(connect.sending) }
-			}
-			ToolbarItem(placement: .cancellationAction) { Button(connect.sending ? "Cancel" : "Not Now") { dismiss() } }
-			ToolbarItem(placement: .confirmationAction) {
-				Button(action) {
-					if connect.link != nil { connect.open() }
-					else { attempt += 1 }
-				}
-				.disabled(connect.sending && connect.link == nil)
-			}
-		}
-		.task(id: attempt) { if attempt > 0 { await connect.signInCodex() } }
-	}
-}
-
-// Codex signs in on the private machine. Only the command, never the sign-in code, passes through the app.
 private struct CodexSteps: View {
 	@Environment(AppModel.self) private var app
 	@Environment(\.dismiss) private var dismiss
 	@State var connect: PlanConnect
 	@State private var copied = false
+	@State private var retry = 0
 
 	var body: some View {
 		let ended = app.me?[.codex]?.state == "ended"
 		SheetPage(title: ended ? "Reconnect ChatGPT" : "Connect ChatGPT",
-			lede: "Sign in once on your private Cloudflare machine. You can then use your ChatGPT plan on all your devices.") {
+			lede: "Codex uses your ChatGPT plan on a private machine, separate from your projects.") {
 			Section {
-				if let command = connect.command {
-					// The machine ID is not a word. Don't insert hyphens when it wraps on the phone.
-					Text(verbatim: command).typesettingLanguage(.explicit(.init(identifier: "zxx")))
-						.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-					Button(copied ? "Copied" : "Copy Command") {
-						Clipboard.copy(command)
-						copied = true
+				if !connect.code.isEmpty && connect.error == nil {
+					LabeledContent {
+						Button(copied ? "Copied" : "Copy Code") {
+							Clipboard.copy(connect.code)
+							copied = true
+						}
+					} label: {
+						Text(verbatim: connect.code).monospaced().textSelection(.enabled)
 					}
-					.task(id: copied) {
-						guard copied else { return }
-						try? await Task.sleep(for: .seconds(1.6))
-						copied = false
-					}
-				} else if connect.preparing {
-					Text("Starting your Codex machine…")
+					Text("Enter this code only at auth.openai.com. Never share it with anyone.")
+					Link("Open OpenAI", destination: URL(string: "https://auth.openai.com/codex/device")!)
+				} else if connect.error == nil {
+					Text("Preparing sign-in…")
 				} else {
-					Button("Try Again") { Task { await connect.prepare() } }
+					SheetError(text: connect.error)
+					Button("Try Again") { retry += 1 }
 				}
 			} header: {
-				Text("1. Run this in Terminal on your Mac")
+				Text("Sign in with ChatGPT")
 			} footer: {
-				Text("Use Node.js and Wrangler signed in to your Cloudflare account.")
-			}
-			Section("2. Sign in with ChatGPT") {
-				Text("Open the link in Terminal and enter the code only on OpenAI’s page. Come back here within 10 minutes to check the connection.")
-				SheetError(text: connect.error)
+				SheetNote(text: "Return here within 10 minutes. We’ll check for approval automatically. If prompted, enable device code login in ChatGPT’s security settings.", symbol: "lock")
 			}
 		}
 		.toolbar {
 			if ended {
-				ToolbarItem(placement: .sheetAside) { DisconnectPlan(plan: .codex).disabled(connect.preparing) }
+				ToolbarItem(placement: .sheetAside) { DisconnectPlan(plan: .codex) }
 			}
-			ToolbarItem(placement: .cancellationAction) { Button("Not Now") { dismiss() } }
-			ToolbarItem(placement: .confirmationAction) {
-				Button { Task { await connect.prepare(check: true) } } label: {
-					BusyLabel(title: "Check Connection", busy: connect.preparing && connect.command != nil)
-				}
-				.disabled(connect.preparing || connect.command == nil)
+			ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+		}
+		.task(id: retry) {
+			copied = false
+			await connect.prepareCodex()
+			while !Task.isCancelled && !connect.code.isEmpty && connect.error == nil {
+				do { try await Task.sleep(for: .seconds(4)) } catch { return }
+				await connect.prepareCodex()
 			}
 		}
-		.task { await connect.prepare() }
+		.onDisappear { Task { await connect.cancelCodex() } }
 	}
 }
 
@@ -251,7 +190,7 @@ private struct ConnectSteps: View {
 				}
 			}
 			Section {
-				TextField("Code", text: $connect.code, prompt: Text("Code from \(site)"))
+				SecureField("Code", text: $connect.code, prompt: Text("Code from \(site)"))
 					.focused($typing)
 					.typedExactly()
 					.disabled(connect.sending || connect.link == nil)
@@ -262,7 +201,7 @@ private struct ConnectSteps: View {
 			} header: {
 				Text("2. Paste the code from Google")
 			} footer: {
-				SheetNote(text: "You sign in on Google’s own page. Your password stays with Google, and your credentials never enter a session.", symbol: "lock")
+				SheetNote(text: "Paste the code here within 10 minutes. We pass it to Antigravity on your private machine. Your password stays with Google.", symbol: "lock")
 			}
 		}
 		.toolbar {

@@ -5,6 +5,7 @@
 import { dictation } from "./dictation.js";
 import { api, onSignedOut, startup, SESSIONS } from "./api.js";
 import { state, listed, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey } from "./state.js";
+import { openInvitations } from "./invitations.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
 import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
@@ -246,6 +247,8 @@ function renderAccount() {
 	$("menu-email").textContent = profile.email;
 	$("menu-email").hidden = !profile.email;
 	$("menu-debug").hidden = !me.billing;
+	$("menu-invitations").hidden = me.admin !== true;
+	if (!me.admin && $("invitations").open) $("invitations").close();
 	$("avatar-letter").textContent = profile.name.slice(0, 1).toUpperCase();
 	const img = $("avatar-img");
 	if (profile.avatar && !img.dataset.loaded) {
@@ -322,6 +325,7 @@ $("account-menu").addEventListener("click", (event) => {
 	if (item.dataset.action === "plans") $("plans").showModal();
 	else if (item.dataset.action === "connections") openConnections();
 	else if (item.dataset.action === "debug") void openDebug();
+	else if (item.dataset.action === "invitations") openInvitations();
 	else if (item.dataset.action === "signout") void signOut();
 });
 
