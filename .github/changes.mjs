@@ -14,10 +14,10 @@ export function changes(paths) {
 		pattern.endsWith("/") ? path.startsWith(pattern) : matchesGlob(path, pattern)));
 	const web = has("public/", "src/", "Dockerfile*", "scripts/install-agy.sh", "scripts/neon-turn.mjs", "scripts/codex-*",
 		"package*.json", "wrangler.jsonc");
-	const shared = has("macos/Core/", "macos/TinyHarness.xcodeproj/project.pbxproj");
+	const shared = has("macos/Core/", "macos/SessionLinks.plist", "macos/TinyHarness.xcodeproj/project.pbxproj");
 	const macScheme = has("macos/**/TinyHarness.xcscheme");
-	const mac = shared || macScheme || has("macos/TinyHarness/", "macos/package.sh", "macos/Microphone.entitlements");
-	const phone = shared || has("macos/Phone/", "macos/**/Phone.xcscheme") ||
+	const mac = shared || macScheme || has("macos/TinyHarness/", "macos/package.sh", "macos/Microphone.entitlements", "macos/Mac.entitlements", ".github/MacExportOptions.plist");
+	const phone = shared || has("macos/Phone/", "macos/Phone.entitlements", "macos/**/Phone.xcscheme") ||
 		paths.some(path => path.startsWith("macos/TinyHarness/") && !macOnly.has(path));
 	const ci = has(".github/changes.mjs", ".github/workflows/ci.yml");
 	const phoneWorkflow = has(".github/workflows/phone.yml", ".github/testflight.mjs", ".github/ExportOptions.plist");

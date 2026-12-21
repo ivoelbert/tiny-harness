@@ -201,6 +201,40 @@ final class AppModel {
 
 	func openThread(_ id: String) async { await openRun(id, gone: "That thread is gone.") }
 
+	// Session links from the system and links in a reply share the same route. The web menu's
+	// explicit handoff uses a separate scheme from sign-in and never changes the configured server.
+	@ObservationIgnored private var pendingSession: String?
+	@ObservationIgnored private var linkTask: Task<Void, Never>?
+
+	func sessionID(for url: URL) -> String? {
+		guard let scheme = url.scheme?.lowercased(),
+		      scheme == "tinyharness-session" || scheme == api.base.scheme?.lowercased(),
+		      url.host()?.lowercased() == api.base.host()?.lowercased(), url.port == api.base.port,
+		      url.user == nil, url.password == nil, url.fragment() != "no_universal_links",
+		      let match = url.path(percentEncoded: true).wholeMatch(of: /\/s\/([A-Za-z0-9_-]{1,128})/) else { return nil }
+		return String(match.1)
+	}
+
+	@discardableResult
+	func openSessionLink(_ url: URL) -> Bool {
+		guard let id = sessionID(for: url) else { return false }
+		guard phase == .signedIn else {
+			pendingSession = id
+			return true
+		}
+		linkTask?.cancel()
+		if sessions.contains(where: { $0.id == id }) {
+			sheet = nil
+			open(id)
+		} else {
+			// Slack may have created the session since the last refresh.
+			linkTask = Task { await openRun(id, gone: Self.unavailableSession, fromLink: true) }
+		}
+		return true
+	}
+
+	private static let unavailableSession = "This session is unavailable. Check that you’re signed in to the right account."
+
 	// ---- Signing in ----
 
 	func start() async {
@@ -224,6 +258,16 @@ final class AppModel {
 		phase = .signedIn
 		pollOthers()
 		Task { avatar = await api.avatar() }
+		if let id = pendingSession {
+			pendingSession = nil
+			if sessions.contains(where: { $0.id == id }) {
+				// Count the move so the phone pushes the session over its home screen.
+				open(id, history: false)
+				moves += 1
+				return
+			}
+			report(Self.unavailableSession)
+		}
 		let last = defaults.string(forKey: "open")
 		open(sessions.first { $0.id == last }?.id, history: false)
 	}
@@ -274,6 +318,7 @@ final class AppModel {
 	}
 
 	private func reset() {
+		linkTask?.cancel()
 		current?.unfollow()
 		for session in opened.values { session.unfollow() }
 		opened.removeAll()
@@ -464,10 +509,13 @@ final class AppModel {
 	}
 
 	// Opens the session of a run. One the calendar knows may have started after the app last listed sessions.
-	func openRun(_ id: String, gone: String = "That run’s session is gone.") async {
+	func openRun(_ id: String, gone: String = "That run’s session is gone.", fromLink: Bool = false) async {
+		let before = moves
+		guard !Task.isCancelled else { return }
 		if !sessions.contains(where: { $0.id == id }) {
 			do {
 				let listed = try await api.get(Self.sessionsPath, as: [SessionRow].self)
+				guard !Task.isCancelled, phase == .signedIn, !fromLink || before == moves else { return }
 				sessions.append(contentsOf: listed.filter { row in !sessions.contains { $0.id == row.id } })
 				sessions.sort { $0.updatedAt > $1.updatedAt }
 			} catch is SignedOut {
@@ -477,6 +525,7 @@ final class AppModel {
 			}
 		}
 		guard sessions.contains(where: { $0.id == id }) else { return report(gone) }
+		if fromLink { sheet = nil }
 		open(id)
 	}
 
@@ -721,8 +770,10 @@ final class AppModel {
 		return true
 	}
 
-	// The page's address of what the window shows.
-	var address: URL { shown.map { URL(string: "/s/\($0)", relativeTo: api.base)!.absoluteURL } ?? api.base }
+	// Explicit browser commands opt out of Universal Links. Copied links keep the normal behavior.
+	func browserAddress(_ id: String?) -> URL {
+		id.map { URL(string: "/s/\($0)#no_universal_links", relativeTo: api.base)!.absoluteURL } ?? api.base
+	}
 
 	// ---- The plan's usage ----
 

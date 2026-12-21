@@ -34,13 +34,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # Signing the archive would require a development profile and a registered device.
-      - name: Archive without signing
+      - name: Archive with the entitlements for TestFlight
         if: ${{ !inputs.verify_only }}
         run: |
           build=$(git rev-list --count HEAD)
           echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
           xcodebuild -project macos/TinyHarness.xcodeproj -scheme Phone -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/Phone.xcarchive" CURRENT_PROJECT_VERSION="$build" CODE_SIGNING_ALLOWED=NO -quiet archive
+          # Carry the domain entitlement into automatic export without a development certificate.
+          codesign --force --sign - --entitlements macos/Phone.entitlements \
+            "$RUNNER_TEMP/Phone.xcarchive/Products/Applications/tiny-harness.app"
       - name: ${{ inputs.verify_only && 'Check App Store Connect access' || 'Sign, upload and verify Team access' }}
         env:
           VERIFY_ONLY: ${{ inputs.verify_only }}

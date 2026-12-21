@@ -118,6 +118,9 @@ function showSignIn(reason = "") {
 	const params = new URLSearchParams(location.search);
 	// Where to come back to: the session that was open, or the one a link named.
 	const next = /^\/[sp]\//.test(location.pathname) ? location.pathname : location.pathname === "/schedules" ? location.pathname + location.search : params.get("next") ?? "/";
+	const openApp = $("signin-open-app");
+	openApp.hidden = !canOpenApp || !/^\/s\/[A-Za-z0-9_-]{1,128}$/.test(next);
+	if (!openApp.hidden) openApp.href = appLink(next);
 	if (location.pathname !== "/signin") history.replaceState(null, "", next === "/" ? "/signin" : `/signin?next=${encodeURIComponent(next)}`);
 	$("signin-error").replaceChildren(...(SIGN_IN_ERRORS[reason] ? [icon("info"), el("span", "", SIGN_IN_ERRORS[reason])] : []));
 	void loadSignIns(next);
@@ -459,6 +462,8 @@ async function openSpending() {
 
 // The Mac app downloads from the newest release, offered only on a Mac. An iPad says it is a Mac too, but has touch.
 const onMac = /Mac/.test(navigator.userAgentData?.platform ?? navigator.platform) && navigator.maxTouchPoints < 2;
+const canOpenApp = onMac || navigator.platform === "iPhone";
+const appLink = path => `tinyharness-session://${location.host}${path}`;
 for (const link of document.querySelectorAll("[data-mac]")) link.hidden = !onMac;
 $("open-mcp").addEventListener("click", () => {
 	$("app").classList.remove("menu-open");
@@ -963,6 +968,8 @@ document.addEventListener("keydown", (event) => {
 
 // The session menu acts on the open session from the header's button, and on any session from a right-click on
 // its entry in the list. Both show the same items.
+// Some browsers keep even Universal Links on the web. Only request the app on an explicit click.
+$("session-menu").querySelector('[data-action="open-app"]').hidden = !canOpenApp;
 const contextMenu = $("session-menu").cloneNode(true);
 contextMenu.querySelector('[data-action="setup"]').remove();
 contextMenu.id = "session-context";
@@ -998,7 +1005,9 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		const id = target();
 		const row = listed(id);
 		if (!row) return;
-		if (item.dataset.action === "copy-link") {
+		if (item.dataset.action === "open-app") {
+			location.href = appLink(pathOf(id));
+		} else if (item.dataset.action === "copy-link") {
 			try {
 				await navigator.clipboard.writeText(location.origin + pathOf(id));
 				toast("Session link copied");
