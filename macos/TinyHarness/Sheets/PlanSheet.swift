@@ -251,7 +251,7 @@ private struct ConnectSteps: View {
 				}
 			}
 			Section {
-				TextField("Code", text: $connect.code, prompt: Text("Code from \(site)"))
+				SecureField("Code", text: $connect.code, prompt: Text("Code from \(site)"))
 					.focused($typing)
 					.typedExactly()
 					.disabled(connect.sending || connect.link == nil)
@@ -262,7 +262,7 @@ private struct ConnectSteps: View {
 			} header: {
 				Text("2. Paste the code from Google")
 			} footer: {
-				SheetNote(text: "You sign in on Google’s own page. Your password stays with Google, and your credentials never enter a session.", symbol: "lock")
+				SheetNote(text: "Paste the code here within 10 minutes. We pass it to Antigravity on your private machine. Your password stays with Google.", symbol: "lock")
 			}
 		}
 		.toolbar {

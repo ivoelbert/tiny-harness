@@ -26,6 +26,7 @@ final class PlanConnect {
 	var codexIssue: CodexSignInError?
 	private(set) var needsCheck = false
 	var opened = false
+	private var geminiAttempt: String?
 	var code = ""
 	var error: String?
 	var sending = false
@@ -66,10 +67,12 @@ final class PlanConnect {
 				instance = id
 				needsCheck = false
 				error = check ? (browserSignIn ? "Codex didn’t confirm your sign-in. Try again." : "Codex hasn’t confirmed your sign-in yet. Finish in Terminal and check again.") : nil
-			} else if step["step"] as? String == "open", let url = (step["url"] as? String).flatMap(URL.init(string:)),
-				plan != .gemini || (url.scheme == "https" && url.host == "accounts.google.com" && (url.port ?? 443) == 443) {
+			} else if step["step"] as? String == "open", let attempt = step["attempt"] as? String,
+				let url = (step["url"] as? String).flatMap(URL.init(string:)),
+				url.scheme == "https", url.host == "accounts.google.com", (url.port ?? 443) == 443 {
+				geminiAttempt = attempt
 				link = url
-				if plan == .gemini { app.me?[plan] = nil }
+				app.me?[plan] = nil
 			} else { show(step["reason"] as? String) }
 		} catch {
 			show("failed")
@@ -116,7 +119,9 @@ final class PlanConnect {
 
 	func submit() async {
 		let value = code.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard plan == .gemini, !sending, link != nil, !value.isEmpty else { return }
+		guard plan == .gemini, !sending, link != nil, let attempt = geminiAttempt, !value.isEmpty else { return }
+		geminiAttempt = nil
+		code = ""
 		sending = true
 		let timer = Task {
 			try? await Task.sleep(for: .milliseconds(250))
@@ -128,17 +133,19 @@ final class PlanConnect {
 			sending = false
 		}
 		do {
-			let step = try await app.api.object("POST", "/\(plan.rawValue)/code", ["code": value])
+			let step = try await app.api.object("POST", "/\(plan.rawValue)/code", ["code": value, "attempt": attempt])
 			if step["step"] as? String == "connected", let info = step[plan.rawValue] as? [String: Any] {
 				let data = try JSONSerialization.data(withJSONObject: info)
 				app.connected(plan, info: try JSONDecoder().decode(PlanInfo.self, from: data))
 			} else {
-				show(step["reason"] as? String)
-				code = ""
-				await prepare()
+				link = nil
+				let reason = step["reason"] as? String
+				show(reason)
+				if reason == "code" { await prepare() }
 			}
 		} catch is SignedOut {
 		} catch {
+			link = nil
 			show("failed")
 		}
 	}
@@ -147,7 +154,11 @@ final class PlanConnect {
 		if plan == .codex {
 			error = "Couldn’t reach your Codex machine. Try again in a moment."
 		} else if plan == .gemini {
-			error = reason == "code" ? "That code didn’t work. Open Google again for a new code." : "Gemini couldn’t finish connecting. Try signing in again."
+			error = switch reason {
+			case "expired": "This sign-in expired or was replaced. Try again for a new link."
+			case "code": "That code didn’t work. Open Google again for a new code."
+			default: "Gemini couldn’t finish connecting. Try signing in again."
+			}
 		} else {
 			error = "Couldn’t reach your Claude Code terminal. Try again in a moment."
 		}

@@ -926,7 +926,26 @@ final class AppTests: XCTestCase {
 		XCTAssertTrue(phone.current.models.isEmpty)
 	}
 
-	func testGeminiIsOptInAndARefusedCodeKeepsTheDraft() async {
+	func testReplacedGeminiSignInCannotUseTheNewAttempt() async {
+		let app = await TestApp.make(["no-gemini", "no-claude"])
+		let first = PlanConnect(app: app, plan: .gemini)
+		let second = PlanConnect(app: app, plan: .gemini)
+		await first.prepare()
+		await second.prepare()
+		first.code = "earlier-code"
+		await first.submit()
+		XCTAssertNil(first.link)
+		XCTAssertTrue(first.error?.contains("expired") == true)
+		XCTAssertEqual(first.code, "")
+		XCTAssertNil(app.me?[.gemini])
+		second.code = "current-code"
+		await second.submit()
+		XCTAssertEqual(second.code, "")
+		XCTAssertEqual(app.connectedPlans, [.gemini])
+		XCTAssertEqual(app.current.model, "neon")
+	}
+
+	func testUnavailableGeminiAndARefusedCodeKeepTheDraft() async {
 		let ordinary = await TestApp.make()
 		ordinary.defaults.set("neon", forKey: "model")
 		ordinary.choose(model: "neon", effort: "low")

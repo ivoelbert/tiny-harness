@@ -2,7 +2,7 @@
 
 Use cloud coding agents to develop private repositories, review pull requests and ship changes. Start a session on the web, Mac or iPhone and follow it from any of them. Each session gets its own Linux workspace on the deployment’s Cloudflare account. The agent works through a single tool, the shell.
 
-Sign in with Google or GitHub, then open **AI Providers** to connect a plan once for all your devices. Each provider’s own CLI uses your subscription. Each invited account can connect its own subscription through [Claude Code](#personal-claude-sessions). On a private deployment you can also enable [Gemini on Google AI Pro or Ultra](#personal-gemini-4-neon-preview) through Antigravity and [GPT models on ChatGPT](#personal-codex-sessions) through Codex for your own account. Neither requires a Claude connection.
+Sign in with Google or GitHub, then open **AI Providers** to connect a plan once for all your devices. Each provider’s own CLI uses your subscription. Every invited account can use [Claude Code](#personal-claude-sessions), [Gemini through Antigravity](#gemini-4-neon) or both. On a private deployment you can also enable [GPT models on ChatGPT](#personal-codex-sessions) through Codex for your own account.
 
 New sessions and schedules use the project’s default model if it has one. Otherwise the app prefers the last model you chose on that device if its plan is connected, then the first connected plan. A session stays on its original provider. If its connection ends, the app asks you to reconnect before sending anything else.
 
@@ -284,17 +284,17 @@ Cleanup runs every 30 minutes. [Check recent runs and recover from a missed or f
 
 One connection covers all devices. If it ends, reconnect to keep private history while its disk still exists. Disconnect stops active turns, removes the private login and discards native conversation history and fork points. Messages and workspace files stay. [Upgrading from the old connection](docs/claude.md) requires a new sign-in.
 
-### Personal Gemini 4 Neon preview
+### Gemini 4 Neon
 
-Neon is off by default. This preview is for one person using their own plan. Google's [Antigravity terms, section 6](https://antigravity.google/terms/) cover tools built around the stock CLI. Don't offer this as a shared hosted service without clearing that use with Google.
+Every invited account can use its own Google AI Pro or Ultra plan on the web, Mac and iPhone. No Google API key, extra OAuth app or deployment credential is needed. Existing connections, sessions and model choices carry over. The Worker ignores the old `GEMINI_USER_ID` setting. Use an updated app or reload the page before starting a new sign-in. See Google’s [Antigravity terms](https://antigravity.google/terms/).
 
-1. Find your tiny-harness `account.id` on one of your sessions in `GET /ops/sessions`. Run `npx wrangler secret put GEMINI_USER_ID` and enter that ID. No Google API key or extra OAuth app is needed.
-2. Open **AI Providers** in the account menu and choose **Connect** beside Gemini. Sign in on Google's page and paste the returned code into the app. This is `agy login --no-browser`, separate from signing in to tiny-harness. Connect once, then use the same tiny-harness account on all three devices.
-3. Choose **Gemini 4 Neon** for a new session or schedule. Choose low, medium, high or extra high effort. A session keeps its provider. You can run several Neon sessions and threads at once and send follow-ups in each. They share your plan quota, but each has its own conversation and workspace. Picture output remains a Claude feature.
+1. Open **AI Providers** in your account menu and choose **Connect** beside Gemini. Your private machine downloads the pinned Antigravity CLI from Google and runs `agy login --no-browser`.
+2. Choose **Open Google** and sign in with the account that has your plan. Paste the code into that same dialog within ten minutes. Starting another sign-in on your tiny-harness account replaces the pending one. This is separate from signing in to tiny-harness. Once connected, you can use the plan across your devices.
+3. Choose **Gemini 4 Neon** as a project default or for a new session or schedule. Choose low, medium, high or extra high effort. Sessions, forks and threads have separate conversations and workspaces and share your plan quota. [Extra credits](https://antigravity.google/docs/cli/credits/) are disabled, including for titles.
 
-The first connection downloads the pinned CLI from Google. A separate Standard 1 machine runs it and holds its Linux keyring and conversation history. The Worker seals the keyring password with `MCP_KEY`. The CLI calls a single remote Bash tool bound to the current turn. Commands run in the usual project machine, which never gets the login. [Extra credits](https://antigravity.google/docs/cli/credits/) are disabled. Cloudflare still charges for both machines and their snapshots.
+The Worker forwards the code to the CLI on your account’s private Standard 1 machine. Antigravity stores credentials in a Linux keyring and saves its conversation history on that machine. The Worker seals the keyring password with `MCP_KEY`. A remote Bash tool bound to the current turn runs commands in the project machine, which never receives your login. The [shared spending limit](docs/spending.md) covers both machines.
 
-The private machine sleeps after ten idle minutes. Its saved disk expires after 30 days without a new save. Stopping one session leaves the others running. Disconnecting Gemini stops all Neon sessions and discards the keyring password and Antigravity history. Session messages and project files stay, but Gemini starts with fresh context. Old disk snapshots can remain at Cloudflare for up to 30 days. To turn off the preview, disconnect first, then run `npx wrangler secret delete GEMINI_USER_ID`.
+The private machine sleeps after ten idle minutes. Its saved disk expires after 30 days without a new save. Stopping a session leaves the others running. Disconnecting Gemini stops your Gemini turns. Disconnecting or explicitly resetting an ended connection discards your keyring password, Antigravity history and private fork points. Your messages and project files stay. Reconnecting starts fresh on the same model. Cloudflare can retain earlier disk snapshots for up to 30 days. To revoke Google’s grant, remove Antigravity’s access in your Google Account.
 
 ### Personal Codex sessions
 
@@ -333,7 +333,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 |---|---|
 | `GET /api/me` | The profile and the account’s `providers` catalog in picker order. Each provider’s `id` also names a top-level connection: `null`, `connected` or `ended` (the latter two have a `state` and dates). An unavailable provider is omitted from both. |
 | `POST /api/codex`, `POST /api/codex/check`, `DELETE /api/codex` | Start the owner's private machine, check the CLI sign-in, or disconnect |
-| `POST /api/gemini`, `POST /api/gemini/code`, `DELETE /api/gemini` | Start Antigravity sign-in, submit the one-time code, or disconnect. Only the opted-in account can use these routes |
+| `POST /api/gemini`, `POST /api/gemini/code`, `DELETE /api/gemini` | Start Antigravity sign-in for the caller, submit the returned `attempt` with the one-time `code`, or disconnect. Reset an ended home with `reset` set to its `connectedAt` |
 | `GET /api/billing` | The configured viewer gets Cloudflare cycle and charges. The administrator also gets the limit, commitments and pause reason. |
 | `PUT /api/billing` | Administrator only. Send `{"limitCents":0}` to pause, a positive integer in USD cents to set the shared limit, or `{"limitCents":null}` to remove it. Returns the updated billing view. |
 | `POST /api/claude` | Prepare a private terminal. Returns a same-origin path or connected state |

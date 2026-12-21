@@ -8,7 +8,13 @@ cd /tmp/login
 mkfifo code
 setsid bash -c 'exec 3<>code; agy login --no-browser <&3 && touch ok; touch done' </dev/null >out 2>&1 &
 for _ in $(seq 100); do
-  if grep -q 'https://accounts.google.com/' out; then grep -o 'https://accounts.google.com/[^[:space:]]*' out | head -1; exit 0; fi
+  if grep -q 'https://accounts.google.com/' out; then
+    # Unlink the CLI output before the code can arrive, even if sign-in fails.
+    url=$(grep -o 'https://accounts.google.com/[^[:space:]]*' out | head -1)
+    rm out
+    echo "$url"
+    exit 0
+  fi
   sleep 0.1
 done
 exit 1`;

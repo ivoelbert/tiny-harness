@@ -224,32 +224,45 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			if (gemini && (gemini.state === "connected" || reset !== gemini.connectedAt)) return { step: gemini.state, gemini };
 			if (this.machine.running && this.active().length) return REFUSED;
 			await this.fund();
-			const login = this.kv.get<{ at: number; url: string }>("login");
-			if (login && this.machine.running && Date.now() - login.at < 8 * 60_000) return { step: "open", url: login.url };
+			// Each dialog owns one CLI process. A stale tab must never feed a code
+			// to its replacement. Only the attempt ID needs to survive eviction.
 			await this.clear();
-			await this.start();
-			const { text, exitCode } = await this.run(LOGIN, [], undefined, 150_000);
-			if (exitCode || !text.startsWith("https://accounts.google.com/")) return REFUSED;
-			await this.keepAlive();
-			this.kv.put("login", { at: Date.now(), url: text });
-			await this.watchSetup(user);
-			return { step: "open", url: text };
+			try {
+				await this.start();
+				const { text, exitCode } = await this.run(LOGIN, [], undefined, 150_000);
+				if (exitCode || !text.startsWith("https://accounts.google.com/") || !await this.eligible(user)) return REFUSED;
+				await this.keepAlive();
+				await this.watchSetup(user);
+				const attempt = crypto.randomUUID();
+				this.kv.put("login", attempt);
+				return { step: "open", url: text, attempt };
+			} finally {
+				if (!this.kv.get("login")) await this.clear();
+			}
 		});
 	}
 
-	paste(user: string, code: string) {
+	paste(user: string, attempt: string, code?: string) {
 		return this.exclusive(async () => {
 			if (this.provider !== "gemini" || !await this.eligible(user)) return REFUSED;
-			await this.fund();
-			const login = this.kv.get<{ at: number; url: string }>("login");
+			const expired = { step: "refused", reason: "expired" };
+			if (!attempt || this.kv.get("login") !== attempt) return expired;
 			this.kv.delete("login");
-			if (!login || !this.machine.running || Date.now() - login.at >= IDLE || (await this.run(PASTE, [], code + "\n")).exitCode) {
-				return { step: "refused", reason: "code" };
+			try {
+				if (!code) return { step: "refused", reason: "code" };
+				await this.fund();
+				const due = this.kv.get<number>("due");
+				if (!this.machine.running || !due || Date.now() >= due) return expired;
+				if ((await this.run(PASTE, [], code + "\n")).exitCode) return { step: "refused", reason: "code" };
+				// The invitation or spending limit can change during the exchange.
+				if (!await this.eligible(user)) return REFUSED;
+				await this.keepAlive();
+				await this.save(Date.now());
+				this.kv.delete("terminalOwner");
+				return { step: "connected", gemini: this.info() };
+			} finally {
+				if (!this.snapshotId()) await this.clear();
 			}
-			await this.keepAlive();
-			await this.save(Date.now());
-			this.kv.delete("terminalOwner");
-			return { step: "connected", gemini: this.info() };
 		});
 	}
 

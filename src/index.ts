@@ -358,9 +358,10 @@ export default {
 				return paid(async () => json(await gemini.open(user, typeof reset === "number" ? reset : undefined)));
 			}
 			if (id === "code" && method === "POST") {
-				const { code } = (await request.json().catch(() => null) ?? {}) as { code?: unknown };
-				if (typeof code !== "string" || !/^[\w./~+-]{8,2048}$/.test(code)) return json({ step: "refused", reason: "code" });
-				return paid(async () => json(await gemini.paste(user, code)));
+				const { attempt, code } = await request.json<{ attempt?: unknown; code?: unknown }>().catch(() => null) ?? {};
+				if (typeof attempt !== "string" || !/^[a-f0-9-]{36}$/.test(attempt)) return json({ step: "refused", reason: "expired" });
+				const value = typeof code === "string" && /^[\w./~+-]{8,2048}$/.test(code) ? code : undefined;
+				return paid(async () => json(await gemini.paste(user, attempt, value)));
 			}
 			if (!id && method === "DELETE") {
 				await gemini.disconnect();

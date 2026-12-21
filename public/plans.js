@@ -16,7 +16,7 @@ const PROMPTS = {
 	gemini: {
 		welcome: "Antigravity uses your Google AI Pro or Ultra plan, without extra credits.",
 		summary: "Choose Gemini for a new session or a schedule. Antigravity uses your plan’s allowance and won’t spend extra credits.",
-		disconnect: "This removes the Gemini runtime and erases its conversation memory. Your messages stay visible and your project files stay intact.",
+		disconnect: "This stops your Gemini sessions and removes your private login, conversation memory and fork points. Your messages and project files stay.",
 	},
 	codex: {
 		welcome: "Codex runs on your private Cloudflare machine using your ChatGPT plan.",
@@ -150,8 +150,10 @@ const link = $("plan-open");
 const button = $("plan-submit");
 let provider;
 let attempt = 0;
+let geminiAttempt;
 const longDate = (time) => new Date(time).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
 const GEMINI_REFUSALS = {
+	expired: "This sign-in expired or was replaced. Try again for a new link.",
 	code: "That code didn't work. Sign in again for a new code.",
 	failed: "Gemini couldn't connect. Try again with a Google AI Pro or Ultra account.",
 };
@@ -176,12 +178,14 @@ function showState(connected) {
 	const cached = cachedUsage(usageKey(provider));
 	renderUsage(plan, cached?.connectedAt === info.connectedAt ? usageWindows(plan, cached) : []);
 	codeField.value = "";
+	geminiAttempt = undefined;
 	link.removeAttribute("href");
 }
 
 // The sign-in address takes a few seconds to prepare, so the dialog asks for it as soon as it opens.
 // Until it is there the button says so, at the same size.
-function setOpenLink(url) {
+function setOpenLink(url, login) {
+	geminiAttempt = login;
 	link.hidden = false;
 	$("plan-retry").hidden = true;
 	button.disabled = codeField.disabled = !url;
@@ -209,13 +213,13 @@ async function prepareSignIn(reset) {
 			planHooks.changed();
 			return openPlan(provider);
 		}
-		if (step.step === "open" && (provider !== "gemini" || new URL(step.url).origin === "https://accounts.google.com")) {
+		if (step.step === "open" && step.attempt && new URL(step.url).origin === "https://accounts.google.com") {
 			if (reset) {
 				state.me.gemini = null;
 				planHooks.changed();
 				$("plan-forget").hidden = true;
 			}
-			return setOpenLink(step.url);
+			return setOpenLink(step.url, step.attempt);
 		}
 		showError(step.reason);
 	} catch {
@@ -353,7 +357,7 @@ export function openPlan(id) {
 	$("plan-signin").textContent = "Sign in with Google";
 	$("plan-paste").textContent = "Paste the code from Google";
 	codeField.placeholder = "Code from Google";
-	$("plan-assurance").textContent = "You sign in on Google’s own page. Your password stays with Google, and your credentials never enter a session.";
+	$("plan-assurance").textContent = "Paste the code here within 10 minutes. We pass it to Antigravity on your private machine. Your password stays with Google.";
 	$("plan-forget").hidden = !ended;
 	$("plan-forget").disabled = false;
 	// Preparing a fresh Antigravity login replaces the old runtime. Don't do that just by opening the dialog.
@@ -369,6 +373,7 @@ dialog.addEventListener("close", () => {
 	if (dialog.open) return;
 	attempt++;
 	codeField.value = "";
+	geminiAttempt = undefined;
 	link.removeAttribute("href");
 });
 
@@ -384,13 +389,15 @@ codeField.addEventListener("input", clearError);
 codeField.addEventListener("paste", () => setTimeout(() => codeField.value.trim().length >= 8 && form.requestSubmit(), 0));
 form.addEventListener("submit", async (event) => {
 	event.preventDefault();
-	if (provider !== "gemini" || button.disabled || !dialog.open) return;
+	if (provider !== "gemini" || !geminiAttempt || button.disabled || !dialog.open) return;
 	const current = attempt;
 	const id = provider;
 	button.disabled = $("plan-forget").disabled = true;
 	codeField.readOnly = true;
 	const slow = setTimeout(() => current === attempt && button.classList.add("busy"), 250);
-	const step = await api("POST", `/${id}/code`, { code: codeField.value.trim() }).catch(() => ({ step: "refused", reason: "failed" }));
+	const code = codeField.value.trim();
+	codeField.value = "";
+	const step = await api("POST", `/${id}/code`, { code, attempt: geminiAttempt }).catch(() => ({ step: "refused", reason: "failed" }));
 	clearTimeout(slow);
 	if (!state.me || state.me[id] === undefined) return;
 	if (step.step === "connected") {
@@ -407,8 +414,10 @@ form.addEventListener("submit", async (event) => {
 		$("plan-done").querySelector(".btn-primary").focus();
 	} else {
 		showError(step.reason);
-		codeField.value = "";
-		void prepareSignIn();
+		if (step.reason === "code") return void prepareSignIn();
+		setOpenLink(null);
+		link.hidden = true;
+		$("plan-retry").hidden = false;
 	}
 });
 async function disconnect() {

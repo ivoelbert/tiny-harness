@@ -11,6 +11,7 @@ actor Demo: Transport {
 	// A failed billing request succeeds the next time, so Try Again works in the demo.
 	private var state: Set<String>
 	private var me: [String: Any]
+	private var geminiAttempt: String?
 	private let catalog: [ModelProvider]
 	private var bill: [String: Any]
 	private var sessions: [[String: Any]]
@@ -296,13 +297,18 @@ actor Demo: Transport {
 				return ["step": state, "gemini": info]
 			}
 			me["gemini"] = NSNull()
-			return ["step": "open", "url": "https://accounts.google.com/demo"]
+			let attempt = UUID().uuidString.lowercased()
+			geminiAttempt = attempt
+			return ["step": "open", "url": "https://accounts.google.com/demo", "attempt": attempt]
 		case ("POST", "gemini", 2) where at(1) == "code" && me["gemini"] != nil:
+			guard let attempt = body["attempt"] as? String, attempt == geminiAttempt else { return ["step": "refused", "reason": "expired"] }
+			geminiAttempt = nil
 			guard let code = body["code"] as? String, code.count >= 8 else { return ["step": "refused", "reason": "code"] }
 			let gemini: [String: Any] = ["state": "connected", "connectedAt": now()]
 			me["gemini"] = gemini
 			return ["step": "connected", "gemini": gemini]
 		case ("DELETE", let plan?, 1) where (plan == "claude" || plan == "gemini" || plan == "codex") && me[plan] != nil:
+			if plan == "gemini" { geminiAttempt = nil }
 			me[plan] = NSNull()
 			for row in sessions where provider(of: row)?.id == plan {
 				if let id = row["id"] as? String { turns[id]?.cancel() }
