@@ -475,6 +475,10 @@
 		<svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>
 		<span class="option-text">Spending</span>
 	</button>
+	<button type="button" id="menu-invitations" class="menu-item" data-action="invitations" aria-haspopup="dialog" hidden>
+		<svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>
+		<span class="option-text">Invitations</span>
+	</button>
 	<a class="menu-item" href="https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness-arm64.dmg" data-action="mac" data-mac hidden>
 		<svg class="icon" aria-hidden="true"><use href="#i-arrow-down"/></svg>
 		<span class="option-text">Mac app</span>
@@ -490,6 +494,14 @@
 		<span class="option-text">Sign out</span>
 	</button>
 </div>
+
+<dialog id="invitations" class="sheet" aria-labelledby="invitations-title">
+	<header class="sheet-head">
+		<div><h2 id="invitations-title">Invitations</h2></div>
+		<button class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+	</header>
+	<div id="invitation-list" class="sheet-body" tabindex="-1" autofocus aria-live="polite"></div>
+</dialog>
 
 <dialog id="debug" class="sheet sheet-small" aria-labelledby="debug-title">
 	<header class="sheet-head">

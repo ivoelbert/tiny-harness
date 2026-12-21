@@ -24,6 +24,7 @@ enum Sheet: Hashable, Identifiable {
 	case channels(String, team: String? = nil)
 	case secrets(String, adding: Bool = false)
 	case billing
+	case invitations
 	// Creating a project (nil) or one project's settings.
 	case projectEditor(String?)
 	// One schedule with its runs, and the form for a new schedule.

@@ -6,7 +6,7 @@ import { CATALOG, catalogEntry, ready, urlFor, urlsOf, type OAuthApp, type OAuth
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
 import { connectionRegistry, startingPoint, type Project, type NewSession, type Setup } from "./projects";
-import { LEGACY_MODEL, enabled, planFor, plansFor, type Preferences, type Provider } from "./providers";
+import { PROVIDERS, LEGACY_MODEL, enabled, planFor, plansFor, type Preferences, type Provider } from "./providers";
 import { privateHome } from "./runner";
 import { describe, nextAfter, occurrences, PAST_DATE, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
 import type { SecretChange, SecretInfo, SecretProposal, StoredSecret } from "./secrets";
@@ -152,12 +152,14 @@ export class Registry extends DurableObject<Env> {
 	// ---- The account ----
 
 	// Records who signed in and returns the secret for the browser's cookie.
-	async signedIn(identity: Identity, user: string): Promise<string | undefined> {
+	async signedIn(identity: Identity, user: string, generation?: number): Promise<string | undefined> {
+		const epoch = this.ctx.storage.kv.get("accessEpoch");
 		const secret = randomToken();
 		const hash = await sha256(secret);
 		// A fresh login may arrive before the next sweep. Finish the old revocation first.
 		if (this.ctx.storage.kv.get("revoked") === "pending") await this.reconcileAccess(user);
-		if (!await this.permitted(identity.email) || this.ctx.storage.kv.get("revoked") === "pending") return;
+		if (!await this.permitted(identity.email, generation) || epoch !== this.ctx.storage.kv.get("accessEpoch")
+			|| this.ctx.storage.kv.get("revoked") === "pending") return;
 		const profile: Profile = { name: identity.name, email: identity.email, provider: identity.provider, avatar: identity.avatar };
 		this.ctx.storage.kv.put("profile", profile);
 		this.ctx.storage.kv.delete("revoked");
@@ -166,8 +168,8 @@ export class Registry extends DurableObject<Env> {
 		return secret;
 	}
 
-	private async permitted(email: string) {
-		const result = await this.env.ACCOUNTS.getByName("main").access(email);
+	private async permitted(email: string, generation?: number) {
+		const result = await this.env.ACCOUNTS.getByName("main").access(email, generation);
 		if (result === "admin" || result === "invited") return true;
 		if (result === "denied") return false;
 		throw new Error("Couldn’t check account access.");
@@ -177,27 +179,57 @@ export class Registry extends DurableObject<Env> {
 	async invited(): Promise<boolean> {
 		const email = this.profile()?.email;
 		if (!email || this.ctx.storage.kv.get("revoked")) return false;
+		const epoch = this.ctx.storage.kv.get("accessEpoch");
 		const permitted = await this.permitted(email);
+		if (epoch !== this.ctx.storage.kv.get("accessEpoch")) return false;
 		if (this.ctx.storage.kv.get("revoked") || this.profile()?.email !== email) return false;
 		if (permitted) return true;
-		this.sql.exec("DELETE FROM logins");
-		this.sql.exec("UPDATE schedules SET next = NULL, settings = json_set(settings, '$.on', json('false')) WHERE settings IS NOT NULL");
-		this.ctx.storage.kv.put("revoked", "pending");
+		this.invalidateAccess();
 		return false;
 	}
 
-	// Also reach dormant accounts. Only wake running sessions, including threads and scheduled runs.
-	// Stop sessions before sleeping their private runners so they can finish saving their work.
-	async reconcileAccess(user: string) {
-		if (await this.invited() || this.ctx.storage.kv.get("revoked") !== "pending") return;
-		const active = this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE running = 1").toArray();
-		await Promise.all([
-			...this.slackTeams().map(team => this.env.SLACK.getByName(team).cancelPending(user)),
-			...active.map(({ id }) => this.env.SESSION.getByName(id).revoke()),
+	private invalidateAccess() {
+		this.ctx.storage.kv.put("accessEpoch", crypto.randomUUID());
+		this.sql.exec("DELETE FROM logins");
+		this.sql.exec("UPDATE schedules SET next = NULL, settings = json_set(settings, '$.on', json('false')) WHERE settings IS NOT NULL");
+		this.ctx.storage.kv.put("revoked", "pending");
+	}
+
+	// Share a single sweep across admin requests, sign-ins and cron. Drain every
+	// outstanding RPC before admitting a retry or a fresh login.
+	private cleanup?: Promise<void>;
+
+	async reconcileAccess(user: string, removal?: number) {
+		const kv = this.ctx.storage.kv;
+		// A directory removal can arrive during the very first login, before
+		// there is a profile. Ignore late copies after a successful retry.
+		if (removal && removal > (kv.get<number>("lastRemoval") ?? 0)) {
+			kv.put("lastRemoval", removal);
+			this.invalidateAccess();
+		} else if (await this.invited()) return false;
+		if (kv.get("revoked") === "pending") {
+			this.cleanup ??= this.stopWork(user).finally(() => { this.cleanup = undefined; });
+			await this.cleanup;
+		}
+		return kv.get("revoked") === "done";
+	}
+
+	private async stopWork(user: string) {
+		// Idle sessions can hold streams, warm machines and Macs. A failed RPC
+		// may already have cleared running, so enumerate them all on every retry.
+		const sessions = this.sql.exec<{ id: string }>("SELECT id FROM sessions").toArray();
+		const stopped = await Promise.allSettled([
+			...this.slackTeams().map(async team => this.env.SLACK.getByName(team).cancelPending(user)),
+			...sessions.map(async ({ id }) => this.env.SESSION.getByName(id).revoke()),
 		]);
-		if (this.ctx.storage.kv.get("revoked") !== "pending") return;
-		await Promise.all(plansFor(this.env, user).map(({ id }) => privateHome(this.env, id).getByName(user).sleep()));
-		if (this.ctx.storage.kv.get("revoked") === "pending") this.ctx.storage.kv.put("revoked", "done");
+		// Finish checkpoint attempts before shutting down the shared homes,
+		// including a provider that has since been disabled.
+		const homes = await Promise.allSettled(PROVIDERS.map(async ({ id }) => {
+			const home = privateHome(this.env, id);
+			if (home || enabled(this.env, user, id)) await home.getByName(user).sleep();
+		}));
+		if ([...stopped, ...homes].some(result => result.status === "rejected")) throw new Error("Account cleanup incomplete.");
+		this.ctx.storage.kv.put("revoked", "done");
 	}
 
 	async authenticate(secret: string): Promise<boolean> {
@@ -233,9 +265,11 @@ export class Registry extends DurableObject<Env> {
 	// A retired model or a disconnected plan can still be in a saved schedule or conversation.
 	async requirePlan(user: string, model: Preferences["model"]) {
 		if (!await this.invited()) return { error: "This account no longer has access." };
+		const epoch = this.ctx.storage.kv.get("accessEpoch");
 		const plan = planFor(model);
 		if (!plan) return { error: "This model is no longer available." };
 		if ((await this.planInfo(user, plan.id))?.state !== "connected") return { error: `Connect ${plan.name} in tiny-harness.` };
+		if (this.ctx.storage.kv.get("revoked") || epoch !== this.ctx.storage.kv.get("accessEpoch")) return { error: "This account no longer has access." };
 		return { provider: plan.id };
 	}
 
@@ -414,6 +448,7 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	create(options: NewSession, source?: { schedule: string; title: string } | { slackThread: string; title: string }) {
+		if (this.ctx.storage.kv.get("revoked")) return;
 		const { projectId } = options;
 		const project = projectId ? this.activeProject(projectId) : undefined;
 		if (projectId && !project) return;
@@ -687,6 +722,7 @@ export class Registry extends DurableObject<Env> {
 	// The person's own schedule or change. It takes effect at once and replaces a proposal that was waiting.
 	// `user` is this account's ID, which the registry needs when it starts a run by itself.
 	async scheduleSave(user: string, id: string | null, settings: ScheduleSettings): Promise<ScheduleInfo | { error: string }> {
+		if (this.ctx.storage.kv.get("revoked")) return { error: "This account no longer has access." };
 		this.ctx.storage.kv.put("user", user);
 		if (settings.projectId && !this.activeProject(settings.projectId)) return { error: "This project is no longer available." };
 		if (id ? !this.scheduleRow(id) : this.scheduleCount() >= MAX_SCHEDULES) return { error: id ? "No such schedule." : `An account holds up to ${MAX_SCHEDULES} schedules. Delete one first.` };
@@ -819,6 +855,7 @@ export class Registry extends DurableObject<Env> {
 	// Reserve the run before asking a private runner about its connection. Otherwise Run now and the
 	// alarm could both see an idle schedule. Only an automatic run has a due time and can be skipped.
 	private async start(id: string, settings: ScheduleSettings, at?: number): Promise<number | { error: string }> {
+		const epoch = this.ctx.storage.kv.get("accessEpoch");
 		const run = this.sql.exec<{ id: number }>("INSERT INTO runs (schedule_id, at, state, started_at) VALUES (?, ?, 'running', ?) RETURNING id", id, at ?? Date.now(), Date.now()).one().id;
 		const failed = (reason: string | null, session: string | null) =>
 			this.sql.exec("UPDATE runs SET state = 'failed', reason = ?, session_id = ?, ended_at = ? WHERE id = ? AND state = 'running'", reason, session, Date.now(), run);
@@ -838,6 +875,10 @@ export class Registry extends DurableObject<Env> {
 			}
 			// Which connections are usable does not depend on the deployment's OAuth apps, so none are passed.
 			const connections = projectId ? await this.env.REGISTRY.getByName(connectionRegistry(user, projectId)).mcpUsable({}) : undefined;
+			if (epoch !== this.ctx.storage.kv.get("accessEpoch")) {
+				failed("This account lost access.", null);
+				return run;
+			}
 			if (!this.scheduleRow(id)) return { error: "No such schedule." };
 			const created = this.create({ projectId, model, effort, connections }, { schedule: id, title: settings.name });
 			if (!created) throw new Error("The project is gone.");

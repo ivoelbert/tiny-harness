@@ -577,7 +577,9 @@ test("a Mac outlives the agent turn, but not the idle timeout or an explicit sto
 });
 
 test("two invited accounts sync files, fetch artifacts and control independent Mac desktops", async t => {
-	const { a, b, one, two, allow } = invitedPair();
+	const { a, b, one, two, change, guest } = await managedPair();
+	await change("migrate");
+	const pendingCleanup = async action => (await (await change(action)).json()).accounts.find(row => row.email === guest.email).pending;
 	const token = crypto.randomUUID(), ledger = spending();
 	const machines = new Map(), sockets = new Map();
 	// Only the runtime upgrade and Namespace are synthetic. Use the real account,
@@ -670,14 +672,14 @@ test("two invited accounts sync files, fetch artifacts and control independent M
 		};
 		return { id, session, run, get, desktop, socket };
 	}
-	const [x, y] = await Promise.all([account(one, a, "a@example.org", "alpha"), account(two, b, "b@example.org", "beta")]);
+	const [x, y] = await Promise.all([account(two, b, "b@example.org", "alpha"), account(one, a, "a@example.org", "beta")]);
 	assert.deepEqual((await Promise.all([x.run(), y.run()])).map(r => r.status), [200, 200]);
 	assert.equal(machines.size, 2);
 	assert.deepEqual(await Promise.all([x.get(), y.get()]), ["alpha", "beta"]);
 	assert.deepEqual(await (await x.desktop("/desktop")).json(), { username: "user", password: "alpha" });
 	assert.deepEqual(await (await y.desktop("/desktop")).json(), { username: "user", password: "beta" });
 	for (const action of ["/desktop", "/socket", "/heartbeat", ""]) assert.equal((await x.desktop(action, y.id)).status, 404);
-	assert.equal((await x.session.macCommand(b, "file", "/tmp/result")).status, 403);
+	assert.equal((await x.session.macCommand(a, "file", "/tmp/result")).status, 403);
 	const [first, other] = await Promise.all([x.socket(), y.socket()]);
 	first.browser.receive("keys");
 	other.upstream.receive("pixels");
@@ -693,26 +695,25 @@ test("two invited accounts sync files, fetch artifacts and control independent M
 	delaySocket = true;
 	const pending = x.desktop("/socket");
 	const connecting = await opening.promise;
-	await one.finish(x.id);
-	allow("b@example.org");
+	await two.finish(x.id);
 	failDestroy = true;
-	await assert.rejects(x.session.revoke(), /shutdown/);
+	assert.equal(await pendingCleanup("revoke"), true);
 	assert.ok(active.browser.closed && active.upstream.closed);
 	release.resolve();
 	assert.equal((await pending).status, 409);
 	assert.ok(connecting.closed);
-	assert.equal(one.machine(x.id).running, false);
+	assert.equal(two.machine(x.id).running, false);
 	assert.equal((await x.desktop("/desktop")).status, 401);
-	assert.equal(one.store(x.id).get("mac").stopping, true);
+	assert.equal(two.store(x.id).get("mac").stopping, true);
 	failDestroy = false;
-	await one.restart(x.id).revoke();
-	await one.get(x.id).revoke();
+	two.restart(x.id);
+	assert.equal(await pendingCleanup("retry"), false);
 	assert.equal(machines.size, 1);
 	assert.equal(await y.get(), "beta");
 	assert.ok(!other.upstream.closed && !other.browser.closed);
 	other.browser.receive("continue");
 	assert.deepEqual(other.upstream.sent, ["continue"]);
-	two.env.SPENDING = { getByName: () => ({ reserve: () => "Limit reached.", closeMac() {} }) };
+	one.env.SPENDING = { getByName: () => ({ reserve: () => "Limit reached.", closeMac() {} }) };
 	assert.equal((await y.desktop("")).status, 200);
 	assert.equal(machines.size, 0);
 	assert.ok(other.browser.closed && other.upstream.closed);
@@ -1389,6 +1390,252 @@ test("migration preserves individual logins, freezes domain-only accounts for re
 	assert.equal(await one.registry.authenticate(alice), false);
 	assert.equal(await two.registry.authenticate(bob), false);
 	assert.equal(accounts.access("owner@example.org"), "admin");
+});
+
+// The family fixtures already have stable user IDs. Link those exact IDs in
+// the real SQLite directory so the admin routes can find both registries.
+function linkAccount(directory, user, email) {
+	const sql = directory.ctx.storage.sql;
+	sql.exec("INSERT INTO users VALUES (?, ?, ?)", user, email, Date.now());
+	sql.exec("INSERT INTO identities VALUES ('google', ?, ?)", email, user);
+	return { provider: "google", subject: email, email };
+}
+
+async function managedPair() {
+	const pair = invitedPair();
+	const { a, b, one, two, shared } = pair;
+	const directory = shared.ACCOUNTS.getByName("main");
+	const owner = linkAccount(directory, a, "a@example.org");
+	const guest = linkAccount(directory, b, "b@example.org");
+	directory.setOwner(owner.email);
+	const [admin, web, native] = await Promise.all([
+		one.registry.signedIn(owner, a), two.registry.signedIn(guest, b), two.registry.signedIn(guest, b),
+	]);
+	const call = (headers, data?, path = "invitations") => worker.fetch(new Request("https://h.example/api/" + path, {
+		method: data ? "POST" : "GET", headers, body: JSON.stringify(data),
+	}), shared, {});
+	const manage = (data?, path?) => call({ authorization: "Bearer " + a + "." + admin }, data, path);
+	const read = async () => (await manage()).json();
+	const change = async (action, email = guest.email) => manage({ action, email, revision: (await read()).revision });
+	const browser = { cookie: "__Host-th-session=" + b + "." + web };
+	const phone = { authorization: "Bearer " + b + "." + native };
+	return { ...pair, directory, owner, guest, call, manage, read, change, browser, phone };
+}
+
+test("invitations are owner-only with or without billing and import individual grants just once", async () => {
+	const { owner, guest, allow, shared, directory, b, call, manage, read, change, browser, phone } = await managedPair();
+	const initial = await read();
+	allow(owner.email + " @example.org");
+	assert.equal((await manage()).status, 409);
+	assert.equal((await manage({ action: "migrate", revision: initial.revision })).status, 409);
+	allow(owner.email + ", " + guest.email + ", waiting@example.org");
+	assert.equal((await (await manage(undefined, "me")).json()).admin, true);
+	assert.equal((await read()).managed, false);
+	const list = await (await change("migrate")).json();
+	assert.equal(list.managed, true);
+	assert.deepEqual(list.accounts.map(row => row.state), ["owner", "active", "invited"]);
+	allow("attacker@example.org,waiting@example.org");
+	assert.equal(directory.access("attacker@example.org"), "denied");
+	assert.equal((await change("revoke", owner.email)).status, 409);
+	for (const email of ["@example.org", "*@example.org", "x@example.org,y@example.org", {}, null]) {
+		assert.equal((await change("invite", email)).status, 400);
+	}
+	for (const headers of [phone, browser]) {
+		assert.equal((await (await call(headers, undefined, "me")).json()).admin, false);
+		assert.equal((await call(headers)).status, 403);
+		for (const action of ["migrate", "invite", "revoke", "retry"]) {
+			assert.equal((await call(headers, { action, email: owner.email, revision: list.revision, user: owner.email })).status, 403);
+		}
+	}
+	assert.equal(directory.isAdmin(b), false);
+	assert.equal((await change("revoke", "waiting@example.org")).status, 200);
+	assert.equal(directory.access("waiting@example.org"), "denied");
+	assert.equal((await change("invite", " NEW@example.org ")).status, 200);
+	assert.equal(directory.access("new@example.org"), "invited");
+	assert.equal((await manage({ action: "invite", email: "waiting@example.org", revision: list.revision })).status, 409);
+	assert.equal((await change("migrate")).status, 200);
+	assert.equal(directory.access("waiting@example.org"), "denied");
+	Object.assign(shared, { BILLING_USER_ID: b, BILLING_ACCOUNT_ID: "test", BILLING_API_TOKEN: "test" });
+	const viewer = await (await call(browser, undefined, "me")).json();
+	assert.equal(viewer.billing, true);
+	assert.equal(viewer.admin, false);
+	assert.equal((await call(browser)).status, 403);
+	directory.ctx.storage.kv.delete("invitations");
+	const restart = new Accounts(directory.ctx, shared);
+	assert.throws(() => restart.access("waiting@example.org"), /Missing/);
+	assert.equal(restart.access(owner.email), "admin");
+});
+
+test("a pending invitation cannot be canceled by a stale client after the first verified sign-in", async () => {
+	const { change, manage, directory, allow } = await managedPair();
+	const email = "new@example.org";
+	allow("a@example.org,b@example.org," + email);
+	const preview = await (await change("migrate")).json();
+	assert.ok(directory.signIn({ provider: "github", subject: "new", email }).user);
+	const stale = await manage({ action: "revoke", email, revision: preview.revision });
+	assert.equal(stale.status, 409);
+	assert.equal(directory.access(email), "invited");
+});
+
+test("an interrupted admin revocation stays denied through restarts, retries idle sessions and requires fresh login", async t => {
+	const { a, b, one, two, shared, directory, guest, call, browser, phone, change, read, allow } = await managedPair();
+	await change("migrate");
+	allow(guest.email);
+	const stale = directory.signIn(guest);
+	const row = list => list.accounts.find(account => account.email === guest.email);
+	await Promise.all([one, two].map(f => f.get(f.root).send(message("first"), f.root)));
+	await two.get(two.root).send(message("later"), two.root);
+	const { id: thread } = await (await two.api(two.root, "", { name: "Check", prompt: "Review" })).json();
+	const schedule = await two.registry.scheduleSave(b, null, { ...daily, projectId: null, model: "opus", effort: "high", on: true, timezone: "UTC" });
+	const run = await two.registry.scheduleRun(schedule.id);
+	const idle = two.registry.create({ projectId: null }).session.id;
+	two.get(idle).setOwner(b, { provider: "claude" });
+	const idleStop = t.mock.method(two.get(idle), "revoke");
+	const root = two.get(two.root);
+	const stop = root.revoke.bind(root);
+	const started = Promise.withResolvers(), finish = Promise.withResolvers();
+	const fault = t.mock.method(root, "revoke", async () => {
+		await stop();
+		started.resolve();
+		await finish.promise;
+		throw new Error("private failure after stop");
+	});
+	const changing = change("revoke");
+	await started.promise;
+	assert.equal(row(await read()).pending, true);
+	assert.equal((await change("invite")).status, 409);
+	assert.equal(directory.setOwner(guest.email), "pending");
+	assert.ok(directory.signIn(guest).refused);
+	for (const headers of [browser, phone]) assert.equal((await call(headers, undefined, "me")).status, 401);
+	assert.equal(one.get(one.root).reply().state, "running");
+	assert.equal(one.home.running, true);
+	finish.resolve();
+	const failure = await (await changing).json();
+	assert.deepEqual(row(failure), { email: guest.email, pending: true, state: "revoked" });
+	assert.doesNotMatch(JSON.stringify(failure), /private failure/);
+	for (const id of [two.root, thread, run.session]) assert.equal(two.get(id).reply().state, "stopped");
+	assert.equal(two.home.running, false);
+	assert.ok(two.events().some(event => event.type === "harness.unqueued"));
+	assert.equal(two.registry.schedules()[0].next, null);
+	assert.equal(two.registryStore.kv.get("revoked"), "pending");
+	fault.mock.restore();
+	const restarted = new Accounts(directory.ctx, shared);
+	shared.ACCOUNTS.getByName = () => restarted;
+	two.registry = new Registry(two.registry.ctx, two.env);
+	assert.equal((await change("invite")).status, 409);
+	const retried = t.mock.method(root, "revoke");
+	const result = await (await change("retry")).json();
+	assert.equal(row(result).pending, false);
+	assert.equal(retried.mock.callCount(), 1);
+	assert.equal(idleStop.mock.callCount(), 2);
+	assert.equal((await change("invite")).status, 200);
+	assert.equal(row(await read()).state, "invited");
+	assert.equal(await two.registry.invited(), false);
+	assert.equal(await two.registry.signedIn(guest, b, stale.generation), undefined);
+	const fresh = restarted.signIn(guest);
+	assert.equal(fresh.user, b);
+	const token = await two.registry.signedIn(guest, b, fresh.generation);
+	assert.ok(await two.registry.authenticate(token));
+	for (const headers of [browser, phone]) assert.equal((await call(headers, undefined, "me")).status, 401);
+	assert.equal(two.registry.schedules()[0].settings.on, false);
+	// A late duplicate removal cannot stop the fresh login.
+	await two.registry.reconcileAccess(b, fresh.generation);
+	assert.ok(await two.registry.authenticate(token));
+	assert.equal(row(await read()).state, "active");
+	assert.equal(two.registry.list().length, 4);
+	assert.ok(two.claude.info());
+	assert.equal((await root.send(message("again"), two.root)).accepted, true);
+	assert.equal(two.machine().cli.launches.length, 2);
+	assert.match(two.machine().cli.launches[1], /again$/);
+	const audit = restarted.ctx.storage.sql.exec("SELECT * FROM access_log WHERE email = ? ORDER BY id", guest.email).toArray();
+	assert.deepEqual(audit.map(row => row.action), ["import", "revoke", "retry", "invite", "active"]);
+	assert.ok(audit.slice(0, 4).every(row => row.actor === a && row.at > 0));
+	assert.ok(audit[1].completed_at >= audit[1].at);
+});
+
+test("cron retries a lost registry response and failures sleeping disabled private runners", async t => {
+	const { b, two, shared, change, read, guest } = await managedPair();
+	await change("migrate");
+	const pending = async () => (await read()).accounts.find(account => account.email === guest.email).pending;
+	const unavailable = t.mock.method(two.registry, "reconcileAccess", async () => { throw new Error("offline"); });
+	await change("revoke");
+	assert.ok(await pending());
+	unavailable.mock.restore();
+	const calls = [];
+	for (const binding of ["CODEX", "GEMINI"]) {
+		two.env[binding] = { getByName: user => ({ sleep() {
+			assert.equal(user, b);
+			calls.push(binding);
+			if (calls.length === 1) throw new Error("restart");
+		} }) };
+	}
+	const sweep = () => worker.fetch(new Request("https://h.example/ops/access", {
+		method: "POST", headers: { authorization: "Bearer " + shared.OPERATOR_KEY },
+	}), shared, {});
+	assert.equal((await sweep()).status, 503);
+	assert.ok(await pending());
+	const tasks = [];
+	await worker.scheduled({}, shared, { waitUntil: task => tasks.push(task) });
+	await Promise.all(tasks);
+	assert.equal(await pending(), false);
+	assert.deepEqual(calls.sort(), ["CODEX", "CODEX", "GEMINI", "GEMINI"]);
+});
+
+for (const Agent of [Gemini, Codex]) test(`admin revocation stops ${Agent.name} work, preserving its private home for a fresh login`, async () => {
+	const { b, one, two, guest, change, directory } = await managedPair();
+	const { request, runner, connect, restartRunner, registry, get } = await personalRunner(Agent, two, guest.email);
+	await change("migrate");
+	if (Agent === Codex) {
+		await connectCodex(request, runner);
+	} else await connect();
+	const model = Agent === Codex ? "gpt-6.3-astra" : "neon";
+	const { id } = await (await request("sessions", { model, effort: "high" })).json();
+	const path = `sessions/${id}/messages`;
+	assert.equal((await request(path, { text: "first" })).status, 202);
+	assert.equal((await request(path, { text: "later", queue: true })).status, 202);
+	await one.get(one.root).send(message("unrelated"), one.root);
+	const list = await (await change("revoke")).json();
+	assert.equal(list.accounts.find(row => row.email === guest.email).pending, false);
+	assert.equal((await request(path, { text: "denied" })).status, 401);
+	assert.equal(get(id).reply().state, "stopped");
+	assert.equal(runner.running, false);
+	assert.equal(runner.launches.length, 1);
+	assert.equal(one.get(one.root).reply().state, "running");
+	restartRunner();
+	await change("invite");
+	assert.equal((await request(path, { text: "still denied" })).status, 401);
+	const fresh = directory.signIn(guest);
+	const token = await registry.signedIn(guest, b, fresh.generation);
+	assert.ok(await registry.authenticate(token));
+	assert.ok((await registry.requirePlan(b, model)).provider);
+	assert.equal((await get(id).send({ text: "again", model, effort: "high" }, id)).accepted, true);
+	assert.equal(runner.launches.length, 2);
+});
+
+test("admin revocation drops Slack requests before and during suspension", async t => {
+	const { user, env, one, link, tick, mention, sessions, registry } = await slackFixture(t);
+	const directory = env.ACCOUNTS.getByName("main");
+	const guest = linkAccount(directory, user, "me@example.org");
+	directory.setOwner("admin@example.org");
+	const { user: admin } = directory.signIn({ email: "admin@example.org", provider: "google", subject: "admin" });
+	directory.migrateAccess(admin);
+	await link(one);
+	await mention("2.0", "Queued");
+	const change = action => directory.changeInvitation(admin, { action, email: guest.email, revision: directory.invitationList(admin).revision });
+	const slack = env.SLACK.getByName("T1");
+	const failure = t.mock.method(slack, "cancelPending", () => { throw new Error("lost Slack RPC"); });
+	const failed = await change("revoke");
+	assert.equal(failed.accounts.find(row => row.email === guest.email).pending, true);
+	failure.mock.restore();
+	await change("retry");
+	await mention("2.1", "During suspension");
+	await change("invite");
+	await registry.signedIn(guest, user);
+	await tick();
+	assert.deepEqual(sessions(), []);
+	await mention("2.2", "Fresh");
+	await tick();
+	assert.equal(sessions().length, 1);
 });
 
 test("an unavailable lookup blocks web, workspace and a due schedule without revoking the account", async t => {

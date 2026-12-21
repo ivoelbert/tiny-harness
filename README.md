@@ -244,7 +244,11 @@ npm run sign-in github   # callback URL: <your address>/auth/github/callback
 
 **Before upgrading**, replace any `@domain` entries with the specific people who should keep access, including yourself. An old domain rule grants no access. Accounts covered only by that rule are blocked, with logins and schedules preserved until you resolve the list. If you are locked out, the operator can set the owner even while the list needs repair.
 
-To revoke access, replace the list. Once the change is live, send an operator-authenticated `POST /ops/access` with no body to apply it to all accounts, including inactive ones. This works even after removing the last invitation. Wait for success before adding someone back. The Worker also checks every 30 minutes. A removal reversed between checks may go unnoticed.
+**Manage invitations** from the owner's account menu on web, Mac or iPhone. Review the list and choose **Import invitations** once. This permanently switches the directory to managed access. Existing individual grants and the owner remain in place. Even an empty managed list takes precedence over `ALLOWED_EMAILS`. Keep the secret current until import, then it can be removed.
+
+Enter one address per invitation and share the app link yourself. Google or GitHub must verify the address at sign-in. Cancel an unused invitation or revoke an active account. Access ends immediately. If cleanup is pending, choose **Retry** before reinviting the person. The Worker also retries every 30 minutes. The directory records each change, the actor, time and revocation completion in its `access_log`.
+
+Before import, replace the secret list to revoke access. An operator-authenticated `POST /ops/access` with no body applies current access to all accounts, including inactive ones, both before and after import. Wait for success before adding anyone back. A secret removal reversed between checks may go unnoticed.
 
 API requests and scheduled starts check access independently. Active sessions and setup terminals check every 15 seconds, and idle workspaces check at least once a minute. A temporary lookup failure blocks access and can interrupt work. Logins and schedules survive the outage. Revocation invalidates existing sign-ins, stops work and queued replies, and switches off schedules. A fresh sign-in after reinvitation keeps the saved work and private CLI homes. Schedules stay off until the account owner enables them again.
 

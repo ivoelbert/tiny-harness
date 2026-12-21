@@ -4,6 +4,8 @@ import { DurableObject } from "cloudflare:workers";
 import type { CleanupReport } from "./snapshots";
 import { addressOf, invitations, type Identity } from "./signin";
 
+export type InvitationChange = { action?: unknown; email?: unknown; revision?: unknown };
+
 export class Accounts extends DurableObject<Env> {
 	private readonly sql: SqlStorage;
 
@@ -25,6 +27,11 @@ export class Accounts extends DurableObject<Env> {
 				PRIMARY KEY (provider, subject)
 			)`,
 		);
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS access_log (
+			id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL,
+			email TEXT NOT NULL, at INTEGER NOT NULL, completed_at INTEGER
+		)`);
+		this.sql.exec("CREATE INDEX IF NOT EXISTS changes_by_address ON access_log(email, id)");
 		const initial = (env as { INITIAL_OWNER_EMAIL?: string }).INITIAL_OWNER_EMAIL;
 		if (initial !== undefined) this.initializeOwner(initial);
 	}
@@ -34,7 +41,7 @@ export class Accounts extends DurableObject<Env> {
 	private initializeOwner(value: string) {
 		const email = addressOf(value);
 		const kv = this.ctx.storage.kv;
-		if (kv.get("owner") !== undefined || kv.get("invitations") !== undefined) return;
+		if (kv.get("owner") !== undefined || kv.get("invitations") !== undefined || this.imported()) return;
 		try {
 			if (!email || !this.legacy().emails.has(email)) {
 				console.warn("Initial owner setup requires an individual invitation.");
@@ -51,15 +58,15 @@ export class Accounts extends DurableObject<Env> {
 			console.warn("Initial owner setup requires an existing verified account.");
 			return;
 		}
-		kv.put("owner", email);
+		this.setOwner(email);
 		console.log("Initial owner registered.");
 	}
 
 	// One authority for sign-in, existing credentials and unattended work. A
 	// failed lookup throws. Only a definite denial may trigger revocation.
-	access(value: string): "admin" | "invited" | "denied" {
+	access(value: string, generation?: number): "admin" | "invited" | "denied" {
 		const email = addressOf(value);
-		if (!email) return "denied";
+		if (!email || (generation !== undefined && generation !== this.generation(email))) return "denied";
 		if (email === this.ctx.storage.kv.get<string>("owner")) return "admin";
 		const managed = this.managed();
 		if (managed !== undefined) return managed.includes(email) ? "invited" : "denied";
@@ -71,8 +78,16 @@ export class Accounts extends DurableObject<Env> {
 		return "denied";
 	}
 
+	private imported() {
+		return this.sql.exec("SELECT 1 FROM access_log WHERE action = 'migrate' LIMIT 1").toArray().length > 0;
+	}
+
 	private managed() {
 		const list = this.ctx.storage.kv.get<string[]>("invitations");
+		// Loss of the managed list must never reactivate the deployment secret.
+		if (list === undefined && this.imported()) {
+			throw new Error("Missing invitations.");
+		}
 		if (list !== undefined && (!Array.isArray(list) || !list.every(entry => typeof entry === "string" && addressOf(entry) === entry))) {
 			throw new Error("Unreadable invitations.");
 		}
@@ -88,6 +103,12 @@ export class Accounts extends DurableObject<Env> {
 	setOwner(value: string) {
 		const owner = addressOf(value);
 		if (!owner) return false;
+		if (this.pending(owner)) return "pending";
+		const previous = this.ctx.storage.kv.get<string>("owner");
+		if (owner === previous) return true;
+		const managed = this.ctx.storage.kv.get<string[]>("invitations");
+		if (previous && Array.isArray(managed) && !managed.includes(previous)) this.remove("operator", previous);
+		this.record("operator", "owner", owner);
 		this.ctx.storage.kv.put("owner", owner);
 		return true;
 	}
@@ -107,24 +128,132 @@ export class Accounts extends DurableObject<Env> {
 		if (managed !== undefined) return { count: managed.length };
 		const { emails, domains } = this.legacy();
 		if (domains.size) return { error: "Replace domain rules with individual addresses." };
+		this.record(user, "migrate", this.ctx.storage.kv.get<string>("owner")!);
+		for (const email of emails) this.record(user, "import", email);
+		for (const { email } of this.sql.exec<{ email: string }>("SELECT email FROM users").toArray()) {
+			if (!emails.has(email) && email !== this.ctx.storage.kv.get("owner")) this.remove(user, email);
+		}
 		this.ctx.storage.kv.put("invitations", [...emails]);
 		return { count: emails.size };
 	}
 
+	private record(actor: string, action: string, email: string) {
+		this.sql.exec("INSERT INTO access_log (actor, action, email, at) VALUES (?, ?, ?, ?)", actor, action, email, Date.now());
+	}
+
+	private remove(actor: string, email: string) {
+		const known = this.sql.exec("SELECT 1 FROM users WHERE email = ?", email).toArray().length;
+		this.record(actor, known ? "revoke" : "cancel", email);
+	}
+
+	private pending(email: string) {
+		return this.sql.exec<{ id: number }>("SELECT id FROM access_log WHERE email = ? AND action = 'revoke' AND completed_at IS NULL", email).toArray()[0];
+	}
+
+	private generation(email: string) {
+		return this.sql.exec<{ generation: number }>("SELECT coalesce(max(id), 0) AS generation FROM access_log WHERE email = ? AND action = 'revoke'", email).one().generation;
+	}
+
+	private revision() {
+		return this.sql.exec<{ revision: number }>("SELECT coalesce(max(id), 0) AS revision FROM access_log").one().revision;
+	}
+
+	// Only expose the directory. No account IDs, identities or workspace data leave this object.
+	invitationList(user: string) {
+		if (!this.isAdmin(user)) return { error: "Administrator access required.", status: 403 };
+		const managed = this.managed();
+		const legacy = managed === undefined ? this.legacy() : undefined;
+		if (legacy?.domains.size) return { error: "Replace domain rules with individual addresses.", status: 409 };
+		const owner = this.ctx.storage.kv.get<string>("owner")!;
+		const grants = new Set(managed ?? legacy?.emails);
+		const known = new Set(this.sql.exec<{ email: string }>("SELECT email FROM users").toArray().map(row => row.email));
+		const latest = this.sql.exec<{ email: string; action: string }>(
+			"SELECT email, action FROM access_log WHERE id IN (SELECT max(id) FROM access_log GROUP BY email)",
+		).toArray();
+		const changes = new Map(latest.map(row => [row.email, row.action]));
+		const pending = new Set(this.sql.exec<{ email: string }>(
+			"SELECT email FROM access_log WHERE action = 'revoke' AND completed_at IS NULL",
+		).toArray().map(row => row.email));
+		const addresses = new Set([owner, ...grants, ...known, ...changes.keys()]);
+		const accounts = [...addresses].sort((a, b) => a === owner ? -1 : b === owner ? 1 : a.localeCompare(b)).map(email => ({
+			email, pending: pending.has(email),
+			state: email === owner ? "owner" : !grants.has(email) ? "revoked"
+				: known.has(email) && changes.get(email) !== "invite" ? "active" : "invited",
+		}));
+		return { accounts, managed: managed !== undefined, revision: this.revision() };
+	}
+
+	async changeInvitation(user: string, change: InvitationChange | null) {
+		if (!this.isAdmin(user)) return { error: "Administrator access required.", status: 403 };
+		if (!change || change.revision !== this.revision()) return { error: "Invitations changed. Refresh and try again.", status: 409 };
+		const { action } = change;
+		if (action === "migrate") {
+			if (this.managed() !== undefined) return this.invitationList(user);
+			const result = this.migrateAccess(user);
+			if (result.error) return { error: result.error, status: 409 };
+			await Promise.allSettled(this.users().map(id => this.reconcile(id)));
+			return this.invitationList(user);
+		}
+		const grants = this.managed();
+		if (!grants) return { error: "Import existing invitations first.", status: 409 };
+		const email = addressOf(change.email);
+		if (!email || (action === "invite" && email.length > 254)) return { error: "Enter one email address.", status: 400 };
+		if (email === this.ctx.storage.kv.get("owner")) return { error: "The owner must keep access.", status: 409 };
+		const pending = this.pending(email);
+		if (action === "retry" && pending) {
+			this.record(user, "retry", email);
+		} else if (pending) {
+			return { error: "Retry cleanup before inviting this person.", status: 409 };
+		} else if (action === "invite" && !grants.includes(email)) {
+			this.record(user, "invite", email);
+			this.ctx.storage.kv.put("invitations", [...grants, email]);
+		} else if (action === "revoke" && grants.includes(email)) {
+			this.remove(user, email);
+			this.ctx.storage.kv.put("invitations", grants.filter(entry => entry !== email));
+		} else {
+			return { error: "Check the invitation and try again.", status: 409 };
+		}
+		// Deny and record the outstanding work synchronously, before the first RPC.
+		// A lost reply leaves a retry button and the cron can finish the same operation.
+		if (this.pending(email)) {
+			const { id } = this.sql.exec<{ id: string }>("SELECT id FROM users WHERE email = ?", email).one();
+			await this.reconcile(id).catch(() => {});
+		}
+		return this.invitationList(user);
+	}
+
+	async reconcile(user: string) {
+		const [account] = this.sql.exec<{ email: string }>("SELECT email FROM users WHERE id = ?", user).toArray();
+		const pending = account && this.pending(account.email);
+		const done = await this.env.REGISTRY.getByName(user).reconcileAccess(user, pending?.id);
+		if (pending && done) {
+			this.sql.exec("UPDATE access_log SET completed_at = ? WHERE id = ? AND completed_at IS NULL", Date.now(), pending.id);
+		}
+	}
+
+	private signed(user: string, email: string, first = false) {
+		const [last] = this.sql.exec("SELECT action FROM access_log WHERE email = ? ORDER BY id DESC LIMIT 1", email).toArray();
+		// Bump the revision when an invitation becomes active. A stale Cancel
+		// button must never revoke someone who has since signed in.
+		if (last?.action === "invite" || (first && last?.action === "import")) this.record(user, "active", email);
+		return { user, generation: this.generation(email) };
+	}
+
 	// A linked provider changing its address must never transfer another
 	// invitation or administrator privileges to the old account and its tokens.
-	signIn(identity: Identity): { user: string } | { refused: "not-invited" } {
+	signIn(identity: Identity): { user: string; generation: number } | { refused: "not-invited" } {
 		const email = addressOf(identity.email);
 		if (!email || this.access(email) === "denied") return { refused: "not-invited" };
 		const [known] = this.sql.exec<{ user_id: string; email: string }>("SELECT user_id, email FROM identities JOIN users ON users.id = user_id WHERE provider = ? AND subject = ?", identity.provider, identity.subject).toArray();
-		if (known) return known.email === email ? { user: known.user_id } : { refused: "not-invited" };
+		if (known) return known.email === email ? this.signed(known.user_id, email) : { refused: "not-invited" };
 		let [user] = this.sql.exec<{ id: string }>("SELECT id FROM users WHERE email = ?", email).toArray();
+		const first = !user;
 		if (!user) {
 			user = { id: crypto.randomUUID() };
 			this.sql.exec("INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)", user.id, email, Date.now());
 		}
 		this.sql.exec("INSERT INTO identities (provider, subject, user_id) VALUES (?, ?, ?)", identity.provider, identity.subject, user.id);
-		return { user: user.id };
+		return this.signed(user.id, email, first);
 	}
 
 	// Workers AI's allowance is shared by the deployment. Reserve whole seconds

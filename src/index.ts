@@ -1,5 +1,6 @@
 // The Worker: signs people in with Google or GitHub, and routes API requests to the account's registry and its
 // session Durable Objects. Files in public/ are served before this code runs, and they hold no secrets.
+import type { InvitationChange } from "./accounts";
 import { billingAccess, billingConfig, readBilling } from "./billing";
 import { spendingRefusal } from "./spending";
 import { appsOf } from "./catalog";
@@ -172,7 +173,7 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 	try {
 		account = await env.ACCOUNTS.getByName("main").signIn(finished.identity);
 		if ("refused" in account) return back(account.refused, finished.next);
-		secret = await env.REGISTRY.getByName(account.user).signedIn(finished.identity, account.user);
+		secret = await env.REGISTRY.getByName(account.user).signedIn(finished.identity, account.user, account.generation);
 		if (!secret) return back("not-invited", finished.next);
 	} catch {
 		return back("failed", finished.next);
@@ -186,7 +187,7 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 // and let the operator apply the new list immediately, without waiting for client traffic.
 async function reconcileAccess(env: Env) {
 	const users = await env.ACCOUNTS.getByName("main").users();
-	await Promise.all(users.map(user => env.REGISTRY.getByName(user).reconcileAccess(user)));
+	await Promise.all(users.map(user => env.ACCOUNTS.getByName("main").reconcile(user)));
 }
 
 // The operator can inspect sessions and apply the deployment's current email allowlist.
@@ -206,7 +207,9 @@ async function handleOps(request: Request, env: Env, url: URL, collection?: stri
 	}
 	if (url.pathname === "/ops/access/owner" && method === "POST") {
 		const body = await request.json<{ email?: string }>().catch(() => null);
-		if (!body?.email || !await env.ACCOUNTS.getByName("main").setOwner(body.email)) return json({ error: "Enter one verified email address." }, 400);
+		const result = body?.email && await env.ACCOUNTS.getByName("main").setOwner(body.email);
+		if (result === "pending") return json({ error: "Finish cleanup through /ops/access before restoring this owner." }, 409);
+		if (!result) return json({ error: "Enter one verified email address." }, 400);
 		return json({ configured: true });
 	}
 	if (url.pathname === "/ops/access" && method === "POST") {
@@ -332,13 +335,30 @@ export default {
 			return json(result, "error" in result ? 502 : 200);
 		}
 
-		// Plans are connected, ended, or null. Omit personal runners outside their owner's account.
+		if (collection === "invitations" && !id && (method === "GET" || method === "POST")) {
+			const directory = env.ACCOUNTS.getByName("main");
+			try {
+				const result = method === "GET" ? await directory.invitationList(user)
+					: await directory.changeInvitation(user, await request.json<InvitationChange>().catch(() => null));
+				return json(result, result.status);
+			} catch {
+				return accessUnavailable();
+			}
+		}
+
+		// Each enabled plan reports only the signed-in account’s connection.
 		if (collection === "me" && !id && method === "GET") {
 			const [profile, states] = await Promise.all([registry.profile(), registry.planStates(user)]);
 			const access = await billingAccess(env, user);
+			// The administrator also manages invitations on installations without billing.
+			let admin = access === "admin";
+			if (!billingConfig(env)) {
+				try { admin = await env.ACCOUNTS.getByName("main").isAdmin(user); }
+				catch { return accessUnavailable(); }
+			}
 			return json({
 				profile: profile ?? null, providers: plans, ...states, mac: macToken(env) ? true : undefined,
-				billing: access === "admin" || access === "viewer", billingReadOnly: access === "viewer" || undefined,
+				admin, billing: access === "admin" || access === "viewer", billingReadOnly: access === "viewer" || undefined,
 			});
 		}
 

@@ -672,6 +672,17 @@ dialog:not([open])::backdrop { opacity: 0; }
 
 .sheet { flex-direction: column; width: min(600px, calc(100vw - 32px)); max-height: min(780px, calc(100dvh - 48px)); }
 .sheet[open] { display: flex; }
+#invitations { width: min(480px, calc(100vw - 32px)); }
+#invitation-list { display: grid; gap: 12px; min-height: min(340px, 60dvh); align-content: start; }
+#invitation-list:has(.loading) { align-content: center; text-align: center; }
+#invitation-list form, .invitation { display: flex; align-items: center; gap: 10px; }
+#invitation-list input { min-width: 0; flex: 1; }
+.invitation { border-top: 1px solid var(--line); padding-block: 9px; }
+.invitation > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.invitation code { font-size: 13px; }
+.invitation .btn { padding-inline: 8px; }
+.invitation .pending { color: var(--danger); }
+
 .sheet-small { width: min(420px, calc(100vw - 32px)); }
 .sheet-pad { padding: 20px 22px 18px; outline: none; overflow-y: auto; }
 .sheet h2 { margin: 0 0 8px; font: 700 22px/1.15 var(--sans); letter-spacing: -0.03em; text-transform: lowercase; }
@@ -1053,8 +1064,8 @@ select {
 	#bar .icon-btn { width: 40px; height: 40px; justify-content: center; }
 	.side-actions .side-link, .session, .session-group summary, .choices .menu-item { min-height: 42px; }
 	.composer-row .chip { padding: 0 4px; gap: 4px; font-size: 13px; }
-	#billing input, #project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #plan-code { font-size: 16px; }
-	:is(#debug, #library, #channels, #secrets, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
+	#billing input, #invitation-list input, #project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #plan-code { font-size: 16px; }
+	:is(#debug, #invitations, #library, #channels, #secrets, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
 	#library.directory #library-list { margin-inline: 14px; }
 	#library.directory #library-title { font-size: 26px; line-height: 34px; }
 	.library-actions .btn { padding-inline: 6px; gap: 4px; }

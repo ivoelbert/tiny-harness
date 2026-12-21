@@ -102,6 +102,7 @@ struct TinyHarnessApp: App {
 				Button("Connections…") { app.sheet = .connections(nil) }
 					.disabled(!signedIn)
 				if app.me?.billing == true { Button("Spending…") { app.sheet = .billing } }
+				if app.me?.admin == true { Button("Invitations…") { app.sheet = .invitations } }
 				Divider()
 				Button("Sign Out") { Task { await app.signOut() } }
 					.disabled(!signedIn)

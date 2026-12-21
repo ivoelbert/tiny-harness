@@ -24,7 +24,7 @@ enum Launch {
 	}
 
 	// Where the demo starts, so any state can be looked at without clicking to it: TH_DEMO_PLACE is schedules,
-	// projects, or project, and TH_DEMO_SHEET is plans, claude, gemini, codex, settings, connections, billing, project-connections,
+	// projects, or project, and TH_DEMO_SHEET is plans, claude, gemini, codex, settings, connections, billing, invitations, project-connections,
 	// channels, picker, secrets, new-secret, project, new-project, schedule, or new-schedule.
 	static func arrange(_ app: AppModel) {
 		#if DEBUG
@@ -42,6 +42,7 @@ enum Launch {
 		case "settings": app.sheet = .settings
 		case "mac": if app.me?.mac == true, app.shown == "s-flaky" { app.sheet = .mac }
 		case "connections": app.sheet = .connections(nil)
+		case "invitations": if app.me?.admin == true { app.sheet = .invitations }
 		case "billing": if app.me?.billing == true { app.sheet = .billing }
 		case "project-connections": app.sheet = .connections(project)
 		case "channels": if let project { app.sheet = .channels(project) }
