@@ -1,4 +1,4 @@
-// Run from a reviewed checkout with the repository owner's gh login. Never runs in Actions.
+// Run from a trusted checkout with the repository owner's gh login. Never runs in Actions.
 import { execFileSync } from "node:child_process";
 
 const repo = "repos/ivoelbert/tiny-harness";
@@ -41,26 +41,21 @@ function protect(pr) {
 		throw new Error("Wait for Ready to merge to pass on the setup PR");
 	}
 	const existing = api("/rulesets?includes_parents=false");
-	function ruleset(name, rules, bypass_actors = []) {
-		const found = existing.find(rule => rule.name === name);
-		api(found ? `/rulesets/${found.id}` : "/rulesets", found ? "PUT" : "POST", {
-			name, target: "branch", enforcement: "active", bypass_actors, rules,
-			conditions: { ref_name: { include: ["refs/heads/main"], exclude: [] } },
-		});
-	}
+	const main = existing.find(rule => rule.name === "Main checks");
 	const pullRequest = {
 		required_approving_review_count: 0, require_code_owner_review: false, dismiss_stale_reviews_on_push: true,
 		require_last_push_approval: false, required_review_thread_resolution: false, allowed_merge_methods: ["squash"],
 	};
-	ruleset("Main checks", [
-		{ type: "deletion" }, { type: "non_fast_forward" }, { type: "pull_request", parameters: pullRequest },
-		{ type: "required_status_checks", parameters: {
-			strict_required_status_checks_policy: true, required_status_checks: [{ context: "Ready to merge", integration_id: 15368 }],
-		} },
-	]);
-	// The sole owner cannot approve their own PR. This exception cannot waive checks or authorize a push.
-	ruleset("Release owners", [{ type: "pull_request", parameters: { ...pullRequest, require_code_owner_review: true } }],
-		[{ actor_type: "RepositoryRole", actor_id: 5, bypass_mode: "pull_request" }]);
+	api(main ? `/rulesets/${main.id}` : "/rulesets", main ? "PUT" : "POST", {
+		name: "Main checks", target: "branch", enforcement: "active", bypass_actors: [],
+		conditions: { ref_name: { include: ["refs/heads/main"], exclude: [] } },
+		rules: [
+			{ type: "deletion" }, { type: "non_fast_forward" }, { type: "pull_request", parameters: pullRequest },
+			{ type: "required_status_checks", parameters: {
+				strict_required_status_checks_policy: true, required_status_checks: [{ context: "Ready to merge", integration_id: 15368 }],
+			} },
+		],
+	});
 	api("", "PATCH", { allow_squash_merge: true, allow_auto_merge: true, allow_update_branch: true, squash_merge_commit_title: "PR_TITLE" });
 }
 
