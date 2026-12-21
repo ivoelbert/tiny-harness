@@ -833,9 +833,14 @@ dialog:not([open])::backdrop { opacity: 0; }
 .meter.warn .meter-fill, .meter.full .meter-fill { background: var(--red); }
 .meter.full .meter-value { color: var(--danger); }
 
-/* Cloudflare charges. Reserve the four product rows while the reading arrives. */
-#debug-title { text-transform: none; margin: 0; }
-#debug { height: 372px; }
+/* Shared infrastructure spending. */
+#debug-title { margin: 0; }
+#debug { height: 610px; }
+#debug.viewer { height: 372px; }
+#billing .sub { margin-top: 12px; }
+.bill-limit { display: grid; gap: 12px; margin: 18px 0; }
+.bill-limit .form-foot { gap: 8px; flex-wrap: wrap; }
+.bill-limit .field-error { margin: 0; }
 #billing { flex: 1; }
 #billing:has(.loading, .problem) { align-content: center; }
 #billing .loading { text-align: center; }
@@ -1050,8 +1055,8 @@ select {
 	#bar .icon-btn { width: 40px; height: 40px; justify-content: center; }
 	.side-actions .side-link, .session, .session-group summary, .choices .menu-item { min-height: 42px; }
 	.composer-row .chip { padding: 0 4px; gap: 4px; font-size: 13px; }
-	#project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #plan-code { font-size: 16px; }
-	:is(#library, #channels, #secrets, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
+	#billing input, #project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #plan-code { font-size: 16px; }
+	:is(#debug, #library, #channels, #secrets, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
 	#library.directory #library-list { margin-inline: 14px; }
 	#library.directory #library-title { font-size: 26px; line-height: 34px; }
 	.library-actions .btn { padding-inline: 6px; gap: 4px; }

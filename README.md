@@ -312,15 +312,14 @@ The machine sleeps after ten idle minutes. After 30 days without a new save, its
 
 Set `MAC_USER_ID` and `NAMESPACE_TOKEN` as [described here](docs/mac.md). Namespace charges separately from Cloudflare. Without both secrets, no account can start a Mac.
 
-### Cloudflare spend, optional
+### Shared spending limit, optional
 
-On the web, Mac and iPhone, the account menu offers **Debug** to one tiny-harness account. Opening it reads the current Workers Paid subscription and [daily billable usage](https://developers.cloudflare.com/billing/manage/billable-usage/) from Cloudflare. The total includes the fixed Workers plan and reported Workers, Containers and Durable Objects charges **across the Cloudflare account**. It cannot separate applications sharing those products. It excludes other products, taxes and credits. A cycle with no reported usage shows “Pending” until Cloudflare posts a reading.
+The established administrator controls one USD ceiling for everyone on the web, Mac and iPhone. Open **Spending** in the account menu to see the Workers Paid cycle, local reset time, last Cloudflare charges, estimated commitments and current limit. People pay for their model subscriptions separately. **The limit starts off.**
 
 1. Find your tiny-harness `account.id` on one of your sessions in `GET /ops/sessions` (operator access required). This is a stable ID, not an email address or session ID.
 2. Create a [custom Cloudflare token](https://dash.cloudflare.com/profile/api-tokens) with only **Account → Billing → Read**, limited to the deployment account.
-3. Run `npm run billing`. Enter the Cloudflare account ID (unless `CLOUDFLARE_ACCOUNT_ID` is set), the tiny-harness account ID and the token. The command checks both billing APIs before storing `BILLING_ACCOUNT_ID`, `BILLING_USER_ID` and `BILLING_API_TOKEN` as Worker secrets. Neither the browser nor the apps receive the token.
-
-Run `npm run billing remove` to remove the secrets and hide Debug.
+3. Run `npm run billing`. Enter the Cloudflare account ID (unless `CLOUDFLARE_ACCOUNT_ID` is set), the tiny-harness account ID and the token. The command checks both billing APIs before storing `BILLING_ACCOUNT_ID`, `BILLING_USER_ID` and `BILLING_API_TOKEN` as Worker secrets. The account named by `BILLING_USER_ID` can read Cloudflare charges. Only an established administrator can see or change the shared limit. Neither the browser nor the apps receive the token.
+4. Follow [Spending and rollout](docs/spending.md) before inviting people. Compare the estimates to both providers, leave room for delayed charges, then enter the amount in Spending and choose **Save limit**. Zero pauses paid work. **Remove limit** restores uncapped operation. Only then use `npm run billing remove` if you also want to hide Spending and remove the billing credentials.
 
 ## API
 
@@ -333,7 +332,8 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `GET /api/me` | The profile and the account’s `providers` catalog in picker order. Each provider’s `id` also names a top-level connection: `null`, `connected` or `ended` (the latter two have a `state` and dates). An unavailable provider is omitted from both. |
 | `POST /api/codex`, `POST /api/codex/check`, `DELETE /api/codex` | Start the owner's private machine, check the CLI sign-in, or disconnect |
 | `POST /api/gemini`, `POST /api/gemini/code`, `DELETE /api/gemini` | Start Antigravity sign-in, submit the one-time code, or disconnect. Only the opted-in account can use these routes |
-| `GET /api/billing` | Current Cloudflare cycle, charges and latest usage day. Only the configured account can read it. |
+| `GET /api/billing` | The configured viewer gets Cloudflare cycle and charges. The administrator also gets the limit, commitments and pause reason. |
+| `PUT /api/billing` | Administrator only. Send `{"limitCents":0}` to pause, a positive integer in USD cents to set the shared limit, or `{"limitCents":null}` to remove it. Returns the updated billing view. |
 | `POST /api/claude` | Prepare a private terminal. Returns a same-origin path or connected state |
 | `GET /api/claude/terminal/<id>/` | Open the temporary terminal as its signed-in owner. Its WebSocket also requires a matching origin |
 | `POST /api/claude/check` | Check local CLI sign-in and save the home, or return the terminal path |

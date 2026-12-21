@@ -9,5 +9,6 @@
 		{ "name": "Durable Objects", "cost": 0.54 },
 		{ "name": "Workers usage", "cost": 0 }
 	],
-	"total": 12.75
+	"total": 12.75,
+	"spending": { "limitCents": 8000, "resetAt": 1799366400000, "checkedAt": 1797467400000, "cloud": 1.25, "mac": 5.49, "committed": 19.49 }
 }

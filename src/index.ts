@@ -1,6 +1,7 @@
 // The Worker: signs people in with Google or GitHub, and routes API requests to the account's registry and its
 // session Durable Objects. Files in public/ are served before this code runs, and they hold no secrets.
-import { billingFor, readBilling } from "./billing";
+import { billingAccess, billingConfig, readBilling } from "./billing";
+import { spendingRefusal } from "./spending";
 import { appsOf } from "./catalog";
 import { repositories } from "./checkout";
 import { dictate } from "./dictation";
@@ -37,6 +38,7 @@ import {
 import { cleanUp, cleanupConfig } from "./snapshots";
 import { TITLE_LENGTH, nameFor } from "./title";
 
+export { Spending } from "./spending";
 export { Accounts } from "./accounts";
 export { GitEgress } from "./checkout";
 export { GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } from "./egress";
@@ -268,6 +270,16 @@ async function handleOps(request: Request, env: Env, url: URL, collection?: stri
 	return json({ error: "Not found" }, 404);
 }
 
+// Spend refusals from private runner setup and forks can cross a Durable Object boundary.
+async function paid(action: () => Promise<Response>) {
+	try {
+		return await action();
+	} catch (error) {
+		if (spendingRefusal(error)) return json({ error: error.message }, 409);
+		throw error;
+	}
+}
+
 export default {
 	async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
 		ctx.waitUntil(reconcileAccess(env));
@@ -323,12 +335,16 @@ export default {
 		// Plans are connected, ended, or null. Omit personal runners outside their owner's account.
 		if (collection === "me" && !id && method === "GET") {
 			const [profile, states] = await Promise.all([registry.profile(), registry.planStates(user)]);
-			return json({ profile: profile ?? null, providers: plans, ...states, billing: !!billingFor(env, user), mac: macToken(env, user) ? true : undefined });
+			const access = await billingAccess(env, user);
+			return json({
+				profile: profile ?? null, providers: plans, ...states, mac: macToken(env, user) ? true : undefined,
+				billing: access === "admin" || access === "viewer", billingReadOnly: access === "viewer" || undefined,
+			});
 		}
 
 		if (collection === "codex" && enabled(env, user, collection) && !action) {
 			const codex = env.CODEX.getByName(user);
-			if (method === "POST" && (!id || id === "check")) return json(await codex.prepareCodex(user, id === "check"));
+			if (method === "POST" && (!id || id === "check")) return paid(async () => json(await codex.prepareCodex(user, id === "check")));
 			if (!id && method === "DELETE") {
 				await codex.disconnect();
 				return json({ removed: true });
@@ -339,12 +355,12 @@ export default {
 			const gemini = env.GEMINI.getByName(user);
 			if (!id && method === "POST") {
 				const { reset } = (await request.json().catch(() => null) ?? {}) as { reset?: unknown };
-				return json(await gemini.open(user, typeof reset === "number" ? reset : undefined));
+				return paid(async () => json(await gemini.open(user, typeof reset === "number" ? reset : undefined)));
 			}
 			if (id === "code" && method === "POST") {
 				const { code } = (await request.json().catch(() => null) ?? {}) as { code?: unknown };
 				if (typeof code !== "string" || !/^[\w./~+-]{8,2048}$/.test(code)) return json({ step: "refused", reason: "code" });
-				return json(await gemini.paste(user, code));
+				return paid(async () => json(await gemini.paste(user, code)));
 			}
 			if (!id && method === "DELETE") {
 				await gemini.disconnect();
@@ -352,11 +368,21 @@ export default {
 			}
 		}
 
-		if (collection === "billing" && !id && method === "GET") {
-			const billing = billingFor(env, user);
-			if (!billing) return json({ error: "Not found" }, 404);
+		if (collection === "billing" && !id && (method === "GET" || method === "PUT")) {
+			const access = await billingAccess(env, user);
+			if (access === "unavailable") return json({ error: "Couldn’t check billing access. Try again later." }, 503);
+			if (!access || (method === "PUT" && access !== "admin")) return json({ error: "Not found" }, 404);
+			let limit: number | null | undefined;
+			if (method === "PUT") {
+				const body = await request.json<{ limitCents?: number | null }>().catch(() => null);
+				limit = body?.limitCents;
+				if (limit !== null && (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0 || limit > 9_999_999_999)) {
+					return json({ error: "Enter a USD amount with up to two decimal places." }, 400);
+				}
+			}
 			try {
-				return json(await readBilling(billing));
+				if (access === "viewer") return json(await readBilling(billingConfig(env)!));
+				return json(await env.SPENDING.getByName("main").billing(limit));
 			} catch {
 				return json({ error: "Couldn’t load Cloudflare charges. Check the billing token or try again later." }, 502);
 			}
@@ -364,7 +390,7 @@ export default {
 
 		if (collection === "claude") {
 			const claude = env.CLAUDE.getByName(user);
-			if (!action && method === "POST" && (!id || id === "check")) return json(await claude.prepareClaude(user));
+			if (!action && method === "POST" && (!id || id === "check")) return paid(async () => json(await claude.prepareClaude(user)));
 			if (!id && method === "DELETE") {
 				await claude.disconnect();
 				return json({ removed: true });
@@ -570,8 +596,10 @@ export default {
 			if (!plan?.forks) return json({ error: "Forking is unavailable for this model." }, 409);
 			const { turn } = (await request.json().catch(() => null) ?? {}) as { turn?: number };
 			if (!turn || !Number.isSafeInteger(turn) || turn < 1) return json({ error: "Choose a completed reply." }, 400);
-			const fork = await registry.fork(user, id, turn);
-			return fork ? json(fork, 201) : json({ error: "Couldn’t restore the conversation and files for this reply." }, 409);
+			return paid(async () => {
+				const fork = await registry.fork(user, id, turn);
+				return fork ? json(fork, 201) : json({ error: "Couldn’t restore the conversation and files for this reply." }, 409);
+			});
 		}
 		if (action === "queue" && extra && method === "DELETE") return json({ removed: await session.unqueue(extra) });
 		if (!action && method === "GET") return json(await session.view());

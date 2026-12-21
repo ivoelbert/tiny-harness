@@ -31,7 +31,7 @@ const { Registry } = await import("../src/registry.ts");
 const { GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } = await import("../src/egress.ts");
 const { CHECKOUT, GitEgress, GIT_HOST } = await import("../src/checkout.ts");
 const { catalogEntry } = await import("../src/catalog.ts");
-const { default: worker, Claude, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
+const { default: worker, Spending, Claude, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
 hooks.deregister();
 
 const message = (text: string) => ({ text, model: "opus", effort: "high", queue: true } as const);
@@ -59,12 +59,18 @@ function storage() {
 	};
 }
 
-test("only the configured account can see Debug or ask Cloudflare for charges", async (t) => {
+function spending(env = {}) {
+	const instance = new Spending({ storage: storage() }, env);
+	return { getByName(name) { assert.equal(name, "main"); return instance; } };
+}
+
+test("the configured viewer can read the Cloudflare report without being an administrator", async (t) => {
 	const owner = crypto.randomUUID(), other = crypto.randomUUID();
 	const registries = new Map();
 	const env = { ALLOWED_EMAILS: "person@example.org", CLAUDE: { getByName: () => ({ info: () => null }) }, REGISTRY: { getByName: (user) => registries.get(user) }, BILLING_USER_ID: owner, BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "private" };
 	const accounts = new Accounts({ storage: storage() }, env);
 	env.ACCOUNTS = { getByName: () => accounts };
+	env.SPENDING = spending(env);
 	const calls = t.mock.method(globalThis, "fetch", async () => new Response("private", { status: 403 }));
 	for (const user of [other, owner]) {
 		const registry = new Registry({ storage: storage() }, env);
@@ -209,7 +215,7 @@ test("only an operator can run the offline Codex check, and a failed resume disc
 	const container = new Machine();
 	container.images.codex = "offline";
 	const store = storage();
-	const session = new Session({ storage: store, container }, {});
+	const session = new Session({ id: "fresh", storage: store, container }, { SPENDING: spending() });
 	const key = crypto.randomUUID();
 	const env = { OPERATOR_KEY: key, SESSION: { newUniqueId: () => "fresh", get(id) { assert.equal(id, "fresh"); return session; } } };
 	const check = (method, token) => worker.fetch(new Request("https://h.example/ops/codex", { method, headers: { authorization: `Bearer ${token}` } }), env, {});
@@ -253,6 +259,7 @@ function family(account = "owner") {
 	const accounts = new Accounts({ storage: storage() }, env);
 	env.ACCOUNTS = { getByName: () => accounts };
 	ctx.storage.kv.put("profile", { provider: "github", email: "me@example.org" });
+	env.SPENDING = spending(env);
 	const registry = new Registry(ctx, env);
 	const root = registry.create({ projectId: null }).session.id;
 	get(root).setOwner(account, { provider: "claude" });
@@ -3173,6 +3180,7 @@ test("dictation requires a connected account and hands Whisper only a bounded mo
 	const pcm = new Uint8Array(32000).fill(19);
 	const env = {
 		MCP_KEY: "aa".repeat(32),
+		SPENDING: spending(),
 		ACCOUNTS: { getByName: () => accounts },
 		CLAUDE: { getByName: () => ({ info: () => null }) },
 		REGISTRY: { getByName: () => registry },
@@ -3219,4 +3227,226 @@ test("dictation requires a connected account and hands Whisper only a bounded mo
 	assert.equal((await post()).status, 429);
 	assert.equal(calls, 3);
 	assert.deepEqual(await registry.list(), []);
+});
+
+// Two independent account registries share one persistent ledger, just as in production.
+function metered(t) {
+	let now = Date.parse("2027-01-08T18:00:00Z");
+	t.mock.method(Date, "now", () => now);
+	const env = { BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "private" };
+	const ctx = { storage: storage() };
+	let instance = new Spending(ctx, env);
+	const binding = { getByName: () => instance };
+	const plan = { rate_plan: { id: "workers_paid" }, price: 5, currency: "USD", current_period_start: "2027-01-01T12:00Z", current_period_end: "2027-02-01T12:00Z" };
+	const charge = { BillingCurrency: "USD", ServiceName: "Containers", ChargePeriodStart: "2027-01-07", BilledCost: 1 };
+	const data = { missing: false, down: false };
+	t.mock.method(globalThis, "fetch", async url => {
+		assert.ok(url.startsWith("https://api.cloudflare.com/"));
+		if (data.down) return new Response(null, { status: 503 });
+		const rows = data.missing ? [] : [{ BillingPeriodStart: plan.current_period_start, ...charge }];
+		return Response.json({ success: true, result: url.endsWith("billable-usage") ? rows : [plan] });
+	});
+	return { env, binding, data, plan, charge, get ledger() { return instance; }, restart() { instance = new Spending(ctx, env); }, at(iso) { now = Date.parse(iso); } };
+}
+
+test("the spending limit is owner-only and requires explicit, integral cents or null", async t => {
+	const m = metered(t);
+	const identity = { name: "Owner", email: "a@example.org", provider: "google", subject: "a" };
+	const accounts = new Accounts({ storage: storage() }, m.env);
+	accounts.setOwner(identity.email);
+	const { user: owner } = accounts.signIn(identity);
+	const f = family(owner);
+	Object.assign(f.env, m.env, { SPENDING: m.binding, ACCOUNTS: { getByName: () => accounts } });
+	const secret = await f.registry.signedIn(identity, owner);
+	const put = (body, origin = "https://h.example") => worker.fetch(new Request("https://h.example/api/billing", {
+		method: "PUT", headers: { origin, authorization: "Bearer " + owner + "." + secret }, body: JSON.stringify(body),
+	}), f.env, {});
+	const get = path => worker.fetch(new Request("https://h.example/api/" + path, {
+		headers: { authorization: "Bearer " + owner + "." + secret },
+	}), f.env, {});
+	assert.equal((await (await get("me")).json()).billing, true);
+	assert.equal((await (await get("billing")).json()).spending.limitCents, null);
+	for (const limitCents of [-1, 1.2, "30", undefined, 10000000000]) assert.equal((await put({ limitCents })).status, 400);
+	assert.equal((await put({ limitCents: 700 }, "https://other.example")).status, 403);
+	assert.equal((await (await put({ limitCents: 0 })).json()).spending.limitCents, 0);
+	// A previously authorized browser cannot change the limit after losing the role.
+	m.env.ALLOWED_EMAILS = identity.email;
+	accounts.setOwner("other@example.org");
+	assert.equal((await (await get("me")).json()).billing, false);
+	assert.equal((await get("billing")).status, 404);
+	f.env.BILLING_USER_ID = owner;
+	const viewer = await (await get("me")).json();
+	assert.equal(viewer.billing, true);
+	assert.equal(viewer.billingReadOnly, true);
+	const report = await (await get("billing")).json();
+	assert.equal(report.total, 6);
+	assert.equal(report.spending, undefined);
+	assert.equal((await put({ limitCents: null, email: "admin@example.org", role: "admin" })).status, 404);
+	const outage = t.mock.method(accounts, "isAdmin", () => { throw new Error("unavailable"); });
+	assert.equal((await get("billing")).status, 503);
+	assert.equal((await put({ limitCents: null })).status, 503);
+	outage.mock.restore();
+	delete f.env.ACCOUNTS;
+	assert.equal((await put({ limitCents: null })).status, 503);
+	assert.match(await m.ledger.reserve([]), /shared spending limit/);
+	f.env.ACCOUNTS = { getByName: () => accounts };
+	accounts.setOwner(identity.email);
+	assert.equal((await put({ limitCents: null })).status, 200);
+	assert.equal(await m.ledger.reserve([]), undefined);
+	// Full revocation invalidates the login before the billing handler runs.
+	accounts.setOwner("other@example.org");
+	delete m.env.ALLOWED_EMAILS;
+	assert.equal((await get("billing")).status, 401);
+	assert.equal((await put({ limitCents: 100 })).status, 401);
+	assert.equal((await m.ledger.billing()).spending.limitCents, null);
+});
+
+test("two accounts race for the last workspace and private runner, then a late charge stops the winner after restart", async t => {
+	const m = metered(t);
+	const pair = [family("a"), family("b")];
+	for (const f of pair) f.env.SPENDING = m.binding;
+	await m.ledger.billing(615); // $6 reported. One turn reserves about $0.104.
+	m.at("2027-01-08T18:08Z"); // requests share the in-flight refresh
+	const send = f => f.get(f.root).send(message("start"), f.root);
+	const results = await Promise.all(pair.map(send));
+	assert.equal(results.filter(r => r.accepted).length, 1);
+	const loser = pair.find(f => !f.home.running), winner = pair.find(f => f.home.running);
+	assert.equal(loser.machine().running, false);
+	assert.match(results.find(r => !r.accepted).reason, /01 Feb 2027 12:00:00 GMT/);
+	m.restart();
+	const first = (await m.ledger.billing()).spending;
+	assert.ok(first.cloud > 0.10 && first.cloud < 0.11);
+	assert.equal((await send(loser)).accepted, false);
+	assert.deepEqual((await m.ledger.billing()).spending, first);
+	assert.equal((await send(winner)).queued, true);
+	m.charge.BilledCost = 1.10;
+	m.at("2027-01-08T18:14Z");
+	const session = winner.restart();
+	await session.alarm();
+	await winner.claude.alarm();
+	assert.equal(winner.machine().running, false);
+	assert.equal(winner.home.running, false);
+	assert.equal((await session.view()).running, false);
+	assert.equal(session.snapshotId(), "disk");
+	assert.ok(winner.events().some(e => e.type === "harness.notice" && /shared spending/.test(e.message)));
+	assert.ok(winner.events().some(e => e.type === "harness.unqueued"));
+	assert.deepEqual(winner.machine().cli.launches, ["start"]);
+	assert.equal((await m.ledger.billing()).total, 6.1);
+	await m.ledger.billing(700);
+	assert.equal((await send(loser)).accepted, true);
+});
+
+test("stale, pending, regressing and unavailable charges fail closed, including at rollover", async t => {
+	const m = metered(t);
+	m.data.missing = true;
+	assert.match((await m.ledger.billing(1300)).spending.pause, /billing/);
+	m.data.missing = false;
+	m.charge.ChargePeriodStart = "2027-01-05";
+	assert.match((await m.ledger.billing()).spending.pause, /billing/);
+	m.charge.ChargePeriodStart = "2027-01-07";
+	assert.equal((await m.ledger.billing()).spending.pause, undefined);
+	assert.equal(await m.ledger.reserve([{ storage: true }]), undefined);
+	m.data.down = true;
+	m.at("2027-01-08T18:06Z");
+	assert.match(await m.ledger.reserve([]), /billing/);
+	assert.equal((await m.ledger.billing()).total, 6);
+	m.data.down = false;
+	m.charge.BilledCost = 0;
+	assert.match((await m.ledger.billing()).spending.pause, /billing/);
+	m.charge.BilledCost = 1.5;
+	m.charge.ChargePeriodStart = "2027-01-10";
+	m.at("2027-01-10T20:00Z");
+	assert.equal((await m.ledger.billing()).spending.cloud, 0);
+	assert.equal(await m.ledger.reserve([{ mac: "finished" }]), undefined);
+	m.ledger.closeMac("finished");
+	m.at("2027-02-01T11:45Z");
+	m.charge.ChargePeriodStart = "2027-01-31";
+	assert.equal(await m.ledger.reserve([{ mac: "active" }]), undefined);
+	m.at("2027-02-01T12:16Z");
+	assert.match(await m.ledger.reserve([]), /billing/);
+	m.plan.current_period_start = m.plan.current_period_end;
+	m.plan.current_period_end = "2027-03-01T12:00Z";
+	m.charge.ChargePeriodStart = "2027-02-01";
+	m.charge.BilledCost = 0;
+	m.restart();
+	const { spending } = await m.ledger.billing();
+	assert.equal(spending.resetAt, Date.parse(m.plan.current_period_end));
+	assert.equal(spending.limitCents, 1300);
+	assert.equal(spending.committed, 10.49); // Closed January lease dropped, active lease retained.
+	assert.equal(await m.ledger.reserve([]), undefined);
+	assert.match(await m.ledger.reserve([{ mac: "active" }]), /shared spending/);
+	m.ledger.closeMac("active");
+	assert.equal((await m.ledger.billing()).spending.mac, 2.79);
+});
+
+test("paused work cannot start a project builder, provider setup or operator machine", async t => {
+	const m = metered(t);
+	await m.ledger.billing(0);
+	const f = family();
+	f.env.SPENDING = m.binding;
+	const project = f.registry.saveProject(null, { name: "Tools", repo: "acme/tools", branch: "main", accountCheckout: false, archived: false });
+	const builder = f.get("builder");
+	await builder.projectBase("owner", project);
+	await builder.alarm();
+	assert.equal(f.machine("builder").options, undefined);
+	f.privateStore.kv.delete("home");
+	await assert.rejects(f.claude.prepareClaude("owner"), /shared spending/);
+	assert.equal(f.home.options, undefined);
+	await assert.rejects(f.get(f.root).shell("true", 500), /shared spending/);
+	assert.equal(f.machine().options, undefined);
+});
+
+test("a denied Mac create or extension never reaches Namespace and stop remains available", async t => {
+	const f = await macSession(t);
+	let denied = true;
+	f.env.SPENDING = { getByName: () => ({
+		reserve: costs => denied && costs.some(c => c.mac) ? "Paid work is paused by the shared spending limit." : undefined,
+		closeMac() {},
+	}) };
+	assert.match(await (await f.run()).text(), /shared spending/);
+	assert.deepEqual(f.methods, []);
+	denied = false;
+	f.instance.metadata.deadline = new Date(Date.now() + 60000);
+	assert.equal((await f.run()).status, 200);
+	denied = true;
+	await f.restart(f.id).alarm();
+	assert.equal(f.methods.includes("ExtendInstance"), false);
+	assert.equal(f.methods.at(-1), "DestroyInstance");
+	assert.equal(f.store(f.id).get("mac"), undefined);
+});
+
+test("a lowered limit blocks threads and scheduled work while a runner alarm saves the parent", async t => {
+	const m = metered(t);
+	const f = family();
+	f.env.SPENDING = m.binding;
+	await f.registry.signedIn({ name: "Owner", email: "me@example.org", provider: "google" }, "owner");
+	const schedule = await f.registry.scheduleSave("owner", null, { ...daily, projectId: null, model: "opus", effort: "high", on: true, timezone: "UTC" });
+	await f.get(f.root).send(message("work"), f.root);
+	await m.ledger.billing(0);
+	const child = await f.api(f.root, "", batch[0]);
+	assert.equal(child.status, 409);
+	assert.match((await child.json()).error, /shared spending/);
+	const run = await f.registry.scheduleRun(schedule.id);
+	assert.equal(run.state, "failed");
+	assert.match(run.reason, /shared spending/);
+	await f.claude.alarm();
+	assert.equal(f.home.running, false);
+	await f.get(f.root).alarm();
+	assert.equal(f.machine().running, false);
+	assert.equal(f.get(f.root).snapshotId(), "disk");
+	assert.equal(f.get(f.root).reply().state, "stopped");
+	await f.get(f.root).erase();
+});
+
+test("failed spending RPCs deny new work while stop and cleanup still run", async () => {
+	const f = family();
+	const session = f.get(f.root);
+	await session.send(message("start"), f.root);
+	f.env.SPENDING = { getByName() { throw new Error("outage"); } };
+	assert.match((await session.send(message("queue"), f.root)).reason, /billing/);
+	assert.deepEqual(await session.stop(), { stopping: true });
+	await session.alarm();
+	assert.equal(session.snapshotId(), "disk");
+	assert.equal(f.machine().running, false);
+	await session.erase();
 });

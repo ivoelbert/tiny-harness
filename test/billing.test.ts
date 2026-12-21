@@ -26,8 +26,8 @@ test("the current Workers cycle counts the plan once and sums daily charges befo
 	});
 	const bill = await readBilling(config, now);
 	assert.deepEqual([bill.start, bill.end, bill.latest], ["2027-01-31", "2027-02-28", "2027-02-09"]);
-	assert.deepEqual(bill.items.map(({ name, cost }) => [name, cost.toFixed(2)]), [["Workers plan", "7.00"], ["Containers", "1.26"], ["Workers usage", "0.50"], ["Durable Objects", "0.00"]]);
-	assert.equal(bill.total?.toFixed(2), "8.76");
+	assert.deepEqual(bill.items.map(({ name, cost }) => [name, cost.toFixed(2)]), [["Workers plan", "7.00"], ["Storage", "40.00"], ["Containers", "1.26"], ["Workers usage", "0.50"], ["Durable Objects", "0.00"]]);
+	assert.equal(bill.total?.toFixed(2), "48.76");
 });
 
 test("a missing report is distinct from a zero-cost day, and an invalid charge fails the reading", async (t) => {

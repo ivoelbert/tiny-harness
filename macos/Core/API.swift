@@ -63,6 +63,23 @@ struct Me: Decodable {
 	}
 }
 struct Bill: Decodable {
+	struct Spending: Decodable {
+		let limitCents: Int?
+		let resetAt: Double
+		let checkedAt: Double
+		let cloud: Double
+		let mac: Double
+		let committed: Double
+		let pause: String?
+	}
+	let spending: Spending?
+
+	static func cents(_ text: String) -> Int? {
+		let amount = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+		guard amount.wholeMatch(of: /[0-9]{1,8}(\.[0-9]{1,2})?/) != nil, let value = Double(amount) else { return nil }
+		return Int((value * 100).rounded())
+	}
+
 	struct Item: Decodable { let name: String; let cost: Double }
 	let start: String
 	let end: String
@@ -334,6 +351,11 @@ final class API {
 	func object(_ method: String, _ path: String, _ body: Any? = nil) async throws -> [String: Any] {
 		let data = try await call(method, path, body)
 		return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+	}
+
+	func setSpendingLimit(_ cents: Int?) async throws -> Bill {
+		let body: [String: Any] = ["limitCents": cents as Any? ?? NSNull()]
+		return try JSONDecoder().decode(Bill.self, from: await call("PUT", "/billing", body))
 	}
 
 	func providers() async -> [ProviderInfo] {

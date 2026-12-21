@@ -847,9 +847,9 @@ export class Registry extends DurableObject<Env> {
 			await session.setOwner(user, { setup: created.setup, off: projectId ? undefined : [], origin: "schedule", provider });
 			const result = await session.send({ text: settings.prompt, model, effort }, sessionId);
 			if (!result.accepted) {
-				// Nothing was written to the session, as when the repository could not be checked out.
-				await this.erase(sessionId);
+				// Preserve the refusal (including a spending pause) before erase marks an active run stopped.
 				failed(result.reason, null);
+				await this.erase(sessionId);
 			} else if (result.failed) failed(null, sessionId);
 		} catch (error) {
 			console.error(JSON.stringify({ schedules: "run did not start", schedule: id, error: String(error) }));

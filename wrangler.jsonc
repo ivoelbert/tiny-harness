@@ -42,6 +42,7 @@
 	],
 	"durable_objects": {
 		"bindings": [
+			{ "name": "SPENDING", "class_name": "Spending" },
 			{ "name": "SESSION", "class_name": "Session" },
 			{ "name": "REGISTRY", "class_name": "Registry" },
 			{ "name": "SLACK", "class_name": "Slack" },
@@ -52,6 +53,7 @@
 		]
 	},
 	"exports": {
+		"Spending": { "type": "durable-object", "storage": "sqlite" },
 		"Session": { "type": "durable-object", "storage": "sqlite" },
 		"Registry": { "type": "durable-object", "storage": "sqlite" },
 		"Slack": { "type": "durable-object", "storage": "sqlite" },

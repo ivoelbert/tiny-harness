@@ -9,6 +9,7 @@ import { enabled, planFor, type Preferences, type Provider } from "./providers";
 import { DETACH, FOLLOW, READ_REST, STATUS, STEER, STOP, TURNS_DIR } from "./process";
 import type { Origin, Session } from "./session";
 import { canWork } from "./signin";
+import { reserve, runnerCost, spendingRefusal } from "./spending";
 import { TITLE_PROMPT } from "./title";
 import { savedDisk } from "./snapshots";
 import { seal, unseal } from "./vault";
@@ -85,10 +86,16 @@ abstract class PrivateRunner extends DurableObject<Env> {
 		return { exitCode, text: new TextDecoder().decode(stdout).trim() };
 	}
 
-	private async keepAlive() {
+	private async fund() {
+		const reason = await reserve(this.env, runnerCost(this.provider, this.ctx.id.toString()));
+		if (reason) throw new Error(reason);
+	}
+
+	private async keepAlive(funded = false) {
+		if (!funded) await this.fund();
 		const due = Date.now() + IDLE;
 		this.kv.put("due", due);
-		await this.ctx.storage.setAlarm(due);
+		await this.ctx.storage.setAlarm(Math.min(due, Date.now() + 60_000));
 		await this.machine.setInactivityTimeout(2 * IDLE);
 	}
 
@@ -98,7 +105,8 @@ abstract class PrivateRunner extends DurableObject<Env> {
 		await this.ctx.storage.setAlarm(Date.now() + 15_000);
 	}
 
-	private async start(disk?: string) {
+	private async start(disk?: string, cleanup = false) {
+		if (!cleanup) await this.fund();
 		const claude = this.provider === "claude";
 		const password = claude ? undefined : disk ? await unseal(this.env.MCP_KEY, "keyring", this.kv.get<string>("keyring")!) : crypto.randomUUID();
 		if (!disk && password) this.kv.put("keyring", await seal(this.env.MCP_KEY, "keyring", password));
@@ -107,7 +115,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 		await this.route();
 		this.machine.start({ ...(disk ? { containerSnapshot: { id: disk } } : { image: this.machine.images.agent }),
 			instance: "standard-1", enableInternet: true, entrypoint: ["tini", "--", "sleep", "infinity"] });
-		await this.keepAlive();
+		await this.keepAlive(true);
 		const init = claude ? `rm -rf -- "${TURNS_DIR}" && mkdir -p -m 700 /run/agent && rm -f /run/agent/signed-in` : UNLOCK;
 		if ((await this.run(init, [], password, 120_000)).exitCode) {
 			await this.machine.destroy();
@@ -141,6 +149,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			if (this.machine.running && this.active().length) return REFUSED;
 			const terminal = this.kv.get<string>("terminal");
 			if (terminal && this.machine.running && Date.now() < this.kv.get<number>("due")!) {
+				await this.fund();
 				if (!(await this.run(`test -f /run/agent/signed-in || exit 1\n${CLAUDE_STATUS}`)).exitCode) {
 					await this.save(Date.now());
 					await this.endWarmPeriod();
@@ -214,6 +223,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const gemini = this.info();
 			if (gemini && (gemini.state === "connected" || reset !== gemini.connectedAt)) return { step: gemini.state, gemini };
 			if (this.machine.running && this.active().length) return REFUSED;
+			await this.fund();
 			const login = this.kv.get<{ at: number; url: string }>("login");
 			if (login && this.machine.running && Date.now() - login.at < 8 * 60_000) return { step: "open", url: login.url };
 			await this.clear();
@@ -230,6 +240,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	paste(user: string, code: string) {
 		return this.exclusive(async () => {
 			if (this.provider !== "gemini" || !await this.eligible(user)) return REFUSED;
+			await this.fund();
 			const login = this.kv.get<{ at: number; url: string }>("login");
 			this.kv.delete("login");
 			if (!login || !this.machine.running || Date.now() - login.at >= IDLE || (await this.run(PASTE, [], code + "\n")).exitCode) {
@@ -272,8 +283,13 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	launch(run: Run, { model, effort }: Preferences, text: string, origin?: Origin, images?: string[], context?: ClaudeContext) {
 		return this.exclusive(async () => {
 			if (planFor(model)?.id !== this.provider || !await this.eligible(run.user) || this.info()?.state !== "connected") return this.reconnect;
-			if (!this.machine.running) await this.start(this.snapshotId());
-			else await this.keepAlive();
+			try {
+				if (!this.machine.running) await this.start(this.snapshotId());
+				else await this.keepAlive();
+			} catch (error) {
+				if (spendingRefusal(error)) return error.message;
+				throw error;
+			}
 			const codex = this.provider === "codex";
 			if (codex && (await this.run(START_CODEX, CODEX_SERVER)).exitCode) return "Codex couldn’t start. Try again.";
 			this.kv.put(`run:${run.key}`, run);
@@ -329,10 +345,14 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 	status(key: string, stop: boolean) {
 		return this.exclusive(async () => {
 			if (!this.workspace(key)) return { running: false, size: 0, error: "The private runner stopped. Check the workspace before retrying." };
-			await this.keepAlive();
+			// Output can arrive between alarms. Do not extend the machine on an
+			// unfunded status check, or block a stop on a billing read.
+			const reason = stop ? undefined : await reserve(this.env, runnerCost(this.provider, this.ctx.id.toString()));
+			if (!stop && !reason) await this.keepAlive(true);
 			const [status, size] = (await this.run(STATUS, [DIR(key)])).text.split(" ");
-			if (status === "running" && !stop) return { running: true, size: Number(size) };
+			if (status === "running" && !stop && !reason) return { running: true, size: Number(size) };
 			if (status === "running") await this.run(STOP, [DIR(key)]);
+			if (reason) return { running: false, size: Number(size), error: reason };
 			const home = this.kv.get<Home>("home")!;
 			// A CLI without a login can exit before printing any structured result.
 			const codex = this.provider === "codex";
@@ -430,13 +450,18 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 			const conversation = this.kv.get<string>(`conversation:${session}`);
 			const home = this.kv.get<Home>("home");
 			if (conversation && home && this.info()?.state === "connected") {
-				if (!this.machine.running) await this.start(home.disk);
-				else await this.keepAlive();
-				const cleaned = await this.run(this.provider === "claude"
-					? '[[ "$1" =~ ^[a-f0-9-]{36}$ ]] && rm -rf -- "$HOME/.claude/projects/-agent/$1.jsonl" "$HOME/.claude/projects/-agent/$1"'
-					: this.provider === "codex" ? 'codex delete --force "$1"' : 'agy conversations clean --yes "$1"', [conversation]);
-				if (cleaned.exitCode) throw new Error("Couldn’t remove the private conversation.");
-				await this.save(home.connectedAt);
+				// Deletion is allowed even while paid work is paused.
+				const cleanup = !this.machine.running;
+				try {
+					if (cleanup) await this.start(home.disk, true);
+					const cleaned = await this.run(this.provider === "claude"
+						? '[[ "$1" =~ ^[a-f0-9-]{36}$ ]] && rm -rf -- "$HOME/.claude/projects/-agent/$1.jsonl" "$HOME/.claude/projects/-agent/$1"'
+						: this.provider === "codex" ? 'codex delete --force "$1"' : 'agy conversations clean --yes "$1"', [conversation]);
+					if (cleaned.exitCode) throw new Error("Couldn’t remove the private conversation.");
+					await this.save(home.connectedAt);
+				} finally {
+					if (cleanup) await this.endWarmPeriod();
+				}
 			}
 			for (const [key] of this.kv.list({ prefix: `fork:${session}:` })) this.kv.delete(key);
 			this.kv.delete(`conversation:${session}`);
@@ -455,8 +480,15 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 		return this.exclusive(() => this.endWarmPeriod());
 	}
 
-	alarm() {
+	async alarm() {
+		const reason = this.machine.running && await reserve(this.env);
+		if (reason) {
+			// Let each session stop its jobs and checkpoint before closing the
+			// shared home. Session.stop calls back into status and release.
+			await Promise.all(this.active().map(run => this.env.SESSION.getByName(run.session).pauseSpending(reason, run.key)));
+		}
 		return this.exclusive(async () => {
+			if (reason && !this.active().length) return this.endWarmPeriod();
 			const due = this.kv.get<number>("due");
 			if (!due || Date.now() >= due) return this.endWarmPeriod();
 			const user = this.kv.get<string>("terminalOwner");
@@ -464,7 +496,7 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 				if (!user || !await this.eligible(user)) return this.endWarmPeriod();
 				return this.ctx.storage.setAlarm(Math.min(due, Date.now() + 15_000));
 			}
-			await this.ctx.storage.setAlarm(due);
+			await this.ctx.storage.setAlarm(Math.min(due, Date.now() + 60_000));
 		});
 	}
 }
