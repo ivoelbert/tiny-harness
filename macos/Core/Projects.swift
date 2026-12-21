@@ -212,7 +212,7 @@ final class RepoSearch {
 		connectError = nil
 		defer { connecting = false }
 		do {
-			try await app.mcp.signIn("github", project: nil, region: nil)
+			try await app.mcp.signIn("github", project: nil)
 		} catch is WebSheet.Cancelled {
 			return
 		} catch is SignedOut {

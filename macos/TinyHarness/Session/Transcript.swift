@@ -244,6 +244,10 @@ private struct ItemView: View, Equatable {
 			if let info = item.secret {
 				SecretCard(info: info, session: session).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)
 			}
+		case .connection:
+			if let card = item.connection {
+				ConnectionCard(card: card, session: session).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)
+			}
 		case .macRequest:
 			if let info = item.macRequest {
 				MacRequestCard(info: info, session: session).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)

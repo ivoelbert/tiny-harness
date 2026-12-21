@@ -36,7 +36,16 @@ if (!query) {
 		if (response.status === 401) {
 			say("This browser is not signed in to tiny-harness. Sign in, then start it again from Connections.");
 		} else if (response.ok && result.server) {
-			sessionStorage.setItem("mcpNotice", `${result.title ?? result.server} is connected.`);
+			const card = JSON.parse(sessionStorage.getItem("mcpCard") ?? "null");
+			sessionStorage.removeItem("mcpCard");
+			if (card?.name === result.server) {
+				const answer = await fetch(`/api/sessions/${encodeURIComponent(card.id)}/connection`, {
+					method: "POST", headers: { "content-type": "application/json" },
+					body: JSON.stringify({ request: card.request, action: "use" }),
+				});
+				sessionStorage.removeItem("mcpScope");
+				if (!answer.ok) sessionStorage.setItem("connectionError", "Connected. Return to the card to check session access.");
+			} else sessionStorage.setItem("mcpNotice", `${result.title ?? result.server} is connected.`);
 			const path = sessionStorage.getItem("mcpReturn") ?? "";
 			sessionStorage.removeItem("mcpReturn");
 			location.replace(/^\/[sp]\/[\w-]+$/.test(path) ? path : "/");

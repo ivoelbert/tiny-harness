@@ -437,7 +437,7 @@ test("a blocked Mac command offers one project approval, which works after the t
 	assert.doesNotMatch(f.machine(f.id).cli.launches[0], /tiny mac run/);
 	const denied = await f.run();
 	assert.equal(denied.status, 403);
-	assert.match(await denied.text(), /Enable Mac access/);
+	assert.match(await denied.text(), /enable Mac access/i);
 	assert.equal((await f.request()).status, 200);
 	const cards = f.events(f.id).filter(e => e.type === "harness.mac_request");
 	assert.equal(cards.length, 1);
@@ -2854,7 +2854,7 @@ test("tiny installs on clean and restored disks and documents each group without
 	const executable = join(bin, "tiny");
 	const read = (...args) => execFileSync(executable, args, { encoding: "utf8" });
 	const help = read("--help");
-	for (const group of ["job", "mac", "threads", "sessions", "secrets", "schedules", "mcp", "slack"]) {
+	for (const group of ["job", "mac", "threads", "sessions", "secrets", "schedules", "connect", "mcp", "slack"]) {
 		assert.ok(help.includes(group));
 		assert.ok(read(group, "--help").includes(`tiny ${group} `));
 	}
@@ -2901,6 +2901,9 @@ test("tiny preserves quoted text, approval cards and reader restrictions through
 		});
 	}
 	assert.match(machine(caller).cli.prompt, /tiny --help/);
+	assert.equal((await cli(["connect", "list"])).provider, "claude");
+	await cli(["connect", "request", "mcp", "linear"]);
+	assert.equal(events(caller).at(-1).type, "harness.connection");
 	assert.deepEqual((await cli(["sessions", "search", text])).sessions.map(s => s.id), [peer]);
 	assert.equal((await cli(["sessions", "get", peer, "--turn", "1"])).reply, text);
 	assert.deepEqual(await cli(["secrets", "list"]), { names: [], ephemeral: [] });
@@ -4457,4 +4460,145 @@ test("two invitees see the same provider catalog and start sessions on their own
 	assert.equal(second.model, "neon");
 	assert.equal(one.get(first.id).diagnosis().provider, "codex");
 	assert.equal(two.get(second.id).diagnosis().provider, "gemini");
+});
+test("connection cards expose status only, require a matching connection and resume once across restarts", async () => {
+	const f = await personalRunner();
+	const { request, get, events, machine, finish, env } = f;
+	const { id: projectId } = await (await request("projects", { name: "Cards" })).json();
+	const { id } = await (await request("sessions", { projectId, connections: [] })).json();
+	const gateway = data => machine(id).mcp.fetch(new Request("http://mcp.internal/-/connect", { method: data ? "POST" : "GET", body: JSON.stringify(data) }));
+	await get(id).send(message("Connect"), id);
+	const target = { kind: "mcp", name: "tracker" };
+	const list = await (await gateway()).json();
+	assert.equal(list.projectId, projectId);
+	assert.ok(list.available.some(s => s.kind === "provider" && s.name === "claude" && s.state === "connected"));
+	assert.ok(!list.available.some(s => s.name === "github"));
+	assert.equal((await gateway({ kind: "github", name: "github" })).status, 409);
+	assert.equal((await gateway({ kind: "mcp", name: "github" })).status, 400);
+	assert.equal((await gateway({ ...target, projectId })).status, 400);
+	assert.equal((await gateway({ ...target, url: "https://example.org" })).status, 400);
+	assert.equal((await gateway(target)).status, 202);
+	assert.equal((await gateway(target)).status, 202);
+	assert.equal(events(id).filter(e => e.type === "harness.connection").length, 1);
+	const card = events(id).at(-1);
+	const answer = () => request("sessions/" + id + "/connection", { request: card.request, action: "use" });
+	assert.equal((await answer()).status, 409);
+	assert.equal((await request("mcp/tracker?project=" + projectId, { url: "https://private.example.com/server", headers: { Authorization: "private" } }, "PUT")).status, 200);
+	assert.doesNotMatch(await (await gateway()).text(), /private|Authorization/);
+	await finish(id, result("waiting"));
+	f.restart(id);
+	get(id).setConnections({ on: ["other"] });
+	const replies = await Promise.all([answer(), answer()]);
+	assert.deepEqual(replies.map(r => r.status).sort(), [200, 409]);
+	assert.deepEqual(get(id).connections(), { on: ["other", "tracker"] });
+	assert.equal(get(id).reply().turn, 2);
+	assert.equal(get(id).reply().state, "running");
+	assert.equal(get(id).reply().queued, 0);
+	assert.equal(events(id).filter(e => e.type === "harness.connection_answer").length, 1);
+	assert.equal((await gateway({ kind: "provider", name: "codex" })).status, 202);
+	const provider = events(id).at(-1);
+	const use = () => request("sessions/" + id + "/connection", { request: provider.request, action: "use" });
+	assert.equal((await use()).status, 409);
+	env.CODEX.getByName = () => ({ info: () => ({ state: "connected" }) });
+	assert.equal((await use()).status, 200);
+	assert.equal(get(id).reply().queued, 1);
+	await finish(id);
+	assert.equal(get(id).reply().turn, 3);
+	assert.equal(events(id).filter(e => e.type === "harness.user").at(-1).model, "opus");
+});
+
+test("connection requests reject moved sessions, expire on a new turn and dismissal never resumes", async () => {
+	const { request, get, root, events, finish, registry } = await personalRunner();
+	const session = get(root);
+	const offer = () => session.requestConnection(session.owner(), { kind: "mcp", name: "posthog" });
+	await session.send(message("help"), root);
+	await offer();
+	const card = events().at(-1);
+	const answer = action => request("sessions/" + root + "/connection", { request: card.request, action });
+	assert.equal((await answer("dismiss")).status, 200);
+	assert.equal(session.reply().queued, 0);
+	await offer();
+	await finish();
+	await session.send(message("next"), root);
+	assert.equal(events().filter(e => e.action === "expired").length, 1);
+	const { id } = await (await request("projects", { name: "Elsewhere" })).json();
+	registry.move(root, id);
+	assert.ok((await offer()).error);
+});
+
+test("a fresh registry offers just GitHub and a migrated MCP server keeps its address and sign-in boundary", async () => {
+	const ctx = { storage: storage() }, env = { MCP_KEY: "ba".repeat(32) };
+	let registry = new Registry(ctx, env);
+	assert.deepEqual((await registry.mcpList({})).map(s => s.name), ["github"]);
+	const url = "https://example.org/mcp";
+	await registry.mcpPut("posthog", "PostHog", { url, headers: {}, tools: ["query"] });
+	await registry.mcpPut("slack", "Slack", { url, headers: {}, tools: null });
+	const { seal } = await import("../src/vault.ts");
+	const record = { clients: {}, tokens: { issuer: "https://example.org", access_token: "example" } };
+	const db = ctx.storage.sql;
+	db.exec("UPDATE mcp_oauth SET sealed=? WHERE name='slack'", await seal(env.MCP_KEY, "oauth:slack", JSON.stringify(record)));
+	db.exec("UPDATE mcp_servers SET title=NULL");
+	db.exec("ALTER TABLE mcp_servers DROP COLUMN requires_oauth");
+	registry = new Registry(ctx, env);
+	const [, saved, connected] = await registry.mcpList({});
+	assert.equal(saved.builtin, null);
+	assert.equal(saved.url, url);
+	assert.deepEqual(saved.tools, ["query"]);
+	assert.equal(connected.oauth.signedIn, true);
+	assert.deepEqual(await registry.mcpUsable({}), ["slack"]);
+	await registry.oauthSignOut("slack");
+	await registry.mcpRemove("posthog");
+	registry = new Registry(ctx, env);
+	assert.deepEqual(await registry.mcpUsable({}), []);
+	assert.deepEqual((await registry.mcpList({})).map(s => s.name), ["github", "slack"]);
+	await registry.mcpPut("slack", "Slack", { url, headers: {}, tools: null });
+	assert.deepEqual(await new Registry(ctx, env).mcpUsable({}), ["slack"]);
+});
+
+test("GitHub card merges session access and resumes only after approval", async () => {
+	const { request, root, get, events, env, machine, finish, registry } = await personalRunner();
+	env.OAUTH_GITHUB_CLIENT_ID = "example";
+	env.OAUTH_GITHUB_CLIENT_SECRET = crypto.randomUUID();
+	const session = get(root);
+	session.setConnections({ off: ["github", "other"] });
+	await session.send(message("Review"), root);
+	const offer = await machine().mcp.fetch(new Request("http://mcp.internal/-/connect", { method: "POST", body: JSON.stringify({ kind: "github", name: "github" }) }));
+	assert.equal(offer.status, 202);
+	const card = events().at(-1);
+	const answer = () => request("sessions/" + root + "/connection", { request: card.request, action: "use" });
+	assert.equal((await answer()).status, 409);
+	await finish();
+	const { seal } = await import("../src/vault.ts");
+	await registry.mcpPut("github", "GitHub", { url: catalogEntry("github").url, headers: {}, tools: null });
+	const record = { clients: {}, tokens: { issuer: "https://github.com", access_token: "example" } };
+	registry.sql.exec("UPDATE mcp_oauth SET sealed=? WHERE name='github'", await seal(env.MCP_KEY, "oauth:github", JSON.stringify(record)));
+	assert.equal((await answer()).status, 200);
+	assert.deepEqual(session.connections(), { off: ["other"] });
+	assert.equal(session.reply().turn, 2);
+	assert.deepEqual((await (await machine().mcp.fetch(new Request("http://mcp.internal/"))).json()).servers, []);
+});
+
+test("signed-in Mac and secret approvals can continue without a manual message or credential in the log", async t => {
+	const f = await macSession(t, { mac: false });
+	await f.request();
+	const { request } = f.events(f.id).at(-1);
+	await f.finish(f.id);
+	assert.equal((await f.api("/access", "POST", { "content-type": "application/json" }, { request, action: "enable", resume: true })).status, 200);
+	assert.equal(f.get(f.id).reply().turn, 2);
+	assert.equal(f.get(f.id).reply().state, "running");
+	const g = await personalRunner();
+	const { id: projectId } = await (await g.request("projects", { name: "Tools" })).json();
+	const { id } = await (await g.request("sessions", { projectId })).json();
+	const session = g.get(id);
+	await session.send(message("Check"), id);
+	const name = "SERVICE_KEY", value = crypto.randomUUID();
+	await session.requestSecret(session.owner(), { name, reason: "Check", remove: false });
+	const card = g.events(id).at(-1);
+	await g.finish(id);
+	const save = { session: id, request: card.request, name, value, action: "ephemeral", resume: true };
+	assert.equal((await g.request("projects/" + projectId + "/secrets", save)).status, 200);
+	assert.equal(session.reply().turn, 2);
+	assert.equal(session.reply().state, "running");
+	assert.ok(!JSON.stringify(g.events(id)).includes(value));
+	assert.equal(g.store(id).get("turn").secrets.versions[0].name, name);
 });

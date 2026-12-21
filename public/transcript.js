@@ -4,7 +4,7 @@ import { render } from "./markdown.js";
 import { state, modelText, readyToSend, beginTurn } from "./state.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { recordUsage } from "./plans.js";
-import { sessionServers, titleOf, MARKS } from "./connections.js";
+import { connectionCard, settleConnection, sessionServers, titleOf, MARKS } from "./connections.js";
 import { showProposal, settleProposal } from "./schedules.js";
 import { secretCard, settleSecret } from "./secrets.js";
 import { macRequestCard, settleMacRequest } from "./projects.js";
@@ -602,6 +602,14 @@ export function show(event, live) {
 			break;
 		case "harness.secret_answer":
 			settleSecret(current.log, event);
+			break;
+		case "harness.connection": {
+			const card = connectionCard(current, event);
+			if (card) append(current.log, card);
+			break;
+		}
+		case "harness.connection_answer":
+			settleConnection(current, event, live);
 			break;
 		case "harness.mac_request": {
 			const card = macRequestCard(current, event);

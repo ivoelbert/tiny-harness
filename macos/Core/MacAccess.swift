@@ -1,4 +1,4 @@
-// Permission belongs to the project. Answering a request never starts a Mac or another turn.
+// Permission belongs to the project. Answering a request can resume work without starting a Mac itself.
 import Foundation
 
 struct MacRequest: Equatable {
@@ -40,7 +40,7 @@ extension SessionModel {
 			let index = items.firstIndex(where: { $0.macRequest == info }) else { return }
 		items[index].macRequest?.busy = true
 		do {
-			let reply = try await app.api.object("POST", "/sessions/\(id)/mac/access", ["request": info.request, "action": action.rawValue])
+			let reply = try await app.api.object("POST", "/sessions/\(id)/mac/access", ["request": info.request, "action": action.rawValue, "resume": action == .enable])
 			guard reply["request"] as? String == info.request, reply["projectId"] as? String == info.projectId,
 				reply["action"] as? String == action.rawValue else { throw APIError(message: "Couldn’t confirm the answer. Check the project’s Mac access.") }
 			settleMac(reply, live: true)

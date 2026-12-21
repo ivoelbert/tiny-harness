@@ -2,7 +2,7 @@
 // sessions, the MCP servers they connected, and their schedules, whose runs it starts.
 import { DurableObject } from "cloudflare:workers";
 import { auth } from "@modelcontextprotocol/client";
-import { CATALOG, catalogEntry, ready, urlFor, urlsOf, type OAuthApp, type OAuthApps } from "./catalog";
+import { CATALOG, catalogEntry, ready, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
 import { builderKey, builderName, connectionRegistry, startingPoint, type Project, type NewSession, type Setup } from "./projects";
@@ -25,7 +25,7 @@ export type Profile = { name: string; email: string; provider: Identity["provide
 type PlanState = { state: string; connectedAt: number; expiresAt?: number } | null;
 
 type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number; parent_id: string | null; delete_at: number | null; ephemeral_until: number | null; slack_thread: string | null };
-type McpRow = { name: string; title: string | null; url: string; header_names: string; tools: string | null };
+type McpRow = { requires_oauth: number; name: string; title: string | null; url: string; header_names: string; tools: string | null };
 // `app` and `scope` are set for a built-in server. Every method that may use the deployment's OAuth apps
 // takes them from its caller as `apps`; see appsOf() for why the Registry does not read them itself.
 type OAuthLoaded = { url: string; app: OAuthApp | undefined; scope: string | undefined; record: OAuthRecord };
@@ -132,6 +132,16 @@ export class Registry extends DurableObject<Env> {
 		// The name the owner gave a server, as they typed it. `name` is the key derived from it. Older rows have none.
 		if (!this.sql.exec<{ name: string }>("PRAGMA table_info(mcp_servers)").toArray().some((column) => column.name === "title")) {
 			this.sql.exec("ALTER TABLE mcp_servers ADD COLUMN title TEXT");
+		}
+		// Preserve the sign-in requirement on saved presets, including signed-out
+		// entries. A later replacement is an ordinary user-configured MCP server.
+		if (!this.sql.exec<{ name: string }>("PRAGMA table_info(mcp_servers)").toArray().some(column => column.name === "requires_oauth")) {
+			ctx.storage.transactionSync(() => {
+				this.sql.exec("ALTER TABLE mcp_servers ADD COLUMN requires_oauth INTEGER NOT NULL DEFAULT 0");
+				this.sql.exec(`UPDATE mcp_servers SET requires_oauth = 1, title = CASE name
+					WHEN 'slack' THEN 'Slack' WHEN 'posthog' THEN 'PostHog' WHEN 'datadog' THEN 'Datadog' END
+					WHERE title IS NULL AND name IN ('slack', 'posthog', 'datadog')`);
+			});
 		}
 		// A server's OAuth state. `sealed` is an OAuthRecord, encrypted: tokens and the clients the harness registered.
 		this.sql.exec(
@@ -406,6 +416,14 @@ export class Registry extends DurableObject<Env> {
 
 	private interactiveProject(project: string, row: Row | undefined) {
 		if (row?.project_id === project && !row.delete_at && !row.parent_id && !row.schedule_id && !row.slack_thread) return this.activeProject(project);
+	}
+
+	connectionScope(session: string, scope?: string) {
+		const row = this.sessionRow(session);
+		if (!row || row.delete_at || row.parent_id || row.schedule_id || row.slack_thread || (row.project_id ?? undefined) !== scope) return;
+		if (!scope) return {};
+		const project = this.activeProject(scope);
+		if (project) return { projectId: scope, projectName: project.name };
 	}
 
 	macAccess(project: string, session: string) {
@@ -1015,18 +1033,19 @@ export class Registry extends DurableObject<Env> {
 
 	// The servers a session can use: the user's own, and the built-in ones the user connected.
 	async mcpUsable(apps: OAuthApps): Promise<string[]> {
-		return (await this.mcpList(apps)).filter((server) => !server.builtin || server.oauth.signedIn).map((server) => server.name);
+		return (await this.mcpList(apps)).filter((server) => (!server.builtin && !server.requiresOAuth) || server.oauth.signedIn).map((server) => server.name);
 	}
 
 	// The built-in servers, whether or not anyone connected them, then the user's own servers by name.
 	async mcpList(apps: OAuthApps): Promise<McpServerInfo[]> {
-		const rows = this.sql.exec<McpRow>("SELECT name, title, url, header_names, tools FROM mcp_servers ORDER BY name").toArray();
+		const rows = this.sql.exec<McpRow>("SELECT name, title, url, header_names, tools, requires_oauth FROM mcp_servers ORDER BY name").toArray();
 		const stored = await Promise.all(
 			rows.map(async (row) => {
 				const tokens = (await this.oauthLoad(row.name, apps))?.record.tokens;
 				return {
 					name: row.name,
 					title: row.title ?? row.name,
+					requiresOAuth: !!row.requires_oauth,
 					url: row.url,
 					headerNames: JSON.parse(row.header_names) as string[],
 					tools: row.tools === null ? null : (JSON.parse(row.tools) as string[]),
@@ -1037,7 +1056,7 @@ export class Registry extends DurableObject<Env> {
 		const builtin = CATALOG.map((entry) => ({
 			...(stored.find((server) => server.name === entry.name) ?? { name: entry.name, url: entry.url ?? "", headerNames: [], tools: null, oauth: { signedIn: false, issuer: null } }),
 			title: entry.title,
-			builtin: { title: entry.title, ready: ready(entry, apps), regions: entry.regions ?? null },
+			builtin: { title: entry.title, ready: ready(entry, apps) },
 		}));
 		return [...builtin, ...stored.filter((server) => !catalogEntry(server.name)).map((server) => ({ ...server, builtin: null }))];
 	}
@@ -1084,18 +1103,16 @@ export class Registry extends DurableObject<Env> {
 
 	// Starts a sign-in and returns the address of the provider's page for the owner's browser.
 	// `origin` is the harness's own public address, where the provider sends the browser back to.
-	// `region` picks the server of a built-in provider that runs one per region. `native` is set when the Mac app
+	// `native` is set when the Mac app
 	// started the sign-in, so its state sends the provider's answer on to the app (newState() in oauth.ts).
-	async oauthStart(name: string, origin: string, apps: OAuthApps, region?: string, native = false): Promise<{ url: string } | { error: string }> {
+	async oauthStart(name: string, origin: string, apps: OAuthApps, native = false): Promise<{ url: string } | { error: string }> {
 		return this.exclusive(name, async () => {
 			const entry = catalogEntry(name);
 			if (entry) {
 				if (!ready(entry, apps)) {
 					return { error: `${entry.title} is unavailable. Refresh connections and try again.` };
 				}
-				const url = urlFor(entry, region);
-				if (!url) return { error: `Choose where you use ${entry.title}, then connect again.` };
-				await this.builtinPut(entry.name, url);
+				await this.builtinPut(entry.name, entry.url);
 			}
 			const loaded = await this.oauthLoad(name, apps);
 			if (!loaded) return { error: `No MCP server is named ${name}.` };
@@ -1216,12 +1233,11 @@ export class Registry extends DurableObject<Env> {
 		const record: OAuthRecord = row ? JSON.parse(await unseal(this.env.MCP_KEY, `oauth:${name}`, row.sealed)) : { clients: {} };
 		// The deployment's OAuth app is used only at an address the catalog gives its server.
 		const entry = catalogEntry(name);
-		const builtin = entry && urlsOf(entry).includes(server.url) ? entry : undefined;
+		const builtin = entry?.url === server.url ? entry : undefined;
 		return { url: server.url, app: builtin && apps[builtin.name], scope: builtin?.scope, record };
 	}
 
-	// A built-in server is stored when a user first connects it, at the address of the catalog the user chose.
-	// Choosing another region starts over. Call it inside exclusive().
+	// Call inside exclusive() before starting GitHub sign-in.
 	private async builtinPut(name: string, url: string): Promise<void> {
 		const [row] = this.sql.exec<{ url: string }>("SELECT url FROM mcp_servers WHERE name = ?", name).toArray();
 		if (row?.url === url) return;

@@ -98,6 +98,7 @@ export type Disposition = "store" | "live" | "skip";
 
 export function classify(event: { type?: unknown; subtype?: unknown }): Disposition {
 	// Only the authenticated gateways issue and settle cards. Never replay one from CLI output.
+	if (event.type === "harness.connection" || event.type === "harness.connection_answer") return "skip";
 	if (event.type === "harness.secret" || event.type === "harness.secret_answer") return "skip";
 	if (event.type === "harness.mac" || event.type === "harness.mac_request" || event.type === "harness.mac_answer") return "skip";
 	if (event.type === "stream_event") return "live";

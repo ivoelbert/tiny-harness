@@ -92,17 +92,16 @@ final class MCP {
 	}
 
 	// Signs in to a server at its provider, in the system's browser sheet, then refreshes that scope's servers.
-	func signIn(_ name: String, project: String?, region: String?) async throws {
-		_ = try await connect(name, project: project, region: region)
+	func signIn(_ name: String, project: String?) async throws {
+		_ = try await connect(name, project: project)
 	}
 
 	// The same, answering the server's title for the notice that says it is connected. `{"native": true}` marks the
 	// sign-in's state as the app's, so the callback page hands the provider's answer to tinyharness://oauth instead of
 	// finishing it with a cookie the sheet does not have. The app finishes it with its own sign-in, and the Worker
 	// accepts it only for the account whose pending sign-in has that state.
-	func connect(_ name: String, project: String?, region: String?) async throws -> String {
-		var body: [String: Any] = ["native": true]
-		if let region { body["region"] = region }
+	func connect(_ name: String, project: String?) async throws -> String {
+		let body: [String: Any] = ["native": true]
 		let started = try await app.api.object("POST", "/mcp/\(name)/signin\(Self.query(project))", body)
 		guard let address = started["url"] as? String, let page = URL(string: address), page.scheme == "https" else {
 			throw APIError(message: "The provider did not return a secure sign-in page.")

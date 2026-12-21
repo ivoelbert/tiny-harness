@@ -36,7 +36,7 @@ The fork starts its own project machine when you send a message. Queued messages
 
 New sessions default to **2 vCPUs and 8 GiB of memory** (Standard 3). Choose a different **Machine size** in project settings for new sessions and their threads. Larger machines cost more.
 
-Ask Claude, Codex or Gemini to build an app in Xcode or open it in Simulator. If the deployment owner has configured cloud Macs, the agent can ask for project access in the conversation. Choose **Enable Mac access** and ask the agent to continue, or turn on **Allow a cloud Mac** in project settings ahead of time. A **Mac** button appears when the agent starts the Mac. Open its desktop from the web, Mac or iPhone. **Stop Mac** deletes it immediately. Closing the desktop leaves it available for ten idle minutes. [Setup and limits](docs/mac.md).
+Ask Claude, Codex or Gemini to build an app in Xcode or open it in Simulator. If the deployment owner has configured cloud Macs, the agent can ask for project access in the conversation. Choose **Enable and continue** on the Mac access card, or turn on **Allow a cloud Mac** in project settings ahead of time. A **Mac** button appears when the agent starts the Mac. Open its desktop from the web, Mac or iPhone. **Stop Mac** deletes it immediately. Closing the desktop leaves it available for ten idle minutes. [Setup and limits](docs/mac.md).
 
 Connect services separately in each project, even when you use the same provider. A new session starts with that project's connected services, minus any you switch off. Moving a session only changes where it appears. Existing sessions keep their original connections, including account connections for sessions created before project-specific sign-ins.
 
@@ -117,6 +117,7 @@ tiny threads --help
 tiny sessions search 'snapshot cleanup'
 tiny secrets list
 tiny schedules list
+tiny connect list
 tiny mcp list
 ```
 
@@ -167,6 +168,21 @@ Review Anthropic’s [hosting conditions and authentication rules](https://code.
 
 Keep credentials out of session files. Anything in a file can reach a future session snapshot or fork.
 
+## Connection requests
+
+In an interactive session, ask the agent to connect a plan, GitHub or an MCP server. The same card works on web, Mac and iPhone. The agent can see names and connection status and request one connection at a time. Sign-in, server addresses, credentials and approvals stay in the app.
+
+```sh
+tiny connect list
+tiny connect request provider codex
+tiny connect request github
+tiny connect request mcp linear
+```
+
+Plans apply across devices. The current session keeps its original provider. GitHub and MCP use the project the session started in, or account connections for a standalone session. Approving makes that one service available to this session. For a new MCP server, enter its HTTPS URL and choose the allowed tools. Sign in, supply a header, or use a public server without OAuth. A configured server may still require authentication.
+
+**Connect and continue** sends a short follow-up on the current plan after approval. Mac access and secret cards also offer continuation. A dismissal never starts a turn. A new turn supersedes a pending connection request. To change access later, use the connection switches in the composer.
+
 ## MCP servers, without tools
 
 The Worker connects to remote MCP servers over Streamable HTTP. The agent uses the shell to discover available tools, read each input schema and make calls.
@@ -193,10 +209,9 @@ Limit: there is no per-call approval. A server a session can reach can be called
 
 ### Connecting with OAuth
 
-Most hosted MCP servers want an OAuth sign-in instead of a pasted token. A user never fills anything in for that:
+GitHub is the only built-in connection. For any MCP server, choose **Add a server**, enter its URL and choose **Sign in** if it uses OAuth. Include the correct regional endpoint in the URL.
 
-- **Built-in connections** (GitHub, Slack, PostHog and Datadog; the list is `src/catalog.ts`) have a **Connect** button under "Connections". The browser goes to the provider, the user approves, and the provider sends them back. PostHog and Datadog run a server per region, so Connect first asks where the user opens them, such as `us5.datadoghq.com`.
-- **Any other server**, such as Linear, Notion, or Sentry: "Add a server" takes its URL, and **Sign in** does the rest if the server uses OAuth.
+An upgrade keeps saved endpoints, tokens, tool limits and session choices. Previously built-in MCP servers still require sign-in. Servers that require a manually registered OAuth app, including Slack MCP, may reject generic sign-in or renewal. The Worker no longer uses the Slack MCP app credentials. [Slack Channels](docs/slack.md) uses a separate bot.
 
 The Worker runs the flow with the MCP SDK's client code (`src/oauth.ts`, `Registry` in `src/registry.ts`): it finds the server's authorization server from the server's own metadata, uses PKCE (S256), checks the issuer, and renews access tokens with the refresh token, shortly before they end or once after the server refuses one.
 
@@ -206,12 +221,12 @@ How the harness introduces itself depends on what the provider accepts:
 |---|---|---|
 | A client ID metadata document | Nobody does anything. The harness publishes one at `/oauth/client.json` | PostHog, Linear, Notion, Sentry |
 | Dynamic client registration | Nobody does anything. The harness registers itself once | Datadog, Cloudflare |
-| Only apps registered by hand | Whoever deploys the harness registers one app, once (see [Set up](#set-up)). Every user's sign-in goes through it | GitHub, Slack |
+| Only apps registered by hand | Whoever deploys the harness registers one app, once (see [Set up](#set-up)). Only GitHub uses it | GitHub |
 
 What keeps a sign-in safe:
 
 - **Tokens never enter the container.** Access and refresh tokens are sealed like header credentials, added to requests by the Worker, and scrubbed from answers. No route returns them.
-- **The deployment's OAuth app is not in the page or the database.** Its client ID and secret are Worker secrets. They are used only for the built-in server they belong to, at an address `src/catalog.ts` gives it (a user picks a region, never an address), and a user cannot store a server of their own under a built-in name.
+- **The deployment's OAuth app is not in the page or the database.** Its client ID and secret are Worker secrets. They are used only for the built-in server they belong to, at an address `src/catalog.ts` gives it, and a user cannot store a server of their own under a built-in name.
 - **Only you can start or finish one.** The provider sends your browser to a static page, `/oauth/callback`, which passes the result to the API with your sign-in cookie. A link to that page opened by someone else, or with a made-up `state`, does nothing.
 - **One use, ten minutes.** A sign-in's `state` and PKCE verifier work once and for ten minutes. The provider's error text is never shown, because anyone can put text in a link.
 - **Public HTTPS only.** An MCP server chooses the addresses of its metadata and its authorization server, so the Worker contacts them only at public HTTPS addresses and follows no redirect.
@@ -256,12 +271,6 @@ GitHub signs in only apps that were registered with it, so the GitHub button say
 2. Run `npm run oauth-app github` and enter the client ID and the secret. The secret is not shown, and both are stored as Worker secrets (`OAUTH_GITHUB_CLIENT_ID`, `OAUTH_GITHUB_CLIENT_SECRET`).
 
 The button works a few seconds later. The harness asks GitHub for the scopes `gh` itself asks for, `repo`, `read:org` and `gist`, and for `workflow`, without which GitHub refuses a push that changes `.github/workflows/`. A session allowed to use GitHub can therefore change a repository's workflows, which run with its Actions secrets. Someone who connected before a scope was added gets it by pressing Disconnect, then Connect. `npm run oauth-app github remove` deletes the app's secrets again.
-
-### Slack, once per deployment
-
-Slack's MCP server, too, signs in only apps registered with it, and only apps that stay inside one Slack workspace. Run `npm run oauth-app slack`: it asks for your harness's address and prints a link that creates the app with everything filled in, which are the callback URL, MCP access, and the user scopes Slack's tools need. Pick the workspace, create the app, and enter its client ID and secret from Basic Information. People of that workspace can then connect Slack.
-
-Datadog may ask an organization admin to allow the harness first: if connecting fails, add your harness's address followed by `/oauth/callback` under Organization Settings, MCP OAuth Redirect URLs.
 
 ### Deleting old snapshots, once per deployment
 
@@ -349,7 +358,8 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `POST /api/sessions/<id>/messages` while busy | Include `queue: true` and a fresh UUID in `followupId` to send into the running turn. Render `harness.followup` and any subsequent `harness.user` with that ID as one message. Without the UUID, `queue: true` requests a separate turn |
 | `DELETE /api/sessions/<id>/queue/<message>` | Remove a queued message by its `harness.queued` event's `id` |
 | `POST /api/sessions/<id>/stop` | Stop the running turn or wait and cancel pending messages |
-| `POST /api/sessions/<id>/mac/access` | Answer a `harness.mac_request` with its `request` and an `action` of `enable` or `dismiss`. Enabling grants project access without starting a Mac. |
+| `POST /api/sessions/<id>/connection` | Answer a pending connection card with its `request` and `action` of `use` or `dismiss`. The server checks connection status and scope before granting access |
+| `POST /api/sessions/<id>/mac/access` | Answer a `harness.mac_request` with its `request` and an `action` of `enable` or `dismiss`. Enabling grants project access. With `resume: true`, the agent can continue and start a Mac. |
 | `DELETE /api/sessions/<id>/mac` | Stop the cloud Mac independently of the turn |
 | `POST /api/sessions/<id>/mac/desktop`, `GET /api/sessions/<id>/mac/socket`, `POST /api/sessions/<id>/mac/heartbeat` | Connect to the running Mac, proxy its WebSocket and keep it awake while visible |
 | `GET /api/sessions/<id>/stream?after=<seq>` | Server-sent events: stored events after `seq`, then live ones |

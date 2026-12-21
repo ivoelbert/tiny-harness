@@ -17,7 +17,7 @@ Setting `NAMESPACE_TOKEN` makes Macs available with Claude, ChatGPT and Gemini o
    ```
 
    Rotate before 30 days by repeating the command, then revoke the previous token in Namespace. The separate `ingress` grant lets the Worker connect to the desktop. No workspace listing, SSH or registry access is needed.
-3. Ask the agent to check the Xcode version in a project session. Choose **Enable Mac access** in the conversation, then ask the agent to continue. You can also enable **Allow a cloud Mac** in project settings ahead of time. Open **Mac** in the session toolbar to use the desktop. Closing the viewer disconnects it. **Stop Mac** destroys the machine, including anything you saved only there.
+3. Ask the agent to check the Xcode version in a project session. Choose **Enable and continue** on the Mac access card. You can also enable **Allow a cloud Mac** in project settings ahead of time. Open **Mac** in the session toolbar to use the desktop. Closing the viewer disconnects it. **Stop Mac** destroys the machine, including anything you saved only there.
 
 Once you enable access, an interactive session and its threads can each start a separate Mac in their original project. Each Mac uses a Namespace concurrency slot and is billed separately. Open the thread to view or stop its Mac. Stopping the parent’s Mac leaves the threads’ Macs running.
 

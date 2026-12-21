@@ -1,0 +1,5 @@
+{"type":"harness.user","turn":1,"text":"Review the latest pull request.","model":"opus","effort":"high"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"I need GitHub access to read the pull request and its comments."}]}}
+{"type":"harness.connection","kind":"github","name":"github","title":"GitHub","request":"review","projectId":"p-harness","projectName":"harness"}
+{"type":"result","subtype":"success","is_error":false,"duration_ms":6000,"num_turns":1}
+{"type":"harness.turn_end","turn":1,"exitCode":0}

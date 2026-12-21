@@ -63,6 +63,7 @@ extension AppModel {
 		if let answering {
 			body["request"] = answering.request
 			body["session"] = answering.session
+			body["resume"] = action == .save || action == .ephemeral
 		}
 		if action == .save || action == .ephemeral {
 			guard let value, ProjectSecret.validValue(value) else { throw APIError(message: "Enter a single line of up to 4,096 bytes.") }

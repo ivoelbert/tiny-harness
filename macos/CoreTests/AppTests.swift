@@ -1320,6 +1320,19 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(edited.mac, false)
 	}
 
+	func testConnectionCardSettlesOnceAndPreservesDraft() async throws {
+		let app = await TestApp.make(["connect"])
+		let session = await opened("s-connect", in: app)
+		let card = try XCTUnwrap(session.items.compactMap(\.connection).first)
+		XCTAssertTrue(session.canAnswer(card))
+		session.draft = "Unsent"
+		await session.answerConnection(card, use: true)
+		XCTAssertEqual(session.items.compactMap { $0.connection?.answer }, [.use])
+		XCTAssertTrue(app.mcp.connections(of: session).choice.allows("github"))
+		XCTAssertFalse(session.canAnswer(card))
+		XCTAssertEqual(session.draft, "Unsent")
+	}
+
 	func testMacRequestChangesOnlyProjectAccessAndReplaysWithoutTurningItBackOn() async throws {
 		let app = await TestApp.make(["mac-request"])
 		let session = await opened("s-mac", in: app)
