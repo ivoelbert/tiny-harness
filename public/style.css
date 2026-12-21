@@ -673,13 +673,16 @@ dialog:not([open])::backdrop { opacity: 0; }
 .sheet { flex-direction: column; width: min(600px, calc(100vw - 32px)); max-height: min(780px, calc(100dvh - 48px)); }
 .sheet[open] { display: flex; }
 #invitations { width: min(480px, calc(100vw - 32px)); }
-#invitation-list { display: grid; gap: 12px; min-height: min(340px, 60dvh); align-content: start; }
+#invitation-list { display: grid; gap: 12px; align-content: start; }
 #invitation-list:has(.loading) { align-content: center; text-align: center; }
 #invitation-list form, .invitation { display: flex; align-items: center; gap: 10px; }
+.invite-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.invite-link .copy { flex: none; }
+.invite-link code { overflow-wrap: anywhere; }
 #invitation-list input { min-width: 0; flex: 1; }
 .invitation { border-top: 1px solid var(--line); padding-block: 9px; }
 .invitation > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.invitation code { font-size: 13px; }
+.invitation > div > span { font-weight: 500; }
 .invitation .btn { padding-inline: 8px; }
 .invitation .pending { color: var(--danger); }
 
@@ -843,9 +846,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 .meter.full .meter-value { color: var(--danger); }
 
 /* Shared infrastructure spending. */
-#debug-title { margin: 0; }
-#debug { height: 610px; }
-#debug.viewer { height: 372px; }
+#spending-title { margin: 0; }
+#spending { height: 610px; }
 #billing .sub { margin-top: 12px; }
 .bill-limit { display: grid; gap: 12px; margin: 18px 0; }
 .bill-limit .form-foot { gap: 8px; flex-wrap: wrap; }
@@ -854,9 +856,10 @@ dialog:not([open])::backdrop { opacity: 0; }
 #billing:has(.loading, .problem) { align-content: center; }
 #billing .loading { text-align: center; }
 .bill-total { font: 700 44px/1.1 var(--sans); letter-spacing: -0.035em; overflow-wrap: anywhere; }
-.bill-items { display: grid; grid-template-columns: 1fr auto; margin: 18px 0 14px; }
+.bill-items { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 14px 0; }
 .bill-items dt, .bill-items dd { margin: 0; padding: 6px 0; border-top: var(--hair); }
 .bill-items dd { font-weight: 600; text-align: right; }
+@media (max-width: 410px) { .bill-items { font-size: 13px; } }
 
 /* Connections. */
 .banner { display: flex; gap: 10px; margin: 0 0 14px; padding: 10px 12px; font-size: 13.5px; }
@@ -1065,7 +1068,7 @@ select {
 	.side-actions .side-link, .session, .session-group summary, .choices .menu-item { min-height: 42px; }
 	.composer-row .chip { padding: 0 4px; gap: 4px; font-size: 13px; }
 	#billing input, #invitation-list input, #project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #plan-code { font-size: 16px; }
-	:is(#debug, #invitations, #library, #channels, #secrets, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
+	:is(#spending, #invitations, #library, #channels, #secrets, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
 	#library.directory #library-list { margin-inline: 14px; }
 	#library.directory #library-title { font-size: 26px; line-height: 34px; }
 	.library-actions .btn { padding-inline: 6px; gap: 4px; }

@@ -236,19 +236,11 @@ npm run sign-in google   # redirect URI: <your address>/auth/google/callback
 npm run sign-in github   # callback URL: <your address>/auth/github/callback
 ```
 
-**Sign-in is invite-only on web, Mac and iPhone.** Store individual verified email addresses in the Worker secret `ALLOWED_EMAILS` with `npx wrangler secret put ALLOWED_EMAILS`. Separate addresses with commas or whitespace. An empty or missing list admits only the configured owner. There is no automatic first administrator.
+**Sign-in is invite-only on web, Mac and iPhone.** On a new installation, set the owner with an operator-authenticated `POST /ops/access/owner` and a body such as `{"email":"ana@example.com"}`. Keep `OPERATOR_KEY` with the operator. Only the verified owner and individually invited addresses can sign in. The same endpoint can recover ownership. A previous owner retains ordinary access only if invited separately.
 
-**Register the first owner from Cloudflare** if the invited person has already signed in. Set the temporary Worker secret `INITIAL_OWNER_EMAIL` to their verified address. When the account directory next starts, it checks for an existing linked identity and an exact invitation in `ALLOWED_EMAILS`. It skips registration if an owner or managed invitation list already exists. Check Workers Logs for “Initial owner registered.” and remove the temporary secret. The owner record persists. Reopen **Spending** to see the shared limit if billing is configured.
+**Manage access in Account → Invitations.** Enter the email address the person verifies with Google or GitHub and choose **Invite**. Choose **Copy Link** to share the app. The app sends no email. Cancel unused invitations or revoke access to stop work and sign the person out everywhere. **Past access** lists previous revocations for reinviting. If a shutdown fails, choose **Retry**. The Worker also retries every 30 minutes.
 
-**Set or recover the owner** with an operator-authenticated `POST /ops/access/owner`. Send a JSON body such as `{"email":"ana@example.com"}`. This replaces the owner address, independently of the invitation list. Choose an address you control and verify it by signing in with Google or GitHub. A previously linked provider must still present the email on its account. A former owner keeps ordinary access only if invited separately. Keep `OPERATOR_KEY` with the operator.
-
-**Before upgrading**, replace any `@domain` entries with the specific people who should keep access, including yourself. An old domain rule grants no access. Accounts covered only by that rule are blocked, with logins and schedules preserved until you resolve the list. If you are locked out, the operator can set the owner even while the list needs repair.
-
-**Manage invitations** from the owner's account menu on web, Mac or iPhone. Review the list and choose **Import invitations** once. This permanently switches the directory to managed access. Existing individual grants and the owner remain in place. Even an empty managed list takes precedence over `ALLOWED_EMAILS`. Keep the secret current until import, then it can be removed.
-
-Enter one address per invitation and share the app link yourself. Google or GitHub must verify the address at sign-in. Cancel an unused invitation or revoke an active account. Access ends immediately. If cleanup is pending, choose **Retry** before reinviting the person. The Worker also retries every 30 minutes. The directory records each change, the actor, time and revocation completion in its `access_log`.
-
-Before import, replace the secret list to revoke access. An operator-authenticated `POST /ops/access` with no body applies current access to all accounts, including inactive ones, both before and after import. Wait for success before adding anyone back. A secret removal reversed between checks may go unnoticed.
+**Upgrades are automatic.** The directory keeps existing invitations and the owner. On the first upgrade from a secret list it copies individual addresses once. Domain rules grant no access. Later changes to the old secret have no effect, even when the last invitation is removed. The directory records access changes, actors, times and completion in `access_log`. An authenticated operator can run `POST /ops/access` to retry outstanding work immediately.
 
 API requests and scheduled starts check access independently. Active sessions and setup terminals check every 15 seconds, and idle workspaces check at least once a minute. A temporary lookup failure blocks access and can interrupt work. Logins and schedules survive the outage. Revocation invalidates existing sign-ins, stops work and queued replies, and switches off schedules. A fresh sign-in after reinvitation keeps the saved work and private CLI homes. Schedules stay off until the account owner enables them again.
 
@@ -323,10 +315,9 @@ Set [`NAMESPACE_TOKEN`](docs/mac.md) to offer cloud Macs to every invited accoun
 
 The established administrator controls one USD ceiling for everyone on the web, Mac and iPhone. Open **Spending** in the account menu to see the Workers Paid cycle, local reset time, last Cloudflare charges, estimated commitments and current limit. People pay for their model subscriptions separately. **The limit starts off.**
 
-1. Find your tiny-harness `account.id` on one of your sessions in `GET /ops/sessions` (operator access required). This is a stable ID, not an email address or session ID.
-2. Create a [custom Cloudflare token](https://dash.cloudflare.com/profile/api-tokens) with only **Account → Billing → Read**, limited to the deployment account.
-3. Run `npm run billing`. Enter the Cloudflare account ID (unless `CLOUDFLARE_ACCOUNT_ID` is set), the tiny-harness account ID and the token. The command checks both billing APIs before storing `BILLING_ACCOUNT_ID`, `BILLING_USER_ID` and `BILLING_API_TOKEN` as Worker secrets. The account named by `BILLING_USER_ID` can read Cloudflare charges. Only an established administrator can see or change the shared limit. Neither the browser nor the apps receive the token.
-4. Follow [Spending and rollout](docs/spending.md) before inviting people. Compare the estimates to both providers, leave room for delayed charges, then enter the amount in Spending and choose **Save limit**. Zero pauses paid work. **Remove limit** restores uncapped operation. Only then use `npm run billing remove` if you also want to hide Spending and remove the billing credentials.
+1. Create a [custom Cloudflare token](https://dash.cloudflare.com/profile/api-tokens) with only **Account → Billing → Read**, limited to the deployment account.
+2. Run `npm run billing`. Enter the Cloudflare account ID (unless `CLOUDFLARE_ACCOUNT_ID` is set) and the token. The command checks both billing APIs before storing `BILLING_ACCOUNT_ID` and `BILLING_API_TOKEN` as Worker secrets. Only the owner can view spending or change the shared limit. Clients never receive the token.
+3. Follow [Spending and rollout](docs/spending.md) before inviting people. Compare the estimates to both providers, leave room for delayed charges, then enter the amount in Spending and choose **Save limit**. Zero pauses paid work. **Remove limit** restores uncapped operation. Only then use `npm run billing remove` if you also want to hide Spending and remove the billing credentials.
 
 ## API
 
@@ -339,7 +330,8 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `GET /api/me` | The profile and the account’s `providers` catalog in picker order. Each provider’s `id` also names a top-level connection: `null`, `connected` or `ended` (the latter two have a `state` and dates). An unavailable provider is omitted from both. |
 | `POST /api/codex`, `POST /api/codex/check`, `POST /api/codex/cancel`, `DELETE /api/codex` | Start or resume device sign-in, check or cancel with the returned `attempt`, or disconnect your ChatGPT plan |
 | `POST /api/gemini`, `POST /api/gemini/code`, `DELETE /api/gemini` | Start Antigravity sign-in for the caller, submit the returned `attempt` with the one-time `code`, or disconnect. Reset an ended home with `reset` set to its `connectedAt` |
-| `GET /api/billing` | The configured viewer gets Cloudflare cycle and charges. The administrator also gets the limit, commitments and pause reason. |
+| `GET /api/invitations`, `POST /api/invitations` | Owner only. Read the directory or send `invite`, `revoke` or `retry` as the action with the email and current revision. |
+| `GET /api/billing` | Owner only. Returns the Cloudflare cycle, reported charges, estimates, shared limit and pause reason. |
 | `PUT /api/billing` | Administrator only. Send `{"limitCents":0}` to pause, a positive integer in USD cents to set the shared limit, or `{"limitCents":null}` to remove it. Returns the updated billing view. |
 | `POST /api/claude` | Prepare a private terminal. Returns a same-origin path or connected state |
 | `GET /api/claude/terminal/<id>/` | Open the temporary terminal as its signed-in owner. Its WebSocket also requires a matching origin |

@@ -11,14 +11,18 @@ final class AppTests: XCTestCase {
 		Platform.confirm = { _ in true }
 	}
 
-	func testBillingViewerCanOnlySeeCloudflareCharges() async throws {
-		let app = await TestApp.make(["billing-viewer"])
-		let report: Bill = try await app.api.get("/billing")
-		XCTAssertNotNil(report.total)
-		XCTAssertNil(report.spending)
+	func testGuestsCannotReadOrChangeSpending() async throws {
+		let app = await TestApp.make(["guest"])
+		XCTAssertEqual(app.me?.billing, false)
+		do {
+			let _: Bill = try await app.api.get("/billing")
+			XCTFail("A guest read spending.")
+		} catch let error as APIError {
+			XCTAssertEqual(error.status, 404)
+		}
 		do {
 			_ = try await app.api.setSpendingLimit(0)
-			XCTFail("A billing viewer changed the shared limit.")
+			XCTFail("A guest changed the shared limit.")
 		} catch let error as APIError {
 			XCTAssertEqual(error.status, 404)
 		}
@@ -32,11 +36,11 @@ final class AppTests: XCTestCase {
 		XCTAssertNil(Bill.cents("-1"))
 		XCTAssertNil(Bill.cents(""))
 		let saved = try await app.api.setSpendingLimit(0)
-		XCTAssertEqual(saved.spending?.limitCents, 0)
+		XCTAssertEqual(saved.spending.limitCents, 0)
 		let fetched: Bill = try await app.api.get("/billing")
-		XCTAssertEqual(fetched.spending?.limitCents, 0)
+		XCTAssertEqual(fetched.spending.limitCents, 0)
 		let removed = try await app.api.setSpendingLimit(nil)
-		XCTAssertNil(removed.spending?.limitCents)
+		XCTAssertNil(removed.spending.limitCents)
 	}
 
 	// ---- The list ----

@@ -95,8 +95,8 @@ const SIGN_IN_ERRORS = {
 	cancelled: "The sign-in was cancelled. Choose an account to continue.",
 	expired: "Your sign-in has ended. Sign in again to continue.",
 	"no-email": "That account has no verified email address. Verify one with the provider, or use the other provider.",
-	"not-invited": "tiny-harness is invite-only for now, and that account isn't on the list yet.",
-	unavailable: "That way of signing in is not set up on this tiny-harness.",
+	"not-invited": "Sign in with the email address the owner invited, or ask for an invitation.",
+	unavailable: "This sign-in option is unavailable. Try another one.",
 	failed: "The sign-in did not finish. Please try again.",
 };
 
@@ -149,7 +149,7 @@ async function loadSignIns(next) {
 			return link;
 		}),
 	);
-	if (signIns.length === 0) $("signin-error").replaceChildren(icon("info"), el("span", "", "No way of signing in is set up yet. Whoever runs this tiny-harness adds Google or GitHub with npm run sign-in."));
+	if (signIns.length === 0) $("signin-error").replaceChildren(icon("info"), el("span", "", "Sign-in is unavailable. Contact the owner for help."));
 }
 // Coming back with Back from a provider's page shows the buttons as they were.
 window.addEventListener("pageshow", (event) => {
@@ -246,7 +246,8 @@ function renderAccount() {
 	$("menu-name").textContent = profile.name;
 	$("menu-email").textContent = profile.email;
 	$("menu-email").hidden = !profile.email;
-	$("menu-debug").hidden = !me.billing;
+	$("menu-spending").hidden = !me.billing;
+	if (!me.billing && $("spending").open) $("spending").close();
 	$("menu-invitations").hidden = me.admin !== true;
 	if (!me.admin && $("invitations").open) $("invitations").close();
 	$("avatar-letter").textContent = profile.name.slice(0, 1).toUpperCase();
@@ -324,7 +325,7 @@ $("account-menu").addEventListener("click", (event) => {
 	$("app").classList.remove("menu-open");
 	if (item.dataset.action === "plans") $("plans").showModal();
 	else if (item.dataset.action === "connections") openConnections();
-	else if (item.dataset.action === "debug") void openDebug();
+	else if (item.dataset.action === "spending") void openSpending();
 	else if (item.dataset.action === "invitations") openInvitations();
 	else if (item.dataset.action === "signout") void signOut();
 });
@@ -339,17 +340,14 @@ function showBill(bill) {
 	const rows = el("dl", "bill-items");
 	const row = (title, value) => rows.append(el("dt", "", title), el("dd", "", value));
 	const asOf = bill.latest ? `Usage through ${date.format(new Date(bill.latest))}.` : "Usage pending.";
-	const total = bill.total === null ? "Pending" : money.format(bill.total);
-	if (!spend) {
-		for (const item of bill.items) row(item.name, money.format(item.cost));
-		body.replaceChildren(el("div", "bill-total", total), el("p", "sheet-lede", `Cloudflare · ${cycle}`), rows, el("p", "sheet-lede", asOf));
-		return;
-	}
+	const total = money.format(bill.total ?? bill.items[0].cost);
 	row("Cloudflare charges", total);
-	row("Cloudflare estimate", money.format(spend.cloud));
-	row("Namespace Macs", money.format(spend.mac));
-	row("Resets", stamp.format(spend.resetAt));
-	body.replaceChildren(el("div", "bill-total", money.format(spend.committed)), el("p", "sheet-lede", `Committed · ${cycle}`), rows);
+	row("Recent usage (est.)", money.format(spend.cloud));
+	row("Cloud Macs (est.)", money.format(spend.mac));
+	const summaryRows = el("dl", "bill-items");
+	if (spend.limitCents !== null) summaryRows.append(el("dt", "", "Remaining"), el("dd", "", money.format(Math.max(0, spend.limitCents / 100 - spend.committed))));
+	summaryRows.append(el("dt", "", "Resets"), el("dd", "", stamp.format(spend.resetAt)));
+	body.replaceChildren(el("div", "bill-total", money.format(spend.committed)), el("p", "sheet-lede", `Estimated total · ${cycle}`), summaryRows);
 	if (spend.pause) body.append(el("p", "sheet-lede", spend.pause));
 	if (bill.currency === "USD") {
 		const form = el("form", "bill-limit");
@@ -376,7 +374,7 @@ function showBill(bill) {
 			error.textContent = "";
 			try {
 				const result = await api("PUT", "/billing", { limitCents });
-				if (form.isConnected && $("debug").open) showBill(result);
+				if (form.isConnected && $("spending").open) showBill(result);
 			} catch (cause) {
 				error.textContent = cause.message;
 				input.disabled = remove.disabled = false;
@@ -390,24 +388,23 @@ function showBill(bill) {
 		remove.addEventListener("click", () => submit(null));
 		const actions = el("div", "form-foot");
 		actions.append(save, remove);
-		form.append(label, el("p", "field-help", "Applies to everyone. Set zero to stop paid work."), actions, error);
+		form.append(label, el("p", "field-help", "One limit for everyone. Set it to zero to pause paid work."), actions, error);
 		body.append(form);
 	}
-	body.append(el("p", "sheet-lede", "Late charges, storage, cleanup and work winding down can exceed the limit."));
+	body.append(rows, el("p", "sheet-lede", "We estimate recent usage until Cloudflare reports it. Each Mac reserves an hour plus startup time. Late charges, storage and shutdown costs can exceed the limit."));
 	const detail = el("details", "sub");
 	const items = el("dl", "bill-items");
 	for (const item of bill.items) items.append(el("dt", "", item.name), el("dd", "", money.format(item.cost)));
 	const summary = el("summary");
-	summary.append(icon("chevron-right"), "Cloudflare account");
+	summary.append(icon("chevron-right"), "Cloudflare details");
 	detail.append(summary, items, el("p", "sheet-lede", `${asOf} Last checked ${stamp.format(spend.checkedAt)}.`));
 	body.append(detail);
 }
 
-async function openDebug() {
-	const dialog = $("debug");
-	dialog.classList.toggle("viewer", state.me?.billingReadOnly === true);
+async function openSpending() {
+	const dialog = $("spending");
 	const body = $("billing");
-	const loading = el("p", "sheet-lede loading", "Loading Cloudflare charges…");
+	const loading = el("p", "sheet-lede loading", "Loading spending…");
 	body.replaceChildren(loading);
 	if (!dialog.open) dialog.showModal();
 	try {
@@ -417,7 +414,7 @@ async function openDebug() {
 	} catch (error) {
 		if (!dialog.open || !loading.isConnected) return;
 		const retry = el("button", "btn btn-secondary", "Try again");
-		retry.addEventListener("click", openDebug);
+		retry.addEventListener("click", openSpending);
 		body.replaceChildren(el("p", "problem", error.message), retry);
 	}
 }

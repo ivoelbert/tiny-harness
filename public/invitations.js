@@ -1,5 +1,5 @@
 import { api } from "./api.js";
-import { $, el, confirmAction } from "./ui.js";
+import { $, el, icon, confirmAction } from "./ui.js";
 
 export function openInvitations() {
 	const dialog = $("invitations");
@@ -39,28 +39,42 @@ export function openInvitations() {
 		}
 	}
 
-	function render({ accounts, revision, managed }) {
+	function render({ accounts, revision }) {
 		const submit = (action, email) => request({ action, email, revision });
 		const form = el("form");
-		const send = el("button", "btn btn-primary", managed ? "Invite" : "Import invitations");
-		if (managed) form.append(input);
-		form.append(send);
+		const send = el("button", "btn btn-primary", "Invite");
+		form.append(input, send);
 		form.onsubmit = event => {
 			event.preventDefault();
-			void submit(managed ? "invite" : "migrate", input.value);
+			void submit("invite", input.value);
 		};
-		const note = el("p", "sheet-lede", managed
-			? "No email is sent. Share the app link and ask them to sign in with this verified address."
-			: "Import existing invitations once. Future changes to ALLOWED_EMAILS will have no effect.");
+		const note = el("div", "invite-link");
+		const copy = el("button", "copy");
+		const label = el("span", "", "Copy link");
+		copy.append(icon("copy"), label);
+		copy.onclick = async () => {
+			try {
+				await navigator.clipboard.writeText(location.origin + "/");
+				label.textContent = "Copied";
+				setTimeout(() => label.textContent = "Copy link", 2000);
+			} catch {
+				copy.replaceWith(el("code", "", location.origin + "/"));
+			}
+		};
+		note.append(el("p", "sheet-lede", "No email is sent. Share the link to sign in."), copy);
+		const previous = el("details", "sub");
+		const summary = el("summary");
+		summary.append(icon("chevron-right"), "Past access");
+		previous.append(summary);
 		const rows = el("div");
 		for (const { state, email, pending } of accounts) {
 			const row = el("div", "invitation");
 			const info = el("div");
-			const status = pending ? "Revoked · Cleanup pending" : state[0].toUpperCase() + state.slice(1);
-			info.append(el("code", "", email), el("p", pending ? "sheet-lede pending" : "sheet-lede", status));
+			const status = pending ? "Access removed. Cleanup is still in progress." : state[0].toUpperCase() + state.slice(1);
+			info.append(el("span", "", email), el("p", pending ? "sheet-lede pending" : "sheet-lede", status));
 			row.append(info);
-			rows.append(row);
-			if (!managed || state === "owner") continue;
+			(state === "revoked" && !pending ? previous : rows).append(row);
+			if (state === "owner") continue;
 			const active = state === "active";
 			const label = pending ? "Retry" : state === "revoked" ? "Reinvite" : active ? "Revoke" : "Cancel";
 			const button = el("button", "btn btn-ghost", label);
@@ -77,7 +91,8 @@ export function openInvitations() {
 			};
 			row.append(button);
 		}
-		body.replaceChildren(note, form, notice, rows);
-		if (managed && document.activeElement === body) input.focus();
+		body.replaceChildren(form, note, notice, rows);
+		if (previous.childElementCount > 1) body.append(previous);
+		if (document.activeElement === body) input.focus();
 	}
 }

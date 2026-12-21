@@ -1,7 +1,7 @@
 // The Worker: signs people in with Google or GitHub, and routes API requests to the account's registry and its
 // session Durable Objects. Files in public/ are served before this code runs, and they hold no secrets.
 import type { InvitationChange } from "./accounts";
-import { billingAccess, billingConfig, readBilling } from "./billing";
+import { billingConfig } from "./billing";
 import { spendingRefusal } from "./spending";
 import { appsOf } from "./catalog";
 import { repositories } from "./checkout";
@@ -190,7 +190,7 @@ async function reconcileAccess(env: Env) {
 	await Promise.all(users.map(user => env.ACCOUNTS.getByName("main").reconcile(user)));
 }
 
-// The operator can inspect sessions and apply the deployment's current email allowlist.
+// The operator can inspect sessions and retry outstanding account cleanup.
 // Answer only to OPERATOR_KEY, a Worker secret, and to anyone else as if this API did not exist.
 async function handleOps(request: Request, env: Env, url: URL, collection?: string, id?: string, action?: string, extra?: string): Promise<Response> {
 	const key = (env as { OPERATOR_KEY?: string }).OPERATOR_KEY;
@@ -349,16 +349,12 @@ export default {
 		// Each enabled plan reports only the signed-in account’s connection.
 		if (collection === "me" && !id && method === "GET") {
 			const [profile, states] = await Promise.all([registry.profile(), registry.planStates(user)]);
-			const access = await billingAccess(env, user);
-			// The administrator also manages invitations on installations without billing.
-			let admin = access === "admin";
-			if (!billingConfig(env)) {
-				try { admin = await env.ACCOUNTS.getByName("main").isAdmin(user); }
-				catch { return accessUnavailable(); }
-			}
+			let admin: boolean;
+			try { admin = await env.ACCOUNTS.getByName("main").isAdmin(user); }
+			catch { return accessUnavailable(); }
 			return json({
 				profile: profile ?? null, providers: plans, ...states, mac: macToken(env) ? true : undefined,
-				admin, billing: access === "admin" || access === "viewer", billingReadOnly: access === "viewer" || undefined,
+				admin, billing: admin && !!billingConfig(env),
 			});
 		}
 
@@ -396,9 +392,9 @@ export default {
 		}
 
 		if (collection === "billing" && !id && (method === "GET" || method === "PUT")) {
-			const access = await billingAccess(env, user);
-			if (access === "unavailable") return json({ error: "Couldn’t check billing access. Try again later." }, 503);
-			if (!access || (method === "PUT" && access !== "admin")) return json({ error: "Not found" }, 404);
+			try {
+				if (!billingConfig(env) || !await env.ACCOUNTS.getByName("main").isAdmin(user)) return json({ error: "Not found" }, 404);
+			} catch { return accessUnavailable(); }
 			let limit: number | null | undefined;
 			if (method === "PUT") {
 				const body = await request.json<{ limitCents?: number | null }>().catch(() => null);
@@ -408,10 +404,9 @@ export default {
 				}
 			}
 			try {
-				if (access === "viewer") return json(await readBilling(billingConfig(env)!));
 				return json(await env.SPENDING.getByName("main").billing(limit));
 			} catch {
-				return json({ error: "Couldn’t load Cloudflare charges. Check the billing token or try again later." }, 502);
+				return json({ error: "Couldn’t load spending. Try again in a moment." }, 502);
 			}
 		}
 

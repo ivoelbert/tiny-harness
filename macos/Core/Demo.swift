@@ -63,16 +63,19 @@ actor Demo: Transport {
 		let offered = definitions.filter { me[$0["id"] as? String ?? ""] != nil }
 		me["providers"] = offered
 		catalog = (try? JSONDecoder().decode([ModelProvider].self, from: JSONSerialization.data(withJSONObject: offered))) ?? []
-		if state.contains("admin") { me["admin"] = true }
-		if state.contains("no-billing") { me["billing"] = false }
+		me["admin"] = !state.contains("guest")
+		if state.contains("guest") || state.contains("no-billing") { me["billing"] = false }
 		let macRequest = !state.isDisjoint(with: ["mac-request", "mac-enabled", "mac-dismissed"])
 		if state.contains("mac") || macRequest { me["mac"] = true }
 		self.me = me
 		var bill = read("billing.json") as? [String: Any] ?? [:]
-		if state.contains("billing-viewer") { bill.removeValue(forKey: "spending") }
 		if state.contains("billing-pending") {
 			bill["latest"] = NSNull()
 			bill["total"] = NSNull()
+			if var spend = bill["spending"] as? [String: Any] {
+				spend["committed"] = 11.74
+				bill["spending"] = spend
+			}
 			bill["items"] = (bill["items"] as? [[String: Any]])?.filter { $0["name"] as? String == "Workers plan" }
 		}
 		self.bill = bill
@@ -173,15 +176,15 @@ actor Demo: Transport {
 		case ("GET", "invitations", 1), ("POST", "invitations", 1):
 			guard me["admin"] as? Bool == true else { throw none }
 			if method == "POST", let email = body["email"] as? String, let action = body["action"] as? String {
-				if action == "migrate" { state.remove("legacy") }
-				else {
-					guard email.contains("@") else { throw Refusal(message: "Enter one email address.", status: 400) }
-					invitations.removeAll { $0["email"] as? String == email }
+				guard email.contains("@") else { throw Refusal(message: "Enter one email address.", status: 400) }
+				let old = invitations.first { $0["email"] as? String == email }
+				invitations.removeAll { $0["email"] as? String == email }
+				if action == "invite" || old?["state"] as? String != "invited" {
 					invitations.append(["email": email, "state": action == "invite" ? "invited" : "revoked", "pending": false])
 				}
 				revision += 1
 			}
-			return ["accounts": invitations, "managed": !state.contains("legacy"), "revision": revision]
+			return ["accounts": invitations, "revision": revision]
 		case ("PUT", "billing", 1):
 			guard me["billing"] as? Bool == true, var spend = bill["spending"] as? [String: Any] else { throw none }
 			spend["limitCents"] = body["limitCents"]
@@ -190,7 +193,7 @@ actor Demo: Transport {
 		case ("GET", "billing", 1):
 			guard me["billing"] as? Bool == true else { throw none }
 			if state.remove("billing-failed") != nil {
-				throw Refusal(message: "Couldn’t load Cloudflare charges. Check the billing token or try again later.", status: 502)
+				throw Refusal(message: "Couldn’t load spending. Try again in a moment.", status: 502)
 			}
 			return bill
 		case ("GET", "projects", 1): return projects
@@ -726,7 +729,7 @@ actor Demo: Transport {
 			let workspace: [String: Any] = ["id": "T1", "name": "Acme", "channels": connected]
 			return ["ready": ready, "workspaces": slack == nil ? [] : [workspace]]
 		}
-		guard ready else { throw Refusal(message: "Slack isn’t set up on this deployment.") }
+		guard ready else { throw Refusal(message: "Slack is unavailable. Try again later.") }
 		if method == "POST", path == "install", body["native"] as? Bool == true, let project = body["project"] as? String,
 		   projects.contains(where: { $0["id"] as? String == project && $0["archived"] as? Bool != true }) {
 			return ["url": "https://demo.invalid/slack"]
@@ -780,7 +783,7 @@ actor Demo: Transport {
 
 	private func server(_ name: String, _ project: String?) throws -> [String: Any] {
 		guard let found = list(project).first(where: { $0["name"] as? String == name }) else { throw Refusal(message: "No such server.", status: 404) }
-		if let builtin = found["builtin"] as? [String: Any], builtin["ready"] as? Bool == false { throw Refusal(message: "That service is not set up on this deployment yet.") }
+		if let builtin = found["builtin"] as? [String: Any], builtin["ready"] as? Bool == false { throw Refusal(message: "This service is unavailable. Refresh connections and try again.") }
 		return found
 	}
 

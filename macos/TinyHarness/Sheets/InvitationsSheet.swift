@@ -8,6 +8,7 @@ struct InvitationsSheet: View {
 	@State private var error: String?
 	@State private var busy = false
 	@State private var slow = false
+	@State private var copied = false
 
 	private func request(_ action: String? = nil, address: String = "") {
 		guard !busy else { return }
@@ -46,8 +47,48 @@ struct InvitationsSheet: View {
 		}
 	}
 
+	private func row(_ account: Invitations.Account) -> some View {
+		HStack {
+			VStack(alignment: .leading) {
+				Text(verbatim: account.email).fixedSize(horizontal: false, vertical: true)
+				Text(account.pending ? "Access removed. Cleanup is still in progress." : account.state.rawValue.capitalized)
+					.foregroundStyle(.secondary)
+			}
+			Spacer()
+			control(account).fixedSize()
+		}
+	}
+
 	var body: some View {
 		SheetPage(title: "Invitations") {
+			if list != nil {
+				Section {
+					HStack {
+						TextField("Email address", text: $email)
+							.typedExactly()
+							.textContentType(.emailAddress)
+							.onSubmit { if !email.isEmpty { request("invite", address: email) } }
+						Button("Invite") { request("invite", address: email) }
+							.buttonStyle(.borderless)
+							.disabled(email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+					}
+				} footer: {
+					HStack {
+						SheetNote(text: "No email is sent. Share the link to sign in.")
+						Spacer()
+						Button(copied ? "Copied" : "Copy Link") {
+							Clipboard.copy(app.api.base.absoluteString)
+							copied = true
+						}
+						.fixedSize()
+						.task(id: copied) {
+							guard copied else { return }
+							try? await Task.sleep(for: .seconds(2))
+							copied = false
+						}
+					}
+				}
+			}
 			if let error {
 				Section {
 					SheetError(text: error)
@@ -55,28 +96,13 @@ struct InvitationsSheet: View {
 				}
 			}
 			if let list {
-				if list.managed {
-					Section {
-						SheetField("Email", text: $email, prompt: "name@example.com").typedExactly()
-						Button("Invite") { request("invite", address: email) }.disabled(email.isEmpty)
-					} footer: {
-						SheetNote(text: "No email is sent. Share the app link and ask them to sign in with this verified address.")
-					}
-				} else {
-					Section {
-						SheetNote(text: "Import existing invitations once. Future changes to ALLOWED_EMAILS will have no effect.")
-						Button("Import Invitations") { request("migrate") }
-					}
-				}
 				Section {
-					ForEach(list.accounts, id: \.email) { account in
-						HStack {
-							VStack(alignment: .leading) {
-								Text(verbatim: account.email).fixedSize(horizontal: false, vertical: true)
-								Text(account.pending ? "Revoked · Cleanup pending" : account.state.rawValue.capitalized).foregroundStyle(.secondary)
-							}
-							Spacer()
-							if list.managed { control(account).fixedSize() }
+					ForEach(list.current, id: \.email) { row($0) }
+				}
+				if !list.previous.isEmpty {
+					Section {
+						DisclosureGroup("Past access") {
+							ForEach(list.previous, id: \.email) { row($0) }
 						}
 					}
 				}

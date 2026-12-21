@@ -238,8 +238,8 @@ final class AppModel {
 		"cancelled": "The sign-in was cancelled. Choose an account to continue.",
 		"expired": "Your sign-in has ended. Sign in again to continue.",
 		"no-email": "That account has no verified email address. Verify one with the provider, or use the other provider.",
-		"not-invited": "tiny-harness is invite-only for now, and that account isn't on the list yet.",
-		"unavailable": "That way of signing in is not set up on this tiny-harness.",
+		"not-invited": "Sign in with the email address the owner invited, or ask for an invitation.",
+		"unavailable": "This sign-in option is unavailable. Try another one.",
 		"failed": "The sign-in did not finish. Please try again.",
 	]
 

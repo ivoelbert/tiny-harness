@@ -19,7 +19,7 @@ const PROMPTS = {
 		disconnect: "This stops your Gemini sessions and removes your private login, conversation memory and fork points. Your messages and project files stay.",
 	},
 	codex: {
-		welcome: "Codex runs on your private Cloudflare machine using your ChatGPT plan.",
+		welcome: "Use your ChatGPT plan with Codex.",
 		summary: "Choose a GPT model for a new session or a schedule. Sessions and their threads share your ChatGPT allowance.",
 		disconnect: "This stops your Codex turns and removes the private machine and its conversation memory. Your messages and project files stay.",
 	},
@@ -222,9 +222,10 @@ async function prepareSignIn(reset) {
 			return setOpenLink(step.url, step.attempt);
 		}
 		showError(step.reason);
-	} catch {
+	} catch (error) {
 		if (current !== attempt) return;
-		showError("failed");
+		if (error.status === 409) $("plan-error").textContent = error.message;
+		else showError("failed");
 	} finally {
 		if (current === attempt) $("plan-forget").disabled = false;
 	}
@@ -255,7 +256,7 @@ async function prepareClaude(verify) {
 	terminal.removeAttribute("href");
 	terminal.classList.add("busy");
 	terminal.textContent = verify ? "Checking connection…" : "Starting terminal…";
-	const step = await api("POST", verify ? "/claude/check" : "/claude").catch(() => null);
+	const step = await api("POST", verify ? "/claude/check" : "/claude").catch(error => ({ message: error.status === 409 ? error.message : null }));
 	if (current !== attempt || !state.me) return;
 	verifyClaude.disabled = $("claude-forget").disabled = false;
 	terminal.classList.remove("busy");
@@ -272,7 +273,7 @@ async function prepareClaude(verify) {
 	} else {
 		terminal.textContent = "Terminal unavailable";
 		verifyClaude.textContent = "Try again";
-		$("claude-error").textContent = "Couldn’t reach Claude Code. Try again in a moment.";
+		$("claude-error").textContent = step?.message || "Couldn’t reach Claude Code. Try again in a moment.";
 	}
 }
 verifyClaude.addEventListener("click", () => prepareClaude(!!terminal.href));
@@ -431,7 +432,7 @@ form.addEventListener("submit", async (event) => {
 	const slow = setTimeout(() => current === attempt && button.classList.add("busy"), 250);
 	const code = codeField.value.trim();
 	codeField.value = "";
-	const step = await api("POST", `/${id}/code`, { code, attempt: geminiAttempt }).catch(() => ({ step: "refused", reason: "failed" }));
+	const step = await api("POST", `/${id}/code`, { code, attempt: geminiAttempt }).catch(error => ({ message: error.status === 409 ? error.message : null }));
 	clearTimeout(slow);
 	if (!state.me || state.me[id] === undefined) return;
 	if (step.step === "connected") {
@@ -447,7 +448,8 @@ form.addEventListener("submit", async (event) => {
 		showState(true);
 		$("plan-done").querySelector(".btn-primary").focus();
 	} else {
-		showError(step.reason);
+		if (step.message) $("plan-error").textContent = step.message;
+		else showError(step.reason);
 		if (step.reason === "code") return void prepareSignIn();
 		setOpenLink(null);
 		link.hidden = true;

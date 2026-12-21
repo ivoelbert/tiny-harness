@@ -18,7 +18,9 @@ struct ConnectionsSheet: View {
 	@State private var incomplete = false
 
 	private var project: Project? { app.projects.first { $0.id == projectId } }
-	private var servers: [Server] { app.mcp.servers(for: projectId) }
+	private var servers: [Server] {
+		app.mcp.servers(for: projectId).filter { $0.builtin?.ready != false || $0.oauth.signedIn }
+	}
 
 	var body: some View {
 		SheetPage(
@@ -105,11 +107,8 @@ struct ConnectionsSheet: View {
 	// What a server's row says under its name, a fact to a line.
 	private func facts(_ server: Server) -> [String] {
 		if let builtin = server.builtin {
-			// A built-in service has nothing to fill in: where it is connected, or that the deployment lacks it.
+			// A built-in service has nothing to fill in: show the region when connected.
 			if server.oauth.signedIn, let region = builtin.regions?.first(where: { $0.url == server.url }) { return [region.host] }
-			if !server.oauth.signedIn && !builtin.ready {
-				return ["Not set up on this deployment yet. Whoever runs it sets it up once with `npm run oauth-app \(server.name)`."]
-			}
 			return []
 		}
 		// A server of the person's own: where the agent calls it and where that goes, then how it signs in.

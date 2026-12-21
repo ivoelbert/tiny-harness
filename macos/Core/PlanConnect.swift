@@ -50,6 +50,8 @@ final class PlanConnect {
 				link = url
 				app.me?[plan] = nil
 			} else { show(step["reason"] as? String) }
+		} catch let refusal as APIError where refusal.status == 409 {
+			error = refusal.message
 		} catch {
 			show("failed")
 		}
@@ -140,6 +142,9 @@ final class PlanConnect {
 				show(reason)
 				if reason == "code" { await prepare() }
 			}
+		} catch let refusal as APIError where refusal.status == 409 {
+			link = nil
+			error = refusal.message
 		} catch is SignedOut {
 		} catch {
 			link = nil

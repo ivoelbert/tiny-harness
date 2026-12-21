@@ -149,10 +149,15 @@ export class Spending extends DurableObject<Env> {
 		await this.pending;
 	}
 
-	private pause(reading: Reading, committed: number, limit: number, now: number) {
+	private pause(reading: Reading, committed: number, limit: number, now: number, owner = false) {
 		const { bill, checkedAt } = reading;
 		if (!billingConfig(this.env) || this.ctx.storage.kv.get("failed") || now >= bill.resetAt || now - checkedAt > 5 * MINUTE
-			|| bill.currency !== "USD" || !bill.latest || now - Date.parse(bill.latest) >= 3 * DAY) return unavailable;
+			|| bill.currency !== "USD" || !bill.latest || now - Date.parse(bill.latest) >= 3 * DAY) {
+			return owner ? "Paid work is paused until billing is up to date." : unavailable;
+		}
+		if (owner && committed >= limit * 10_000) return limit === 0
+			? "Paid work is paused. Raise or remove the limit to resume."
+			: "You’ve reached the shared limit. Raise or remove it to resume paid work.";
 		if (limit * 10_000 <= bill.items[0].cost * USD) return "Paid work is paused by the shared spending limit. Ask the owner to raise it.";
 		if (committed >= limit * 10_000) {
 			return `Paid work is paused by the shared spending limit. Try again after ${new Date(bill.resetAt).toUTCString()} or ask the owner to raise it.`;
@@ -190,7 +195,7 @@ export class Spending extends DurableObject<Env> {
 		const limit = kv.get<number>("limit") ?? null;
 		const now = Date.now();
 		const { cloud, mac, committed } = estimate(this.ledger(now), bill);
-		const pause = limit === null ? (kv.get("failed") ? "Showing the last available charges." : undefined) : this.pause(reading, committed, limit, now);
+		const pause = limit === null ? (kv.get("failed") ? "Showing the last available charges." : undefined) : this.pause(reading, committed, limit, now, true);
 		return { ...bill, spending: { limitCents: limit, resetAt: bill.resetAt, checkedAt, cloud: cloud / USD, mac: mac / USD, committed: committed / USD, pause } };
 	}
 }

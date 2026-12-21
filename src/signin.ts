@@ -76,8 +76,7 @@ export function addressOf(value: unknown): string | undefined {
 	if (/^[^@,;\s<>*]+@[^@,;\s<>*]+\.[^@,;\s<>*.]+$/u.test(address) && !address.includes("..")) return address;
 }
 
-// A missing secret is an empty list. Unreadable data and obsolete domain
-// rules need operator attention before we can safely reconcile removals.
+// One-time upgrade of older installations. Only exact addresses are grants.
 export function invitations(value: unknown) {
 	if (value !== undefined && typeof value !== "string") throw new Error("Unreadable invitation list.");
 	const emails = new Set<string>(), domains = new Set<string>();

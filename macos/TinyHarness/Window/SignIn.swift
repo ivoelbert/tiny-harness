@@ -70,7 +70,7 @@ struct SignInView: View {
 			}
 			.disabled(app.signingInWith != nil)
 			if app.providers.isEmpty {
-				Text("No way of signing in is set up yet. Whoever runs this tiny-harness adds Google or GitHub with npm run sign-in.")
+				Text("Sign-in is unavailable. Contact the owner for help.")
 					.font(.jost(13.5)).foregroundStyle(Th.ink2)
 			}
 		}

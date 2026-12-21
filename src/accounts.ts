@@ -32,34 +32,25 @@ export class Accounts extends DurableObject<Env> {
 			email TEXT NOT NULL, at INTEGER NOT NULL, completed_at INTEGER
 		)`);
 		this.sql.exec("CREATE INDEX IF NOT EXISTS changes_by_address ON access_log(email, id)");
-		const initial = (env as { INITIAL_OWNER_EMAIL?: string }).INITIAL_OWNER_EMAIL;
-		if (initial !== undefined) this.initializeOwner(initial);
+		this.initializeInvitations();
 	}
 
-	// An operator can designate an existing invitee at deployment time. The
-	// directory owns both the verified identities and the synchronous write.
-	private initializeOwner(value: string) {
-		const email = addressOf(value);
+	// Upgrade before serving any requests. Never seed again, including after
+	// the last invitation is removed or the directory becomes unreadable.
+	private initializeInvitations() {
 		const kv = this.ctx.storage.kv;
-		if (kv.get("owner") !== undefined || kv.get("invitations") !== undefined || this.imported()) return;
-		try {
-			if (!email || !this.legacy().emails.has(email)) {
-				console.warn("Initial owner setup requires an individual invitation.");
-				return;
-			}
-		} catch {
-			console.warn("Initial owner setup could not read invitations.");
-			return;
-		}
-		const [account] = this.sql.exec<{ id: string }>(
-			"SELECT users.id FROM users JOIN identities ON users.id = identities.user_id WHERE users.email = ? LIMIT 1", email,
-		).toArray();
-		if (!account) {
-			console.warn("Initial owner setup requires an existing verified account.");
-			return;
-		}
-		this.setOwner(email);
-		console.log("Initial owner registered.");
+		if (kv.get("invitations") !== undefined || this.sql.exec("SELECT 1 FROM access_log WHERE action = 'migrate' LIMIT 1").toArray().length) return;
+		const { emails } = invitations((this.env as { ALLOWED_EMAILS?: string }).ALLOWED_EMAILS);
+		const owner = kv.get<string>("owner");
+		this.record("system", "migrate", owner ?? "");
+		for (const email of emails) this.record("system", "import", email);
+		const removed = this.sql.exec<{ id: string; email: string }>("SELECT id, email FROM users").toArray()
+			.filter(row => !emails.has(row.email) && row.email !== owner);
+		for (const { email } of removed) this.record("system", "revoke", email);
+		kv.put("invitations", [...emails]);
+		if (owner || emails.size || removed.length) console.log("Invitation directory initialized.");
+		// Finish any outstanding removal before a reinvitation. Cron retries failures.
+		for (const { id } of removed) this.ctx.waitUntil(this.reconcile(id));
 	}
 
 	// One authority for sign-in, existing credentials and unattended work. A
@@ -68,34 +59,16 @@ export class Accounts extends DurableObject<Env> {
 		const email = addressOf(value);
 		if (!email || (generation !== undefined && generation !== this.generation(email))) return "denied";
 		if (email === this.ctx.storage.kv.get<string>("owner")) return "admin";
-		const managed = this.managed();
-		if (managed !== undefined) return managed.includes(email) ? "invited" : "denied";
-		const { emails, domains } = this.legacy();
-		if (emails.has(email)) return "invited";
-		// Never turn a domain into a permanent invitation. Keep affected
-		// accounts frozen until the operator has reviewed individual addresses.
-		if (domains.has(email.slice(email.indexOf("@")))) throw new Error("Replace domain rules with individual addresses.");
-		return "denied";
+		return this.grants().includes(email) ? "invited" : "denied";
 	}
 
-	private imported() {
-		return this.sql.exec("SELECT 1 FROM access_log WHERE action = 'migrate' LIMIT 1").toArray().length > 0;
-	}
-
-	private managed() {
+	private grants() {
 		const list = this.ctx.storage.kv.get<string[]>("invitations");
-		// Loss of the managed list must never reactivate the deployment secret.
-		if (list === undefined && this.imported()) {
-			throw new Error("Missing invitations.");
-		}
-		if (list !== undefined && (!Array.isArray(list) || !list.every(entry => typeof entry === "string" && addressOf(entry) === entry))) {
+		if (list === undefined) throw new Error("Missing invitations.");
+		if (!Array.isArray(list) || !list.every(entry => typeof entry === "string" && addressOf(entry) === entry)) {
 			throw new Error("Unreadable invitations.");
 		}
 		return list;
-	}
-
-	private legacy() {
-		return invitations((this.env as { ALLOWED_EMAILS?: string }).ALLOWED_EMAILS);
 	}
 
 	// Bootstrap and recovery are explicit operator actions, independent of
@@ -118,23 +91,6 @@ export class Accounts extends DurableObject<Env> {
 	isAdmin(user: string) {
 		const [row] = this.sql.exec<{ email: string }>("SELECT email FROM users WHERE id = ?", user).toArray();
 		return !!row && row.email === this.ctx.storage.kv.get<string>("owner");
-	}
-
-	// Called once when enabling administrator-managed invitations. Keep the
-	// secret live until then. An empty managed list is authoritative forever.
-	migrateAccess(user: string) {
-		if (!this.isAdmin(user)) return { error: "Administrator access required." };
-		const managed = this.managed();
-		if (managed !== undefined) return { count: managed.length };
-		const { emails, domains } = this.legacy();
-		if (domains.size) return { error: "Replace domain rules with individual addresses." };
-		this.record(user, "migrate", this.ctx.storage.kv.get<string>("owner")!);
-		for (const email of emails) this.record(user, "import", email);
-		for (const { email } of this.sql.exec<{ email: string }>("SELECT email FROM users").toArray()) {
-			if (!emails.has(email) && email !== this.ctx.storage.kv.get("owner")) this.remove(user, email);
-		}
-		this.ctx.storage.kv.put("invitations", [...emails]);
-		return { count: emails.size };
 	}
 
 	private record(actor: string, action: string, email: string) {
@@ -161,11 +117,8 @@ export class Accounts extends DurableObject<Env> {
 	// Only expose the directory. No account IDs, identities or workspace data leave this object.
 	invitationList(user: string) {
 		if (!this.isAdmin(user)) return { error: "Administrator access required.", status: 403 };
-		const managed = this.managed();
-		const legacy = managed === undefined ? this.legacy() : undefined;
-		if (legacy?.domains.size) return { error: "Replace domain rules with individual addresses.", status: 409 };
 		const owner = this.ctx.storage.kv.get<string>("owner")!;
-		const grants = new Set(managed ?? legacy?.emails);
+		const grants = new Set(this.grants());
 		const known = new Set(this.sql.exec<{ email: string }>("SELECT email FROM users").toArray().map(row => row.email));
 		const latest = this.sql.exec<{ email: string; action: string }>(
 			"SELECT email, action FROM access_log WHERE id IN (SELECT max(id) FROM access_log GROUP BY email)",
@@ -174,28 +127,25 @@ export class Accounts extends DurableObject<Env> {
 		const pending = new Set(this.sql.exec<{ email: string }>(
 			"SELECT email FROM access_log WHERE action = 'revoke' AND completed_at IS NULL",
 		).toArray().map(row => row.email));
-		const addresses = new Set([owner, ...grants, ...known, ...changes.keys()]);
+		// A historical sign-in or a canceled invitation is not a revoked grant.
+		const revoked = this.sql.exec<{ email: string }>(
+			"SELECT DISTINCT email FROM access_log WHERE action = 'revoke' AND actor <> 'system'",
+		).toArray().map(row => row.email);
+		const addresses = new Set([owner, ...grants, ...pending, ...revoked]);
 		const accounts = [...addresses].sort((a, b) => a === owner ? -1 : b === owner ? 1 : a.localeCompare(b)).map(email => ({
 			email, pending: pending.has(email),
 			state: email === owner ? "owner" : !grants.has(email) ? "revoked"
 				: known.has(email) && changes.get(email) !== "invite" ? "active" : "invited",
 		}));
-		return { accounts, managed: managed !== undefined, revision: this.revision() };
+		// Older native clients require this flag to display the invite form.
+		return { accounts, managed: true, revision: this.revision() };
 	}
 
 	async changeInvitation(user: string, change: InvitationChange | null) {
 		if (!this.isAdmin(user)) return { error: "Administrator access required.", status: 403 };
 		if (!change || change.revision !== this.revision()) return { error: "Invitations changed. Refresh and try again.", status: 409 };
 		const { action } = change;
-		if (action === "migrate") {
-			if (this.managed() !== undefined) return this.invitationList(user);
-			const result = this.migrateAccess(user);
-			if (result.error) return { error: result.error, status: 409 };
-			await Promise.allSettled(this.users().map(id => this.reconcile(id)));
-			return this.invitationList(user);
-		}
-		const grants = this.managed();
-		if (!grants) return { error: "Import existing invitations first.", status: 409 };
+		const grants = this.grants();
 		const email = addressOf(change.email);
 		if (!email || (action === "invite" && email.length > 254)) return { error: "Enter one email address.", status: 400 };
 		if (email === this.ctx.storage.kv.get("owner")) return { error: "The owner must keep access.", status: 409 };
@@ -211,7 +161,7 @@ export class Accounts extends DurableObject<Env> {
 			this.remove(user, email);
 			this.ctx.storage.kv.put("invitations", grants.filter(entry => entry !== email));
 		} else {
-			return { error: "Check the invitation and try again.", status: 409 };
+			return { error: action === "invite" ? "This address already has access." : "Refresh invitations and try again.", status: 409 };
 		}
 		// Deny and record the outstanding work synchronously, before the first RPC.
 		// A lost reply leaves a retry button and the cron can finish the same operation.

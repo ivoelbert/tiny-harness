@@ -25,18 +25,6 @@ export function billingConfig(env: Env) {
 	return accountId && token ? { accountId, token } : undefined;
 }
 
-// Authentication already checked the invitation. Resolve the role by account ID
-// so a legacy billing viewer can never inherit spending controls.
-export async function billingAccess(env: Env, user: string) {
-	if (!billingConfig(env)) return;
-	try {
-		if (await env.ACCOUNTS.getByName("main").isAdmin(user)) return "admin";
-	} catch {
-		return "unavailable";
-	}
-	if ((env as { BILLING_USER_ID?: string }).BILLING_USER_ID === user) return "viewer";
-}
-
 // Several meters (for example, container CPU, memory and disk) can belong to one product.
 function product(charge: Charge) {
 	const name = `${charge.ServiceName} ${charge.ServiceFamilyName ?? ""}`;
