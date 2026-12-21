@@ -11,6 +11,7 @@ import { modelChoices, plansFor } from "./providers";
 import type { ScheduleInfo } from "./registry";
 import { HOUR_STEPS, MAX_PROMPT_CHARS, WEEKDAYS, localLabel, nextAfter, parseSchedule } from "./schedules";
 import { SECRET_LOOKAHEAD, parseSecretProposal } from "./secrets";
+import { canWork } from "./signin";
 import type { Session } from "./session";
 import { MAX_THREAD_PROMPT_CHARS, MAX_WAIT_SECONDS, parseThread, parseThreadMessage, threadChoices, waitSeconds, type NewThread } from "./threads";
 import { fallbackTitle } from "./title";
@@ -19,6 +20,7 @@ export const MAC_HOST = "mac.internal";
 export class MacEgress extends WorkerEntrypoint<Env, { user: string; session: string }> {
 	async fetch(request: Request): Promise<Response> {
 		const { user, session } = this.ctx.props;
+		if (!await canWork(this.env, user)) return new Response(null, { status: 403 });
 		const target = this.env.SESSION.get(this.env.SESSION.idFromString(session));
 		const url = new URL(request.url);
 		if (request.method === "POST" && url.pathname === "/request") return target.macCommand(user, "request");
@@ -65,7 +67,7 @@ export class GitHubEgress extends WorkerEntrypoint<Env, { session?: string; user
 	// The rule of every connection: connected, and switched on for this session.
 	private async token(): Promise<string | undefined> {
 		const { session: sessionId, user } = this.ctx.props ?? {};
-		if (!sessionId || !user) return;
+		if (!sessionId || !user || !await canWork(this.env, user)) return;
 		const { scope, choice } = await this.env.SESSION.get(this.env.SESSION.idFromString(sessionId)).mcpAccess();
 		if ("on" in choice ? !choice.on.includes("github") : choice.off.includes("github")) return;
 		return githubToken(this.env, connectionRegistry(user, scope));
@@ -86,6 +88,7 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 		const sessionId = this.ctx.props?.session;
 		const user = this.ctx.props?.user;
 		if (!sessionId || !user) return reply(503, { error: "The MCP gateway lost track of this session. It works again after the container restarts." });
+		if (!await canWork(this.env, user)) return new Response(null, { status: 403 });
 		const session = this.env.SESSION.get(this.env.SESSION.idFromString(sessionId));
 		if (request.method === "POST" && (url.pathname === "/-/keep" || url.pathname === "/-/report")) {
 			const report = url.pathname === "/-/report" ? (await request.text()).trim() : undefined;
@@ -209,7 +212,7 @@ export class SecretsEgress extends WorkerEntrypoint<Env, { session: string; user
 	async fetch(request: Request) {
 		const url = new URL(request.url);
 		const { session: id, user } = this.ctx.props;
-		if (!id || !user || url.host !== SECRETS_HOST || url.protocol !== "http:") return new Response(null, { status: 404 });
+		if (!id || !user || !await canWork(this.env, user) || url.host !== SECRETS_HOST || url.protocol !== "http:") return new Response(null, { status: 404 });
 		const session = this.env.SESSION.get(this.env.SESSION.idFromString(id));
 		if (url.pathname !== "/" || !["GET", "POST"].includes(request.method)) return new Response(null, { status: 404 });
 		const proposal = request.method === "POST" ? parseSecretProposal(await request.json().catch(() => null)) : undefined;
@@ -236,6 +239,7 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 		const url = new URL(request.url);
 		const { session: sessionId, user } = this.ctx.props ?? {};
 		if (!sessionId || !user) return reply(503, { error: "The schedules gateway lost track of this session. It works again after the container restarts." });
+		if (!await canWork(this.env, user)) return new Response(null, { status: 403 });
 		const [id, extra] = url.pathname.split("/").filter(Boolean);
 		const method = request.method;
 		if (url.hostname !== SCHEDULES_HOST || extra || (method !== "GET" && method !== "POST")) return reply(404, { error: `No such address. GET ${SCHEDULES}/ explains what exists.` });
@@ -447,6 +451,7 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 		const url = new URL(request.url);
 		const { session: sessionId, user } = this.ctx.props ?? {};
 		if (!sessionId || !user) return reply(503, { error: "The threads gateway lost track of this session. It works again after the container restarts." });
+		if (!await canWork(this.env, user)) return new Response(null, { status: 403 });
 		const [id, extra, tail] = url.pathname.split("/").filter(Boolean);
 		const method = request.method;
 		const allowed = extra ? extra === "file" && (method === "GET" || method === "PUT") : method === "GET" || method === "POST" || (method === "DELETE" && id);

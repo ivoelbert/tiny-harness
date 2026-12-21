@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { sha256 } from "../src/signin.ts";
 import { CodexTranscript } from "../src/codex.ts";
 import { CODEX_TURN } from "../src/privateCodex.ts";
 import { GEMINI_TITLE } from "../src/privateGemini.ts";
@@ -60,7 +61,7 @@ test("only the configured account can see Debug or ask Cloudflare for charges", 
 	for (const user of [other, owner]) {
 		const registry = new Registry({ storage: storage() }, env);
 		registries.set(user, registry);
-		const secret = await registry.signedIn({ name: "Someone", email: "person@example.org", provider: "github" });
+		const secret = await registry.signedIn({ name: "Someone", email: "person@example.org", provider: "github" }, user);
 		const get = (path) => worker.fetch(new Request(`https://h.example/api/${path}`, { headers: { cookie: `__Host-th-session=${user}.${secret}` } }), env, {});
 		assert.equal((await (await get("me")).json()).billing, user === owner);
 		assert.equal(calls.mock.callCount(), 0);
@@ -186,7 +187,7 @@ function family(account = "owner") {
 	const context = { id: account, storage: privateStore, container: home, blockConcurrencyWhile: f => f(),
 		exports: { WorkspaceEgress: ctx => routes.push(new WorkspaceEgress(ctx, env)) } };
 	const claude = new Claude(context, env);
-	env.CLAUDE = { getByName: () => claude, get: () => claude, idFromString: String };
+	env.CLAUDE = { getByName: () => claude, get: () => claude, idFromString: String, idFromName: String };
 	privateStore.kv.put("home", { disk: "claude-disk", connectedAt: Date.now(), savedAt: Date.now() });
 	const exec = home.exec.bind(home);
 	home.exec = async (args, options) => {
@@ -218,10 +219,10 @@ function family(account = "owner") {
 }
 
 async function macSession(t, { mac = true, respond = () => undefined } = {}) {
-	const f = family();
 	const user = crypto.randomUUID(), token = crypto.randomUUID();
+	const f = family(user);
 	Object.assign(f.env, { MAC_USER_ID: user, NAMESPACE_TOKEN: token });
-	const secret = await f.registry.signedIn({ name: "Owner", email: "me@example.org", provider: "github" });
+	const secret = await f.registry.signedIn({ name: "Owner", email: "me@example.org", provider: "github" }, user);
 	const settings = { name: "Mobile", repo: "", branch: "main", accountCheckout: false, archived: false };
 	const project = f.registry.saveProject(null, { ...settings, mac });
 	assert.equal(f.registry.saveProject(project.id, settings).mac, mac);
@@ -490,10 +491,10 @@ test("a Mac outlives the agent turn, but not the idle timeout or an explicit sto
 // Slack's API and the stock CLI are the only extra stand-ins. Drive both clients' authorization paths,
 // signed events and the real Registry and Session over the same SQLite stores after eviction.
 async function slackFixture(t, native = false) {
-	const f = family();
-	const { env, registry } = f;
 	const user = crypto.randomUUID();
-	const secret = await registry.signedIn({ name: "Owner", email: "me@example.org", provider: "github" });
+	const f = family(user);
+	const { env, registry } = f;
+	const secret = await registry.signedIn({ name: "Owner", email: "me@example.org", provider: "github" }, user);
 	const create = (name) => registry.saveProject(null, { name, repo: "", branch: "main", archived: false, accountCheckout: false });
 	const one = create("Glide"), two = create("Amp");
 	const ctx = { storage: storage() };
@@ -839,10 +840,10 @@ test("Slack investigation, private follow-up and work use one live session and o
 
 const neon = { model: "neon", effort: "xhigh" };
 
-async function personalRunner(Agent = Gemini, familyState = family()) {
+async function personalRunner(Agent = Gemini, familyState = family(crypto.randomUUID())) {
 	const { env, registry } = familyState;
-	const user = familyState.user ?? crypto.randomUUID();
-	const secret = await registry.signedIn({ name: "Someone", email: "person@example.org", provider: "github" });
+	const user = familyState.get(familyState.root).owner();
+	const secret = await registry.signedIn({ name: "Someone", email: "person@example.org", provider: "github" }, user);
 	const pending = [];
 	const request = async (path, data?, method = data ? "POST" : "GET") => {
 		const response = await worker.fetch(new Request(`https://h.example/api/${path}`, {
@@ -879,7 +880,7 @@ async function personalRunner(Agent = Gemini, familyState = family()) {
 	let agent = new Agent(context, env);
 	const lookup = id => { assert.equal(id, user); return agent; };
 	const binding = Agent === Gemini ? "GEMINI" : "CODEX";
-	env[binding] = { getByName: lookup, get: lookup, idFromString: String };
+	env[binding] = { getByName: lookup, get: lookup, idFromString: String, idFromName: String };
 	env[`${binding}_USER_ID`] = user;
 	env.MCP_KEY = "ab".repeat(32);
 	const connect = async (reset?: number) => {
@@ -887,25 +888,204 @@ async function personalRunner(Agent = Gemini, familyState = family()) {
 		assert.equal((await (await request("gemini/code", { code: "one-time-example" })).json()).gemini.state, "connected");
 	};
 	const call = (url, command = "pwd") => routes.at(-1).fetch(new Request(url, { method: "POST", body: JSON.stringify({ id: 1, method: "tools/call", params: { name: "bash", arguments: { command } } }) }));
-	return { ...familyState, request, connect, runner, gemini: agent, call, launches, turns, restartRunner() { agent = new Agent(context, env); } };
+	return { ...familyState, user, request, connect, runner, gemini: agent, call, launches, turns, restartRunner() { agent = new Agent(context, env); } };
 }
 
 const jpeg = (label: string) => btoa(`\xff\xd8\xff${label}\xff\xd9`);
 const picture = { data: jpeg("full"), preview: jpeg("small") };
-test("two invited accounts connect independently, including their terminals, shells and disconnect", async () => {
+function invitedPair() {
 	const a = crypto.randomUUID(), b = crypto.randomUUID();
 	const one = family(a), two = family(b);
 	const accounts = new Map([[a, one], [b, two]]);
-	const homes = { getByName: id => accounts.get(id).claude, get: id => accounts.get(id).claude, idFromString: String };
+	const homes = { getByName: id => accounts.get(id).claude, get: id => accounts.get(id).claude, idFromString: String, idFromName: String };
+	const lookup = id => [...accounts.values()].find(f => f.registry.preferencesFor(id))?.get(id);
 	const shared = {
+		OPERATOR_KEY: crypto.randomUUID(),
+		ACCOUNTS: { getByName: () => ({ users: () => [a, b], retireClaudeLogins: async () => {} }) },
 		CLAUDE: homes,
 		REGISTRY: { getByName: id => accounts.get(id).registry },
-		SESSION: { getByName: id => id === one.root ? one.get(id) : id === two.root ? two.get(id) : undefined },
+		SESSION: { getByName: lookup, get: lookup, idFromString: String },
 		ALLOWED_EMAILS: "a@example.org,b@example.org",
 	};
+	for (const f of accounts.values()) Object.assign(f.env, shared);
+	const allow = emails => { for (const env of [shared, one.env, two.env]) env.ALLOWED_EMAILS = emails; };
+	return { a, b, one, two, accounts, shared, allow };
+}
+
+test("the same invitation gates web sign-in, native exchange and existing sessions, including after reinvitation", async t => {
+	const email = "guest@example.org", verifier = "v".repeat(43);
+	const next = encodeURIComponent("/auth/native?challenge=" + await sha256(verifier));
+	const f = family();
+	const { env, registry } = f;
+	const accounts = new Accounts({ storage: storage() }, env);
+	Object.assign(env, { ACCOUNTS: { getByName: () => accounts }, SIGNIN_GOOGLE_CLIENT_ID: "app", SIGNIN_GOOGLE_CLIENT_SECRET: "fixture", MCP_KEY: "cd".repeat(32) });
+	t.mock.method(globalThis, "fetch", async url => Response.json(String(url).endsWith("/token") ?
+		{ access_token: "fixture" } : { sub: "guest", email, email_verified: true }));
+	const request = (path, options = {}) => worker.fetch(new Request("https://h.example" + path, options), env, {});
+	const signIn = async (native = false) => {
+		const start = await request("/auth/google" + (native ? "?next=" + next : ""));
+		const state = new URL(start.headers.get("location")).searchParams.get("state");
+		const cookie = start.headers.get("set-cookie").split(";")[0];
+		return request("/auth/google/callback?code=test&state=" + state, { headers: { cookie } });
+	};
+	const exchange = async response => {
+		const grant = new URL(response.headers.get("location")).searchParams.get("grant");
+		return request("/auth/native/token", { method: "POST", body: JSON.stringify({ grant, verifier }) });
+	};
+	env.ALLOWED_EMAILS = "owner@example.org";
+	assert.equal((await signIn()).headers.get("location"), "/signin?error=not-invited");
+	assert.equal((await signIn(true)).headers.get("location"), "tinyharness://signed-in?error=not-invited");
+	assert.deepEqual(accounts.users(), []);
+	env.ALLOWED_EMAILS = email;
+	const web = { cookie: (await signIn()).headers.get("set-cookie").match(/__Host-th-session=[^;]+/)[0] };
+	const native = { authorization: "Bearer " + (await (await exchange(await signIn(true))).json()).token };
+	const pending = await signIn(true);
+	const status = async headers => (await request("/api/me", { headers })).status;
+	assert.equal(await status(web), 200);
+	assert.equal(await status(native), 200);
+	assert.equal(accounts.users().length, 1);
+	env.ALLOWED_EMAILS = "owner@example.org";
+	assert.equal((await exchange(pending)).status, 400);
+	assert.equal(await status(web), 401);
+	assert.equal(await status(native), 401);
+	env.ALLOWED_EMAILS = email;
+	await signIn();
+	assert.equal(registry.invited(), true);
+	assert.equal(await status(web), 401);
+	assert.equal(await status(native), 401);
+});
+
+test("two invited accounts work concurrently and revoking one stops its queue, threads and scheduled runs", async t => {
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	const { a, b, one, two, shared, allow } = invitedPair();
+	const [alice, bob] = await Promise.all([one, two].map((f, i) =>
+		f.registry.signedIn({ provider: "google", email: i ? "b@example.org" : "a@example.org" }, i ? b : a)));
+	const path = id => "/api/sessions/" + id + "/messages";
+	const post = (user, secret, id, text) => worker.fetch(new Request("https://h.example" + path(id), {
+		method: "POST", headers: { authorization: "Bearer " + user + "." + secret }, body: JSON.stringify({ text, queue: true }),
+	}), shared, { waitUntil() {} });
+	const send = (text) => post(a, alice, one.root, text);
+	assert.equal((await post(a, bob, one.root, "wrong token")).status, 401);
+	assert.equal((await post(b, bob, one.root, "wrong session")).status, 404);
+	const started = await Promise.all([send("first"), post(b, bob, two.root, "second")]);
+	assert.deepEqual(started.map(r => r.status), [202, 202]);
+	assert.deepEqual(one.machine().cli.launches, ["first"]);
+	assert.deepEqual(two.machine().cli.launches, ["second"]);
+	assert.notEqual(one.machine(), two.machine());
+
+	// The same integration name resolves independently in the two running workspaces.
+	for (const [f, token] of [[one, "alpha"], [two, "beta"]]) {
+		f.get(f.root).setConnections({ on: ["github"] });
+		t.mock.method(f.registry, "mcpOpen", () => ({ url: catalogEntry("github").url, signedIn: true, tools: null }));
+		t.mock.method(f.registry, "oauthToken", () => token);
+	}
+	t.mock.method(globalThis, "fetch", async (_, { headers }) => Response.json(headers.get("authorization")));
+	const credential = async f => (await f.machine().github.fetch(new Request("https://api.github.com/user"))).json();
+	assert.deepEqual(await Promise.all([credential(one), credential(two)]), ["Bearer alpha", "Bearer beta"]);
+	assert.throws(() => one.get(one.root).setOwner(b, { provider: "claude" }));
+	assert.equal((await one.claude.prepareClaude(b)).step, "refused");
+	const { id: child } = await (await one.api(one.root, "", { name: "Check", prompt: "Review" })).json();
+	assert.equal(one.get(child).owner(), a);
+	assert.equal((await two.api(two.root, child, { prompt: "other" })).status, 404);
+	const schedule = await one.registry.scheduleSave(a, null, { ...daily, projectId: null, model: "opus", effort: "high", on: true, timezone: "UTC" });
+	const run = await one.registry.scheduleRun(schedule.id);
+	assert.equal(one.get(run.session).owner(), a);
+	assert.equal(run.state, "running");
+	assert.equal((await (await send("later")).json()).queued, true);
+	one.restart();
+	allow("b@example.org");
+	const access = key => worker.fetch(new Request("https://h.example/ops/access", { method: "POST", headers: { authorization: "Bearer " + key } }), shared, {});
+	assert.equal((await access(alice)).status, 404);
+	assert.deepEqual(await Promise.all([credential(one), credential(two)]), [null, "Bearer beta"]);
+	assert.equal((await one.api(one.root, "", { name: "Late", prompt: "More" })).status, 403);
+	assert.equal(await one.get(one.root).workspaceShell(a, one.rootStore.get("turn").runnerKey, "pwd"), undefined);
+	assert.equal((await access(shared.OPERATOR_KEY)).status, 200);
+	for (const id of [one.root, child, run.session]) {
+		assert.equal(one.get(id).reply().state, "stopped");
+		assert.equal(one.machine(id).stoppedJobs, true);
+		assert.equal(one.machine(id).cli.launches.length, 1);
+	}
+	assert.equal(one.home.running, false);
+	assert.ok(one.events().some(e => e.type === "harness.unqueued"));
+	assert.equal((await send("denied")).status, 401);
+	assert.equal(one.registry.runsOf(schedule.id, Infinity, 10)[0].state, "stopped");
+	assert.equal(one.registry.schedules()[0].settings.on, false);
+	now = schedule.next;
+	await one.registry.alarm();
+	assert.equal(one.registry.list().length, 3);
+	assert.equal(one.registry.runsOf(schedule.id, Infinity, 10).length, 1);
+	assert.equal(two.get(two.root).reply().state, "running");
+	assert.equal(two.home.running, true);
+	await two.finish(two.root, result("finished"));
+	assert.equal(two.get(two.root).reply().reply, "finished");
+	assert.equal((await post(b, bob, two.root, "again")).status, 202);
+	assert.deepEqual(two.machine().cli.launches, ["second", "again"]);
+});
+
+test("a session alarm stops work after removal without a browser request or operator sweep", async () => {
+	const f = family();
+	await f.registry.signedIn({ provider: "github", email: "removed@example.org" }, "owner");
+	await f.get(f.root).send(message("first"), f.root);
+	await f.get(f.root).send(message("later"), f.root);
+	f.env.ALLOWED_EMAILS = "other@example.org";
+	await f.restart().alarm();
+	assert.equal(f.get(f.root).reply().state, "stopped");
+	assert.equal(f.machine().running, false);
+	assert.deepEqual(f.machine().cli.launches, ["first"]);
+	assert.equal((await f.get(f.root).send(message("retry"), f.root)).accepted, false);
+});
+
+test("the scheduled check reaches an inactive account without snapshot cleanup or an API request", async () => {
+	const { a, one, shared, allow } = invitedPair();
+	const profile = { provider: "google", email: "a@example.org" };
+	const secret = await one.registry.signedIn(profile, a);
+	const schedule = await one.registry.scheduleSave(a, null, { ...daily, projectId: null, model: "opus", effort: "high", on: true, timezone: "UTC" });
+	allow("b@example.org");
+	const pending = [];
+	await worker.scheduled({}, shared, { waitUntil: p => pending.push(p) });
+	await Promise.all(pending);
+	allow("a@example.org,b@example.org");
+	await one.registry.signedIn(profile, a);
+	assert.equal(await one.registry.authenticate(secret), false);
+	assert.equal(one.registry.schedules().find(s => s.id === schedule.id).next, null);
+});
+
+test("an open setup terminal ends when the account loses access", async () => {
+	const { a, one, allow } = invitedPair();
+	await one.registry.signedIn({ provider: "google", email: "a@example.org" }, a);
+	await one.claude.disconnect();
+	const { path } = await one.claude.prepareClaude(a);
+	assert.ok(path);
+	assert.equal(one.home.running, true);
+	allow("b@example.org");
+	await one.claude.alarm();
+	assert.equal(one.home.running, false);
+	assert.equal((await one.claude.fetch(new Request("https://h.example" + path))).status, 404);
+});
+
+test("removing the Slack owner cancels the linked thread's entire inbox, even after reinvitation", async t => {
+	const { one, user, registry, env, link, tick, mention, sessions, finish, machine } = await slackFixture(t);
+	await link(one);
+	await mention("2.0", "Check the PR");
+	await tick();
+	const [{ id }] = sessions();
+	await mention("2.1", "Review again", { user: "U2" });
+	await mention("2.2", "More");
+	await finish(id, result("Ready"));
+	env.ALLOWED_EMAILS = "elsewhere@example.org";
+	await tick();
+	env.ALLOWED_EMAILS = "me@example.org";
+	await registry.signedIn({ provider: "github", email: env.ALLOWED_EMAILS }, user);
+	await tick();
+	await tick();
+	assert.equal(machine(id).cli.launches.length, 1);
+});
+
+test("two invited accounts connect independently, including their terminals, shells and disconnect", async () => {
+	const { a, b, one, two, accounts } = invitedPair();
 	const requests = [];
 	for (const [user, f] of accounts) {
-		Object.assign(f.env, shared);
 		await f.claude.disconnect();
 		f.home.signedIn = false;
 		f.home.getTcpPort = port => ({ fetch: async req => {
@@ -915,7 +1095,7 @@ test("two invited accounts connect independently, including their terminals, she
 			return new Response("terminal");
 		} });
 		const email = user === a ? "a@example.org" : "b@example.org";
-		const secret = await f.registry.signedIn({ name: "Owner", email, provider: "github" });
+		const secret = await f.registry.signedIn({ name: "Owner", email, provider: "github" }, user);
 		requests.push((path, method = "POST", headers = {}, body?) => worker.fetch(new Request("https://h.example" + path, {
 			method, headers: { cookie: `__Host-th-session=${user}.${secret}`, ...headers }, body,
 		}), f.env, {}));
@@ -1012,9 +1192,9 @@ test("legacy credentials retire unopened, including inactive accounts, and only 
 	await finish(root, "", "11");
 	assert.equal(f.claude.info().state, "ended");
 	const disk = f.claude.snapshotId();
-	await f.claude.prepareClaude();
+	await f.claude.prepareClaude("owner");
 	assert.equal(f.home.options.containerSnapshot.id, disk);
-	assert.equal((await f.claude.prepareClaude()).step, "connected");
+	assert.equal((await f.claude.prepareClaude("owner")).step, "connected");
 	await restart().send(message("after login"), root);
 	assert.equal(cli.args.at(-1), original);
 });
@@ -1316,12 +1496,12 @@ test("a regular card can be answered temporarily while asleep, with a deadline a
 });
 
 test("project secrets stay out of scheduled, Slack and agent turns", async () => {
-	const { request, registry, get, machine } = await personalRunner();
+	const { request, registry, get, machine, user } = await personalRunner();
 	const { id: projectId } = await (await request("projects", { name: "Tools" })).json();
 	await request(`projects/${projectId}/secrets`, { action: "save", name: "TOKEN", value: crypto.randomUUID() });
 	for (const source of [{ schedule: "daily", title: "Run" }, { slackThread: "channel", title: "Slack" }, undefined]) {
 		const { session: { id }, setup } = registry.create({ projectId }, source);
-		get(id).setOwner("owner", { provider: "claude", setup });
+		get(id).setOwner(user, { provider: "claude", setup });
 		await get(id).send({ ...message("Check"), agent: !source }, id);
 		assert.equal((await machine(id).secrets.fetch(new Request("http://secrets.internal/"))).status, 409);
 		assert.equal(get(id).diagnosis().turn.secrets, undefined);
@@ -2327,7 +2507,7 @@ test("Codex transcript lines replay once after a restart and only the final answ
 });
 
 test("follow-ups reach active work in order and only unacknowledged input starts another turn after eviction", async () => {
-	const { request, root, registry, machine, restart, events, finish } = await personalRunner();
+	const { user, request, root, registry, machine, restart, events, finish } = await personalRunner();
 	registry.rename(root, "Example");
 	const send = body => request(`sessions/${root}/messages`, body);
 	await send({ text: "start" });
@@ -2352,7 +2532,7 @@ test("follow-ups reach active work in order and only unacknowledged input starts
 	assert.ok(!events().some(e => ["tiny.delivered", "harness.queued"].includes(e.type)));
 	assert.ok(!JSON.stringify(events()).includes(picture.data));
 	assert.equal(machine().cli.launches.length, 2);
-	const fork = await registry.fork("owner", root, 1);
+	const fork = await registry.fork(user, root, 1);
 	assert.deepEqual(events(fork.id).filter(e => e.type === "harness.followup").map(e => e.followupId), [first]);
 });
 
@@ -2670,7 +2850,7 @@ test("dictation requires a connected account and hands Whisper only a bounded mo
 		} },
 	};
 	const registry = new Registry({ storage: storage() }, env);
-	const secret = await registry.signedIn({ name: "Someone", email: "person@example.org", provider: "github" });
+	const secret = await registry.signedIn({ name: "Someone", email: "person@example.org", provider: "github" }, user);
 	const post = (body = pcm, headers = {}) => worker.fetch(new Request("https://h.example/api/dictation", {
 		method: "POST", body, headers: { cookie: `__Host-th-session=${user}.${secret}`, "content-type": "audio/pcm", "content-length": String(body.length), ...headers },
 	}), env, {});

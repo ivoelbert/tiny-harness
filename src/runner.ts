@@ -8,6 +8,7 @@ import { CODEX_PROMPT, NEON_PROMPT, originPrompt, SECRETS_PROMPT, THREADS_PROMPT
 import { enabled, planFor, type Preferences, type Provider } from "./providers";
 import { DETACH, FOLLOW, READ_REST, STATUS, STEER, STOP, TURNS_DIR } from "./process";
 import type { Origin, Session } from "./session";
+import { allowedEmails, canWork } from "./signin";
 import { TITLE_PROMPT } from "./title";
 import { seal, unseal } from "./vault";
 
@@ -50,6 +51,12 @@ abstract class PrivateRunner extends DurableObject<Env> {
 		this.kv = ctx.storage.kv;
 		this.machine = ctx.container!;
 		if (this.machine.running) void ctx.blockConcurrencyWhile(() => this.route());
+	}
+
+	private async eligible(user: string) {
+		return enabled(this.env, user, this.provider)
+			&& this.ctx.id.toString() === privateHome(this.env, this.provider).idFromName(user).toString()
+			&& await canWork(this.env, user);
 	}
 
 	private active() {
@@ -115,9 +122,9 @@ abstract class PrivateRunner extends DurableObject<Env> {
 
 	// The browser terminal exists only during explicit setup. Connecting requires both
 	// a successful CLI exit in this attempt and local confirmation of a subscription.
-	prepareClaude() {
+	prepareClaude(user: string) {
 		return this.exclusive(async () => {
-			if (this.provider !== "claude") return REFUSED;
+			if (this.provider !== "claude" || !await this.eligible(user)) return REFUSED;
 			const claude = this.info();
 			if (claude?.state === "connected") return { step: "connected", claude };
 			if (this.machine.running && this.active().length) return REFUSED;
@@ -125,8 +132,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			if (terminal && this.machine.running && Date.now() < this.kv.get<number>("due")!) {
 				if (!(await this.run(`test -f /run/agent/signed-in || exit 1\n${CLAUDE_STATUS}`)).exitCode) {
 					await this.save(Date.now());
-					this.kv.delete("terminal");
-					await this.machine.destroy();
+					await this.endWarmPeriod();
 					return { step: "connected", claude: this.info() };
 				}
 				if (!(await this.run('pgrep -x ttyd >/dev/null')).exitCode) {
@@ -140,6 +146,8 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const path = "/api/claude/terminal/" + crypto.randomUUID();
 			if ((await this.run(TERMINAL, [path])).exitCode) return REFUSED;
 			this.kv.put("terminal", path);
+			this.kv.put("terminalOwner", user);
+			if (allowedEmails(this.env)) await this.ctx.storage.setAlarm(Date.now() + 15_000);
 			return { step: "terminal", path: path + "/" };
 		});
 	}
@@ -247,7 +255,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	// Serialize changes to the shared home, not the lifetime of the detached CLI processes.
 	launch(run: Run, { model, effort }: Preferences, text: string, origin?: Origin, images?: string[], context?: ClaudeContext) {
 		return this.exclusive(async () => {
-			if (planFor(model)?.id !== this.provider || !enabled(this.env, run.user, this.provider) || this.info()?.state !== "connected") return this.reconnect;
+			if (planFor(model)?.id !== this.provider || !await this.eligible(run.user) || this.info()?.state !== "connected") return this.reconnect;
 			if (!this.machine.running) await this.start(this.snapshotId());
 			else await this.keepAlive();
 			const codex = this.provider === "codex";
@@ -274,7 +282,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	}
 
 	async suggestTitle(user: string, model: Preferences["model"], text: string) {
-		if (!this.machine.running || !enabled(this.env, user, this.provider) || planFor(model)?.id !== this.provider || this.info()?.state !== "connected") return;
+		if (!this.machine.running || !await this.eligible(user) || planFor(model)?.id !== this.provider || this.info()?.state !== "connected") return;
 		if (this.provider === "claude") {
 			const reply = await this.run(`set -o pipefail
 timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, CLAUDE_TITLE, text, 15_000);
@@ -381,7 +389,7 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 			const conversation = this.kv.get<string>(`conversation:${source}`);
 			const point = this.kv.get<string>(`fork:${source}:${turns.at(-1)}`);
 			const home = this.info();
-			if (!enabled(this.env, user, this.provider) || !conversation || !point || home?.state !== "connected") return false;
+			if (!await this.eligible(user) || !conversation || !point || home?.state !== "connected") return false;
 			if (!this.machine.running) await this.start(this.snapshotId());
 			else await this.keepAlive();
 			const child = await this.history(conversation, point);
@@ -423,14 +431,29 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 		});
 	}
 
+	private async endWarmPeriod() {
+		if (this.machine.running) await this.machine.destroy();
+		this.kv.delete("login");
+		this.kv.delete("terminal");
+		this.kv.delete("terminalOwner");
+		for (const run of this.active()) this.kv.delete(`run:${run.key}`);
+	}
+
+	sleep() {
+		return this.exclusive(() => this.endWarmPeriod());
+	}
+
 	alarm() {
 		return this.exclusive(async () => {
 			const due = this.kv.get<number>("due");
-			if (due && Date.now() < due) return this.ctx.storage.setAlarm(due);
-			if (this.machine.running) await this.machine.destroy();
-			this.kv.delete("login");
-			this.kv.delete("terminal");
-			for (const run of this.active()) this.kv.delete(`run:${run.key}`);
+			if (!due || Date.now() >= due) return this.endWarmPeriod();
+			// A browser can leave the setup WebSocket open without further HTTP requests.
+			const user = this.kv.get<string>("terminalOwner");
+			if (this.kv.get("terminal") && allowedEmails(this.env)) {
+				if (!user || !await canWork(this.env, user)) return this.endWarmPeriod();
+				return this.ctx.storage.setAlarm(Math.min(due, Date.now() + 15_000));
+			}
+			await this.ctx.storage.setAlarm(due);
 		});
 	}
 }
@@ -454,7 +477,7 @@ export class WorkspaceEgress extends WorkerEntrypoint<Env, { runner: string; pro
 		const binding = privateHome(this.env, this.ctx.props.provider);
 		const runner = binding.get(binding.idFromString(this.ctx.props.runner));
 		const run = await runner.workspace(url.pathname.slice(1));
-		if (!run || !enabled(this.env, run.user, this.ctx.props.provider)) return new Response(null, { status: 404 });
+		if (!run || binding.idFromName(run.user).toString() !== this.ctx.props.runner || !enabled(this.env, run.user, this.ctx.props.provider)) return new Response(null, { status: 404 });
 		return workspaceTool(request, this.env.SESSION.getByName(run.session), run.user, run.key);
 	}
 }

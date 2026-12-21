@@ -11,7 +11,7 @@ import { privateHome } from "./runner";
 import { describe, nextAfter, occurrences, PAST_DATE, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
 import type { SecretChange, SecretInfo, SecretProposal, StoredSecret } from "./secrets";
 import type { Connections } from "./session";
-import { SESSION_MS, mayJoin, randomToken, sha256, type Identity } from "./signin";
+import { SESSION_MS, allowedEmails, mayJoin, randomToken, sha256, type Identity } from "./signin";
 import type { NewThread, ThreadMessage } from "./threads";
 import { TITLE_LENGTH } from "./title";
 import { seal, unseal } from "./vault";
@@ -152,21 +152,47 @@ export class Registry extends DurableObject<Env> {
 	// ---- The account ----
 
 	// Records who signed in and returns the secret for the browser's cookie.
-	async signedIn(identity: Identity): Promise<string> {
+	async signedIn(identity: Identity, user: string): Promise<string> {
+		const secret = randomToken();
+		const hash = await sha256(secret);
+		// A fresh login may arrive before the next sweep. Finish the old revocation first.
+		if (this.ctx.storage.kv.get("revoked") === "pending") await this.reconcileAccess(user);
 		const profile: Profile = { name: identity.name, email: identity.email, provider: identity.provider, avatar: identity.avatar };
 		this.ctx.storage.kv.put("profile", profile);
-		const secret = randomToken();
+		this.ctx.storage.kv.delete("revoked");
 		this.sql.exec("DELETE FROM logins WHERE created_at < ?", Date.now() - SESSION_MS);
-		this.sql.exec("INSERT INTO logins (hash, created_at) VALUES (?, ?)", await sha256(secret), Date.now());
+		this.sql.exec("INSERT INTO logins (hash, created_at) VALUES (?, ?)", hash, Date.now());
 		return secret;
 	}
 
-	// A sign-in counts while it is fresh and the account is still invited, so taking someone off the invite list
-	// ends their sign-ins at once instead of when their cookie runs out.
-	async authenticate(secret: string, allowed: string | undefined): Promise<boolean> {
-		const [login] = this.sql.exec<{ created_at: number }>("SELECT created_at FROM logins WHERE hash = ?", await sha256(secret)).toArray();
+	// Re-adding an address must never resurrect old cookies, bearer tokens or unattended work.
+	invited(): boolean {
 		const email = this.profile()?.email;
-		return Boolean(login) && Date.now() - login.created_at < SESSION_MS && email !== undefined && mayJoin(email, allowed);
+		if (!email || this.ctx.storage.kv.get("revoked")) return false;
+		if (mayJoin(email, allowedEmails(this.env))) return true;
+		this.sql.exec("DELETE FROM logins");
+		this.sql.exec("UPDATE schedules SET next = NULL, settings = json_set(settings, '$.on', json('false')) WHERE settings IS NOT NULL");
+		this.ctx.storage.kv.put("revoked", "pending");
+		return false;
+	}
+
+	// Also reach dormant accounts. Only wake running sessions, including threads and scheduled runs.
+	// Stop sessions before sleeping their private runners so they can finish saving their work.
+	async reconcileAccess(user: string) {
+		if (this.invited() || this.ctx.storage.kv.get("revoked") !== "pending") return;
+		const active = this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE running = 1").toArray();
+		await Promise.all([
+			...this.slackTeams().map(team => this.env.SLACK.getByName(team).cancelPending(user)),
+			...active.map(({ id }) => this.env.SESSION.getByName(id).revoke()),
+		]);
+		if (this.ctx.storage.kv.get("revoked") !== "pending") return;
+		await Promise.all(plansFor(this.env, user).map(({ id }) => privateHome(this.env, id).getByName(user).sleep()));
+		if (this.ctx.storage.kv.get("revoked") === "pending") this.ctx.storage.kv.put("revoked", "done");
+	}
+
+	async authenticate(secret: string): Promise<boolean> {
+		const [login] = this.sql.exec<{ created_at: number }>("SELECT created_at FROM logins WHERE hash = ?", await sha256(secret)).toArray();
+		return Boolean(login) && Date.now() - login.created_at < SESSION_MS && this.invited();
 	}
 
 	async signOut(secret: string): Promise<void> {
@@ -194,6 +220,7 @@ export class Registry extends DurableObject<Env> {
 
 	// A retired model or a disconnected plan can still be in a saved schedule or conversation.
 	async requirePlan(user: string, model: Preferences["model"]) {
+		if (allowedEmails(this.env) && !this.invited()) return { error: "This account no longer has access." };
 		const plan = planFor(model);
 		if (!plan) return { error: "This model is no longer available." };
 		if ((await this.planInfo(user, plan.id))?.state !== "connected") return { error: `Connect ${plan.name} in tiny-harness.` };
@@ -752,6 +779,7 @@ export class Registry extends DurableObject<Env> {
 			this.sql.exec("UPDATE runs SET state = ?, reason = ?, ended_at = ? WHERE id = ?", state, reason, now, run.id);
 			if (run.session_id) await this.env.SESSION.getByName(run.session_id).stop().catch((error: unknown) => console.error(JSON.stringify({ schedules: "stop failed", error: String(error) })));
 		}
+		if (allowedEmails(this.env) && !this.invited()) return;
 		const starting: Promise<void>[] = [];
 		for (const row of this.sql.exec<ScheduleRow>("SELECT * FROM schedules WHERE settings IS NOT NULL AND next <= ?", now).toArray()) {
 			const settings = JSON.parse(row.settings!) as ScheduleSettings;

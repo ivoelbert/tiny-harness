@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { canWork } from "./signin.ts";
 import { appsOf, catalogEntry } from "./catalog.ts";
 
 export const GIT_HOST = "git.internal";
@@ -91,7 +92,7 @@ mv -T -- "$stage" "$workspace"
 export class GitEgress extends WorkerEntrypoint<Env, { user: string; repo: string; github: boolean }> {
 	async fetch(request: Request): Promise<Response> {
 		const setup = this.ctx.props;
-		if (!setup?.user || !setup.repo) return new Response(null, { status: 403 });
+		if (!setup?.user || !setup.repo || !await canWork(this.env, setup.user)) return new Response(null, { status: 403 });
 		const requestType = "application/x-git-upload-pack-request";
 		const post = request.method === "POST" && request.headers.get("content-type") === requestType;
 		const path = `/${setup.repo}.git/` + (post ? "git-upload-pack" : "info/refs?service=git-upload-pack");

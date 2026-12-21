@@ -16,6 +16,7 @@ import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR } from "./process";
 import { MACHINES, type Project, type Setup } from "./projects";
 import { MAC_PROMPT, MAC_REQUEST_PROMPT, readerPrompt, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
+import { allowedEmails, canWork } from "./signin";
 import { privateHome } from "./runner";
 import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal, type StoredSecret } from "./secrets";
 import { replyOf, type ThreadReply } from "./threads";
@@ -121,6 +122,7 @@ export class Session extends DurableObject<Env> {
 	private queue: Promise<unknown> = Promise.resolve();
 	private readonly clients = new Set<Client>();
 	private keepAlive: ReturnType<typeof setInterval> | undefined;
+	private nextStreamCheck = 0;
 	// The last few things that went wrong in this object since it started, shown by view().
 	private readonly problems: string[] = [];
 
@@ -153,6 +155,8 @@ export class Session extends DurableObject<Env> {
 
 	// `failed` is set when the turn was recorded but could not start, which the session's log explains.
 	async send(message: Message, id: string): Promise<Delivery> {
+		const owner = this.owner();
+		if (!owner || !await canWork(this.env, owner)) return { accepted: false, reason: "This session is unavailable." };
 		if (planFor(message.model)?.id !== this.provider()) return { accepted: false, reason: "Start a new session to change providers." };
 		if (this.turn && message.queue && !message.receipt) return this.enqueueMessage(message);
 		return this.exclusive(async () => {
@@ -225,6 +229,7 @@ export class Session extends DurableObject<Env> {
 	// A successful write might still race the last model call. Only a receipt in the turn's
 	// output retires the pending message, so finish() picks up anything the CLI missed.
 	private async steer(turn: Turn, id: string, message: Message) {
+		if (!await canWork(this.env, this.owner()!)) return;
 		if (this.turn !== turn || turn.stopping || turn.runnerDone || !this.container.running) return;
 		const images = message.images?.map(image => image.data);
 		if (turn.runnerKey) {
@@ -347,6 +352,14 @@ export class Session extends DurableObject<Env> {
 	private async launch(turn: Turn, stdin: string, args: string[], env?: Record<string, string>) {
 		const launched = await this.run(LAUNCH, [turnDir(turn.n), ...args], { stdin, cwd: "/workspace", env });
 		if (launched.exitCode !== 0) throw new Error(`The turn did not start: ${launched.text.slice(0, 500)}`);
+	}
+
+	// Use the usual stop path to abort commands, cancel queued inputs and settle run records.
+	// This can be called by the account sweep or the session's own alarm after eviction.
+	async revoke() {
+		this.closeStreams();
+		await this.stop();
+		await this.endIdlePeriod();
 	}
 
 	async stop(runnerKey?: string): Promise<{ stopping: boolean }> {
@@ -651,6 +664,7 @@ export class Session extends DurableObject<Env> {
 
 	// `origin` marks a session a schedule or another session's agent starts, whose first message the harness sends.
 	setOwner(user: string, { provider, setup, off, origin }: { provider: Provider; setup?: Setup; off?: string[]; origin?: Origin }): void {
+		if (this.owner() && this.owner() !== user) throw new Error("This session belongs to another account.");
 		this.kv.put("owner", user);
 		this.kv.put("provider", provider);
 		this.kv.put("defaultMachine", DEFAULT_MACHINE);
@@ -764,8 +778,9 @@ export class Session extends DurableObject<Env> {
 	// Run the shell outside the provider CLI so it only receives scrubbed results, even
 	// when it saves its own transcript. A turn key works only for its originating session.
 	async workspaceShell(user: string, key: string, command: string) {
+		if (user !== this.owner() || !await canWork(this.env, user)) return;
 		const turn = this.turn;
-		if (!key || !this.container.running || !turn || turn.runnerKey !== key || turn.stopping || turn.waiting || turn.runnerDone || this.owner() !== user) return;
+		if (!key || !this.container.running || !turn || turn.runnerKey !== key || turn.stopping || turn.waiting || turn.runnerDone) return;
 		const attachment = /^view-(attachments(?: [0-9a-f-]{36})?)$/.exec(command.trim());
 		if (attachment && this.provider() === "gemini") {
 			const images = this.kv.get<string[]>(attachment[1]);
@@ -987,8 +1002,7 @@ export class Session extends DurableObject<Env> {
 			await this.stopMac();
 			for (const command of this.commands) command.abort();
 			if (this.owner() && this.kv.get("name")) await this.runner().forget(this.kv.get<string>("name"));
-			for (const client of this.clients) client.controller.close();
-			this.clients.clear();
+			this.closeStreams();
 			if (this.container.running) await this.container.destroy();
 			await this.ctx.storage.deleteAlarm();
 			await this.ctx.storage.deleteAll();
@@ -1032,6 +1046,8 @@ export class Session extends DurableObject<Env> {
 		if (build) return this.prebuild(build);
 		// An alarm that throws is retried only a few times, so this one never throws and always decides its successor.
 		try {
+			const user = this.owner();
+			if (user && !await canWork(this.env, user)) await this.revoke();
 			await this.exclusive(() => this.tick());
 			await this.maintainMac();
 			if (this.mac && !this.turn) await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
@@ -1075,7 +1091,8 @@ export class Session extends DurableObject<Env> {
 		if (!this.container.running || this.kv.get("report")) return;
 		const due = (this.kv.get<number>("idleSince") ?? 0) + IDLE_STOP_MS;
 		if (Date.now() < due) {
-			await this.ctx.storage.setAlarm(due);
+			// Background jobs can outlive the turn that launched them.
+			await this.ctx.storage.setAlarm(allowedEmails(this.env) ? Math.min(due, Date.now() + 60_000) : due);
 			return;
 		}
 		if (!this.kv.get<boolean>("inspectOnly")) await this.snapshot();
@@ -1215,6 +1232,8 @@ export class Session extends DurableObject<Env> {
 				error = `Couldn’t save the machine before continuing. Check your work before retrying. ${String(cause)}`;
 			}
 		}
+		// A completion or thread wake can beat the next alarm. Never dequeue after removal.
+		if (!turn.stopping && (turn.watch || pending()) && !await canWork(this.env, this.owner()!)) turn.stopping = true;
 		if (turn.stopping && this.container.running) await this.run("if [ -x /usr/local/bin/job ]; then /usr/local/bin/job stop --all; fi", []);
 		const ok = exitCode === 0 && !turn.stopping;
 		const next = ok ? pending() : undefined;
@@ -1287,6 +1306,7 @@ export class Session extends DurableObject<Env> {
 	private async prebuild(build: Build): Promise<void> {
 		const { user, source } = build;
 		try {
+			if (!await canWork(this.env, user)) return;
 			// A queued request may have come from a session whose project has since changed.
 			const project = (await this.env.REGISTRY.getByName(user).projects()).find((p) => p.id === source.id);
 			const machine = source.machine ?? DEFAULT_MACHINE;
@@ -1449,7 +1469,22 @@ export class Session extends DurableObject<Env> {
 		for (const client of this.clients) if (client.caughtUp && roomIn(client)) this.enqueue(client, bytes);
 	}
 
+	private closeStreams() {
+		for (const client of this.clients) {
+			this.drop(client);
+			try { client.controller.close(); } catch {}
+		}
+	}
+
 	private tickClients(): void {
+		// An idle stream may have no session alarm left to check the account.
+		const user = this.owner();
+		if (user && !this.turn && allowedEmails(this.env) && Date.now() >= this.nextStreamCheck) {
+			this.nextStreamCheck = Date.now() + TURN_TICK_MS;
+			this.ctx.waitUntil(this.env.REGISTRY.getByName(user).invited().then(ok => {
+				if (!ok) this.closeStreams();
+			}, () => this.closeStreams()));
+		}
 		for (const client of this.clients) {
 			if (roomIn(client)) {
 				client.stalledTicks = 0;
