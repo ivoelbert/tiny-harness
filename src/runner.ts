@@ -10,6 +10,7 @@ import { DETACH, FOLLOW, READ_REST, STATUS, STEER, STOP, TURNS_DIR } from "./pro
 import type { Origin, Session } from "./session";
 import { allowedEmails, canWork } from "./signin";
 import { TITLE_PROMPT } from "./title";
+import { savedDisk } from "./snapshots";
 import { seal, unseal } from "./vault";
 
 type Run = { user: string; session: string; key: string };
@@ -110,6 +111,11 @@ abstract class PrivateRunner extends DurableObject<Env> {
 
 	snapshotId() {
 		return this.kv.get<Home>("home")?.disk;
+	}
+
+	savedDisk() {
+		const home = this.kv.get<Home>("home");
+		return home && savedDisk(home.disk, home.savedAt);
 	}
 
 	info() {

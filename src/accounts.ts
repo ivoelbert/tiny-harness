@@ -1,6 +1,7 @@
 // The one Durable Object that knows which accounts exist and which Google and GitHub sign-ins reach each.
 // Everything else about an account, its sessions included, is in the registry named after the account's ID.
 import { DurableObject } from "cloudflare:workers";
+import type { CleanupReport } from "./snapshots";
 import { mayJoin, type Identity } from "./signin";
 
 export class Accounts extends DurableObject<Env> {
@@ -65,6 +66,15 @@ export class Accounts extends DurableObject<Env> {
 		const batch = this.sql.exec<{ id: string }>("SELECT id FROM users WHERE id > ? ORDER BY id LIMIT 50", cursor ?? "").toArray();
 		await Promise.all(batch.map(({ id }) => this.env.REGISTRY.getByName(id).retireClaudeLogin()));
 		this.ctx.storage.kv.put("legacyClaude", batch.length < 50 ? "done" : batch.at(-1)!.id);
+	}
+
+	// Keep just the latest scheduled report. A slow run must not overwrite a newer one.
+	recordCleanup(report: CleanupReport) {
+		if ((this.lastCleanup()?.startedAt ?? 0) <= report.startedAt) this.ctx.storage.kv.put("snapshotCleanup", report);
+	}
+
+	lastCleanup() {
+		return this.ctx.storage.kv.get<CleanupReport>("snapshotCleanup");
 	}
 
 	// Every account, for the snapshot cleanup, which must know every session's current snapshot.

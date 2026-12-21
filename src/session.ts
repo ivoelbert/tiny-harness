@@ -16,6 +16,7 @@ import { MACHINES, type Project, type Setup } from "./projects";
 import { MAC_PROMPT, MAC_REQUEST_PROMPT, readerPrompt, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
 import { allowedEmails, canWork } from "./signin";
+import { savedDisk, type SavedDisk } from "./snapshots";
 import { privateHome } from "./runner";
 import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal, type StoredSecret } from "./secrets";
 import { replyOf, type ThreadReply } from "./threads";
@@ -381,9 +382,17 @@ export class Session extends DurableObject<Env> {
 	}
 
 	savedDisks() {
-		const disks = this.sql.exec<{ disk: string }>("SELECT disk FROM forks WHERE until > ?", Date.now()).toArray().map(row => row.disk);
-		const current = this.snapshotId();
-		if (current) disks.push(current);
+		const disks: SavedDisk[] = this.sql.exec<{ disk: string }>("SELECT disk FROM forks WHERE until > ?", Date.now()).toArray().map(row => row.disk);
+		const current = this.kv.get<ContainerSnapshot>("snapshot");
+		if (current) {
+			let savedAt = this.kv.get<number>("savedAt");
+			// A newly forked session shares the source save until it makes one of its own.
+			if (savedAt === undefined) {
+				const [point] = this.sql.exec<{ until: number }>("SELECT until FROM forks WHERE disk = ? LIMIT 1", current.id).toArray();
+				if (point) savedAt = point.until - 30 * DAY_MS;
+			}
+			disks.push(savedDisk(current.id, savedAt));
+		}
 		return disks;
 	}
 

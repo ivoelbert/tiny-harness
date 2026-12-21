@@ -266,7 +266,7 @@ A session's disk is saved after every turn, and each save stays at Cloudflare fo
 1. Create an API token at <https://dash.cloudflare.com/profile/api-tokens> (Custom token) with one permission: Account, Containers, Edit.
 2. Run `npm run snapshot-cleanup` and enter your account ID and the token. The token is not shown, and both are stored as Worker secrets (`SNAPSHOT_ACCOUNT_ID`, `SNAPSHOT_API_TOKEN`).
 
-The cleanup then runs every 30 minutes. `npm run snapshot-cleanup remove` deletes the secrets again.
+Cleanup runs every 30 minutes. [Check recent runs and recover from a missed or failed cleanup](docs/snapshot-cleanup.md). `npm run snapshot-cleanup remove` deletes the secrets again.
 
 `wrangler dev` needs a kernel with TPROXY for the container's outbound handlers, so test on Cloudflare if your machine lacks it.
 

@@ -135,6 +135,78 @@ class Machine {
 	}
 }
 
+test("scheduled cleanup protects both accounts and reports only aggregate results to operators", async t => {
+	const { a, b, one, two, shared, allow } = invitedPair();
+	allow(undefined);
+	const accounts = new Accounts({ storage: storage() }, shared);
+	accounts.users = () => [a, b];
+	shared.ACCOUNTS.getByName = () => accounts;
+	const inspect = (key = shared.OPERATOR_KEY, method = "GET") => worker.fetch(new Request("https://h.example/ops/snapshot-cleanup", {
+		method, headers: { authorization: "Bearer " + key },
+	}), shared, {});
+	const logs = [];
+	t.mock.method(console, "log", (...args) => logs.push(args));
+	const status = async () => {
+		const response = await inspect();
+		assert.equal(response.headers.get("cache-control"), "no-store");
+		return response.json();
+	};
+	const tick = async () => {
+		const pending = [];
+		await worker.scheduled({}, shared, { waitUntil: p => pending.push(p) });
+		await Promise.all(pending);
+		return status();
+	};
+	const removed = [];
+	const ids = ["first", "second", "base", "claude-disk", "codex", "gemini", "fork", "ancestor", "recent", "expired"];
+	t.mock.method(globalThis, "fetch", async (url, options) => {
+		if (options.method === "DELETE") {
+			removed.push(url.split("/").at(-1));
+			return new Response(null, { status: 200 });
+		}
+		const result = ids.map(id => ({ id, application_id: "ours", parent_snapshot_id: id === "fork" ? "ancestor" : null,
+			created_at: new Date(Date.now() - (id === "recent" ? 0 : 3600000)).toISOString(), blob_size_bytes: 123 }));
+		return Response.json({ success: true, result, result_info: { per_page: 1000 } });
+	});
+	assert.equal((await inspect("other")).status, 404);
+	assert.equal((await inspect(shared.OPERATOR_KEY, "POST")).status, 404);
+	shared.SNAPSHOT_API_TOKEN = "sensitive";
+	assert.equal((await tick()).status, "disabled");
+	shared.SNAPSHOT_ACCOUNT_ID = "synthetic";
+	assert.equal((await status()).status, "stale");
+	one.rootStore.put("snapshot", { id: "first" });
+	two.rootStore.put("snapshot", { id: "second" });
+	two.get(two.root).sql.exec("INSERT INTO forks VALUES (1,1,'fork',?), (2,2,'expired',?)", Date.now() + 3600000, Date.now() - 1);
+	const project = one.registry.saveProject(null, { name: "Project", repo: "example/repo", branch: "main", accountCheckout: false, archived: false });
+	const builder = one.get("builder");
+	one.store("builder").put("base", { machine: "standard-3", image: "image", at: Date.now(), snapshot: "base" });
+	const lookup = shared.SESSION.getByName;
+	shared.SESSION.getByName = id => id === `project:${a}:${project.id}:example/repo:false` ? builder : lookup(id);
+	shared.GEMINI = { getByName: user => ({ savedDisk: () => user === a ? "gemini" : undefined }) };
+	shared.CODEX = { getByName: user => ({ savedDisk: () => user === b ? "codex" : undefined }) };
+	const broken = t.mock.method(two.get(two.root), "savedDisks", () => { throw new Error("sensitive"); });
+	const failed = await tick();
+	assert.equal(failed.status, "failed");
+	assert.equal(failed.last.stage, "inventory");
+	assert.deepEqual(removed, []);
+	broken.mock.restore();
+	const ok = await tick();
+	assert.equal(ok.status, "ok");
+	assert.equal(ok.last.deleted, 1);
+	assert.equal(ok.last.freedBytes, 123);
+	assert.deepEqual(removed, ["expired"]);
+	ids.pop();
+	const empty = await tick();
+	assert.equal(empty.status, "ok");
+	assert.equal(empty.last.eligible, 0);
+	assert.equal(empty.last.deleted, 0);
+	assert.doesNotMatch(JSON.stringify([logs, failed, ok]), /sensitive|synthetic|claude-disk|example\/repo|expired/);
+	const late = new Accounts({ storage: storage() }, shared);
+	late.recordCleanup({ ...empty.last, startedAt: Date.now() - 61 * 60_000 });
+	shared.ACCOUNTS.getByName = () => late;
+	assert.equal((await status()).status, "stale");
+});
+
 test("only an operator can run the offline Codex check, and a failed resume discards the machine", async () => {
 	const container = new Machine();
 	container.images.codex = "offline";
@@ -907,7 +979,7 @@ function invitedPair() {
 	const lookup = id => [...accounts.values()].find(f => f.registry.preferencesFor(id))?.get(id);
 	const shared = {
 		OPERATOR_KEY: crypto.randomUUID(),
-		ACCOUNTS: { getByName: () => ({ users: () => [a, b], retireClaudeLogins: async () => {} }) },
+		ACCOUNTS: { getByName: () => ({ users: () => [a, b], retireClaudeLogins: async () => {}, recordCleanup: () => {} }) },
 		CLAUDE: homes,
 		REGISTRY: { getByName: id => accounts.get(id).registry },
 		SESSION: { getByName: lookup, get: lookup, idFromString: String },
