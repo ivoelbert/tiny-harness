@@ -34,7 +34,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Choose signing before building. Once enabled, a failed Developer ID export stops publication.
+      - name: Package with ad hoc signing
+        if: vars.MAC_DEVELOPER_ID != 'true'
+        run: macos/package.sh
       - name: Archive for Apple silicon
+        if: vars.MAC_DEVELOPER_ID == 'true'
         run: |
           xcodebuild -project macos/TinyHarness.xcodeproj -scheme TinyHarness -destination 'generic/platform=macOS' \
             -archivePath "$RUNNER_TEMP/Mac.xcarchive" ARCHS=arm64 CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)" \
@@ -43,6 +48,7 @@ jobs:
           codesign --force --sign - --options runtime --entitlements macos/Mac.entitlements \
             "$RUNNER_TEMP/Mac.xcarchive/Products/Applications/tiny-harness.app"
       - name: Export with Developer ID
+        if: vars.MAC_DEVELOPER_ID == 'true'
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -56,6 +62,7 @@ jobs:
             -exportOptionsPlist .github/MacExportOptions.plist -allowProvisioningUpdates \
             -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
       - name: Verify session links and package the signed app
+        if: vars.MAC_DEVELOPER_ID == 'true'
         run: |
           app="$RUNNER_TEMP/export/tiny-harness.app"
           codesign --verify --strict "$app"
