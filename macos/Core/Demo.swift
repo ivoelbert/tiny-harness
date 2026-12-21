@@ -729,7 +729,7 @@ actor Demo: Transport {
 			let workspace: [String: Any] = ["id": "T1", "name": "Acme", "channels": connected]
 			return ["ready": ready, "workspaces": slack == nil ? [] : [workspace]]
 		}
-		guard ready else { throw Refusal(message: "Slack isn’t set up on this deployment.") }
+		guard ready else { throw Refusal(message: "Slack is unavailable. Try again later.") }
 		if method == "POST", path == "install", body["native"] as? Bool == true, let project = body["project"] as? String,
 		   projects.contains(where: { $0["id"] as? String == project && $0["archived"] as? Bool != true }) {
 			return ["url": "https://demo.invalid/slack"]
@@ -783,7 +783,7 @@ actor Demo: Transport {
 
 	private func server(_ name: String, _ project: String?) throws -> [String: Any] {
 		guard let found = list(project).first(where: { $0["name"] as? String == name }) else { throw Refusal(message: "No such server.", status: 404) }
-		if let builtin = found["builtin"] as? [String: Any], builtin["ready"] as? Bool == false { throw Refusal(message: "That service is not set up on this deployment yet.") }
+		if let builtin = found["builtin"] as? [String: Any], builtin["ready"] as? Bool == false { throw Refusal(message: "This service is unavailable. Refresh connections and try again.") }
 		return found
 	}
 

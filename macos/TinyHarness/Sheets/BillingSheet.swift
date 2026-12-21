@@ -59,6 +59,7 @@ struct BillingSheet: View {
 								Button("Remove Limit", role: .destructive) { save(nil) }
 							}
 						}
+						.buttonStyle(.borderless)
 						if let error { SheetError(text: error) }
 					} footer: {
 						SheetNote(text: "One limit for everyone. Set it to zero to pause paid work.")

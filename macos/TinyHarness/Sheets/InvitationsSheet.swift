@@ -69,6 +69,7 @@ struct InvitationsSheet: View {
 							.textContentType(.emailAddress)
 							.onSubmit { if !email.isEmpty { request("invite", address: email) } }
 						Button("Invite") { request("invite", address: email) }
+							.buttonStyle(.borderless)
 							.disabled(email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 					}
 				} footer: {

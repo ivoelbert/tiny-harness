@@ -30,7 +30,7 @@ export async function slackApi(request: Request, url: URL, env: Env, user: strin
 		await env.SLACK.getByName(team).disconnect(user);
 		return json({ ok: true });
 	}
-	if (!client || !secret || !signing) return json({ error: "Slack isn’t set up on this deployment." }, 503);
+	if (!client || !secret || !signing) return json({ error: "Slack is unavailable. Try again later." }, 503);
 	const redirect_uri = url.origin + callback;
 	const flowHash = (state: string) => sha256(`${sessionOf(request)!.secret}:${state}`);
 	if (path === "install" && method === "POST") {

@@ -1017,7 +1017,7 @@ export class Registry extends DurableObject<Env> {
 			const entry = catalogEntry(name);
 			if (entry) {
 				if (!ready(entry, apps)) {
-					return { error: `${entry.title} is not set up on this tiny-harness yet. Whoever runs it has to register an OAuth app with ${entry.title} and store it with: npm run oauth-app ${name}` };
+					return { error: `${entry.title} is unavailable. Refresh connections and try again.` };
 				}
 				const url = urlFor(entry, region);
 				if (!url) return { error: `Choose where you use ${entry.title}, then connect again.` };
