@@ -11,7 +11,7 @@ import { privateHome } from "./runner";
 import { describe, nextAfter, occurrences, PAST_DATE, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
 import type { SecretChange, SecretInfo, SecretProposal, StoredSecret } from "./secrets";
 import type { Connections } from "./session";
-import { SESSION_MS, allowedEmails, mayJoin, randomToken, sha256, type Identity } from "./signin";
+import { SESSION_MS, randomToken, sha256, type Identity } from "./signin";
 import type { NewThread, ThreadMessage } from "./threads";
 import { TITLE_LENGTH } from "./title";
 import { seal, unseal } from "./vault";
@@ -152,11 +152,12 @@ export class Registry extends DurableObject<Env> {
 	// ---- The account ----
 
 	// Records who signed in and returns the secret for the browser's cookie.
-	async signedIn(identity: Identity, user: string): Promise<string> {
+	async signedIn(identity: Identity, user: string): Promise<string | undefined> {
 		const secret = randomToken();
 		const hash = await sha256(secret);
 		// A fresh login may arrive before the next sweep. Finish the old revocation first.
 		if (this.ctx.storage.kv.get("revoked") === "pending") await this.reconcileAccess(user);
+		if (!await this.permitted(identity.email) || this.ctx.storage.kv.get("revoked") === "pending") return;
 		const profile: Profile = { name: identity.name, email: identity.email, provider: identity.provider, avatar: identity.avatar };
 		this.ctx.storage.kv.put("profile", profile);
 		this.ctx.storage.kv.delete("revoked");
@@ -165,11 +166,20 @@ export class Registry extends DurableObject<Env> {
 		return secret;
 	}
 
+	private async permitted(email: string) {
+		const result = await this.env.ACCOUNTS.getByName("main").access(email);
+		if (result === "admin" || result === "invited") return true;
+		if (result === "denied") return false;
+		throw new Error("Couldn’t check account access.");
+	}
+
 	// Re-adding an address must never resurrect old cookies, bearer tokens or unattended work.
-	invited(): boolean {
+	async invited(): Promise<boolean> {
 		const email = this.profile()?.email;
 		if (!email || this.ctx.storage.kv.get("revoked")) return false;
-		if (mayJoin(email, allowedEmails(this.env))) return true;
+		const permitted = await this.permitted(email);
+		if (this.ctx.storage.kv.get("revoked") || this.profile()?.email !== email) return false;
+		if (permitted) return true;
 		this.sql.exec("DELETE FROM logins");
 		this.sql.exec("UPDATE schedules SET next = NULL, settings = json_set(settings, '$.on', json('false')) WHERE settings IS NOT NULL");
 		this.ctx.storage.kv.put("revoked", "pending");
@@ -179,7 +189,7 @@ export class Registry extends DurableObject<Env> {
 	// Also reach dormant accounts. Only wake running sessions, including threads and scheduled runs.
 	// Stop sessions before sleeping their private runners so they can finish saving their work.
 	async reconcileAccess(user: string) {
-		if (this.invited() || this.ctx.storage.kv.get("revoked") !== "pending") return;
+		if (await this.invited() || this.ctx.storage.kv.get("revoked") !== "pending") return;
 		const active = this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE running = 1").toArray();
 		await Promise.all([
 			...this.slackTeams().map(team => this.env.SLACK.getByName(team).cancelPending(user)),
@@ -191,8 +201,10 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	async authenticate(secret: string): Promise<boolean> {
-		const [login] = this.sql.exec<{ created_at: number }>("SELECT created_at FROM logins WHERE hash = ?", await sha256(secret)).toArray();
-		return Boolean(login) && Date.now() - login.created_at < SESSION_MS && this.invited();
+		const hash = await sha256(secret);
+		const valid = () => this.sql.exec("SELECT 1 FROM logins WHERE hash = ? AND created_at > ?", hash, Date.now() - SESSION_MS).toArray().length > 0;
+		// A sign-out or revocation can interleave with the account lookup.
+		return valid() && await this.invited() && valid();
 	}
 
 	async signOut(secret: string): Promise<void> {
@@ -220,7 +232,7 @@ export class Registry extends DurableObject<Env> {
 
 	// A retired model or a disconnected plan can still be in a saved schedule or conversation.
 	async requirePlan(user: string, model: Preferences["model"]) {
-		if (allowedEmails(this.env) && !this.invited()) return { error: "This account no longer has access." };
+		if (!await this.invited()) return { error: "This account no longer has access." };
 		const plan = planFor(model);
 		if (!plan) return { error: "This model is no longer available." };
 		if ((await this.planInfo(user, plan.id))?.state !== "connected") return { error: `Connect ${plan.name} in tiny-harness.` };
@@ -779,7 +791,8 @@ export class Registry extends DurableObject<Env> {
 			this.sql.exec("UPDATE runs SET state = ?, reason = ?, ended_at = ? WHERE id = ?", state, reason, now, run.id);
 			if (run.session_id) await this.env.SESSION.getByName(run.session_id).stop().catch((error: unknown) => console.error(JSON.stringify({ schedules: "stop failed", error: String(error) })));
 		}
-		if (allowedEmails(this.env) && !this.invited()) return;
+		if (!this.sql.exec("SELECT 1 FROM schedules WHERE next <= ? LIMIT 1", now).toArray().length) return;
+		if (!await this.invited()) return;
 		const starting: Promise<void>[] = [];
 		for (const row of this.sql.exec<ScheduleRow>("SELECT * FROM schedules WHERE settings IS NOT NULL AND next <= ?", now).toArray()) {
 			const settings = JSON.parse(row.settings!) as ScheduleSettings;
@@ -860,7 +873,9 @@ export class Registry extends DurableObject<Env> {
 		const { expiry } = this.sql.exec<{ expiry: number | null }>(`SELECT MIN(deadline) AS expiry FROM (
 			SELECT MIN(delete_at) AS deadline FROM sessions WHERE delete_at IS NOT NULL UNION ALL
 			SELECT MIN(ephemeral_until) FROM sessions WHERE ephemeral_until IS NOT NULL)`).one();
-		const times = [next, started === null ? null : started + RUN_LIMIT_MS].filter((time) => time !== null);
+		// Back off if the account lookup failed before we advanced a due run.
+		const due = next !== null && next <= Date.now() ? Date.now() + 15_000 : next;
+		const times = [due, started === null ? null : started + RUN_LIMIT_MS].filter((time) => time !== null);
 		if (expiry !== null) times.push(expiry <= Date.now() ? Date.now() + 60_000 : expiry);
 		if (times.length === 0) await this.ctx.storage.deleteAlarm();
 		else await this.ctx.storage.setAlarm(Math.max(Math.min(...times), Date.now() + 1000));

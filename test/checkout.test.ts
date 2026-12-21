@@ -29,11 +29,12 @@ const token = "fixture-token";
 function gateway(github = true, server = connected) {
 	const calls: string[] = [];
 	const registry = {
+		invited: () => true,
 		mcpOpen(name: string) { calls.push(`open:${name}`); return server; },
 		oauthToken(name: string) { calls.push(`token:${name}`); return token; },
 	};
 	const env = { REGISTRY: { getByName(user: string) { calls.push(user); return registry; } } };
-	return { calls, env, worker: new GitEgress({ props: { user: "alice", repo, github } }, env) };
+	return { calls, env, registry, worker: new GitEgress({ props: { user: "alice", repo, github } }, env) };
 }
 
 test("repository picker returns only names, visibility and actual default branches; public search is anonymous", async (t) => {
@@ -66,6 +67,15 @@ test("only upload-pack for the chosen repository can reach GitHub or the account
 	assert.equal(upstream.mock.callCount(), 0);
 });
 
+test("a failed invitation lookup blocks checkout before asking for any credentials", async (t) => {
+	const { registry, worker, calls } = gateway();
+	registry.invited = () => { throw new Error("offline"); };
+	const upstream = t.mock.method(globalThis, "fetch", () => new Response());
+	assert.equal((await worker.fetch(new Request(refs))).status, 403);
+	assert.deepEqual(calls, ["alice"]);
+	assert.equal(upstream.mock.callCount(), 0);
+});
+
 test("only the enabled, connected built-in adds OAuth; neither side's extra headers pass through", async (t) => {
 	const upstream = t.mock.method(globalThis, "fetch", () => new Response("refs", { headers: { "content-type": "application/x-git-upload-pack-advertisement", "x-secret": token } }));
 	const enabled = gateway();
@@ -80,8 +90,8 @@ test("only the enabled, connected built-in adds OAuth; neither side's extra head
 		assert.equal(init.headers.get("authorization"), connection === enabled ? `Basic ${btoa(`x-access-token:${token}`)}` : null);
 		for (const header of ["cookie", "git-protocol", "x-key"]) assert.equal(init.headers.has(header), false);
 	}
-	assert.deepEqual(enabled.calls, ["alice", "open:github", "token:github"]);
-	assert.deepEqual(disabled.calls, []);
+	assert.deepEqual(enabled.calls, ["alice", "alice", "open:github", "token:github"]);
+	assert.deepEqual(disabled.calls, ["alice"]);
 });
 
 test("redirects, errors and non-Git replies cannot return credentials to Git", async (t) => {

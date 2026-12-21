@@ -8,7 +8,7 @@ import { CODEX_PROMPT, NEON_PROMPT, originPrompt } from "./prompt";
 import { enabled, planFor, type Preferences, type Provider } from "./providers";
 import { DETACH, FOLLOW, READ_REST, STATUS, STEER, STOP, TURNS_DIR } from "./process";
 import type { Origin, Session } from "./session";
-import { allowedEmails, canWork } from "./signin";
+import { canWork } from "./signin";
 import { TITLE_PROMPT } from "./title";
 import { savedDisk } from "./snapshots";
 import { seal, unseal } from "./vault";
@@ -92,6 +92,12 @@ abstract class PrivateRunner extends DurableObject<Env> {
 		await this.machine.setInactivityTimeout(2 * IDLE);
 	}
 
+	// Setup may stay open without further browser requests.
+	private async watchSetup(user: string) {
+		this.kv.put("terminalOwner", user);
+		await this.ctx.storage.setAlarm(Date.now() + 15_000);
+	}
+
 	private async start(disk?: string) {
 		const claude = this.provider === "claude";
 		const password = claude ? undefined : disk ? await unseal(this.env.MCP_KEY, "keyring", this.kv.get<string>("keyring")!) : crypto.randomUUID();
@@ -151,16 +157,16 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const path = "/api/claude/terminal/" + crypto.randomUUID();
 			if ((await this.run(TERMINAL, [path])).exitCode) return REFUSED;
 			this.kv.put("terminal", path);
-			this.kv.put("terminalOwner", user);
-			if (allowedEmails(this.env)) await this.ctx.storage.setAlarm(Date.now() + 15_000);
+			await this.watchSetup(user);
 			return { step: "terminal", path: path + "/" };
 		});
 	}
 
 	async fetch(request: Request) {
 		const path = this.kv.get<string>("terminal");
+		const user = this.kv.get<string>("terminalOwner");
 		const url = new URL(request.url);
-		if (this.provider !== "claude" || !path || !this.machine.running || this.info()?.state === "connected"
+		if (this.provider !== "claude" || !path || !user || !await this.eligible(user) || !this.machine.running || this.info()?.state === "connected"
 			|| Date.now() >= this.kv.get<number>("due")! || ![path + "/", path + "/ws", path + "/token"].includes(url.pathname)) {
 			return new Response("This terminal expired or belongs to another account. Return to tiny-harness and try again.", { status: 404 });
 		}
@@ -177,9 +183,9 @@ abstract class PrivateRunner extends DurableObject<Env> {
 
 	// The owner signs in directly over Cloudflare SSH. The page never receives a device code
 	// or an OAuth token. Reconnect in place when possible so Codex can still resume old chats.
-	prepareCodex(check: boolean) {
+	prepareCodex(user: string, check: boolean) {
 		return this.exclusive(async () => {
-			if (this.provider !== "codex") return REFUSED;
+			if (this.provider !== "codex" || !await this.eligible(user)) return REFUSED;
 			const codex = this.info();
 			if (codex?.state === "connected") return { step: "connected", codex };
 			if (!this.machine.running) {
@@ -190,18 +196,20 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			await this.keepAlive();
 			if (check && !(await this.run(`test -f /run/agent/signed-in && ${CODEX_STATUS}`)).exitCode) {
 				await this.save(Date.now());
+				this.kv.delete("terminalOwner");
 				await this.run("rm -f /run/agent/signed-in");
 				// After reconnecting, discard the app-server that still has the old login in memory.
 				if (codex) await this.machine.destroy();
 				return { step: "connected", codex: this.info() };
 			}
+			await this.watchSetup(user);
 			return { step: "terminal", instance: this.ctx.id.toString() };
 		});
 	}
 
-	open(reset?: number) {
+	open(user: string, reset?: number) {
 		return this.exclusive(async () => {
-			if (this.provider !== "gemini") return REFUSED;
+			if (this.provider !== "gemini" || !await this.eligible(user)) return REFUSED;
 			// Another device may have connected since this one read /me. Reset only the expired home it confirmed.
 			const gemini = this.info();
 			if (gemini && (gemini.state === "connected" || reset !== gemini.connectedAt)) return { step: gemini.state, gemini };
@@ -214,12 +222,14 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			if (exitCode || !text.startsWith("https://accounts.google.com/")) return REFUSED;
 			await this.keepAlive();
 			this.kv.put("login", { at: Date.now(), url: text });
+			await this.watchSetup(user);
 			return { step: "open", url: text };
 		});
 	}
 
-	paste(code: string) {
+	paste(user: string, code: string) {
 		return this.exclusive(async () => {
+			if (this.provider !== "gemini" || !await this.eligible(user)) return REFUSED;
 			const login = this.kv.get<{ at: number; url: string }>("login");
 			this.kv.delete("login");
 			if (!login || !this.machine.running || Date.now() - login.at >= IDLE || (await this.run(PASTE, [], code + "\n")).exitCode) {
@@ -227,6 +237,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			}
 			await this.keepAlive();
 			await this.save(Date.now());
+			this.kv.delete("terminalOwner");
 			return { step: "connected", gemini: this.info() };
 		});
 	}
@@ -448,10 +459,9 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 		return this.exclusive(async () => {
 			const due = this.kv.get<number>("due");
 			if (!due || Date.now() >= due) return this.endWarmPeriod();
-			// A browser can leave the setup WebSocket open without further HTTP requests.
 			const user = this.kv.get<string>("terminalOwner");
-			if (this.kv.get("terminal") && allowedEmails(this.env)) {
-				if (!user || !await canWork(this.env, user)) return this.endWarmPeriod();
+			if (user || this.kv.get("terminal") || this.kv.get("login")) {
+				if (!user || !await this.eligible(user)) return this.endWarmPeriod();
 				return this.ctx.storage.setAlarm(Math.min(due, Date.now() + 15_000));
 			}
 			await this.ctx.storage.setAlarm(due);
@@ -478,7 +488,7 @@ export class WorkspaceEgress extends WorkerEntrypoint<Env, { runner: string; pro
 		const binding = privateHome(this.env, this.ctx.props.provider);
 		const runner = binding.get(binding.idFromString(this.ctx.props.runner));
 		const run = await runner.workspace(url.pathname.slice(1));
-		if (!run || binding.idFromName(run.user).toString() !== this.ctx.props.runner || !enabled(this.env, run.user, this.ctx.props.provider)) return new Response(null, { status: 404 });
+		if (!run || binding.idFromName(run.user).toString() !== this.ctx.props.runner || !enabled(this.env, run.user, this.ctx.props.provider) || !await canWork(this.env, run.user)) return new Response(null, { status: 404 });
 		return workspaceTool(request, this.env.SESSION.getByName(run.session), run.user, run.key);
 	}
 }

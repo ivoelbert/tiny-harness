@@ -15,7 +15,7 @@ import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR } from "./process";
 import { MACHINES, type Project, type Setup } from "./projects";
 import { MAC_PROMPT, MAC_REQUEST_PROMPT, readerPrompt, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
-import { allowedEmails, canWork } from "./signin";
+import { canWork } from "./signin";
 import { savedDisk, type SavedDisk } from "./snapshots";
 import { privateHome } from "./runner";
 import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal, type StoredSecret } from "./secrets";
@@ -753,13 +753,14 @@ export class Session extends DurableObject<Env> {
 	// and, unless a turn runs meanwhile, is stopped again later without being saved, so looking around never
 	// changes what the next turn starts from.
 	async shell(command: string, timeoutMs: number): Promise<{ exitCode: number; text: string }> {
-		if (!this.owner()) throw new Error("No such session.");
+		const user = this.owner();
+		if (!user || !await canWork(this.env, user)) throw new Error("This session is unavailable.");
 		await this.exclusive(async () => {
 			if (this.container.running) return;
 			await this.ensureContainer();
 			this.kv.put("inspectOnly", true);
 			this.kv.put("idleSince", Date.now());
-			if (!this.turn) await this.ctx.storage.setAlarm(Date.now() + IDLE_STOP_MS);
+			if (!this.turn) await this.ctx.storage.setAlarm(Date.now() + 60_000);
 		});
 		return this.run(command, [], { cwd: "/workspace", timeoutMs });
 	}
@@ -845,7 +846,7 @@ export class Session extends DurableObject<Env> {
 		const user = this.owner();
 		const setup = this.kv.get<Setup>("setup");
 		const id = this.kv.get<string>("name");
-		if (!user || !macToken(this.env, user) || !id || !setup?.scope || setup.reader) return;
+		if (!user || !macToken(this.env, user) || !id || !setup?.scope || setup.reader || !await canWork(this.env, user)) return;
 		return this.env.REGISTRY.getByName(user).macAccess(setup.scope, id);
 	}
 
@@ -1089,7 +1090,7 @@ export class Session extends DurableObject<Env> {
 		const due = (this.kv.get<number>("idleSince") ?? 0) + IDLE_STOP_MS;
 		if (Date.now() < due) {
 			// Background jobs can outlive the turn that launched them.
-			await this.ctx.storage.setAlarm(allowedEmails(this.env) ? Math.min(due, Date.now() + 60_000) : due);
+			await this.ctx.storage.setAlarm(Math.min(due, Date.now() + 60_000));
 			return;
 		}
 		if (!this.kv.get<boolean>("inspectOnly")) await this.snapshot();
@@ -1476,11 +1477,11 @@ export class Session extends DurableObject<Env> {
 	private tickClients(): void {
 		// An idle stream may have no session alarm left to check the account.
 		const user = this.owner();
-		if (user && !this.turn && allowedEmails(this.env) && Date.now() >= this.nextStreamCheck) {
+		if (user && !this.turn && Date.now() >= this.nextStreamCheck) {
 			this.nextStreamCheck = Date.now() + TURN_TICK_MS;
-			this.ctx.waitUntil(this.env.REGISTRY.getByName(user).invited().then(ok => {
+			this.ctx.waitUntil(canWork(this.env, user).then(ok => {
 				if (!ok) this.closeStreams();
-			}, () => this.closeStreams()));
+			}));
 		}
 		for (const client of this.clients) {
 			if (roomIn(client)) {

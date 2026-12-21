@@ -60,21 +60,34 @@ export function appsFor(env: object): Partial<Record<Provider, App>> {
 	return apps;
 }
 
-export const allowedEmails = (env: Env) => (env as { ALLOWED_EMAILS?: string }).ALLOWED_EMAILS;
-
-// Background work has an owner but no browser cookie. Consult the same account as the API,
-// even when the work uses a project-specific connection registry.
-export function canWork(env: Env, user: string) {
-	return !allowedEmails(env) || env.REGISTRY.getByName(user).invited();
+// Background work has an owner but no cookie. Fail closed at the gateway even if
+// the registry cannot answer. Only the registry can invalidate the account's grants.
+export async function canWork(env: Env, user: string): Promise<boolean> {
+	try {
+		return await env.REGISTRY.getByName(user).invited() === true;
+	} catch {
+		return false;
+	}
 }
 
-// Who may have an account. ALLOWED_EMAILS lists addresses and whole domains, such as "ana@example.com, @acme.dev";
-// when it is empty, anyone with a verified email may.
-export function mayJoin(email: string, allowed: string | undefined): boolean {
-	const address = email.trim().toLowerCase();
-	const entries = (allowed ?? "").split(/[\s,]+/).map((entry) => entry.trim().toLowerCase()).filter(Boolean);
-	if (entries.length === 0) return true;
-	return entries.some((entry) => (entry.startsWith("@") ? address.endsWith(entry) : address === entry));
+export function addressOf(value: unknown): string | undefined {
+	if (typeof value !== "string") return;
+	const address = value.trim().toLowerCase();
+	if (/^[^@,;\s<>*]+@[^@,;\s<>*]+\.[^@,;\s<>*.]+$/u.test(address) && !address.includes("..")) return address;
+}
+
+// A missing secret is an empty list. Unreadable data and obsolete domain
+// rules need operator attention before we can safely reconcile removals.
+export function invitations(value: unknown) {
+	if (value !== undefined && typeof value !== "string") throw new Error("Unreadable invitation list.");
+	const emails = new Set<string>(), domains = new Set<string>();
+	for (const entry of (value ?? "").toLowerCase().split(/[\s,]+/)) {
+		if (!entry) continue;
+		if (entry.startsWith("@") && addressOf("user" + entry)) domains.add(entry);
+		else if (addressOf(entry)) emails.add(entry);
+		else throw new Error("Invalid invitation list.");
+	}
+	return { emails, domains };
 }
 
 // ---- Cookies ----

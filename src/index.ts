@@ -16,7 +16,6 @@ import { projectBase, type Message } from "./session";
 import { slackApi, slackNative, slackWebhook } from "./slack";
 import {
 	PROVIDERS,
-	allowedEmails,
 	appsFor,
 	avatarAllowed,
 	beginSignIn,
@@ -49,6 +48,8 @@ export { Slack } from "./slackWorkspace";
 const MAX_MESSAGE_CHARS = 1_000_000;
 
 const json = (value: unknown, status = 200, headers: Record<string, string> = {}) => Response.json(value, { status, headers: { "cache-control": "no-store", ...headers } });
+
+const accessUnavailable = () => json({ error: "Couldn’t check account access. Try again." }, 503);
 
 const redirect = (location: string, cookies: string[] = []) => {
 	const headers = new Headers({ location, "cache-control": "no-store", "referrer-policy": "no-referrer" });
@@ -133,7 +134,8 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 	}
 	// The account's picture, fetched here because the page loads nothing from other sites.
 	if (step === "avatar" && !sub) {
-		const user = await signedInUser(request, env);
+		const user = await signedInUser(request, env).catch(() => null);
+		if (user === null) return accessUnavailable();
 		const avatar = user && (await env.REGISTRY.getByName(user).profile())?.avatar;
 		if (!avatar || !avatarAllowed(avatar)) return new Response(null, { status: 404 });
 		const response = await fetch(avatar, { redirect: "manual", cf: { cacheTtl: 86_400 } }).catch(() => undefined);
@@ -146,7 +148,9 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 		const { grant, verifier } = ((await request.json().catch(() => null)) ?? {}) as { grant?: unknown; verifier?: unknown };
 		const token = typeof grant === "string" && typeof verifier === "string" ? await redeemGrant(key, grant, verifier) : undefined;
 		const session = token && parseSessionToken(token);
-		if (!session || !await env.REGISTRY.getByName(session.user).authenticate(session.secret)) return json({ error: "This sign-in has ended. Sign in again." }, 400);
+		const active = session && await env.REGISTRY.getByName(session.user).authenticate(session.secret).catch(() => null);
+		if (active === null) return accessUnavailable();
+		if (!active) return json({ error: "This sign-in has ended. Sign in again." }, 400);
 		return json({ token });
 	}
 	if (!isProvider(step) || request.method !== "GET") return new Response("Not found\n", { status: 404 });
@@ -162,9 +166,15 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 	// A sign-in the Mac app started ends at the app, with its refusal or its grant, instead of at the page.
 	const back = (refused: Refusal, next: string) => nativeChallenge(next) ? redirect(`${NATIVE_CALLBACK}?error=${refused}`, [clearFlowCookie()]) : redirect(`/signin?${new URLSearchParams({ error: refused, ...(next !== "/" ? { next } : {}) })}`, [clearFlowCookie()]);
 	if ("refused" in finished) return back(finished.refused, finished.next);
-	const account = await env.ACCOUNTS.getByName("main").signIn(finished.identity, allowedEmails(env));
-	if ("refused" in account) return back(account.refused, finished.next);
-	const secret = await env.REGISTRY.getByName(account.user).signedIn(finished.identity, account.user);
+	let account, secret;
+	try {
+		account = await env.ACCOUNTS.getByName("main").signIn(finished.identity);
+		if ("refused" in account) return back(account.refused, finished.next);
+		secret = await env.REGISTRY.getByName(account.user).signedIn(finished.identity, account.user);
+		if (!secret) return back("not-invited", finished.next);
+	} catch {
+		return back("failed", finished.next);
+	}
 	const challenge = nativeChallenge(finished.next);
 	if (challenge) return redirect(`${NATIVE_CALLBACK}?${new URLSearchParams({ grant: await nativeGrant(key, `${account.user}.${secret}`, challenge) })}`, [clearFlowCookie()]);
 	return redirect(safeNext(finished.next), [clearFlowCookie(), sessionCookie(account.user, secret)]);
@@ -173,7 +183,6 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 // An allowlist secret update has no webhook. Check dormant accounts on the existing cron
 // and let the operator apply the new list immediately, without waiting for client traffic.
 async function reconcileAccess(env: Env) {
-	if (!allowedEmails(env)) return;
 	const users = await env.ACCOUNTS.getByName("main").users();
 	await Promise.all(users.map(user => env.REGISTRY.getByName(user).reconcileAccess(user)));
 }
@@ -193,10 +202,18 @@ async function handleOps(request: Request, env: Env, url: URL, collection?: stri
 			: last.status;
 		return json({ status, last: last ?? null });
 	}
+	if (url.pathname === "/ops/access/owner" && method === "POST") {
+		const body = await request.json<{ email?: string }>().catch(() => null);
+		if (!body?.email || !await env.ACCOUNTS.getByName("main").setOwner(body.email)) return json({ error: "Enter one verified email address." }, 400);
+		return json({ configured: true });
+	}
 	if (url.pathname === "/ops/access" && method === "POST") {
-		if (!allowedEmails(env)?.match(/[^,\s]/)) return json({ error: "No email allowlist is configured." }, 409);
-		await reconcileAccess(env);
-		return json({ checked: true });
+		try {
+			await reconcileAccess(env);
+			return json({ checked: true });
+		} catch {
+			return accessUnavailable();
+		}
 	}
 	if (url.pathname === "/ops/codex" && method === "POST") {
 		try {
@@ -276,7 +293,8 @@ export default {
 		if (root !== "api") return new Response("Not found\n", { status: 404 });
 		const native = slackNative(url);
 		if (native) return native;
-		const user = await signedInUser(request, env);
+		const user = await signedInUser(request, env).catch(() => null);
+		if (user === null) return accessUnavailable();
 		if (!user && request.method === "GET" && /^\/api\/claude\/terminal\/[a-f0-9-]{36}\/$/.test(url.pathname)) {
 			return redirect("/signin?next=" + encodeURIComponent(url.pathname));
 		}
@@ -310,7 +328,7 @@ export default {
 
 		if (collection === "codex" && enabled(env, user, collection) && !action) {
 			const codex = env.CODEX.getByName(user);
-			if (method === "POST" && (!id || id === "check")) return json(await codex.prepareCodex(id === "check"));
+			if (method === "POST" && (!id || id === "check")) return json(await codex.prepareCodex(user, id === "check"));
 			if (!id && method === "DELETE") {
 				await codex.disconnect();
 				return json({ removed: true });
@@ -321,12 +339,12 @@ export default {
 			const gemini = env.GEMINI.getByName(user);
 			if (!id && method === "POST") {
 				const { reset } = (await request.json().catch(() => null) ?? {}) as { reset?: unknown };
-				return json(await gemini.open(typeof reset === "number" ? reset : undefined));
+				return json(await gemini.open(user, typeof reset === "number" ? reset : undefined));
 			}
 			if (id === "code" && method === "POST") {
 				const { code } = (await request.json().catch(() => null) ?? {}) as { code?: unknown };
 				if (typeof code !== "string" || !/^[\w./~+-]{8,2048}$/.test(code)) return json({ step: "refused", reason: "code" });
-				return json(await gemini.paste(code));
+				return json(await gemini.paste(user, code));
 			}
 			if (!id && method === "DELETE") {
 				await gemini.disconnect();
