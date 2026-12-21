@@ -32,7 +32,7 @@ The Mac and iPhone apps share views in `macos/`. See `macos/AGENTS.md` for the n
 
 # Shipping
 
-- “Ship it” means take the change through a PR, merge and verify the affected releases. Commit on a feature branch, push it, and open or update a PR to `main`. For ordinary changes use `gh pr merge --auto --squash --match-head-commit "$(git rev-parse HEAD)"`. If the PR falls behind, use `gh pr update-branch` and follow the new checks. Leave changes to paths in `.github/CODEOWNERS` for the owner's review. Never bypass rules or push to `main`.
+- “Ship it” means take the change through a PR, merge and verify the affected releases. Commit on a feature branch, push it, and open or update a PR to `main`. Review the diff yourself, including release inputs, then use `gh pr merge --auto --squash --match-head-commit "$(git rev-parse HEAD)"`. If the PR falls behind, use `gh pr update-branch` and follow the new checks. Never bypass rules or push to `main`.
 - GitHub releases every affected surface on merge. If the user wants only part of a release, split the PR before merging. Never run `wrangler deploy` or upload a build from a session to ship a PR.
 - Follow checks on the PR and releases on the squash commit. Say “merged” while a release is pending and “live” only for a successful release job. Fix failures you caused. Docs and test-only changes need no release. See `docs/releases.md` for setup and recovery.
 - Shipping speed is a requirement. Changes to CI or deployment must not slow down PR checks or releases. Follow `docs/releases.md` to compare timings and fix regressions without weakening checks or branch protection.
