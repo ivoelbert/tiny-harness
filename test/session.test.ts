@@ -2698,6 +2698,37 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} forks the selected repl
 	assert.equal(registry.list().length, count);
 });
 
+test("a parent archives only its own finished thread without starting another turn", async t => {
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	const { start, api, read, finish, registry, events } = projectFamily();
+	const parent = await start(), peer = await start();
+	const { threads: [child, sibling] } = await (await api(parent, "batch", [
+		{ name: "Review", prompt: "Review the fix" }, { name: "Tests", prompt: "Run tests" },
+	])).json();
+	const archive = (caller, id) => api(caller, `${id}/archive`, "");
+	assert.equal((await archive(parent, child.id)).status, 409);
+	await finish(child.id, result("Reviewed"));
+	const before = events(child.id);
+	assert.equal((await archive(sibling.id, child.id)).status, 403);
+	assert.equal((await archive(peer, child.id)).status, 404);
+	assert.equal((await archive(parent, parent)).status, 404);
+	assert.equal((await archive(parent, "archive")).status, 404);
+	assert.equal(registry.preferencesFor(child.id).archived, false);
+
+	const deleteAt = now + 604_800_000;
+	const archived = { id: child.id, name: child.name, state: "archived", deleteAt };
+	assert.deepEqual(await (await archive(parent, child.id)).json(), archived);
+	now += 5000;
+	assert.deepEqual(await (await archive(parent, child.id)).json(), archived);
+	assert.deepEqual((await read(parent, "")).threads, [archived, sibling]);
+	assert.equal((await read(parent, child.id)).reply, "Reviewed");
+	assert.equal((await api(parent, child.id, { prompt: "More" })).status, 409);
+	assert.deepEqual(events(child.id), before);
+	assert.equal(registry.preferencesFor(child.id).archived, true);
+	for (const id of [parent, sibling.id, peer]) assert.equal(registry.preferencesFor(id).archived, false);
+});
+
 test("a thread archives independently, keeps its own expiry across a parent restore and expires alone", async t => {
 	let now = Date.now();
 	t.mock.method(Date, "now", () => now);
@@ -2887,6 +2918,7 @@ test("tiny preserves quoted text, approval cards and reader restrictions through
 	assert.deepEqual((await cli(["mcp", "list"])).servers, []);
 	assert.match(await cli(["mcp", "call", "missing", "test", "{}"], 1), /No MCP server/);
 	assert.match(await cli(["threads", "send", "archive", "{}"], 1), /thread ID/);
+	assert.match(await cli(["threads", "archive", "parent"], 1), /thread ID/);
 	const { receipt } = await cli(["sessions", "message", peer, text]);
 	await finish(peer, result("confirmed"));
 	assert.equal((await cli(["sessions", "reply", peer, receipt])).reply, "confirmed");
@@ -2897,6 +2929,8 @@ test("tiny preserves quoted text, approval cards and reader restrictions through
 	assert.equal((await cli(["threads", "get-file", "parent"])).name, "tiny-harness");
 	assert.match(await cli(["threads", "start", "{}"], 1), /only its parent/);
 	current = caller;
+	await finish(child.id, result("Reviewed"));
+	assert.equal((await cli(["threads", "archive", child.id])).state, "archived");
 	const reader = await cli(["sessions", "ask", peer, "What happened?"]);
 	assert.equal((await cli(["threads", "get", reader.id])).state, "running");
 	current = reader.id;

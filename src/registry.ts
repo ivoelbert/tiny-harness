@@ -757,6 +757,15 @@ export class Registry extends DurableObject<Env> {
 		return { sent: true, failed: Boolean(result.failed), queued: Boolean(result.queued) };
 	}
 
+	async threadArchive(parent: string, id: string) {
+		const thread = this.sessionRow(id);
+		if (thread?.parent_id !== parent) return null;
+		if (thread.running) return { error: "Wait for this thread to finish before archiving it." };
+		const result = await this.archive(id, true);
+		if ("error" in result) return result;
+		return { id, name: thread.title, state: "archived", deleteAt: result.deleteAt };
+	}
+
 	// The agent of `parent` deletes one of its threads, as the person deletes a session. A running thread is
 	// kept, so a turn the person started in it is not lost.
 	async threadDelete(parent: string, id: string): Promise<{ deleted: true } | { error: string }> {

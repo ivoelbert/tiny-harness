@@ -420,7 +420,10 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 		if (!await canWork(this.env, user)) return new Response(null, { status: 403 });
 		const [id, extra, tail] = url.pathname.split("/").filter(Boolean);
 		const method = request.method;
-		const allowed = extra ? extra === "file" && (method === "GET" || method === "PUT") : method === "GET" || method === "POST" || (method === "DELETE" && id);
+		const archiveThread = extra === "archive" && method === "POST" && /^[a-f0-9-]{36}$/.test(id);
+		const allowed = extra
+			? archiveThread || (extra === "file" && (method === "GET" || method === "PUT"))
+			: method === "GET" || method === "POST" || (method === "DELETE" && id);
 		if (url.hostname !== THREADS_HOST || (id !== "sessions" && (tail || !allowed))) return reply(404, { error: "See tiny threads --help." });
 
 		const session = this.env.SESSION.get(this.env.SESSION.idFromString(sessionId));
@@ -455,6 +458,12 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 			return reply("error" in result ? 409 : 202, result);
 		}
 
+		if (archiveThread) {
+			const result = await registry.threadArchive(parent, id);
+			if (!result) return reply(404, { error: "No such thread. Run tiny threads list." });
+			return reply("error" in result ? 409 : 200, result);
+		}
+
 		// Waits until none of `ids` runs, and returns this session's threads as they are then.
 		const settled = async (ids: (id: string) => boolean) => {
 			const until = Date.now() + waitSeconds(url.searchParams.get("wait")) * 1000;
@@ -470,12 +479,14 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 			if (turn !== undefined && (!Number.isSafeInteger(turn) || turn < 1)) return reply(400, { error: "Turn numbers start at 1." });
 			const thread = (await settled((other) => other === id && !turn)).find((other) => other.id === id);
 			if (!thread) return reply(404, { error: `This session has no thread ${JSON.stringify(id)}. Run tiny threads list.` });
-			return reply(200, { id, name: thread.title, ...await this.env.SESSION.getByName(id).reply(turn) });
+			return reply(200, { id, name: thread.title, deleteAt: thread.deleteAt, ...await this.env.SESSION.getByName(id).reply(turn) });
 		}
 		if (method === "GET") {
 			const threads = await settled(() => true);
 			return reply(200, {
-				threads: threads.map((thread) => ({ id: thread.id, name: thread.title, state: thread.running ? "running" : "not running" })),
+				threads: threads.map(({ id, title, deleteAt, running }) => ({
+					id, name: title, deleteAt, state: deleteAt ? "archived" : running ? "running" : "not running",
+				})),
 				models: threadChoices(base.preferences.model),
 			});
 		}

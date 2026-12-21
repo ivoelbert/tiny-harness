@@ -48,7 +48,11 @@ tiny threads send ID '{"prompt":"Recheck the failing test."}'
 tiny threads wake [all|next]             Resume when all or the next one finishes
 tiny threads put ID changes.patch        Replace the shared file (up to 1 MiB)
 tiny threads get-file ID > reply.patch   Write the file to stdout
-tiny threads delete ID                   Only on explicit request
+tiny threads archive ID                  Archive a finished thread immediately
+tiny threads delete ID                   Delete a finished thread permanently
+
+Only archive or delete on explicit request. Archived threads are deleted after
+seven days.
 
 Start up to six independent threads in one batch. Check each result before
 retrying. Give each a self-contained prompt. Optional model and effort default
@@ -196,6 +200,8 @@ def service_command(args):
             return api('threads', '/wake', 'POST', json.dumps({'mode': mode[0] if mode else 'all'}))
         case ['threads', 'note', text]:
             return api('threads', '/parent', 'POST', payload(text))
+        case ['threads', 'archive', name]:
+            return api('threads', thread_id(name) + '/archive', 'POST')
         case ['threads', 'delete', name]:
             return api('threads', thread_id(name), 'DELETE')
         case ['threads', 'put', name, filename]:
