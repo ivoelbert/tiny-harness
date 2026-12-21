@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { sha256 } from "../src/signin.ts";
 import { CodexTranscript } from "../src/codex.ts";
-import { CODEX_TURN } from "../src/privateCodex.ts";
+import { CODEX_TURN, START_DEVICE } from "../src/privateCodex.ts";
 import { GEMINI_TITLE } from "../src/privateGemini.ts";
 
 // Run the actual gateway, registry and session against SQLite. Only the Worker runtime and machine are
@@ -67,7 +67,7 @@ function spending(env = {}) {
 test("the configured viewer can read the Cloudflare report without being an administrator", async (t) => {
 	const owner = crypto.randomUUID(), other = crypto.randomUUID();
 	const registries = new Map();
-	const env = { ALLOWED_EMAILS: "person@example.org", CLAUDE: { getByName: () => ({ info: () => null }) }, REGISTRY: { getByName: (user) => registries.get(user) }, BILLING_USER_ID: owner, BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "private" };
+	const env = { ALLOWED_EMAILS: "person@example.org", CODEX: { getByName: () => ({ info: () => null }) }, CLAUDE: { getByName: () => ({ info: () => null }) }, REGISTRY: { getByName: (user) => registries.get(user) }, BILLING_USER_ID: owner, BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "private" };
 	const accounts = new Accounts({ storage: storage() }, env);
 	env.ACCOUNTS = { getByName: () => accounts };
 	env.SPENDING = spending(env);
@@ -274,6 +274,7 @@ function family(account = "owner") {
 	const context = { id: account, storage: privateStore, container: home, blockConcurrencyWhile: f => f(),
 		exports: { WorkspaceEgress: ctx => routes.push(new WorkspaceEgress(ctx, env)) } };
 	const claude = new Claude(context, env);
+	env.CODEX = { getByName: () => ({ info: () => null, sleep() {} }) };
 	env.CLAUDE = { getByName: () => claude, get: () => claude, idFromString: String, idFromName: String };
 	privateStore.kv.put("home", { disk: "claude-disk", connectedAt: Date.now(), savedAt: Date.now() });
 	const exec = home.exec.bind(home);
@@ -815,9 +816,7 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} can use the same Mac co
 	const { request, runner, connect, machine, registry, env } = await personalRunner(Agent);
 	env.NAMESPACE_TOKEN = crypto.randomUUID();
 	if (Agent === Codex) {
-		await request("codex", {});
-		runner.signedIn = true;
-		await request("codex/check", {});
+		await connectCodex(request, runner);
 	} else await connect();
 	const project = registry.saveProject(null, { name: "Mobile", repo: "", branch: "main", mac: true, archived: false });
 	const { id } = await (await request("sessions", { projectId: project.id, model: Agent === Codex ? "gpt-6.2-sol" : "neon", effort: "high" })).json();
@@ -1200,6 +1199,10 @@ async function personalRunner(Agent = Gemini, familyState = family(crypto.random
 	runner.exec = async (args, options) => {
 		if (args[2].includes("agy login --no-browser")) return { output: () => ({ exitCode: 0, stdout: Buffer.from("https://accounts.google.com/example") }) };
 		if (args[2].includes("cat >code")) assert.equal(await new Response(options.stdin).text(), "one-time-example\n");
+		if (args[2] === START_DEVICE || args[2] === "cat /run/agent/device") {
+			const text = args[2] !== START_DEVICE && runner.signedIn ? "approved" : runner.code ?? "DEMO-1234";
+			return { output: () => ({ exitCode: 0, stdout: Buffer.from(text) }) };
+		}
 		if (args[2].includes("codex login status")) return { output: () => ({ exitCode: runner.signedIn ? 0 : 1, stdout: Buffer.alloc(0) }) };
 		if (args[2].includes("setsid bash") && args.includes(Agent === Gemini ? "/opt/neon-turn.mjs" : CODEX_TURN)) {
 			launches.push(args.slice(Agent === Gemini ? -3 : -4));
@@ -1229,6 +1232,12 @@ async function personalRunner(Agent = Gemini, familyState = family(crypto.random
 	};
 	const call = (url, command = "pwd") => routes.at(-1).fetch(new Request(url, { method: "POST", body: JSON.stringify({ id: 1, method: "tools/call", params: { name: "bash", arguments: { command } } }) }));
 	return { ...familyState, user, request, connect, runner, gemini: agent, call, launches, turns, restartRunner() { agent = new Agent(context, env); } };
+}
+
+async function connectCodex(request, runner) {
+	const { attempt } = await (await request("codex", {})).json();
+	runner.signedIn = true;
+	assert.equal((await (await request("codex/check", { attempt })).json()).codex.state, "connected");
 }
 
 const jpeg = (label: string) => btoa(`\xff\xd8\xff${label}\xff\xd9`);
@@ -1586,7 +1595,7 @@ for (const Agent of [Gemini, Codex]) test(`${Agent.name} setup checks the invita
 	delete env.ALLOWED_EMAILS;
 	await agent.alarm();
 	assert.equal(runner.running, false);
-	const setup = Agent === Codex ? agent.prepareCodex(user, false) : agent.open(user);
+	const setup = Agent === Codex ? agent.prepareCodex(user, "start") : agent.open(user);
 	assert.equal((await setup).step, "refused");
 	assert.equal(runner.running, false);
 });
@@ -1768,9 +1777,9 @@ test("/me offers only eligible models, in the same order and with the same capab
 	delete env.GEMINI_USER_ID;
 	delete env.CODEX_USER_ID;
 	const other = await me();
-	assert.deepEqual(other.providers.map(p => p.id), ["claude", "gemini"]);
+	assert.deepEqual(other.providers, fixture);
 	assert.equal(other.gemini, null);
-	assert.equal("codex" in other, false);
+	assert.equal(other.codex, null);
 });
 
 for (const Agent of [Gemini, Codex]) test(`${Agent.name} alone can start sessions and schedules, and names only on its private machine`, async t => {
@@ -1778,9 +1787,7 @@ for (const Agent of [Gemini, Codex]) test(`${Agent.name} alone can start session
 	await registry.env.CLAUDE.getByName("owner").disconnect();
 	const codex = Agent === Codex;
 	if (codex) {
-		await request("codex", {});
-		runner.signedIn = true;
-		await request("codex/check", {});
+		await connectCodex(request, runner);
 	} else await connect();
 	const model = codex ? "gpt-6.3-astra" : "neon";
 	const schedule = await (await request("schedules", { ...daily, timezone: "UTC" })).json();
@@ -2066,9 +2073,7 @@ for (const model of ["opus", "neon", "gpt-6.3-astra"]) test(`${model}: only proj
 	const { request, registry, get, machine, restart, events, connect, call, launches, runner, routes } = await personalRunner(model === "neon" ? Gemini : Codex);
 	if (model === "neon") await connect();
 	if (model === "gpt-6.3-astra") {
-		await request("codex", {});
-		runner.signedIn = true;
-		await request("codex/check", {});
+		await connectCodex(request, runner);
 	}
 	const { id: projectId } = await (await request("projects", { name: "Tools" })).json();
 	const path = `projects/${projectId}/secrets`;
@@ -2203,9 +2208,7 @@ for (const Agent of [Codex, Gemini]) test(`Slack resumes the same ${Agent.name} 
 	const f = await slackFixture(t);
 	const { request, connect, runner, launches, turns, call } = await personalRunner(Agent, f);
 	if (Agent === Codex) {
-		await request("codex", {});
-		runner.signedIn = true;
-		await request("codex/check", {});
+		await connectCodex(request, runner);
 	} else await connect();
 	await f.claude.disconnect();
 	const model = Agent === Codex ? "gpt-6.3-astra" : "neon";
@@ -2239,9 +2242,7 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} forks the selected repl
 	const { request, runner, launches, turns, get, machine, events, connect, restart, restartRunner, registry } = await personalRunner(Agent);
 	const codex = Agent === Codex;
 	if (codex) {
-		await request("codex", {});
-		runner.signedIn = true;
-		await request("codex/check", {});
+		await connectCodex(request, runner);
 	} else await connect();
 	const choice = codex ? { model: "gpt-6.2-sol", effort: "high" } : neon;
 	const { id } = await (await request("sessions", choice)).json();
@@ -2651,9 +2652,7 @@ test("peer messages survive retries, queue behind work and track the exact reply
 for (const Agent of [Codex, Gemini]) test(`${Agent.name} reads on the asking plan and messages on the recipient’s plan`, async () => {
 	const { request, runner, turns, connect, get, machine, registry, api, events, finish } = await personalRunner(Agent);
 	if (Agent === Codex) {
-		await request("codex", {});
-		runner.signedIn = true;
-		await request("codex/check", {});
+		await connectCodex(request, runner);
 	} else await connect();
 	const { id: projectId } = registry.saveProject(null, { name: "Review", repo: "", branch: "main", archived: false, accountCheckout: false });
 	const choice = Agent === Codex ? { model: "gpt-6.3-astra", effort: "max" } : neon;
@@ -2676,9 +2675,7 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} reads on the asking pla
 test("a GPT session proposes a schedule on its own model, and only approval lets the alarm start it", async t => {
 	const { request, runner, registry, machine, events, launches, get, turns } = await personalRunner(Codex);
 	await registry.env.CLAUDE.getByName("owner").disconnect();
-	await request("codex", {});
-	runner.signedIn = true;
-	await request("codex/check", {});
+	await connectCodex(request, runner);
 	const choice = { model: "gpt-6.3-astra", effort: "high" };
 	const { id: projectId } = registry.saveProject(null, { name: "Review", repo: "", branch: "main", archived: false, accountCheckout: false });
 	const { id } = await (await request("sessions", { ...choice, projectId })).json();
@@ -2793,7 +2790,7 @@ test("Run now and automatic runs use the schedule's plan even when Claude is con
 	const { request, connect, registry, runner, machine, events, launches } = await personalRunner();
 	const settings = { ...daily, ...neon, timezone: "UTC" };
 	assert.equal((await request("schedules", { ...settings, effort: "max" })).status, 400);
-	assert.equal((await request("schedules", { ...settings, model: "gpt-6.2-sol" })).status, 400);
+	assert.equal((await request("schedules", { ...settings, model: "retired" })).status, 400);
 	const { id, next } = await (await request("schedules", settings)).json();
 	const run = () => request(`schedules/${id}/run`, {});
 	assert.match((await (await run()).json()).error, /Connect Gemini/);
@@ -2834,20 +2831,135 @@ test("a Gemini session can propose a Claude run without changing its own model",
 	assert.equal(runner.launches.length, 1);
 });
 
-test("only the configured owner can start Codex, and a browser request alone cannot connect the plan", async () => {
+test("Codex device setup is single-use, bounded, cancellable and funded", async t => {
+	const { request, env, runner, restartRunner } = await personalRunner(Codex);
+	delete env.CODEX_USER_ID;
+	const start = async () => (await request("codex", {})).json();
+	const action = async (attempt, method = "check") => (await request("codex/" + method, { attempt })).json();
+	const [first, other] = await Promise.all([start(), start()]);
+	assert.deepEqual(first, other);
+	assert.equal(first.step, "device");
+	restartRunner();
+	assert.equal((await action(first.attempt, "cancel")).step, "cancelled");
+	assert.equal(runner.running, false);
+	const next = await start();
+	assert.notEqual(next.attempt, first.attempt);
+	assert.equal((await action(first.attempt, "cancel")).step, "refused");
+	assert.equal((await action(next.attempt)).step, "pending");
+	const deadline = Date.now() + 600001;
+	const clock = t.mock.method(Date, "now", () => deadline);
+	runner.signedIn = true;
+	assert.equal((await action(next.attempt)).reason, "expired");
+	clock.mock.restore();
+	assert.equal(runner.running, false);
+	assert.equal((await (await request("me")).json()).codex, null);
+	runner.code = "unexpected private output";
+	assert.deepEqual(await start(), { step: "refused", reason: "failed" });
+	assert.equal(runner.running, false);
+	runner.code = undefined;
+	const last = await start();
+	delete env.SPENDING;
+	assert.equal((await request("codex/check", { attempt: last.attempt })).status, 409);
+	assert.equal(runner.running, false);
+	assert.equal((await request("codex", {})).status, 409);
+	assert.equal(runner.running, false);
+});
+
+test("Codex cannot publish an approved home if the invitation is revoked during the snapshot", async () => {
+	const { request, runner, env, user } = await personalRunner(Codex);
+	const { attempt } = await (await request("codex", {})).json();
+	runner.signedIn = true;
+	runner.snapshotContainer = () => {
+		delete env.ALLOWED_EMAILS;
+		return { id: "unpublished" };
+	};
+	assert.equal((await (await request("codex/check", { attempt })).json()).step, "refused");
+	assert.equal(env.CODEX.getByName(user).info(), null);
+	assert.equal(runner.running, false);
+});
+
+test("concurrent invitees isolate Codex setup, usage, history, renewal and teardown", async () => {
+	const pair = invitedPair();
+	const one = await personalRunner(Codex, pair.one, "a@example.org");
+	const two = await personalRunner(Codex, pair.two, "b@example.org");
+	const people = [one, two];
+	const bindings = new Map(people.map(p => [p.user, p.env.CODEX]));
+	for (const p of people) {
+		delete p.env.CODEX_USER_ID;
+		p.env.CODEX = { ...p.env.CODEX, getByName: id => bindings.get(id).getByName(id), get: id => bindings.get(id).get(id) };
+		await p.claude.disconnect();
+		p.runner.snapshotContainer = () => ({ id: "private-" + p.user });
+	}
+	one.runner.code = "TEST-1111";
+	two.runner.code = "TEST-2222";
+	const start = async p => (await (await p.request("codex", {})).json());
+	const [a, b] = await Promise.all(people.map(start));
+	assert.equal(a.code, one.runner.code);
+	assert.equal(b.code, two.runner.code);
+	assert.notEqual(a.attempt, b.attempt);
+	assert.equal((await one.gemini.prepareCodex(two.user, "start")).step, "refused");
+	assert.equal((await (await two.request("codex/cancel", { attempt: a.attempt })).json()).step, "refused");
+	assert.equal((await (await one.request("codex/check", { attempt: b.attempt })).json()).step, "refused");
+	const work = await Promise.all(people.map(async (p, i) => {
+		p.runner.signedIn = true;
+		const { attempt } = i ? b : a;
+		const approval = await (await p.request("codex/check", { attempt })).json();
+		assert.equal(approval.codex.state, "connected");
+		const project = await (await p.request("projects", { name: "Private", defaultModel: "gpt-6.2-sol" })).json();
+		assert.ok(project.id);
+		const { id, model } = await (await p.request("sessions", { projectId: project.id, connections: [] })).json();
+		assert.equal(model, "gpt-6.2-sol");
+		const send = () => p.request("sessions/" + id + "/messages", { text: "Work" });
+		assert.equal((await send()).status, 202);
+		const conversation = crypto.randomUUID();
+		const utilization = i ? 0.2 : 0.5;
+		p.turns[0].log = [{ type: "tiny.open", conversation, model }, { type: "tiny.usage", windows: { five_hour: { utilization } } }]
+			.map(event => JSON.stringify(event) + "\n").join("") + result("ok");
+		p.turns[0].status = "0";
+		await p.get(id).alarm();
+		const readings = p.events(id).filter(event => event.type === "harness.usage");
+		assert.deepEqual(readings.map(event => event.rate_limit_info.unifiedWindows.five_hour.utilization), [utilization]);
+		assert.doesNotMatch(JSON.stringify(p.events(id)), /TEST-/);
+		await p.gemini.sleep();
+		p.restartRunner();
+		assert.equal((await send()).status, 202);
+		assert.equal(p.runner.options.containerSnapshot.id, "private-" + p.user);
+		assert.equal(p.launches[1].at(-1), conversation);
+		return { id, send, conversation };
+	}));
+	assert.equal((await one.call(two.launches[1][2])).status, 404);
+	one.turns[1].status = "11";
+	await one.get(work[0].id).alarm();
+	assert.equal((await (await one.request("me")).json()).codex.state, "ended");
+	const renewal = await start(one);
+	assert.equal((await (await one.request("codex/check", { attempt: renewal.attempt })).json()).step, "connected");
+	assert.equal((await work[0].send()).status, 202);
+	assert.equal(one.launches[2].at(-1), work[0].conversation);
+	await one.request("codex", undefined, "DELETE");
+	assert.equal(one.runner.running, false);
+	assert.equal((await two.call(two.launches[1][2])).status, 200);
+	await start(one);
+	pair.allow("b@example.org");
+	await one.registry.reconcileAccess(one.user);
+	assert.equal(one.runner.running, false);
+	assert.equal((await one.request("codex", {})).status, 401);
+	assert.equal((await two.call(two.launches[1][2])).status, 200);
+	assert.equal((await (await two.request("me")).json()).codex.state, "connected");
+});
+
+test("every invitee can start Codex, but a browser request alone cannot connect the plan", async () => {
 	const { env, request, runner, root } = await personalRunner(Codex);
-	const owner = env.CODEX_USER_ID;
 	const gpt = { model: "gpt-6.3-astra", effort: "high" };
 	env.CODEX_USER_ID = crypto.randomUUID();
-	assert.equal((await (await request("me")).json()).codex, undefined);
-	assert.equal((await request("sessions", gpt)).status, 400);
-	assert.equal((await request("codex", {})).status, 404);
-	assert.equal((await request("codex/check", {})).status, 404);
-	assert.equal(runner.running, false);
-	env.CODEX_USER_ID = owner;
 	assert.equal((await (await request("me")).json()).codex, null);
-	assert.deepEqual(await (await request("codex", {})).json(), { step: "terminal", instance: owner });
-	assert.equal((await (await request("codex/check", {})).json()).step, "terminal");
+	assert.equal((await (await request("codex/check", {})).json()).step, "refused");
+	assert.equal(runner.running, false);
+	const response = await request("codex", {});
+	assert.equal(response.headers.get("cache-control"), "no-store");
+	const device = await response.json();
+	const { attempt } = device;
+	assert.deepEqual(device, { step: "device", code: "DEMO-1234", attempt });
+	assert.equal((await (await request("codex/check", { attempt, code: "approved" })).json()).step, "pending");
 	assert.equal((await request(`sessions/${root}`, gpt, "PATCH")).status, 400);
 	const { id } = await (await request("sessions", gpt)).json();
 	const send = `sessions/${id}/messages`;
@@ -2862,9 +2974,7 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} starts sibling threads 
 	await registry.env.CLAUDE.getByName("owner").disconnect();
 	const codex = Agent === Codex;
 	if (codex) {
-		await request("codex", {});
-		runner.signedIn = true;
-		await request("codex/check", {});
+		await connectCodex(request, runner);
 	} else await connect();
 	const choice = codex ? { model: "gpt-6.3-astra", effort: "max" } : neon;
 	const { id } = await (await request("sessions", choice)).json();
@@ -2916,9 +3026,7 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} starts sibling threads 
 test("Codex keeps the conversation on a queued model change, never uses Claude and stops on disconnect", async t => {
 	const { request, runner, registry, turns, launches, call, get, machine } = await personalRunner(Codex);
 	const claude = t.mock.method(registry.env.CLAUDE.getByName("owner"), "suggestTitle");
-	await request("codex", {});
-	runner.signedIn = true;
-	assert.equal((await (await request("codex/check", {})).json()).codex.state, "connected");
+	await connectCodex(request, runner);
 	const { id } = await (await request("sessions", { model: "gpt-6.3-astra", effort: "max" })).json();
 	const send = `sessions/${id}/messages`;
 	assert.equal((await (await request(send, { text: "private work" })).json()).accepted, true);
@@ -3609,6 +3717,7 @@ test("dictation requires a connected account and hands Whisper only a bounded mo
 		SPENDING: spending(),
 		ACCOUNTS: { getByName: () => accounts },
 		CLAUDE: { getByName: () => ({ info: () => null }) },
+		CODEX: { getByName: () => ({ info: () => null }) },
 		REGISTRY: { getByName: () => registry },
 		AI: { async run(model, input) {
 			calls++;
@@ -3875,4 +3984,36 @@ test("failed spending RPCs deny new work while stop and cleanup still run", asyn
 	assert.equal(session.snapshotId(), "disk");
 	assert.equal(f.machine().running, false);
 	await session.erase();
+});
+
+test("two invitees see the same provider catalog and start sessions on their own connected plan", async () => {
+	const { a, b, one, two, shared } = invitedPair();
+	const fixture = JSON.parse(readFileSync(new URL("../macos/Fixtures/providers.json", import.meta.url), "utf8"));
+	const provider = user => ({ getByName: id => ({ info: () => id === user ? { state: "connected" } : null }) });
+	const plans = { CODEX: provider(a), GEMINI: provider(b), CLAUDE: provider(null) };
+	for (const env of [shared, one.env, two.env]) Object.assign(env, plans);
+	const request = async (registry, user, email) => {
+		const secret = await registry.signedIn({ provider: "google", email }, user);
+		const headers = { authorization: "Bearer " + user + "." + secret };
+		const read = async (path, method) => {
+			const response = await worker.fetch(new Request("https://h.example/api/" + path, { method, headers }), shared, {});
+			assert.equal(response.status, method === "GET" ? 200 : 201);
+			return response.json();
+		};
+		return Promise.all([read("me", "GET"), read("sessions", "POST")]);
+	};
+	const [[alice, first], [bob, second]] = await Promise.all([
+		request(one.registry, a, "a@example.org"),
+		request(two.registry, b, "b@example.org"),
+	]);
+	assert.deepEqual(alice.providers, fixture);
+	assert.deepEqual(bob.providers, fixture);
+	assert.equal(alice.codex.state, "connected");
+	assert.equal(alice.gemini, null);
+	assert.equal(bob.gemini.state, "connected");
+	assert.equal(bob.codex, null);
+	assert.equal(first.model, "gpt-6.3-astra");
+	assert.equal(second.model, "neon");
+	assert.equal(one.get(first.id).diagnosis().provider, "codex");
+	assert.equal(two.get(second.id).diagnosis().provider, "gemini");
 });

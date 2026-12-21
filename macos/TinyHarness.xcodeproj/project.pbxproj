@@ -35,8 +35,6 @@
 		7A0000000000000000000052 /* Exceptions for "TinyHarness" folder in "Phone" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
-				CodexLogin.swift,
-				"codex-login.mjs",
 				TinyHarnessApp.swift,
 				Updater.swift,
 				Window/MainWindow.swift,

@@ -15,6 +15,56 @@ if ! listening; then
   exit 1
 fi`;
 
+// Only the verification code leaves the private machine. Keep the CLI login ID,
+// errors, notifications and credentials here, away from turn output and logs.
+export const CODEX_DEVICE = String.raw`
+import { renameSync, writeFileSync } from "node:fs";
+const [endpoint, path] = process.argv.slice(1);
+const socket = new WebSocket(endpoint);
+const send = (method, params) => socket.send(JSON.stringify({ id: method, method, params }));
+let login, done = false;
+function publish(value) {
+  writeFileSync(path + ".tmp", value, { mode: 0o600 });
+  renameSync(path + ".tmp", path);
+}
+function finish(success) {
+  if (done) return;
+  done = true;
+  publish(success ? "approved" : "failed");
+  socket.close();
+}
+socket.onclose = socket.onerror = () => finish(false);
+socket.onopen = () => send("initialize", { clientInfo: { name: "tiny_harness", version: "1" } });
+socket.onmessage = ({ data }) => {
+  if (done) return;
+  const { id, method, params, result, error } = JSON.parse(data);
+  if (error) return finish(false);
+  if (!method && id === "initialize") {
+    socket.send(JSON.stringify({ method: "initialized" }));
+    send("account/login/start", { type: "chatgptDeviceCode" });
+  } else if (!method && id === "account/login/start") {
+    if (result?.type !== "chatgptDeviceCode" || !result.loginId ||
+        result.verificationUrl !== "https://auth.openai.com/codex/device" ||
+        typeof result.userCode !== "string" || !/^[A-Z0-9]{3,6}-[A-Z0-9]{3,6}$/.test(result.userCode)) return finish(false);
+    login = result.loginId;
+    publish(result.userCode);
+  } else if (method === "account/login/completed" && login && params.loginId === login) {
+    finish(params.success === true);
+  }
+};
+`;
+
+export const START_DEVICE = `
+set -e
+cd /run/agent
+rm -f device device.tmp
+setsid timeout -k 2 600 node --input-type=module -e "$1" "$2" /run/agent/device </dev/null >/dev/null 2>&1 &
+for _ in $(seq 200); do
+  if test -s device; then cat device; exit 0; fi
+  sleep 0.1
+done
+exit 1`;
+
 // Send this client with the turn, including to homes restored from older images. Never forward
 // raw notifications: the server can announce other conversations on the same account.
 export const CODEX_TURN = String.raw`

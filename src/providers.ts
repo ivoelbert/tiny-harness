@@ -41,12 +41,11 @@ export function planFor(model: unknown, plans: Plans = PROVIDERS) {
 }
 
 // Availability applies to existing sessions as well as new ones.
-export function enabled(env: Env, user: string, id: Provider) {
-	const owners = env as { CODEX_USER_ID?: string };
+export function enabled(env: Env, _user: string, id: Provider) {
 	switch (id) {
 		case "claude": return true;
 		case "gemini": return !!env.GEMINI;
-		case "codex": return user === owners.CODEX_USER_ID;
+		case "codex": return !!env.CODEX;
 	}
 }
 

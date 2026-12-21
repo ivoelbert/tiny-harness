@@ -541,24 +541,28 @@
 		</div>
 		<div id="codex-setup" hidden>
 			<h2 id="codex-title">connect ChatGPT</h2>
-			<p class="sheet-lede">Sign in to Codex on your private Cloudflare machine.</p>
+			<p class="sheet-lede">Codex uses your ChatGPT plan on a private machine, separate from your projects.</p>
 			<ol class="how">
 				<li>
-					<label class="how-title" for="codex-command">Run this command in Terminal</label>
-					<textarea id="codex-command" readonly spellcheck="false" placeholder="Starting your machine…"></textarea>
-					<button type="button" id="codex-copy" class="btn btn-secondary plan-open">Copy command</button>
+					<span class="how-title">Copy your one-time code</span>
+					<div class="device-code">
+						<output id="codex-code"></output>
+						<button type="button" id="codex-copy" class="btn btn-secondary">Copy</button>
+					</div>
 				</li>
 				<li>
 					<span class="how-title">Sign in with ChatGPT</span>
-					<p class="sheet-lede">Open the link from Codex and enter the code shown in Terminal. Then come back here.</p>
+					<p class="sheet-lede">Enter the code only at auth.openai.com. Never share it with anyone.</p>
+					<a id="codex-open" class="btn btn-primary plan-open" target="_blank" rel="noopener noreferrer">Open OpenAI</a>
+					<button type="button" id="codex-retry" class="btn btn-primary plan-open" hidden>Try again</button>
 				</li>
 			</ol>
+			<p class="assurance">Return here within 10 minutes. We’ll check for approval automatically. If prompted, enable device code login in ChatGPT’s security settings.</p>
 			<p id="codex-error" class="field-error" role="alert"></p>
 			<div class="sheet-actions">
 				<button type="button" id="codex-forget" class="btn btn-ghost btn-ghost-danger" hidden>Disconnect</button>
 				<span class="grow"></span>
-				<button type="button" class="btn btn-ghost" data-close>Not now</button>
-				<button type="button" id="codex-check" class="btn btn-primary">Check connection</button>
+				<button type="button" class="btn btn-ghost" data-close>Cancel</button>
 			</div>
 		</div>
 		<form id="plan-form">

@@ -160,7 +160,6 @@ extension Launch {
 	static func platform() {
 		Platform.isActive = { NSApp.isActive }
 		Platform.open = { NSWorkspace.shared.open($0) }
-		Platform.signInCodex = CodexLogin.run
 		Platform.anchor = { NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first ?? NSWindow() }
 		Platform.requestAttention = { NSApp.requestUserAttention(.informationalRequest) }
 		Platform.confirm = { await Alerts.ask($0) }

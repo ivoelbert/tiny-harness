@@ -1,7 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { CLAUDE_HISTORY, CLAUDE_STATUS, CLAUDE_TITLE, TERMINAL, claudeCommand, claudeInput, type ClaudeContext } from "./claudeTurn";
 import { turnOutput } from "./events";
-import { CODEX_ENDPOINT, CODEX_SERVER, CODEX_TURN, START_CODEX } from "./privateCodex";
+import { CODEX_DEVICE, CODEX_ENDPOINT, CODEX_SERVER, CODEX_TURN, START_CODEX, START_DEVICE } from "./privateCodex";
 import { PRIVATE_FORK } from "./privateFork";
 import { GEMINI_TITLE, LOGIN, NEON_TURN, PASTE } from "./privateGemini";
 import { CODEX_PROMPT, NEON_PROMPT, originPrompt } from "./prompt";
@@ -190,29 +190,62 @@ abstract class PrivateRunner extends DurableObject<Env> {
 		return new Response(upstream.body, { status: upstream.status, headers });
 	}
 
-	// The owner signs in directly over Cloudflare SSH. The page never receives a device code
-	// or an OAuth token. Reconnect in place when possible so Codex can still resume old chats.
-	prepareCodex(user: string, check: boolean) {
+	// One in-flight device login per account, shared by its devices. Checks and
+	// cancellation never create a login or act on a later attempt.
+	prepareCodex(user: string, action: "start" | "check" | "cancel", attempt?: string) {
 		return this.exclusive(async () => {
 			if (this.provider !== "codex" || !await this.eligible(user)) return REFUSED;
 			const codex = this.info();
 			if (codex?.state === "connected") return { step: "connected", codex };
-			if (!this.machine.running) {
-				const home = this.kv.get<Home>("home");
-				if (home && Date.now() - home.savedAt >= 30 * 86_400_000) await this.clear();
-				await this.start(this.snapshotId());
-			} else if (this.active().length) return REFUSED;
-			await this.keepAlive();
-			if (check && !(await this.run(`test -f /run/agent/signed-in && ${CODEX_STATUS}`)).exitCode) {
-				await this.save(Date.now());
+			if (this.machine.running && this.active().length) return { step: "refused", reason: "busy" };
+			const expired = { step: "refused", reason: "expired" };
+			let pending = this.kv.get<string>("device");
+			if (action !== "start" && (!pending || pending !== attempt)) return expired;
+			const stop = async (result = REFUSED) => {
+				await this.endWarmPeriod();
+				return result;
+			};
+			if (action === "cancel") return stop({ step: "cancelled", reason: "cancelled" });
+			const valid = () => this.machine.running && Date.now() < this.kv.get<number>("due")!;
+			try {
+				let state;
+				if (pending && valid()) {
+					// Check the cap without extending the fixed ten-minute deadline.
+					const reason = await reserve(this.env);
+					if (reason) throw new Error(reason);
+					state = await this.run("cat /run/agent/device");
+				} else {
+					if (action !== "start") return stop(expired);
+					// Always start clean, including on reconnect. Discard any old
+					// app-server process but retain the last saved conversations.
+					await this.endWarmPeriod();
+					const home = this.kv.get<Home>("home");
+					if (home && Date.now() - home.savedAt >= 30 * 86_400_000) await this.clear();
+					await this.start(this.snapshotId());
+					if ((await this.run(START_CODEX, CODEX_SERVER)).exitCode) return stop();
+					pending = crypto.randomUUID();
+					this.kv.put("device", pending);
+					await this.watchSetup(user);
+					state = await this.run(START_DEVICE, [CODEX_DEVICE, CODEX_ENDPOINT]);
+				}
+				if (!valid() || !await this.eligible(user)) return stop(expired);
+				if (state.exitCode) return stop();
+				if (/^[A-Z0-9]{3,6}-[A-Z0-9]{3,6}$/.test(state.text)) {
+					return action === "check" ? { step: "pending" } : { step: "device", attempt: pending, code: state.text };
+				}
+				if (state.text !== "approved" || (await this.run(CODEX_STATUS)).exitCode) return stop();
+				const savedAt = Date.now();
+				const disk = await this.machine.snapshotContainer({ name: `tiny-harness-agent-${savedAt}` });
+				if (!await this.eligible(user) || !valid()) return stop(expired);
+				this.kv.put<Home>("home", { connectedAt: savedAt, savedAt, disk: disk.id });
+				this.kv.delete("device");
 				this.kv.delete("terminalOwner");
-				await this.run("rm -f /run/agent/signed-in");
-				// After reconnecting, discard the app-server that still has the old login in memory.
-				if (codex) await this.machine.destroy();
 				return { step: "connected", codex: this.info() };
+			} catch (error) {
+				await this.endWarmPeriod();
+				if (spendingRefusal(error)) throw error;
+				return REFUSED;
 			}
-			await this.watchSetup(user);
-			return { step: "terminal", instance: this.ctx.id.toString() };
 		});
 	}
 
@@ -483,6 +516,7 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 
 	private async endWarmPeriod() {
 		if (this.machine.running) await this.machine.destroy();
+		this.kv.delete("device");
 		this.kv.delete("login");
 		this.kv.delete("terminal");
 		this.kv.delete("terminalOwner");

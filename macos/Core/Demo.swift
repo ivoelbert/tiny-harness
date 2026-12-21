@@ -13,6 +13,7 @@ actor Demo: Transport {
 	private var me: [String: Any]
 	private var geminiAttempt: String?
 	private let catalog: [ModelProvider]
+	private var codexAttempt: String?
 	private var bill: [String: Any]
 	private var sessions: [[String: Any]]
 	private var projects: [[String: Any]]
@@ -285,12 +286,21 @@ actor Demo: Transport {
 			if let info = me["codex"] as? [String: Any], info["state"] as? String == "connected" {
 				return ["step": "connected", "codex": info]
 			}
-			if at(1) == "check" && !state.contains("codex-pending") {
-				let info: [String: Any] = ["state": "connected", "connectedAt": now()]
-				me["codex"] = info
-				return ["step": "connected", "codex": info]
+			if at(1) == nil {
+				let id = codexAttempt ?? UUID().uuidString
+				codexAttempt = id
+				return ["step": "device", "attempt": id, "code": "DEMO-1234"]
 			}
-			return ["step": "terminal", "instance": String(repeating: "45a1bd72f073ce90", count: 4)]
+			guard let id = codexAttempt, id == body["attempt"] as? String else { return ["step": "refused", "reason": "expired"] }
+			if at(1) == "cancel" {
+				codexAttempt = nil
+				return ["step": "cancelled"]
+			}
+			if state.contains("codex-pending") { return ["step": "pending"] }
+			let info: [String: Any] = ["state": "connected", "connectedAt": now()]
+			me["codex"] = info
+			codexAttempt = nil
+			return ["step": "connected", "codex": info]
 		case ("POST", "gemini", 1) where me["gemini"] != nil:
 			if let info = me["gemini"] as? [String: Any], let state = info["state"] as? String,
 				state == "connected" || body["reset"] as? Double != info["connectedAt"] as? Double {

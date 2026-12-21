@@ -2,29 +2,11 @@
 import Foundation
 import Observation
 
-enum CodexSignInError: String, Error {
-	case node, busy, cloudflare, timeout, failed
-
-	var message: String {
-		switch self {
-		case .node: "Install Node.js 22.12 or later on this Mac, then try again."
-		case .busy: "Another app is using the sign-in port. Finish any other Codex sign-in and try again."
-		case .cloudflare: "Sign in to Cloudflare with the account that runs tiny-harness. Then OpenAI will open automatically."
-		case .timeout: "This sign-in expired. Try again for a fresh link."
-		case .failed: "Codex couldn’t finish signing in. Try again in a moment."
-		}
-	}
-}
-
 @MainActor @Observable
 final class PlanConnect {
 	let plan: Plan
 	var link: URL?
-	private var instance: String?
-	var command: String? { instance.map { "npx wrangler@4.172.0 containers ssh \($0) -- sh /opt/codex-login.sh" } }
-	var browserSignIn: Bool { Platform.signInCodex != nil && app.api.base == DEFAULT_SERVER }
-	var codexIssue: CodexSignInError?
-	private(set) var needsCheck = false
+	private var deviceAttempt: String?
 	var opened = false
 	private var geminiAttempt: String?
 	var code = ""
@@ -42,7 +24,7 @@ final class PlanConnect {
 
 	// The address takes a few seconds to prepare, so it is asked for as soon as the person is about to need it.
 	func prepare(reset: Double? = nil, check: Bool = false) async {
-		guard !preparing, app.plans.contains(plan) else { return }
+		guard !preparing, plan != .codex, app.plans.contains(plan) else { return }
 		preparing = true
 		defer { preparing = false }
 		link = nil
@@ -61,12 +43,6 @@ final class PlanConnect {
 					UUID(uuidString: String(path.dropFirst("/api/claude/terminal/".count).dropLast())) != nil else { return show("failed") }
 				link = URL(string: path, relativeTo: app.api.base)?.absoluteURL
 				error = check ? "Claude Code hasn’t confirmed your subscription yet. Finish in the terminal and check again." : nil
-			} else if plan == .codex {
-				guard step["step"] as? String == "terminal", let id = step["instance"] as? String,
-					id.utf8.count == 64, id.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return show("failed") }
-				instance = id
-				needsCheck = false
-				error = check ? (browserSignIn ? "Codex didn’t confirm your sign-in. Try again." : "Codex hasn’t confirmed your sign-in yet. Finish in Terminal and check again.") : nil
 			} else if step["step"] as? String == "open", let attempt = step["attempt"] as? String,
 				let url = (step["url"] as? String).flatMap(URL.init(string:)),
 				url.scheme == "https", url.host == "accounts.google.com", (url.port ?? 443) == 443 {
@@ -79,27 +55,48 @@ final class PlanConnect {
 		}
 	}
 
-	func signInCodex() async {
-		guard browserSignIn, let signIn = Platform.signInCodex, !sending else { return }
-		sending = true
-		defer { sending = false; link = nil }
+	// A check only polls this login. Dismissing a stale sheet cannot disconnect
+	// a plan that another device has since connected.
+	func prepareCodex() async {
+		guard !preparing, app.plans.contains(.codex), plan == .codex else { return }
+		preparing = true
+		defer { preparing = false }
 		error = nil
-		// If the save failed, retry just that step while the CLI is still signed in.
-		if needsCheck { return await prepare(check: true) }
-		instance = nil
-		await prepare()
-		guard let instance, !Task.isCancelled else { return }
 		do {
-			try await signIn(instance, codexIssue == .cloudflare) { self.link = $0 }
+			let step = try await app.api.object("POST", deviceAttempt == nil ? "/codex" : "/codex/check",
+				deviceAttempt.map { ["attempt": $0] })
 			try Task.checkCancellation()
-			codexIssue = nil
-			needsCheck = true
-			await prepare(check: true)
+			if let info = step["codex"] as? [String: Any] {
+				let data = try JSONSerialization.data(withJSONObject: info)
+				app.connected(.codex, info: try JSONDecoder().decode(PlanInfo.self, from: data))
+				deviceAttempt = nil
+				code = ""
+			} else if step["step"] as? String == "device", let id = step["attempt"] as? String,
+				UUID(uuidString: id) != nil, let value = step["code"] as? String,
+				value.wholeMatch(of: /[A-Z0-9]{3,6}-[A-Z0-9]{3,6}/) != nil {
+				deviceAttempt = id
+				code = value
+			} else if step["step"] as? String != "pending" || deviceAttempt == nil {
+				deviceAttempt = nil
+				code = ""
+				switch step["reason"] as? String {
+				case "expired": error = "This sign-in ended. Try again for a new code."
+				case "busy": error = "Wait for your Codex turns to finish, then try again."
+				default: show("failed")
+				}
+			}
 		} catch {
 			guard !Task.isCancelled else { return }
-			codexIssue = error as? CodexSignInError ?? .failed
-			self.error = codexIssue?.message
+			if let refusal = error as? APIError, refusal.status == 409 { self.error = refusal.message }
+			else { show("failed") }
 		}
+	}
+
+	func cancelCodex() async {
+		guard let id = deviceAttempt else { return }
+		deviceAttempt = nil
+		code = ""
+		_ = try? await app.api.call("POST", "/codex/cancel", ["attempt": id])
 	}
 
 	func open() {

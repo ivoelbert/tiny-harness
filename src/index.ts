@@ -344,7 +344,13 @@ export default {
 
 		if (collection === "codex" && enabled(env, user, collection) && !action) {
 			const codex = env.CODEX.getByName(user);
-			if (method === "POST" && (!id || id === "check")) return paid(async () => json(await codex.prepareCodex(user, id === "check")));
+			if (method === "POST" && !id) return paid(async () => json(await codex.prepareCodex(user, "start")));
+			if (method === "POST" && (id === "check" || id === "cancel")) {
+				const body = await request.json<{ attempt?: unknown }>().catch(() => null);
+				if (typeof body?.attempt !== "string") return json({ step: "refused", reason: "expired" });
+				const attempt = body.attempt;
+				return paid(async () => json(await codex.prepareCodex(user, id, attempt)));
+			}
 			if (!id && method === "DELETE") {
 				await codex.disconnect();
 				return json({ removed: true });

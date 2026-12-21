@@ -2,7 +2,7 @@
 
 Use cloud coding agents to develop private repositories, review pull requests and ship changes. Start a session on the web, Mac or iPhone and follow it from any of them. Each session gets its own Linux workspace on the deployment’s Cloudflare account. The agent works through a single tool, the shell.
 
-Sign in with Google or GitHub, then open **AI Providers** to connect a plan once for all your devices. Each provider’s own CLI uses your subscription. Every invited account can use [Claude Code](#personal-claude-sessions), [Gemini through Antigravity](#gemini-4-neon) or both. On a private deployment you can also enable [GPT models on ChatGPT](#personal-codex-sessions) through Codex for your own account.
+Sign in with Google or GitHub, then open **AI Providers** to connect a plan once for all your devices. Every invited account can use its own subscriptions through [Claude Code](#personal-claude-sessions), [Codex on ChatGPT](#personal-codex-sessions) and [Gemini through Antigravity](#gemini-4-neon). You can connect any one or a combination.
 
 New sessions and schedules use the project’s default model if it has one. Otherwise the app prefers the last model you chose on that device if its plan is connected, then the first connected plan. A session stays on its original provider. If its connection ends, the app asks you to reconnect before sending anything else.
 
@@ -298,17 +298,18 @@ The private machine sleeps after ten idle minutes. Its saved disk expires after 
 
 ### Personal Codex sessions
 
-This is off by default. Use it only for your own account on a private deployment you administer. OpenAI documents [running Codex on a private dev box](https://learn.chatgpt.com/docs/environments/dev-box) and [device sign-in](https://developers.openai.com/codex/auth). That does not establish approval for a hosted integration. Don't enable it for other users. See OpenAI's [Sign in with ChatGPT guidance](https://developers.openai.com/siwc/token-sharing-open-source) before offering a service.
+Each invited account can use its own ChatGPT plan through [Codex device sign-in](https://developers.openai.com/codex/auth). You don’t need Claude, an API key, a local CLI or Cloudflare access.
 
-1. Restrict sign-in to your own email with `ALLOWED_EMAILS`. Find your tiny-harness `account.id` in `GET /ops/sessions`. Run `npx wrangler secret put CODEX_USER_ID` and enter that ID. No OpenAI API key is needed.
-2. Open **AI Providers** in the account menu and choose **Connect** beside ChatGPT.
-   - On the Mac app's default deployment, choose **Sign In with ChatGPT** and approve in your browser. The app uses Node.js 22.12 or newer and your [Wrangler access](https://developers.cloudflare.com/containers/guides/ssh/). If Wrangler needs a login, choose **Sign In to Cloudflare** first. The Mac runs `codex login` on your private machine over SSH, forwards the [browser callback](https://developers.openai.com/codex/auth) from `127.0.0.1:1455` for this sign-in only, and checks the connection automatically.
-   - On the web, iPhone, or another deployment, run the displayed command in a terminal with Node and Wrangler. This runs `codex login --device-auth` directly on your private machine. Enable device code login in ChatGPT's security settings if prompted. Only use the code from your own terminal on OpenAI's page. Choose **Check connection** within ten minutes.
-3. Choose a GPT model for a new session or schedule on the web, Mac or iPhone. One connection covers all three. Availability and usage limits depend on your ChatGPT plan. You can change GPT models and send follow-ups. Codex runs sessions and threads in parallel, even with your computer off. It reports completed messages and workspace commands. Picture output remains a Claude feature.
+1. On the web, Mac or iPhone, open **AI Providers** in the account menu and choose **Connect** beside ChatGPT.
+2. Copy the one-time code and choose **Open OpenAI**. Enter only the code you requested, only at `auth.openai.com`. Never share it or paste it into a conversation. Enable device code login in ChatGPT’s security settings if prompted.
+3. Return to the app within ten minutes. It checks for approval automatically. Your devices share one pending sign-in. **Cancel** ends it for all of them. If setup expires, try again for a new code.
+4. Choose a GPT model for a project, session or schedule. One connection covers all your devices. Sessions, forks, threads and scheduled runs use your allowance. Availability and limits depend on your ChatGPT plan.
 
-The stock CLI manages its own login in a Linux keyring and keeps conversation history on a separate Standard 1 machine. The Worker seals the keyring password with `MCP_KEY`. The Worker never receives the browser callback or a ChatGPT token. Codex uses the current turn's remote Bash tool in the project machine. Cloudflare charges for both machines and their snapshots. Limit Cloudflare write access to yourself: account administrators can open a shell on the private machine.
+The stock Codex CLI handles sign-in and renewal on a separate Standard 1 machine for your account. Its app-server returns a one-time user code through the Worker. The CLI keeps credentials in a Linux keyring and conversation history on its private disk. The Worker seals the keyring password with `MCP_KEY`. ChatGPT tokens stay off the Worker and project machines. Cloudflare administrators with machine access can open a shell on the private machine. The shared spending limit applies to startup and setup.
 
-The machine sleeps after ten idle minutes. After 30 days without a new save, its disk expires and you need to sign in again. Disconnecting ChatGPT stops Codex turns and discards the keyring password and private history. Messages and project files stay. Cloudflare can retain earlier snapshots for up to 30 days. Disconnect before running `npx wrangler secret delete CODEX_USER_ID`.
+The machine sleeps after ten idle minutes. If your login ends, reconnect to keep the history on an unexpired disk. After 30 days without a save the disk expires. Disconnecting ChatGPT stops your Codex turns and discards the keyring password, private history and fork points. Visible messages and project files stay. Cloudflare may retain older snapshots for up to 30 days.
+
+Upgrading keeps the same private homes, including the original owner’s. `CODEX_USER_ID` no longer controls access. Update native clients for device sign-in. Existing connections continue working.
 
 ### Cloud Macs, optional
 
@@ -332,7 +333,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | Route | What it does |
 |---|---|
 | `GET /api/me` | The profile and the account’s `providers` catalog in picker order. Each provider’s `id` also names a top-level connection: `null`, `connected` or `ended` (the latter two have a `state` and dates). An unavailable provider is omitted from both. |
-| `POST /api/codex`, `POST /api/codex/check`, `DELETE /api/codex` | Start the owner's private machine, check the CLI sign-in, or disconnect |
+| `POST /api/codex`, `POST /api/codex/check`, `POST /api/codex/cancel`, `DELETE /api/codex` | Start or resume device sign-in, check or cancel with the returned `attempt`, or disconnect your ChatGPT plan |
 | `POST /api/gemini`, `POST /api/gemini/code`, `DELETE /api/gemini` | Start Antigravity sign-in for the caller, submit the returned `attempt` with the one-time `code`, or disconnect. Reset an ended home with `reset` set to its `connectedAt` |
 | `GET /api/billing` | The configured viewer gets Cloudflare cycle and charges. The administrator also gets the limit, commitments and pause reason. |
 | `PUT /api/billing` | Administrator only. Send `{"limitCents":0}` to pause, a positive integer in USD cents to set the shared limit, or `{"limitCents":null}` to remove it. Returns the updated billing view. |

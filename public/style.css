@@ -807,14 +807,12 @@ dialog:not([open])::backdrop { opacity: 0; }
 .plan-open { justify-self: stretch; height: 38px; }
 .plan-open.busy { color: var(--ink-3); pointer-events: none; }
 .plan-open.busy .icon { display: none; }
-#codex-setup #codex-command {
-	min-width: 0; height: 6lh; padding: 0.5lh 12px; resize: none; font: 12px/1.5 var(--mono); overflow-wrap: anywhere;
-}
+.device-code { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+#codex-code { font: 600 16px/1.5 var(--mono); user-select: all; }
 #plan-submit { position: relative; }
 #plan-submit.busy span { visibility: hidden; }
 #plan-submit.busy::after { position: absolute; }
 #plan-forget, #codex-forget { padding-inline: 4px; }
-#codex-forget:not([hidden]) ~ [data-close] { display: none; }
 .field-error { margin: 12px 0 0; font-size: 13.5px; color: var(--danger); }
 .field-error:empty { display: none; }
 .assurance { display: flex; gap: 10px; margin: 18px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--ink-3); }
@@ -1131,7 +1129,6 @@ select {
 	#plans .sheet-head, #plan .sheet-pad { padding-inline: 14px; }
 	#plan-list { padding-inline: 6px; }
 	.plan-row { padding-inline: 8px; }
-	#codex-setup #codex-command { height: 7lh; }
 	#plan .sheet-actions { gap: 4px; }
 	#plan .sheet-actions .btn { padding-inline: 6px; }
 }
