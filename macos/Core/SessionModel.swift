@@ -59,6 +59,7 @@ struct Item: Identifiable, Equatable {
 	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal, secret, macRequest, connection }
 	let id: Int
 	var kind: Kind
+	var files: [ReplyFile] = []
 	var text = ""
 	var meta = ""
 	var previews: [Picture] = []
@@ -525,10 +526,13 @@ final class SessionModel {
 		switch block["type"] as? String {
 		case "text":
 			let text = block["text"] as? String ?? ""
-			guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-			var item = make(.reply, text: text)
-			if streamed { item.fresh = false }
-			items.append(item)
+			for (part, files) in ReplyFile.rows(text, block["attachments"]) {
+				guard !files.isEmpty || !part.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+				var item = make(.reply, text: part)
+				item.files = files
+				if streamed { item.fresh = false }
+				items.append(item)
+			}
 		case "thinking":
 			let text = block["thinking"] as? String ?? ""
 			if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { items.append(make(.thought, text: text)) }

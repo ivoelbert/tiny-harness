@@ -307,11 +307,97 @@ export function showUserMessage({ text, previews, model, effort, scheduled, agen
 	return turn;
 }
 
+// Attachments belong to the stored reply. Streaming drafts only draw Markdown,
+// so a partial link can never trigger a request or capture a workspace file.
+function renderFiles(parent, block, session) {
+	const lines = block.text.split(/\r?\n/);
+	let next = 0, gallery;
+	function prose(end) {
+		const text = lines.slice(next, end).join("\n");
+		if (!text.trim()) return;
+		gallery = null;
+		const content = document.createDocumentFragment();
+		render(content, text);
+		parent.append(content);
+	}
+	for (const file of block.attachments) {
+		if (!Number.isInteger(file.line) || file.line < next || file.line >= lines.length) continue;
+		prose(file.line);
+		next = file.line + 1;
+		const image = file.mime?.startsWith("image/");
+		if (!image) gallery = null;
+		if (file.error) {
+			parent.append(el("p", "file-error", file.label + " · " + file.error));
+			continue;
+		}
+		if (!/^[a-f0-9-]{36}$/.test(file.id)) continue;
+		const url = `/api/sessions/${encodeURIComponent(session)}/files/${file.id}`;
+		const save = el("a", "", "Save");
+		save.href = url + "?download";
+		save.download = file.name;
+		if (!image && !file.mime?.startsWith("video/")) {
+			save.textContent = file.label;
+			const row = el("p");
+			row.append(save);
+			parent.append(row);
+			continue;
+		}
+		const figure = el("figure", "reply-file");
+		const caption = el("figcaption");
+		save.setAttribute("aria-label", "Save " + file.name);
+		caption.append(el("span", "", file.label));
+		const preview = file.preview ? url + "?preview" : url;
+		let media;
+		if (image) {
+			if (!gallery || gallery.childElementCount >= 2) {
+				gallery = el("div", "gallery");
+				parent.append(gallery);
+			}
+			const button = pictureButton("Open " + file.label, preview, url);
+			media = button.firstChild;
+			media.loading = "lazy";
+			media.alt = file.label;
+			figure.append(button);
+			gallery.append(figure);
+		} else {
+			media = el("video");
+			media.setAttribute("aria-label", file.label);
+			media.controls = true;
+			media.playsInline = true;
+			media.preload = file.preview ? "none" : "metadata";
+			if (file.preview) media.poster = preview;
+			media.src = url;
+			if (file.duration) caption.append(el("span", "file-duration", Math.floor(file.duration / 60) + ":" + String(file.duration % 60).padStart(2, "0")));
+			figure.append(media);
+			parent.append(figure);
+		}
+		if (file.width && file.height) {
+			media.width = file.width;
+			media.height = file.height;
+		}
+		media.addEventListener("error", () => {
+			if (figure.querySelector(".file-error")) return;
+			const retry = el("button", "file-error", "Preview unavailable · Retry");
+			retry.type = "button";
+			retry.onclick = () => {
+				retry.remove();
+				media.src = image ? preview : url;
+			};
+			figure.insertBefore(retry, caption);
+		});
+		caption.append(save);
+		figure.append(caption);
+	}
+	prose(lines.length);
+	decorateCode(parent);
+}
+
 function showAssistantBlock(block, at, streamed) {
 	const { current } = state;
 	if (block.type === "text" && block.text.trim()) {
 		const message = el("div", "assistant");
-		renderReply(message, block.text);
+		if (Array.isArray(block.attachments)) renderFiles(message, block, current.id);
+		else renderReply(message, block.text);
 		append(current.log, message);
 		if (streamed) message.classList.remove("enter");
 	} else if (block.type === "thinking" && block.thinking?.trim()) {
@@ -494,12 +580,21 @@ export function pictureButton(label, preview, full = preview) {
 	button.append(image);
 	button.addEventListener("click", () => {
 		$("viewer-img").src = full;
+		$("viewer-img").alt = image.alt;
 		$("viewer").showModal();
 	});
 	return button;
 }
-$("viewer").addEventListener("click", () => $("viewer").close());
-$("viewer").addEventListener("close", () => $("viewer-img").removeAttribute("src"));
+$("viewer").addEventListener("click", (event) => {
+	if (event.target.closest("#viewer-zoom")) {
+		const zoom = $("viewer-zoom");
+		zoom.setAttribute("aria-pressed", String(zoom.getAttribute("aria-pressed") !== "true"));
+	} else $("viewer").close();
+});
+$("viewer").addEventListener("close", () => {
+	$("viewer-zoom").setAttribute("aria-pressed", "false");
+	$("viewer-img").removeAttribute("src");
+});
 
 // A command that never got a result, because the turn ended first.
 function settlePending() {
