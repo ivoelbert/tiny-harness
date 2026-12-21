@@ -212,8 +212,9 @@ function renderServers() {
 				signedIn ? `Signed in through ${hostOf(server.oauth.issuer)}` : server.headerNames.length ? `Token in ${server.headerNames.join(", ")}` : "Not signed in",
 				server.tools ? `Tools: ${server.tools.join(", ")}` : "All tools",
 			];
-			const address = el("span", "server-sub");
-			address.append(el("code", "", `mcp.internal/${server.name}`), ` · ${hostOf(server.url)}`);
+			item.className = "custom-server";
+			const address = el("span", "server-sub wrap");
+			address.append(el("code", "", `tiny mcp list ${server.name}`), ` · ${hostOf(server.url)}`);
 			text.append(address, el("span", "server-sub", facts.join(" · ")));
 			const remove = el("button", "icon-btn");
 			remove.type = "button";
@@ -284,8 +285,8 @@ $("manage-mcp").addEventListener("click", () => {
 	openConnections(null, state.projects.find((p) => p.id === state.current.setup?.scope));
 });
 
-// Adding a server. Its name fills in from its address until the person types one, and the address it gets in the
-// container follows the name, as toKey() in src/mcp.ts derives it: "GlideOS" becomes glideos.
+// Adding a server. Its name fills in from its address until the person types one, and the command
+// follows the name, as toKey() in src/mcp.ts derives it: "GlideOS" becomes glideos.
 const toKey = (title) =>
 	title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+/, "").slice(0, 32).replace(/-+$/, "");
 // A name from a server's address: its most specific part that is not a generic word, as "Glideapps" for mcp.glideapps.dev.

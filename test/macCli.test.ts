@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { test, type TestContext } from "node:test";
-import { MAC_CLI } from "../src/macCli.ts";
+import { TINY } from "../src/tiny.ts";
 
 async function fixture(t: TestContext) {
 	const root = mkdtempSync(join(tmpdir(), "mac-"));
@@ -52,11 +52,11 @@ async function fixture(t: TestContext) {
 	});
 	const address = server.address();
 	assert.ok(address && typeof address !== "string");
-	const script = MAC_CLI.replace("/workspace", workspace).replace("mac.internal", `127.0.0.1:${address.port}`);
-	writeFileSync(join(root, "mac"), script, { mode: 0o755 });
+	const script = TINY.replace("/workspace", workspace).replace("service + '.internal'", `'127.0.0.1:${address.port}'`);
+	writeFileSync(join(root, "tiny"), script, { mode: 0o755 });
 	function mac(code: number, ...args: string[]) {
 		return new Promise<{ stdout: Buffer; stderr: string }>((resolve, reject) => {
-			execFile("mac", args, { cwd, env, encoding: "buffer", timeout: 10000 }, (err, stdout, stderr) => {
+			execFile("tiny", ["mac", ...args], { cwd, env, encoding: "buffer", timeout: 10000 }, (err, stdout, stderr) => {
 				if ((err ? err.code : 0) !== code) reject(err ?? new Error(`Expected exit ${code}, got 0`));
 				else resolve({ stdout, stderr: stderr.toString() });
 			});
@@ -110,7 +110,7 @@ test("mac get writes raw bytes to stdout or a caller-relative path; errors leave
 	assert.deepEqual((await mac(0, "get", remote)).stdout, file);
 	assert.equal((await mac(0, "get", remote, "shot.png")).stdout.length, 0);
 	const missing = await mac(1, "get", "/tmp/missing", "shot.png");
-	assert.equal(missing.stderr, "File not found.\n");
+	assert.equal(missing.stderr, "tiny mac: File not found.\n");
 	assert.equal(missing.stdout.length, 0);
 	assert.deepEqual(readFileSync(join(cwd, "shot.png")), file);
 	assert.equal((await mac(0, "stop")).stdout.toString(), "Stopped.\n");
@@ -125,7 +125,7 @@ test("mac request asks for access without archiving or uploading project files",
 
 test("mac rejects malformed commands and oversized UTF-8 or compressed payloads before sending", async (t) => {
 	const { cwd, calls, mac } = await fixture(t);
-	assert.match((await mac(1, "run", "echo", "hello")).stderr, /usage: mac/);
+	assert.match((await mac(2, "run", "echo", "hello")).stderr, /tiny mac --help/);
 	assert.match((await mac(1, "run", "é".repeat(4097))).stderr, /8192 bytes/);
 	writeFileSync(join(cwd, "large.bin"), randomBytes(32 * 1024 * 1024));
 	assert.match((await mac(1, "run", "true")).stderr, /32 MiB/);

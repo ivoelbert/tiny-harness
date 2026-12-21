@@ -1,10 +1,7 @@
-// Installed alongside job in the session. The gateway owns the Mac and its credentials.
-export const MAC_CLI = String.raw`#!/usr/bin/python3 -I
-import base64, errno, http.client, io, json, os, shutil, subprocess, sys, tarfile, tempfile
-from pathlib import Path
-from urllib.parse import quote
+// The Mac commands for tiny. The gateway owns the Mac and its credentials.
+export const MAC_CLI = String.raw`
+import base64, errno, io, tarfile, tempfile
 
-usage = "usage: mac request | run 'command' | get /tmp/file [local-path] | stop"
 excluded = ('.git', '.amp', 'node_modules', '.env')
 
 def files():
@@ -64,40 +61,27 @@ def archive():
                     tar.addfile(info, source)
     return body.getvalue()
 
-def request(method, path, body=None, headers=None):
-    conn = http.client.HTTPConnection('mac.internal')
-    conn.request(method, path, body, headers or {})
-    response = conn.getresponse()
-    if not 200 <= response.status < 300:
-        sys.exit(response.read().decode(errors='replace').rstrip('\n') or f'HTTP {response.status}')
-    return response
-
-def main():
-    match sys.argv[1:]:
+def mac_command(args):
+    match args:
         case ['run', command] if command.strip():
             data = command.encode()
             if len(data) > 8192:
                 sys.exit('Command exceeds 8192 bytes.')
-            result = json.load(request('POST', '/run', archive(), {
+            result = json.load(request('mac', 'POST', '/run', archive(), {
                 'Content-Type': 'application/gzip', 'X-Mac-Command': base64.b64encode(data),
             }))
             sys.stdout.write(result['stdout'])
             sys.stderr.write(result['stderr'])
             return result['exitCode']
         case ['get', remote, *local] if remote and len(local) <= 1:
-            response = request('GET', '/file?path=' + quote(remote, safe=''))
+            response = request('mac', 'GET', '/file?path=' + quote(remote, safe=''))
             if local:
                 with open(local[0], 'wb', opener=no_links) as dest:
                     shutil.copyfileobj(response, dest)
             else:
                 shutil.copyfileobj(response, sys.stdout.buffer)
         case ['stop' | 'request' as action]:
-            sys.stdout.buffer.write(request('POST', '/' + action).read())
+            sys.stdout.buffer.write(request('mac', 'POST', '/' + action).read())
         case _:
-            sys.exit(usage)
-
-try:
-    sys.exit(main())
-except (OSError, ValueError, http.client.HTTPException, subprocess.CalledProcessError) as e:
-    sys.exit(f'mac: {e}')
+            usage('mac')
 `;

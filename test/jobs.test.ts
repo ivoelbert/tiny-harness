@@ -4,17 +4,17 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { JOBS } from "../src/jobs.ts";
+import { TINY } from "../src/tiny.ts";
 
 function fixture(t: TestContext, timeout?: number) {
 	const cwd = mkdtempSync(join(tmpdir(), "jobs-"));
 	const root = join(cwd, "state");
-	const script = JOBS.replace("/var/lib/tiny-harness/jobs", root);
-	assert.notEqual(script, JOBS);
-	writeFileSync(join(cwd, "job"), script, { mode: 0o755 });
+	const script = TINY.replace("/var/lib/tiny-harness/jobs", root);
+	assert.notEqual(script, TINY);
+	writeFileSync(join(cwd, "tiny"), script, { mode: 0o755 });
 	const env = { PATH: `${cwd}:/usr/bin:/bin`, HOME: cwd, JOB_TIMEOUT: timeout?.toString(), EXAMPLE: "two words" };
 	function run(code: number, ...args: string[]) {
-		const result = spawnSync("job", args, { cwd, env, encoding: "utf8", timeout: 4000 });
+		const result = spawnSync("tiny", ["job", ...args], { cwd, env, encoding: "utf8", timeout: 4000 });
 		assert.ifError(result.error);
 		assert.equal(result.status, code, result.stderr || result.stdout);
 		return (result.stdout || result.stderr).trimEnd();

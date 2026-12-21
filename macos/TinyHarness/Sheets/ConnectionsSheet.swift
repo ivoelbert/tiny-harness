@@ -113,7 +113,7 @@ struct ConnectionsSheet: View {
 			return []
 		}
 		// A server of the person's own: where the agent calls it and where that goes, then how it signs in.
-		let place = ["mcp.internal/\(server.name)", MCP.host(server.url)]
+		let place = ["tiny mcp list \(server.name)", MCP.host(server.url)]
 		let signIn = MCP.facts(server)
 		return Th.phone ? place + signIn.components(separatedBy: " · ") : [place.joined(separator: " · "), signIn]
 	}
@@ -198,7 +198,7 @@ struct ConnectionsSheet: View {
 		SheetField("Name", text: $form.name, prompt: "Example")
 			.onSubmit(save)
 			.accessibilityIdentifier("server-name")
-		LabeledContent("The agent reaches it at", value: form.address)
+		LabeledContent("List tools with", value: form.address)
 		SheetField("Allowed tools", text: $form.tools, prompt: Th.phone ? "All, or names with commas" : "All tools, or names separated by commas")
 			.typedExactly()
 			.onSubmit(save)

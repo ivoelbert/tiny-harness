@@ -24,16 +24,16 @@ Only the parent session can request access. Scheduled runs, Slack sessions, thei
 
 ## What the agent can do
 
-- `mac request` asks for access without uploading files or starting a Mac. A blocked `mac run` also shows the card. Only the signed-in owner can approve the named project. **Dismiss** keeps access off and suppresses further requests that turn.
-- `mac run 'command'` starts the Mac on demand. Before each command, it mirrors `/workspace` to `~/workspace` and runs zsh there in the logged-in user's desktop session. XCTest needs that session to reach the test manager. Edit files on Linux. The next sync removes Mac-only files in the mirror, so keep derived data and build outputs in `/tmp` or elsewhere outside it.
+- `tiny mac request` asks for access without uploading files or starting a Mac. A blocked `tiny mac run` also shows the card. Only the signed-in owner can approve the named project. **Dismiss** keeps access off and suppresses further requests that turn.
+- `tiny mac run 'command'` starts the Mac on demand. Before each command, it mirrors `/workspace` to `~/workspace` and runs zsh there in the logged-in user's desktop session. XCTest needs that session to reach the test manager. Edit files on Linux. The next sync removes Mac-only files in the mirror, so keep derived data and build outputs in `/tmp` or elsewhere outside it.
 - Sync includes tracked files and nonignored new files, up to 32 MiB compressed. It skips symlinks, Git metadata, `.amp`, `.env`, `.env.*` and `node_modules`. Namespace receives those project files and commands. Keep credentials out of them. This integration does not install signing material or forward provider or project environment variables.
-- One command runs at a time. For long builds use `job start` and `job wait` from Linux. Each Mac command request has a 15-minute timeout and returns the last 100,000 bytes of each output stream and the exit status.
-- `mac get /tmp/shot.png shot.png` copies a file up to 4 MiB back to Linux without another sync. Omit the destination to write the bytes to stdout.
-- `mac stop` ends the Mac immediately. A later `mac run` starts fresh.
+- One command runs at a time. For long builds use `tiny job start` and `tiny job wait` from Linux. Each Mac command request has a 15-minute timeout and returns the last 100,000 bytes of each output stream and the exit status.
+- `tiny mac get /tmp/shot.png shot.png` copies a file up to 4 MiB back to Linux without another sync. Omit the destination to write the bytes to stdout.
+- `tiny mac stop` ends the Mac immediately. A later `tiny mac run` starts fresh.
 
 ## Ownership and cleanup
 
-`MacEgress` connects `http://mac.internal` to the calling session. The Worker fixes the machine shape, API hosts, deadline and [workload permissions](https://namespace.so/docs/platform/instances/permissions). An empty permissions list would grant defaults including the ability to create instances. Instead, the Worker requests only `get` on a fresh unused instance ID, verifies that exact grant with `DescribeInstance`, and destroys the machine on mismatch before uploading files.
+`MacEgress` routes `tiny mac` commands to the calling session. The Worker fixes the machine shape, API hosts, deadline and [workload permissions](https://namespace.so/docs/platform/instances/permissions). An empty permissions list would grant defaults including the ability to create instances. Instead, the Worker requests only `get` on a fresh unused instance ID, verifies that exact grant with `DescribeInstance`, and destroys the machine on mismatch before uploading files.
 
 The Session stores the lease separately from the Linux snapshot. It reports startup, readiness and shutdown on the event stream. The desktop uses the same authenticated viewer on all three clients. It gets temporary VNC credentials for that Mac only. The Worker supplies the Namespace token upstream when opening the WebSocket. `npm ci` bundles noVNC locally.
 
