@@ -3,7 +3,7 @@
 // The parts live in their own modules: ui.js (small shared pieces), api.js, state.js, plans.js, connections.js, and
 // transcript.js (drawing one session). This one ties them together.
 import { dictation } from "./dictation.js";
-import { api, onSignedOut } from "./api.js";
+import { api, onSignedOut, startup, SESSIONS } from "./api.js";
 import { state, listed, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
 import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
@@ -99,8 +99,9 @@ const SIGN_IN_ERRORS = {
 	failed: "The sign-in did not finish. Please try again.",
 };
 
-let signIns = null;
-async function showSignIn(reason = "") {
+function showSignIn(reason = "") {
+	if (!$("signin").hidden) return;
+	$("startup").hidden = true;
 	voice.cancel();
 	setMac();
 	state.current.stream?.abort();
@@ -118,7 +119,22 @@ async function showSignIn(reason = "") {
 	const next = /^\/[sp]\//.test(location.pathname) ? location.pathname : location.pathname === "/schedules" ? location.pathname + location.search : params.get("next") ?? "/";
 	if (location.pathname !== "/signin") history.replaceState(null, "", next === "/" ? "/signin" : `/signin?next=${encodeURIComponent(next)}`);
 	$("signin-error").replaceChildren(...(SIGN_IN_ERRORS[reason] ? [icon("info"), el("span", "", SIGN_IN_ERRORS[reason])] : []));
-	signIns ??= await fetch("/auth/providers").then((response) => response.json()).then((body) => body.providers, () => []);
+	void loadSignIns(next);
+}
+
+async function loadSignIns(next) {
+	const signIns = await fetch("/auth/providers", { signal: AbortSignal.timeout(15_000) })
+		.then(response => response.ok ? response.json() : null)
+		.then(body => body?.providers, () => null);
+	if (!Array.isArray(signIns)) {
+		const retry = el("button", "btn btn-secondary", "Retry");
+		retry.onclick = () => {
+			retry.disabled = true;
+			void loadSignIns(next);
+		};
+		$("providers").replaceChildren(el("p", "gate-note", "Couldn’t load sign-in options."), retry);
+		return;
+	}
 	$("providers").replaceChildren(
 		...signIns.map((provider) => {
 			const link = el("a", "btn btn-secondary provider");
@@ -147,16 +163,53 @@ async function signOut() {
 	location.replace("/signin");
 }
 
+function showMissingServices() {
+	const notice = $("startup-notice");
+	const missing = [];
+	if (!state.servers) missing.push("account connections");
+	if (!state.schedules) missing.push("schedules");
+	notice.hidden = !missing.length;
+	const message = missing.length ? `Couldn’t load ${missing.join(" or ")}.` : "";
+	notice.querySelector("span").textContent = state.servers ? message : `${message} Enabled connections still apply.`;
+}
+scheduleHooks.loaded = showMissingServices;
+
+// Retry just the unavailable services. Keep the session, its stream and any draft in place.
+$("service-retry").onclick = async ({ currentTarget: button }) => {
+	button.disabled = true;
+	const data = await startup(state);
+	button.disabled = false;
+	if (!data || !state.me) return;
+	if (!state.servers && data.servers) {
+		state.servers = data.servers;
+		renderSessionMcp();
+		resumeConnections();
+	}
+	if (!state.schedules && data.schedules) setSchedules(data.schedules);
+	showMissingServices();
+};
+
+$("startup-retry").onclick = start;
 async function start() {
 	const params = new URLSearchParams(location.search);
 	if (location.pathname === "/signin" && params.has("error")) return showSignIn(params.get("error"));
+	const retry = $("startup-retry");
+	retry.disabled = true;
+	let data;
 	try {
-		let schedules;
-		[state.me, state.sessions, state.servers, state.projects, schedules] = await Promise.all([api("GET", "/me"), api("GET", SESSIONS), api("GET", "/mcp"), api("GET", "/projects"), api("GET", "/schedules")]);
-		setSchedules(schedules);
-	} catch {
+		data = await startup();
+	} catch (error) {
+		$("startup-message").textContent = navigator.onLine ? error.message : "You’re offline. Check your connection and retry.";
+		$("startup").classList.remove("pending");
+		retry.disabled = false;
 		return;
 	}
+	if (!data) return; // A 401 already opened sign-in.
+	$("startup").hidden = true;
+	const { schedules, ...account } = data;
+	Object.assign(state, account);
+	if (schedules) setSchedules(schedules);
+	showMissingServices();
 	if (location.pathname === "/signin") history.replaceState(null, "", "/");
 	$("signin").hidden = true;
 	$("app").hidden = false;
@@ -168,6 +221,10 @@ async function start() {
 		showProjects(state.project);
 		return openChannels(state.project, params.get("slack"), params.get("team"));
 	}
+	if (state.servers) resumeConnections();
+}
+
+function resumeConnections() {
 	const notice = sessionStorage.getItem("mcpNotice");
 	if (notice) {
 		sessionStorage.removeItem("mcpNotice");
@@ -268,8 +325,83 @@ $("account-menu").addEventListener("click", (event) => {
 	else if (item.dataset.action === "signout") void signOut();
 });
 
+function showBill(bill) {
+	const body = $("billing");
+	const money = new Intl.NumberFormat("en-US", { style: "currency", currency: bill.currency });
+	const date = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+	const stamp = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+	const cycle = date.formatRange(new Date(bill.start), new Date(bill.end));
+	const spend = bill.spending;
+	const rows = el("dl", "bill-items");
+	const row = (title, value) => rows.append(el("dt", "", title), el("dd", "", value));
+	const asOf = bill.latest ? `Usage through ${date.format(new Date(bill.latest))}.` : "Usage pending.";
+	const total = bill.total === null ? "Pending" : money.format(bill.total);
+	if (!spend) {
+		for (const item of bill.items) row(item.name, money.format(item.cost));
+		body.replaceChildren(el("div", "bill-total", total), el("p", "sheet-lede", `Cloudflare · ${cycle}`), rows, el("p", "sheet-lede", asOf));
+		return;
+	}
+	row("Cloudflare charges", total);
+	row("Cloudflare estimate", money.format(spend.cloud));
+	row("Namespace Macs", money.format(spend.mac));
+	row("Resets", stamp.format(spend.resetAt));
+	body.replaceChildren(el("div", "bill-total", money.format(spend.committed)), el("p", "sheet-lede", `Committed · ${cycle}`), rows);
+	if (spend.pause) body.append(el("p", "sheet-lede", spend.pause));
+	if (bill.currency === "USD") {
+		const form = el("form", "bill-limit");
+		const label = el("label", "field");
+		const input = el("input");
+		input.inputMode = "decimal";
+		input.placeholder = "No limit";
+		input.required = true;
+		input.pattern = "[0-9]{1,8}([.,][0-9]{1,2})?";
+		input.title = "Enter a USD amount with up to two decimal places.";
+		input.value = spend.limitCents === null ? "" : (spend.limitCents / 100).toFixed(2);
+		label.append(el("span", "field-label", "Shared limit (USD)"), input);
+		const save = el("button", "btn btn-primary", "Save limit");
+		const remove = el("button", "btn btn-secondary", "Remove limit");
+		remove.type = "button";
+		remove.hidden = spend.limitCents === null;
+		const error = el("p", "field-error");
+		const cents = () => Math.round(Number(input.value.trim().replace(",", ".")) * 100);
+		const update = () => { save.disabled = !input.value || cents() === spend.limitCents; };
+		input.addEventListener("input", update);
+		update();
+		async function submit(limitCents) {
+			input.disabled = save.disabled = remove.disabled = true;
+			error.textContent = "";
+			try {
+				const result = await api("PUT", "/billing", { limitCents });
+				if (form.isConnected && $("debug").open) showBill(result);
+			} catch (cause) {
+				error.textContent = cause.message;
+				input.disabled = remove.disabled = false;
+				update();
+			}
+		}
+		form.addEventListener("submit", event => {
+			event.preventDefault();
+			if (!save.disabled) void submit(cents());
+		});
+		remove.addEventListener("click", () => submit(null));
+		const actions = el("div", "form-foot");
+		actions.append(save, remove);
+		form.append(label, el("p", "field-help", "Applies to everyone. Set zero to stop paid work."), actions, error);
+		body.append(form);
+	}
+	body.append(el("p", "sheet-lede", "Late charges, storage, cleanup and work winding down can exceed the limit."));
+	const detail = el("details", "sub");
+	const items = el("dl", "bill-items");
+	for (const item of bill.items) items.append(el("dt", "", item.name), el("dd", "", money.format(item.cost)));
+	const summary = el("summary");
+	summary.append(icon("chevron-right"), "Cloudflare account");
+	detail.append(summary, items, el("p", "sheet-lede", `${asOf} Last checked ${stamp.format(spend.checkedAt)}.`));
+	body.append(detail);
+}
+
 async function openDebug() {
 	const dialog = $("debug");
+	dialog.classList.toggle("viewer", state.me?.billingReadOnly === true);
 	const body = $("billing");
 	const loading = el("p", "sheet-lede loading", "Loading Cloudflare charges…");
 	body.replaceChildren(loading);
@@ -277,14 +409,7 @@ async function openDebug() {
 	try {
 		const bill = await api("GET", "/billing");
 		if (!dialog.open || !loading.isConnected) return;
-		const money = new Intl.NumberFormat("en-US", { style: "currency", currency: bill.currency });
-		const date = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
-		const cycle = date.formatRange(new Date(bill.start), new Date(bill.end));
-		const total = el("div", "bill-total", bill.total === null ? "Pending" : money.format(bill.total));
-		const rows = el("dl", "bill-items");
-		for (const item of bill.items) rows.append(el("dt", "", item.name), el("dd", "", money.format(item.cost)));
-		const asOf = bill.latest ? `Account-wide usage through ${date.format(new Date(bill.latest))}.` : "Cloudflare hasn’t reported usage for this cycle yet.";
-		body.replaceChildren(total, el("p", "sheet-lede", cycle), rows, el("p", "sheet-lede", asOf));
+		showBill(bill);
 	} catch (error) {
 		if (!dialog.open || !loading.isConnected) return;
 		const retry = el("button", "btn btn-secondary", "Try again");
@@ -374,10 +499,6 @@ window.addEventListener("popstate", () => {
 	for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
 	if (!$("app").hidden) openLocation();
 });
-
-// The list of sessions with the runs of schedules, which the Worker leaves out unless asked. The page keeps them
-// so a run opens like any session, and files them with their schedule.
-const SESSIONS = "/sessions?runs=1";
 
 // Schedules take the open session's place. The session stays as it is underneath, and opening any session comes back.
 function showCalendar(project, push = true) {

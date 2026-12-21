@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Grant one tiny-harness account a read-only view of the deployment's Cloudflare charges.
+// Configure Cloudflare reporting. Spending controls use the administrator role separately.
 import { spawnSync } from "node:child_process";
 import { readBilling } from "../src/billing.ts";
 import { ask } from "./ask.mjs";
@@ -17,7 +17,7 @@ if (action === "remove") {
 	console.log("Create a custom token at https://dash.cloudflare.com/profile/api-tokens with only Account → Billing → Read for this account.");
 	try {
 		const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || await ask("Cloudflare account ID: ");
-		const user = await ask("Owner’s tiny-harness account ID (account.id from /ops/sessions): ");
+		const user = await ask("Cloudflare report viewer’s tiny-harness account ID (account.id from /ops/sessions): ");
 		if (!/^[0-9a-f]{32}$/.test(accountId)) throw new Error("Check the Cloudflare account ID.");
 		if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(user)) throw new Error("Check the tiny-harness account ID.");
 		const token = await ask("Billing token (not shown): ", true);
@@ -33,4 +33,4 @@ if (action === "remove") {
 
 const stored = spawnSync("npx", ["wrangler", "secret", "bulk"], { input: JSON.stringify(secrets), stdio: ["pipe", "inherit", "inherit"] });
 if (stored.status !== 0) process.exit(stored.status ?? 1);
-console.log(action === "remove" ? "Cloudflare billing is disabled." : "Reload tiny-harness and open Debug in the account menu.");
+console.log(action === "remove" ? "Billing credentials removed. Any saved spending limit remains in force." : "Reload tiny-harness and open Spending in the account menu.");

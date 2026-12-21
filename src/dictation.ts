@@ -1,3 +1,5 @@
+import { reserve } from "./spending";
+
 // Both clients send mono signed 16-bit little-endian PCM at 16 kHz. That makes
 // duration exact before inference and keeps arbitrary media containers out.
 const SECOND = 16_000 * 2;
@@ -38,6 +40,8 @@ export async function dictate(request: Request, env: Env, user: string) {
 	if (!await env.ACCOUNTS.getByName("main").reserveDictation(Math.ceil(size / SECOND))) {
 		return { status: 429, error: "The shared dictation limit has been reached. Try again after midnight UTC." };
 	}
+	const reason = await reserve(env, { dictation: true });
+	if (reason) return { status: 429, error: reason };
 	try {
 		const result = await env.AI.run("@cf/openai/whisper-large-v3-turbo", {
 			audio: wave(pcm), task: "transcribe", vad_filter: true, condition_on_previous_text: false,

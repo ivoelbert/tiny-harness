@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { githubIdentity, googleIdentity, mayJoin, nativeChallenge, nativeGrant, redeemGrant, safeNext, sessionOf, sha256 } from "../src/signin.ts";
+import { githubIdentity, googleIdentity, invitations, nativeChallenge, nativeGrant, redeemGrant, safeNext, sessionOf, sha256 } from "../src/signin.ts";
 
 test("after signing in, the browser goes only to a path on this site", () => {
 	assert.equal(safeNext("/s/123"), "/s/123");
 	for (const outside of ["//evil.com", "/\\evil.com", "https://evil.com", "evil.com", "", null, "/s/\nSet-Cookie"]) assert.equal(safeNext(outside), "/", String(outside));
 });
 
-test("an invite list admits listed addresses and domains", () => {
-	assert.equal(mayJoin("ana@example.com", ""), true);
-	assert.equal(mayJoin("Ana@Acme.dev", "bob@example.com, @acme.dev"), true);
-	assert.equal(mayJoin("bob@example.com", "bob@example.com, @acme.dev"), true);
-	assert.equal(mayJoin("eve@notacme.dev", "@acme.dev"), false);
-	assert.equal(mayJoin("eve@acme.dev.evil.com", "@acme.dev"), false);
+test("only individual addresses become invitations", () => {
+	for (const raw of [undefined, "", "   ", ", ,\t,\n"]) assert.equal(invitations(raw).emails.size, 0);
+	const parsed = invitations("Ana@Acme.dev, @acme.dev, ANA@acme.dev bob@example.com");
+	assert.deepEqual([...parsed.emails], ["ana@acme.dev", "bob@example.com"]);
+	assert.deepEqual([...parsed.domains], ["@acme.dev"]);
+	for (const bad of [null, false, {}, "broken", "*@acme.dev"]) assert.throws(() => invitations(bad));
 });
 
 test("an account is found only by an email the provider verified", () => {

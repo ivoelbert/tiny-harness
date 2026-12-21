@@ -1,6 +1,7 @@
 // The Worker: signs people in with Google or GitHub, and routes API requests to the account's registry and its
 // session Durable Objects. Files in public/ are served before this code runs, and they hold no secrets.
-import { billingFor, readBilling } from "./billing";
+import { billingAccess, billingConfig, readBilling } from "./billing";
+import { spendingRefusal } from "./spending";
 import { appsOf } from "./catalog";
 import { repositories } from "./checkout";
 import { dictate } from "./dictation";
@@ -9,14 +10,13 @@ import { macToken, Namespace } from "./mac";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { connectionRegistry, parseProject, parseSession, serverNames, validBranch, type Project } from "./projects";
-import { LEGACY_MODEL, enabled, modelChoices, planFor, plansFor, preferences, sessionPreferences, type Preferences } from "./providers";
+import { PROVIDERS as MODEL_PROVIDERS, LEGACY_MODEL, enabled, modelChoices, planFor, plansFor, preferences, sessionPreferences, type Preferences } from "./providers";
 import { parseSchedule, validTimezone } from "./schedules";
 import { secretChange } from "./secrets";
 import { projectBase, type Message } from "./session";
 import { slackApi, slackNative, slackWebhook } from "./slack";
 import {
 	PROVIDERS,
-	allowedEmails,
 	appsFor,
 	avatarAllowed,
 	beginSignIn,
@@ -35,9 +35,10 @@ import {
 	sessionOf,
 	type Refusal,
 } from "./signin";
-import { cleanUp, type CleanupReport } from "./snapshots";
+import { cleanUp, cleanupConfig } from "./snapshots";
 import { TITLE_LENGTH, nameFor } from "./title";
 
+export { Spending } from "./spending";
 export { Accounts } from "./accounts";
 export { GitEgress } from "./checkout";
 export { GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } from "./egress";
@@ -49,6 +50,8 @@ export { Slack } from "./slackWorkspace";
 const MAX_MESSAGE_CHARS = 1_000_000;
 
 const json = (value: unknown, status = 200, headers: Record<string, string> = {}) => Response.json(value, { status, headers: { "cache-control": "no-store", ...headers } });
+
+const accessUnavailable = () => json({ error: "Couldn’t check account access. Try again." }, 503);
 
 const redirect = (location: string, cookies: string[] = []) => {
 	const headers = new Headers({ location, "cache-control": "no-store", "referrer-policy": "no-referrer" });
@@ -99,23 +102,23 @@ function prepareProjects(env: Env, user: string, projects: Project[], maintenanc
 	return Promise.all(active.map((project) => projectBase(env, user, project, { maintenance })));
 }
 
-// Deletes the snapshots no session or project needs, when the deployment has an API token for it (`npm run snapshot-cleanup`).
-// Without the token it does nothing and answers undefined.
-async function cleanUpSnapshots(env: Env): Promise<CleanupReport | undefined> {
-	const { SNAPSHOT_API_TOKEN: token, SNAPSHOT_ACCOUNT_ID: accountId } = env as { SNAPSHOT_API_TOKEN?: string; SNAPSHOT_ACCOUNT_ID?: string };
-	if (!token || !accountId) return undefined;
-	return cleanUp({ accountId, token }, async () => {
-		const users = await env.ACCOUNTS.getByName("main").users();
+async function cleanUpSnapshots(env: Env) {
+	const accounts = env.ACCOUNTS.getByName("main");
+	const report = await cleanUp(cleanupConfig(env), async () => {
+		const users = await accounts.users();
 		const lists = await Promise.all(users.map(async (user) => {
 			const registry = env.REGISTRY.getByName(user);
 			const [sessions, projects] = await Promise.all([registry.list(), registry.projects()]);
-			// A session that cannot answer stops the cleanup: deleting without knowing its snapshot could delete its disk.
 			const current = await Promise.all(sessions.map((session) => env.SESSION.getByName(session.id).savedDisks()));
-			const homes = await Promise.all(plansFor(env, user).map(({ id }) => privateHome(env, id).getByName(user).snapshotId()));
-			return [...current.flat(), ...homes, ...await prepareProjects(env, user, projects, true)];
+			// A change to the enabled plans or invitations must not make an account's home disposable.
+			const homes = await Promise.all(MODEL_PROVIDERS.map(({ id }) => privateHome(env, id).getByName(user).savedDisk()));
+			const bases = await prepareProjects(env, user, projects, true);
+			return [...current.flat(), ...homes.filter(id => id !== undefined), ...bases.filter(id => id !== undefined)];
 		}));
-		return lists.flat().filter((id) => id !== undefined);
+		return lists.flat();
 	});
+	console.log("snapshot cleanup", JSON.stringify(report));
+	await accounts.recordCleanup(report);
 }
 
 // Browser sign-in: /auth/providers, /auth/<provider>, /auth/<provider>/callback, /auth/signout, /auth/avatar.
@@ -133,7 +136,8 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 	}
 	// The account's picture, fetched here because the page loads nothing from other sites.
 	if (step === "avatar" && !sub) {
-		const user = await signedInUser(request, env);
+		const user = await signedInUser(request, env).catch(() => null);
+		if (user === null) return accessUnavailable();
 		const avatar = user && (await env.REGISTRY.getByName(user).profile())?.avatar;
 		if (!avatar || !avatarAllowed(avatar)) return new Response(null, { status: 404 });
 		const response = await fetch(avatar, { redirect: "manual", cf: { cacheTtl: 86_400 } }).catch(() => undefined);
@@ -146,7 +150,9 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 		const { grant, verifier } = ((await request.json().catch(() => null)) ?? {}) as { grant?: unknown; verifier?: unknown };
 		const token = typeof grant === "string" && typeof verifier === "string" ? await redeemGrant(key, grant, verifier) : undefined;
 		const session = token && parseSessionToken(token);
-		if (!session || !await env.REGISTRY.getByName(session.user).authenticate(session.secret)) return json({ error: "This sign-in has ended. Sign in again." }, 400);
+		const active = session && await env.REGISTRY.getByName(session.user).authenticate(session.secret).catch(() => null);
+		if (active === null) return accessUnavailable();
+		if (!active) return json({ error: "This sign-in has ended. Sign in again." }, 400);
 		return json({ token });
 	}
 	if (!isProvider(step) || request.method !== "GET") return new Response("Not found\n", { status: 404 });
@@ -162,9 +168,15 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 	// A sign-in the Mac app started ends at the app, with its refusal or its grant, instead of at the page.
 	const back = (refused: Refusal, next: string) => nativeChallenge(next) ? redirect(`${NATIVE_CALLBACK}?error=${refused}`, [clearFlowCookie()]) : redirect(`/signin?${new URLSearchParams({ error: refused, ...(next !== "/" ? { next } : {}) })}`, [clearFlowCookie()]);
 	if ("refused" in finished) return back(finished.refused, finished.next);
-	const account = await env.ACCOUNTS.getByName("main").signIn(finished.identity, allowedEmails(env));
-	if ("refused" in account) return back(account.refused, finished.next);
-	const secret = await env.REGISTRY.getByName(account.user).signedIn(finished.identity, account.user);
+	let account, secret;
+	try {
+		account = await env.ACCOUNTS.getByName("main").signIn(finished.identity);
+		if ("refused" in account) return back(account.refused, finished.next);
+		secret = await env.REGISTRY.getByName(account.user).signedIn(finished.identity, account.user);
+		if (!secret) return back("not-invited", finished.next);
+	} catch {
+		return back("failed", finished.next);
+	}
 	const challenge = nativeChallenge(finished.next);
 	if (challenge) return redirect(`${NATIVE_CALLBACK}?${new URLSearchParams({ grant: await nativeGrant(key, `${account.user}.${secret}`, challenge) })}`, [clearFlowCookie()]);
 	return redirect(safeNext(finished.next), [clearFlowCookie(), sessionCookie(account.user, secret)]);
@@ -173,7 +185,6 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 // An allowlist secret update has no webhook. Check dormant accounts on the existing cron
 // and let the operator apply the new list immediately, without waiting for client traffic.
 async function reconcileAccess(env: Env) {
-	if (!allowedEmails(env)) return;
 	const users = await env.ACCOUNTS.getByName("main").users();
 	await Promise.all(users.map(user => env.REGISTRY.getByName(user).reconcileAccess(user)));
 }
@@ -186,10 +197,25 @@ async function handleOps(request: Request, env: Env, url: URL, collection?: stri
 	if (!key || !sameText(given, key)) return new Response("Not found\n", { status: 404 });
 	console.log(JSON.stringify({ ops: request.method, path: url.pathname }));
 	const method = request.method;
+	if (url.pathname === "/ops/snapshot-cleanup" && method === "GET") {
+		const last = await env.ACCOUNTS.getByName("main").lastCleanup();
+		const status = !cleanupConfig(env) ? "disabled"
+			: !last || last.status === "disabled" || Date.now() - last.startedAt > 60 * 60_000 ? "stale"
+			: last.status;
+		return json({ status, last: last ?? null });
+	}
+	if (url.pathname === "/ops/access/owner" && method === "POST") {
+		const body = await request.json<{ email?: string }>().catch(() => null);
+		if (!body?.email || !await env.ACCOUNTS.getByName("main").setOwner(body.email)) return json({ error: "Enter one verified email address." }, 400);
+		return json({ configured: true });
+	}
 	if (url.pathname === "/ops/access" && method === "POST") {
-		if (!allowedEmails(env)?.match(/[^,\s]/)) return json({ error: "No email allowlist is configured." }, 409);
-		await reconcileAccess(env);
-		return json({ checked: true });
+		try {
+			await reconcileAccess(env);
+			return json({ checked: true });
+		} catch {
+			return accessUnavailable();
+		}
 	}
 	if (url.pathname === "/ops/codex" && method === "POST") {
 		try {
@@ -244,16 +270,21 @@ async function handleOps(request: Request, env: Env, url: URL, collection?: stri
 	return json({ error: "Not found" }, 404);
 }
 
+// Spend refusals from private runner setup and forks can cross a Durable Object boundary.
+async function paid(action: () => Promise<Response>) {
+	try {
+		return await action();
+	} catch (error) {
+		if (spendingRefusal(error)) return json({ error: error.message }, 409);
+		throw error;
+	}
+}
+
 export default {
 	async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
 		ctx.waitUntil(reconcileAccess(env));
 		ctx.waitUntil(env.ACCOUNTS.getByName("main").retireClaudeLogins());
-		ctx.waitUntil(
-			cleanUpSnapshots(env).then(
-				(report) => report && console.log("snapshot cleanup", JSON.stringify(report)),
-				(error) => console.error("snapshot cleanup failed:", String(error)),
-			),
-		);
+		ctx.waitUntil(cleanUpSnapshots(env));
 	},
 
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -274,7 +305,8 @@ export default {
 		if (root !== "api") return new Response("Not found\n", { status: 404 });
 		const native = slackNative(url);
 		if (native) return native;
-		const user = await signedInUser(request, env);
+		const user = await signedInUser(request, env).catch(() => null);
+		if (user === null) return accessUnavailable();
 		if (!user && request.method === "GET" && /^\/api\/claude\/terminal\/[a-f0-9-]{36}\/$/.test(url.pathname)) {
 			return redirect("/signin?next=" + encodeURIComponent(url.pathname));
 		}
@@ -303,12 +335,16 @@ export default {
 		// Plans are connected, ended, or null. Omit personal runners outside their owner's account.
 		if (collection === "me" && !id && method === "GET") {
 			const [profile, states] = await Promise.all([registry.profile(), registry.planStates(user)]);
-			return json({ profile: profile ?? null, providers: plans, ...states, billing: !!billingFor(env, user), mac: macToken(env, user) ? true : undefined });
+			const access = await billingAccess(env, user);
+			return json({
+				profile: profile ?? null, providers: plans, ...states, mac: macToken(env, user) ? true : undefined,
+				billing: access === "admin" || access === "viewer", billingReadOnly: access === "viewer" || undefined,
+			});
 		}
 
 		if (collection === "codex" && enabled(env, user, collection) && !action) {
 			const codex = env.CODEX.getByName(user);
-			if (method === "POST" && (!id || id === "check")) return json(await codex.prepareCodex(id === "check"));
+			if (method === "POST" && (!id || id === "check")) return paid(async () => json(await codex.prepareCodex(user, id === "check")));
 			if (!id && method === "DELETE") {
 				await codex.disconnect();
 				return json({ removed: true });
@@ -319,12 +355,12 @@ export default {
 			const gemini = env.GEMINI.getByName(user);
 			if (!id && method === "POST") {
 				const { reset } = (await request.json().catch(() => null) ?? {}) as { reset?: unknown };
-				return json(await gemini.open(typeof reset === "number" ? reset : undefined));
+				return paid(async () => json(await gemini.open(user, typeof reset === "number" ? reset : undefined)));
 			}
 			if (id === "code" && method === "POST") {
 				const { code } = (await request.json().catch(() => null) ?? {}) as { code?: unknown };
 				if (typeof code !== "string" || !/^[\w./~+-]{8,2048}$/.test(code)) return json({ step: "refused", reason: "code" });
-				return json(await gemini.paste(code));
+				return paid(async () => json(await gemini.paste(user, code)));
 			}
 			if (!id && method === "DELETE") {
 				await gemini.disconnect();
@@ -332,11 +368,21 @@ export default {
 			}
 		}
 
-		if (collection === "billing" && !id && method === "GET") {
-			const billing = billingFor(env, user);
-			if (!billing) return json({ error: "Not found" }, 404);
+		if (collection === "billing" && !id && (method === "GET" || method === "PUT")) {
+			const access = await billingAccess(env, user);
+			if (access === "unavailable") return json({ error: "Couldn’t check billing access. Try again later." }, 503);
+			if (!access || (method === "PUT" && access !== "admin")) return json({ error: "Not found" }, 404);
+			let limit: number | null | undefined;
+			if (method === "PUT") {
+				const body = await request.json<{ limitCents?: number | null }>().catch(() => null);
+				limit = body?.limitCents;
+				if (limit !== null && (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0 || limit > 9_999_999_999)) {
+					return json({ error: "Enter a USD amount with up to two decimal places." }, 400);
+				}
+			}
 			try {
-				return json(await readBilling(billing));
+				if (access === "viewer") return json(await readBilling(billingConfig(env)!));
+				return json(await env.SPENDING.getByName("main").billing(limit));
 			} catch {
 				return json({ error: "Couldn’t load Cloudflare charges. Check the billing token or try again later." }, 502);
 			}
@@ -344,7 +390,7 @@ export default {
 
 		if (collection === "claude") {
 			const claude = env.CLAUDE.getByName(user);
-			if (!action && method === "POST" && (!id || id === "check")) return json(await claude.prepareClaude(user));
+			if (!action && method === "POST" && (!id || id === "check")) return paid(async () => json(await claude.prepareClaude(user)));
 			if (!id && method === "DELETE") {
 				await claude.disconnect();
 				return json({ removed: true });
@@ -550,8 +596,10 @@ export default {
 			if (!plan?.forks) return json({ error: "Forking is unavailable for this model." }, 409);
 			const { turn } = (await request.json().catch(() => null) ?? {}) as { turn?: number };
 			if (!turn || !Number.isSafeInteger(turn) || turn < 1) return json({ error: "Choose a completed reply." }, 400);
-			const fork = await registry.fork(user, id, turn);
-			return fork ? json(fork, 201) : json({ error: "Couldn’t restore the conversation and files for this reply." }, 409);
+			return paid(async () => {
+				const fork = await registry.fork(user, id, turn);
+				return fork ? json(fork, 201) : json({ error: "Couldn’t restore the conversation and files for this reply." }, 409);
+			});
 		}
 		if (action === "queue" && extra && method === "DELETE") return json({ removed: await session.unqueue(extra) });
 		if (!action && method === "GET") return json(await session.view());

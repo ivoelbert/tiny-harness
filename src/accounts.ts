@@ -1,7 +1,8 @@
 // The one Durable Object that knows which accounts exist and which Google and GitHub sign-ins reach each.
 // Everything else about an account, its sessions included, is in the registry named after the account's ID.
 import { DurableObject } from "cloudflare:workers";
-import { mayJoin, type Identity } from "./signin";
+import type { CleanupReport } from "./snapshots";
+import { addressOf, invitations, type Identity } from "./signin";
 
 export class Accounts extends DurableObject<Env> {
 	private readonly sql: SqlStorage;
@@ -26,17 +27,69 @@ export class Accounts extends DurableObject<Env> {
 		);
 	}
 
-	// The account a sign-in reaches, created on first sign-in. A Google and a GitHub sign-in with the same verified
-	// email reach the same account.
-	signIn(identity: Identity, allowed: string | undefined): { user: string } | { refused: "not-invited" } {
-		const email = identity.email.toLowerCase();
-		if (!mayJoin(email, allowed)) return { refused: "not-invited" };
-		const [known] = this.sql.exec<{ user_id: string }>("SELECT user_id FROM identities WHERE provider = ? AND subject = ?", identity.provider, identity.subject).toArray();
-		if (known) {
-			// The provider's email can change. The account keeps the first one unless no other account has the new one.
-			this.sql.exec("UPDATE OR IGNORE users SET email = ? WHERE id = ?", email, known.user_id);
-			return { user: known.user_id };
+	// One authority for sign-in, existing credentials and unattended work. A
+	// failed lookup throws. Only a definite denial may trigger revocation.
+	access(value: string): "admin" | "invited" | "denied" {
+		const email = addressOf(value);
+		if (!email) return "denied";
+		if (email === this.ctx.storage.kv.get<string>("owner")) return "admin";
+		const managed = this.managed();
+		if (managed !== undefined) return managed.includes(email) ? "invited" : "denied";
+		const { emails, domains } = this.legacy();
+		if (emails.has(email)) return "invited";
+		// Never turn a domain into a permanent invitation. Keep affected
+		// accounts frozen until the operator has reviewed individual addresses.
+		if (domains.has(email.slice(email.indexOf("@")))) throw new Error("Replace domain rules with individual addresses.");
+		return "denied";
+	}
+
+	private managed() {
+		const list = this.ctx.storage.kv.get<string[]>("invitations");
+		if (list !== undefined && (!Array.isArray(list) || !list.every(entry => typeof entry === "string" && addressOf(entry) === entry))) {
+			throw new Error("Unreadable invitations.");
 		}
+		return list;
+	}
+
+	private legacy() {
+		return invitations((this.env as { ALLOWED_EMAILS?: string }).ALLOWED_EMAILS);
+	}
+
+	// Bootstrap and recovery are explicit operator actions, independent of
+	// the invitation source. The address still has to pass provider verification.
+	setOwner(value: string) {
+		const owner = addressOf(value);
+		if (!owner) return false;
+		this.ctx.storage.kv.put("owner", owner);
+		return true;
+	}
+
+	// Admin operations receive the authenticated account ID, never an email
+	// from the request body. Check it inside the same object as the mutation.
+	isAdmin(user: string) {
+		const [row] = this.sql.exec<{ email: string }>("SELECT email FROM users WHERE id = ?", user).toArray();
+		return !!row && row.email === this.ctx.storage.kv.get<string>("owner");
+	}
+
+	// Called once when enabling administrator-managed invitations. Keep the
+	// secret live until then. An empty managed list is authoritative forever.
+	migrateAccess(user: string) {
+		if (!this.isAdmin(user)) return { error: "Administrator access required." };
+		const managed = this.managed();
+		if (managed !== undefined) return { count: managed.length };
+		const { emails, domains } = this.legacy();
+		if (domains.size) return { error: "Replace domain rules with individual addresses." };
+		this.ctx.storage.kv.put("invitations", [...emails]);
+		return { count: emails.size };
+	}
+
+	// A linked provider changing its address must never transfer another
+	// invitation or administrator privileges to the old account and its tokens.
+	signIn(identity: Identity): { user: string } | { refused: "not-invited" } {
+		const email = addressOf(identity.email);
+		if (!email || this.access(email) === "denied") return { refused: "not-invited" };
+		const [known] = this.sql.exec<{ user_id: string; email: string }>("SELECT user_id, email FROM identities JOIN users ON users.id = user_id WHERE provider = ? AND subject = ?", identity.provider, identity.subject).toArray();
+		if (known) return known.email === email ? { user: known.user_id } : { refused: "not-invited" };
 		let [user] = this.sql.exec<{ id: string }>("SELECT id FROM users WHERE email = ?", email).toArray();
 		if (!user) {
 			user = { id: crypto.randomUUID() };
@@ -65,6 +118,15 @@ export class Accounts extends DurableObject<Env> {
 		const batch = this.sql.exec<{ id: string }>("SELECT id FROM users WHERE id > ? ORDER BY id LIMIT 50", cursor ?? "").toArray();
 		await Promise.all(batch.map(({ id }) => this.env.REGISTRY.getByName(id).retireClaudeLogin()));
 		this.ctx.storage.kv.put("legacyClaude", batch.length < 50 ? "done" : batch.at(-1)!.id);
+	}
+
+	// Keep just the latest scheduled report. A slow run must not overwrite a newer one.
+	recordCleanup(report: CleanupReport) {
+		if ((this.lastCleanup()?.startedAt ?? 0) <= report.startedAt) this.ctx.storage.kv.put("snapshotCleanup", report);
+	}
+
+	lastCleanup() {
+		return this.ctx.storage.kv.get<CleanupReport>("snapshotCleanup");
 	}
 
 	// Every account, for the snapshot cleanup, which must know every session's current snapshot.

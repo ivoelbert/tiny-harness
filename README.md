@@ -160,7 +160,7 @@ The agent runs arbitrary commands with open internet access. The Worker keeps pl
 - **Project conversations**: `tiny sessions search` finds messages and titles. Use `tiny sessions get ID` for a turn or `tiny sessions history ID` for paged text. Repeat with `--cursor` and the returned `next` token even if a page is empty. `tiny sessions ask` starts a reader. `tiny sessions message` contacts an independent session. Both take plain text. The harness tells the agent to message only on request. Code in the container can also call the route during a user or schedule turn, without a separate approval. The recipient cannot have additional enabled connections or relay a message to another independent session from that turn.
 - **Cloudflare token** (optional): deleting old snapshots needs a Cloudflare API token, because a Worker cannot delete a snapshot itself. It is a Worker secret (`SNAPSHOT_API_TOKEN`) and is sent only to `api.cloudflare.com`, to list and delete snapshots. Give it the Containers Edit permission and nothing else. Cleanup keeps current session and project snapshots, unexpired fork points, their ancestors and anything less than 15 minutes old.
 - **Page**: it loads nothing from other sites (enforced by a Content-Security-Policy in `public/_headers`) and renders the agent's Markdown with `textContent` only. The one thing it draws from a session is a picture a command returned, as PNG, JPEG, GIF, or WebP data inside the page.
-- **Sign-in**: Google or GitHub, run by the Worker with PKCE and a sealed, ten-minute cookie that ties the provider's answer to the browser that asked. An account needs a verified email. The browser then holds an `HttpOnly`, `Secure`, `SameSite=Lax` cookie for 90 days; only its hash is stored, and signing out deletes it. Requests that change something must come from the page's own origin. `ALLOWED_EMAILS` makes the deployment invite-only.
+- **Sign-in**: Google or GitHub, run by the Worker with PKCE and a sealed, ten-minute cookie that ties the provider's answer to the browser that asked. An account needs a verified email. The browser then holds an `HttpOnly`, `Secure`, `SameSite=Lax` cookie for 90 days; only its hash is stored, and signing out deletes it. Requests that change something must come from the page's own origin. Only the configured owner and individually invited addresses can sign in.
 - **Accounts are separate**: a session is found only through its owner's registry, so another account's session ID answers 404. A session uses only its owner's selected plan and the MCP servers granted to that session.
 
 Review Anthropic’s [hosting conditions and authentication rules](https://code.claude.com/docs/en/legal-and-compliance) and [our open questions](docs/claude.md) before enabling access for other people. Hosting requires agreement to their Commercial Terms unless otherwise agreed.
@@ -236,11 +236,15 @@ npm run sign-in google   # redirect URI: <your address>/auth/google/callback
 npm run sign-in github   # callback URL: <your address>/auth/github/callback
 ```
 
-For an invite-only deployment, store the complete list of verified addresses or domains in the Worker secret `ALLOWED_EMAILS` with `npx wrangler secret put ALLOWED_EMAILS`. For example, `ana@example.com, @acme.dev` admits Ana and everyone in that domain. **An empty or missing list allows any verified email.** The web, Mac and iPhone apps use the same list. Each account connects its own eligible plans and services. Keep deployment credentials with the operator.
+**Sign-in is invite-only on web, Mac and iPhone.** Store individual verified email addresses in the Worker secret `ALLOWED_EMAILS` with `npx wrangler secret put ALLOWED_EMAILS`. Separate addresses with commas or whitespace. An empty or missing list admits only the configured owner. There is no automatic first administrator.
 
-To revoke access, replace the list, keeping your own address and removing any domain rule that still admits the account. Once the change is live, send an operator-authenticated `POST /ops/access` with no body to apply it to all accounts, including inactive ones. Wait for success before adding someone back. The Worker also checks every 30 minutes. A removal reversed between checks may go unnoticed.
+**Set or recover the owner** with an operator-authenticated `POST /ops/access/owner`. Send a JSON body such as `{"email":"ana@example.com"}`. This replaces the owner address, independently of the invitation list. Choose an address you control and verify it by signing in with Google or GitHub. A previously linked provider must still present the email on its account. A former owner keeps ordinary access only if invited separately. Keep `OPERATOR_KEY` with the operator.
 
-API requests and scheduled starts check the current list independently. Active sessions and setup terminals check every 15 seconds, and idle workspaces check at least once a minute. Revocation invalidates existing sign-ins, stops work and queued replies, and switches off schedules. A fresh sign-in after reinvitation keeps the saved work and private CLI homes. Schedules stay off until the account owner enables them again.
+**Before upgrading**, replace any `@domain` entries with the specific people who should keep access, including yourself. An old domain rule grants no access. Accounts covered only by that rule are blocked, with logins and schedules preserved until you resolve the list. If you are locked out, the operator can set the owner even while the list needs repair.
+
+To revoke access, replace the list. Once the change is live, send an operator-authenticated `POST /ops/access` with no body to apply it to all accounts, including inactive ones. This works even after removing the last invitation. Wait for success before adding someone back. The Worker also checks every 30 minutes. A removal reversed between checks may go unnoticed.
+
+API requests and scheduled starts check access independently. Active sessions and setup terminals check every 15 seconds, and idle workspaces check at least once a minute. A temporary lookup failure blocks access and can interrupt work. Logins and schedules survive the outage. Revocation invalidates existing sign-ins, stops work and queued replies, and switches off schedules. A fresh sign-in after reinvitation keeps the saved work and private CLI homes. Schedules stay off until the account owner enables them again.
 
 GitHub checks pull requests before merging and [releases the affected apps from `main`](docs/releases.md). The web and Worker deployment uses `CLOUDFLARE_API_TOKEN` in the `production` environment. A deploy does not stop running containers. Only new sessions start from a new image.
 
@@ -266,7 +270,7 @@ A session's disk is saved after every turn, and each save stays at Cloudflare fo
 1. Create an API token at <https://dash.cloudflare.com/profile/api-tokens> (Custom token) with one permission: Account, Containers, Edit.
 2. Run `npm run snapshot-cleanup` and enter your account ID and the token. The token is not shown, and both are stored as Worker secrets (`SNAPSHOT_ACCOUNT_ID`, `SNAPSHOT_API_TOKEN`).
 
-The cleanup then runs every 30 minutes. `npm run snapshot-cleanup remove` deletes the secrets again.
+Cleanup runs every 30 minutes. [Check recent runs and recover from a missed or failed cleanup](docs/snapshot-cleanup.md). `npm run snapshot-cleanup remove` deletes the secrets again.
 
 `wrangler dev` needs a kernel with TPROXY for the container's outbound handlers, so test on Cloudflare if your machine lacks it.
 
@@ -308,15 +312,14 @@ The machine sleeps after ten idle minutes. After 30 days without a new save, its
 
 Set `MAC_USER_ID` and `NAMESPACE_TOKEN` as [described here](docs/mac.md). Namespace charges separately from Cloudflare. Without both secrets, no account can start a Mac.
 
-### Cloudflare spend, optional
+### Shared spending limit, optional
 
-On the web, Mac and iPhone, the account menu offers **Debug** to one tiny-harness account. Opening it reads the current Workers Paid subscription and [daily billable usage](https://developers.cloudflare.com/billing/manage/billable-usage/) from Cloudflare. The total includes the fixed Workers plan and reported Workers, Containers and Durable Objects charges **across the Cloudflare account**. It cannot separate applications sharing those products. It excludes other products, taxes and credits. A cycle with no reported usage shows “Pending” until Cloudflare posts a reading.
+The established administrator controls one USD ceiling for everyone on the web, Mac and iPhone. Open **Spending** in the account menu to see the Workers Paid cycle, local reset time, last Cloudflare charges, estimated commitments and current limit. People pay for their model subscriptions separately. **The limit starts off.**
 
 1. Find your tiny-harness `account.id` on one of your sessions in `GET /ops/sessions` (operator access required). This is a stable ID, not an email address or session ID.
 2. Create a [custom Cloudflare token](https://dash.cloudflare.com/profile/api-tokens) with only **Account → Billing → Read**, limited to the deployment account.
-3. Run `npm run billing`. Enter the Cloudflare account ID (unless `CLOUDFLARE_ACCOUNT_ID` is set), the tiny-harness account ID and the token. The command checks both billing APIs before storing `BILLING_ACCOUNT_ID`, `BILLING_USER_ID` and `BILLING_API_TOKEN` as Worker secrets. Neither the browser nor the apps receive the token.
-
-Run `npm run billing remove` to remove the secrets and hide Debug.
+3. Run `npm run billing`. Enter the Cloudflare account ID (unless `CLOUDFLARE_ACCOUNT_ID` is set), the tiny-harness account ID and the token. The command checks both billing APIs before storing `BILLING_ACCOUNT_ID`, `BILLING_USER_ID` and `BILLING_API_TOKEN` as Worker secrets. The account named by `BILLING_USER_ID` can read Cloudflare charges. Only an established administrator can see or change the shared limit. Neither the browser nor the apps receive the token.
+4. Follow [Spending and rollout](docs/spending.md) before inviting people. Compare the estimates to both providers, leave room for delayed charges, then enter the amount in Spending and choose **Save limit**. Zero pauses paid work. **Remove limit** restores uncapped operation. Only then use `npm run billing remove` if you also want to hide Spending and remove the billing credentials.
 
 ## API
 
@@ -329,7 +332,8 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `GET /api/me` | The profile and the account’s `providers` catalog in picker order. Each provider’s `id` also names a top-level connection: `null`, `connected` or `ended` (the latter two have a `state` and dates). An unavailable provider is omitted from both. |
 | `POST /api/codex`, `POST /api/codex/check`, `DELETE /api/codex` | Start the owner's private machine, check the CLI sign-in, or disconnect |
 | `POST /api/gemini`, `POST /api/gemini/code`, `DELETE /api/gemini` | Start Antigravity sign-in, submit the one-time code, or disconnect. Only the opted-in account can use these routes |
-| `GET /api/billing` | Current Cloudflare cycle, charges and latest usage day. Only the configured account can read it. |
+| `GET /api/billing` | The configured viewer gets Cloudflare cycle and charges. The administrator also gets the limit, commitments and pause reason. |
+| `PUT /api/billing` | Administrator only. Send `{"limitCents":0}` to pause, a positive integer in USD cents to set the shared limit, or `{"limitCents":null}` to remove it. Returns the updated billing view. |
 | `POST /api/claude` | Prepare a private terminal. Returns a same-origin path or connected state |
 | `GET /api/claude/terminal/<id>/` | Open the temporary terminal as its signed-in owner. Its WebSocket also requires a matching origin |
 | `POST /api/claude/check` | Check local CLI sign-in and save the home, or return the terminal path |

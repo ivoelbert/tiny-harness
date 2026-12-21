@@ -354,7 +354,7 @@ private struct SidebarFoot: View {
 				Section("\(profile?.name ?? "") · \(profile?.email ?? "")") {
 					Button("AI Providers…") { app.sheet = .plans }
 					Button("Connections…") { app.sheet = .connections(nil) }
-					if app.me?.billing == true { Button("Debug…") { app.sheet = .billing } }
+					if app.me?.billing == true { Button("Spending…") { app.sheet = .billing } }
 					Picker("Appearance", selection: $shell.appearance) {
 						Text("Auto").tag("auto")
 						Text("Light").tag("light")

@@ -80,6 +80,15 @@
 	</div>
 </main>
 
+<main id="startup" class="gate pending">
+	<div class="gate-card">
+		<svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
+		<h1>tiny-harness</h1>
+		<p id="startup-message" class="gate-lede" role="status">Loading your account…</p>
+		<button type="button" id="startup-retry" class="btn btn-primary" disabled>Retry</button>
+	</div>
+</main>
+
 <div id="app" hidden>
 	<aside id="sidebar" aria-label="Projects and sessions">
 		<div class="side-top">
@@ -145,6 +154,11 @@
 				<svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>
 			</button>
 		</header>
+		<div id="startup-notice" class="banner banner-error" hidden>
+			<svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+			<span class="grow" role="status"></span>
+			<button type="button" id="service-retry" class="btn btn-secondary">Retry</button>
+		</div>
 		<div id="session-menu" class="menu" popover>
 			<button type="button" class="menu-item" data-action="rename">
 				<svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg>
@@ -459,8 +473,7 @@
 	</button>
 	<button type="button" id="menu-debug" class="menu-item" data-action="debug" aria-haspopup="dialog" hidden>
 		<svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>
-		<span class="option-text">Debug</span>
-		<span class="menu-state">Cloudflare</span>
+		<span class="option-text">Spending</span>
 	</button>
 	<a class="menu-item" href="https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness-arm64.dmg" data-action="mac" data-mac hidden>
 		<svg class="icon" aria-hidden="true"><use href="#i-arrow-down"/></svg>
@@ -480,7 +493,7 @@
 
 <dialog id="debug" class="sheet sheet-small" aria-labelledby="debug-title">
 	<header class="sheet-head">
-		<div><h2 id="debug-title">Cloudflare spend</h2></div>
+		<div><h2 id="debug-title">Infrastructure spending</h2></div>
 		<button class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
 	</header>
 	<div id="billing" class="sheet-body" tabindex="-1" autofocus aria-live="polite"></div>

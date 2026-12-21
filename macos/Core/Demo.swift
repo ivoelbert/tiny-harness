@@ -12,7 +12,7 @@ actor Demo: Transport {
 	private var state: Set<String>
 	private var me: [String: Any]
 	private let catalog: [ModelProvider]
-	private let bill: [String: Any]
+	private var bill: [String: Any]
 	private var sessions: [[String: Any]]
 	private var projects: [[String: Any]]
 	private var servers: [[String: Any]]
@@ -58,6 +58,7 @@ actor Demo: Transport {
 		if state.contains("mac") || macRequest { me["mac"] = true }
 		self.me = me
 		var bill = read("billing.json") as? [String: Any] ?? [:]
+		if state.contains("billing-viewer") { bill.removeValue(forKey: "spending") }
 		if state.contains("billing-pending") {
 			bill["latest"] = NSNull()
 			bill["total"] = NSNull()
@@ -158,6 +159,11 @@ actor Demo: Transport {
 		switch (method, at(0), path.count) {
 		case ("GET", "me", 1): return me
 		case ("POST", "dictation", 1): return ["text": "This is a sample transcript from the demo."]
+		case ("PUT", "billing", 1):
+			guard me["billing"] as? Bool == true, var spend = bill["spending"] as? [String: Any] else { throw none }
+			spend["limitCents"] = body["limitCents"]
+			bill["spending"] = spend
+			return bill
 		case ("GET", "billing", 1):
 			guard me["billing"] as? Bool == true else { throw none }
 			if state.remove("billing-failed") != nil {

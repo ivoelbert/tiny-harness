@@ -31,7 +31,7 @@ const { Registry } = await import("../src/registry.ts");
 const { GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } = await import("../src/egress.ts");
 const { CHECKOUT, GitEgress, GIT_HOST } = await import("../src/checkout.ts");
 const { catalogEntry } = await import("../src/catalog.ts");
-const { default: worker, Claude, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
+const { default: worker, Spending, Claude, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
 hooks.deregister();
 
 const message = (text: string) => ({ text, model: "opus", effort: "high", queue: true } as const);
@@ -59,10 +59,18 @@ function storage() {
 	};
 }
 
-test("only the configured account can see Debug or ask Cloudflare for charges", async (t) => {
+function spending(env = {}) {
+	const instance = new Spending({ storage: storage() }, env);
+	return { getByName(name) { assert.equal(name, "main"); return instance; } };
+}
+
+test("the configured viewer can read the Cloudflare report without being an administrator", async (t) => {
 	const owner = crypto.randomUUID(), other = crypto.randomUUID();
 	const registries = new Map();
-	const env = { CLAUDE: { getByName: () => ({ info: () => null }) }, REGISTRY: { getByName: (user) => registries.get(user) }, BILLING_USER_ID: owner, BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "private" };
+	const env = { ALLOWED_EMAILS: "person@example.org", CLAUDE: { getByName: () => ({ info: () => null }) }, REGISTRY: { getByName: (user) => registries.get(user) }, BILLING_USER_ID: owner, BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "private" };
+	const accounts = new Accounts({ storage: storage() }, env);
+	env.ACCOUNTS = { getByName: () => accounts };
+	env.SPENDING = spending(env);
 	const calls = t.mock.method(globalThis, "fetch", async () => new Response("private", { status: 403 }));
 	for (const user of [other, owner]) {
 		const registry = new Registry({ storage: storage() }, env);
@@ -135,11 +143,79 @@ class Machine {
 	}
 }
 
+test("scheduled cleanup protects both accounts and reports only aggregate results to operators", async t => {
+	const { a, b, one, two, shared } = invitedPair();
+	const inspect = (key = shared.OPERATOR_KEY, method = "GET") => worker.fetch(new Request("https://h.example/ops/snapshot-cleanup", {
+		method, headers: { authorization: "Bearer " + key },
+	}), shared, {});
+	const logs = [];
+	t.mock.method(console, "log", (...args) => logs.push(args));
+	const status = async () => {
+		const response = await inspect();
+		assert.equal(response.headers.get("cache-control"), "no-store");
+		return response.json();
+	};
+	const tick = async () => {
+		const pending = [];
+		await worker.scheduled({}, shared, { waitUntil: p => pending.push(p) });
+		await Promise.all(pending);
+		return status();
+	};
+	const removed = [];
+	const ids = ["first", "second", "base", "claude-disk", "codex", "gemini", "fork", "ancestor", "recent", "expired"];
+	t.mock.method(globalThis, "fetch", async (url, options) => {
+		if (options.method === "DELETE") {
+			removed.push(url.split("/").at(-1));
+			return new Response(null, { status: 200 });
+		}
+		const result = ids.map(id => ({ id, application_id: "ours", parent_snapshot_id: id === "fork" ? "ancestor" : null,
+			created_at: new Date(Date.now() - (id === "recent" ? 0 : 3600000)).toISOString(), blob_size_bytes: 123 }));
+		return Response.json({ success: true, result, result_info: { per_page: 1000 } });
+	});
+	assert.equal((await inspect("other")).status, 404);
+	assert.equal((await inspect(shared.OPERATOR_KEY, "POST")).status, 404);
+	shared.SNAPSHOT_API_TOKEN = "sensitive";
+	assert.equal((await tick()).status, "disabled");
+	shared.SNAPSHOT_ACCOUNT_ID = "synthetic";
+	assert.equal((await status()).status, "stale");
+	one.rootStore.put("snapshot", { id: "first" });
+	two.rootStore.put("snapshot", { id: "second" });
+	two.get(two.root).sql.exec("INSERT INTO forks VALUES (1,1,'fork',?), (2,2,'expired',?)", Date.now() + 3600000, Date.now() - 1);
+	const project = one.registry.saveProject(null, { name: "Project", repo: "example/repo", branch: "main", accountCheckout: false, archived: false });
+	const builder = one.get("builder");
+	one.store("builder").put("base", { machine: "standard-3", image: "image", at: Date.now(), snapshot: "base" });
+	const lookup = shared.SESSION.getByName;
+	shared.SESSION.getByName = id => id === `project:${a}:${project.id}:example/repo:false` ? builder : lookup(id);
+	shared.GEMINI = { getByName: user => ({ savedDisk: () => user === a ? "gemini" : undefined }) };
+	shared.CODEX = { getByName: user => ({ savedDisk: () => user === b ? "codex" : undefined }) };
+	const broken = t.mock.method(two.get(two.root), "savedDisks", () => { throw new Error("sensitive"); });
+	const failed = await tick();
+	assert.equal(failed.status, "failed");
+	assert.equal(failed.last.stage, "inventory");
+	assert.deepEqual(removed, []);
+	broken.mock.restore();
+	const ok = await tick();
+	assert.equal(ok.status, "ok");
+	assert.equal(ok.last.deleted, 1);
+	assert.equal(ok.last.freedBytes, 123);
+	assert.deepEqual(removed, ["expired"]);
+	ids.pop();
+	const empty = await tick();
+	assert.equal(empty.status, "ok");
+	assert.equal(empty.last.eligible, 0);
+	assert.equal(empty.last.deleted, 0);
+	assert.doesNotMatch(JSON.stringify([logs, failed, ok]), /sensitive|synthetic|claude-disk|example\/repo|expired/);
+	const late = new Accounts({ storage: storage() }, shared);
+	late.recordCleanup({ ...empty.last, startedAt: Date.now() - 61 * 60_000 });
+	shared.ACCOUNTS.getByName = () => late;
+	assert.equal((await status()).status, "stale");
+});
+
 test("only an operator can run the offline Codex check, and a failed resume discards the machine", async () => {
 	const container = new Machine();
 	container.images.codex = "offline";
 	const store = storage();
-	const session = new Session({ storage: store, container }, {});
+	const session = new Session({ id: "fresh", storage: store, container }, { SPENDING: spending() });
 	const key = crypto.randomUUID();
 	const env = { OPERATOR_KEY: key, SESSION: { newUniqueId: () => "fresh", get(id) { assert.equal(id, "fresh"); return session; } } };
 	const check = (method, token) => worker.fetch(new Request("https://h.example/ops/codex", { method, headers: { authorization: `Bearer ${token}` } }), env, {});
@@ -179,6 +255,11 @@ function family(account = "owner") {
 		return sessions.get(id);
 	}
 	const env = { REGISTRY: { getByName: () => registry }, SESSION: { get, getByName: get, idFromString: String } };
+	env.ALLOWED_EMAILS = "me@example.org, person@example.org, a@example.org, removed@example.org";
+	const accounts = new Accounts({ storage: storage() }, env);
+	env.ACCOUNTS = { getByName: () => accounts };
+	ctx.storage.kv.put("profile", { provider: "github", email: "me@example.org" });
+	env.SPENDING = spending(env);
 	const registry = new Registry(ctx, env);
 	const root = registry.create({ projectId: null }).session.id;
 	get(root).setOwner(account, { provider: "claude" });
@@ -907,16 +988,162 @@ function invitedPair() {
 	const lookup = id => [...accounts.values()].find(f => f.registry.preferencesFor(id))?.get(id);
 	const shared = {
 		OPERATOR_KEY: crypto.randomUUID(),
-		ACCOUNTS: { getByName: () => ({ users: () => [a, b], retireClaudeLogins: async () => {} }) },
 		CLAUDE: homes,
 		REGISTRY: { getByName: id => accounts.get(id).registry },
 		SESSION: { getByName: lookup, get: lookup, idFromString: String },
 		ALLOWED_EMAILS: "a@example.org,b@example.org",
 	};
+	const directory = new Accounts({ storage: storage() }, shared);
+	directory.users = () => [a, b];
+	shared.ACCOUNTS = { getByName: () => directory };
 	for (const f of accounts.values()) Object.assign(f.env, shared);
 	const allow = emails => { for (const env of [shared, one.env, two.env]) env.ALLOWED_EMAILS = emails; };
 	return { a, b, one, two, accounts, shared, allow };
 }
+
+test("only the operator can bootstrap or recover the owner, even on a domain-only deployment", async () => {
+	const env = { OPERATOR_KEY: crypto.randomUUID(), ALLOWED_EMAILS: "@example.org" };
+	const store = storage();
+	const accounts = new Accounts({ storage: store }, env);
+	env.ACCOUNTS = { getByName: () => accounts };
+	const identity = { provider: "google", email: "owner@example.org", subject: "owner" };
+	const setOwner = (email, key = env.OPERATOR_KEY) => worker.fetch(new Request("https://h.example/ops/access/owner", {
+		method: "POST", headers: { authorization: "Bearer " + key }, body: JSON.stringify({ email }),
+	}), env, {});
+	assert.throws(() => accounts.signIn(identity), /domain/);
+	assert.equal((await setOwner(identity.email, "guest")).status, 404);
+	assert.ok(accounts.migrateAccess("guest").error);
+	for (const bad of ["", "@example.org", "*@example.org", "a@example.org,b@example.org", "a@.", [], null]) {
+		assert.equal((await setOwner(bad)).status, 400);
+	}
+	assert.deepEqual(accounts.users(), []);
+	assert.equal((await setOwner(" OWNER@example.org ")).status, 200);
+	const signed = accounts.signIn(identity);
+	assert.ok(signed.user);
+	assert.equal(accounts.isAdmin(signed.user), true);
+	assert.equal(accounts.access(identity.email), "admin");
+	assert.throws(() => accounts.signIn({ ...identity, subject: "other", email: "other@example.org" }), /domain/);
+	assert.match(accounts.migrateAccess(signed.user).error, /domain/);
+	env.ALLOWED_EMAILS = "other@example.org";
+	assert.equal(accounts.access("other@example.org"), "invited");
+	assert.ok(accounts.signIn({ ...identity, email: "other@example.org" }).refused);
+	assert.deepEqual(accounts.signIn({ ...identity, provider: "github", subject: "2" }), signed);
+	delete env.ALLOWED_EMAILS;
+	assert.deepEqual(accounts.migrateAccess(signed.user), { count: 0 });
+	env.ALLOWED_EMAILS = "other@example.org";
+	assert.equal((await setOwner("rescue@example.org")).status, 200);
+	assert.equal((await setOwner("@example.org")).status, 400);
+	const restarted = new Accounts({ storage: store }, env);
+	assert.equal(restarted.isAdmin(signed.user), false);
+	assert.equal(restarted.access(identity.email), "denied");
+	assert.equal(restarted.access("other@example.org"), "denied");
+	assert.equal(restarted.access("rescue@example.org"), "admin");
+	assert.ok(restarted.signIn({ ...identity, email: "rescue@example.org", subject: "3" }).user);
+});
+
+test("the operator can restore a previously revoked owner without reviving stale tokens or schedules", async () => {
+	const { a, one, shared, allow } = invitedPair();
+	const identity = { provider: "github", email: "a@example.org" };
+	const old = await one.registry.signedIn(identity, a);
+	await one.registry.scheduleSave(a, null, { ...daily, projectId: null, model: "opus", effort: "high", on: true, timezone: "UTC" });
+	allow(undefined);
+	assert.equal(await one.registry.authenticate(old), false);
+	shared.ACCOUNTS.getByName("main").setOwner(identity.email);
+	assert.equal(await one.registry.invited(), false);
+	const fresh = await one.registry.signedIn(identity, a);
+	assert.equal(await one.registry.authenticate(fresh), true);
+	assert.equal(await one.registry.authenticate(old), false);
+	assert.equal(one.registry.schedules()[0].settings.on, false);
+	allow(null);
+	assert.equal(await one.registry.authenticate(fresh), true);
+});
+
+test("migration preserves individual logins, freezes domain-only accounts for review and never reimports", async () => {
+	const { a, b, one, two, shared, allow } = invitedPair();
+	const accounts = shared.ACCOUNTS.getByName("main");
+	const alice = await one.registry.signedIn({ email: "a@example.org" }, a);
+	const bob = await two.registry.signedIn({ email: "b@example.org" }, b);
+	allow("A@example.org @example.org");
+	assert.equal(await one.registry.authenticate(alice), true);
+	await assert.rejects(two.registry.authenticate(bob), /domain/);
+	assert.equal(two.registryStore.kv.get("revoked"), undefined);
+	accounts.setOwner("owner@example.org");
+	const { user } = accounts.signIn({ email: "owner@example.org", subject: "owner", provider: "github" });
+	const guest = accounts.signIn({ email: "a@example.org", subject: "a", provider: "github" });
+	assert.ok(accounts.migrateAccess(guest.user).error);
+	assert.match(accounts.migrateAccess(user).error, /domain/);
+	allow("A@example.org, b@example.org a@example.org pending@example.org");
+	assert.deepEqual(accounts.migrateAccess(user), { count: 3 });
+	allow("new@example.org");
+	assert.equal(await one.registry.authenticate(alice), true);
+	assert.equal(await two.registry.authenticate(bob), true);
+	assert.equal(accounts.access("pending@example.org"), "invited");
+	assert.equal(accounts.access("new@example.org"), "denied");
+	accounts.ctx.storage.kv.put("invitations", "a@example.org");
+	await assert.rejects(one.registry.authenticate(alice), /Unreadable/);
+	assert.equal(accounts.access("owner@example.org"), "admin");
+	assert.throws(() => accounts.migrateAccess(user), /Unreadable/);
+	accounts.ctx.storage.kv.put("invitations", []);
+	allow("a@example.org, b@example.org");
+	assert.deepEqual(accounts.migrateAccess(user), { count: 0 });
+	assert.equal(await one.registry.authenticate(alice), false);
+	assert.equal(await two.registry.authenticate(bob), false);
+	assert.equal(accounts.access("owner@example.org"), "admin");
+});
+
+test("an unavailable lookup blocks web, workspace and a due schedule without revoking the account", async t => {
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	const { a, one, shared, allow } = invitedPair();
+	const { registry, registryStore, get, root } = one;
+	const secret = await registry.signedIn({ email: "a@example.org" }, a);
+	const schedule = await registry.scheduleSave(a, null, { ...daily, projectId: null, model: "opus", effort: "high", on: true, timezone: "UTC" });
+	const me = () => worker.fetch(new Request("https://h.example/api/me", { headers: { authorization: "Bearer " + a + "." + secret } }), shared, {});
+	now = schedule.next;
+	allow({});
+	assert.equal((await me()).status, 503);
+	const accounts = shared.ACCOUNTS.getByName("main");
+	const failure = t.mock.method(accounts, "access", () => { throw new Error("offline"); });
+	assert.equal((await me()).status, 503);
+	await assert.rejects(registry.reconcileAccess(a), /offline/);
+	assert.equal((await get(root).send(message("blocked"), root)).accepted, false);
+	await registry.alarm();
+	assert.equal(registryStore.kv.get("revoked"), undefined);
+	assert.equal(registry.schedules()[0].next, schedule.next);
+	assert.ok(registryStore.alarm > now);
+	assert.equal(registry.runsOf(schedule.id, Infinity, 10).length, 0);
+	failure.mock.restore();
+	allow("a@example.org");
+	assert.equal((await me()).status, 200);
+	now = registryStore.alarm;
+	await registry.alarm();
+	assert.equal(registry.runsOf(schedule.id, Infinity, 10)[0].state, "running");
+});
+
+test("removing the final invite invalidates tokens and disables due runs, including without a secret", async t => {
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	for (const empty of [undefined, "", "  ", " , ,\t"]) {
+		const { a, one, shared, allow } = invitedPair();
+		const { registry } = one;
+		const identity = { email: "a@example.org", provider: "google", subject: "a" };
+		const secret = await registry.signedIn(identity, a);
+		const schedule = await registry.scheduleSave(a, null, { ...daily, projectId: null, model: "opus", effort: "high", on: true, timezone: "UTC" });
+		now = schedule.next;
+		allow(empty);
+		assert.ok(shared.ACCOUNTS.getByName("main").signIn(identity).refused);
+		await registry.alarm();
+		assert.equal(registry.runsOf(schedule.id, Infinity, 10).length, 0);
+		assert.equal(registry.schedules()[0].settings.on, false);
+		assert.equal(await registry.authenticate(secret), false);
+		const checked = await worker.fetch(new Request("https://h.example/ops/access", { method: "POST", headers: { authorization: "Bearer " + shared.OPERATOR_KEY } }), shared, {});
+		assert.equal(checked.status, 200);
+		allow(identity.email);
+		assert.ok(await registry.signedIn(identity, a));
+		assert.equal(await registry.authenticate(secret), false);
+		assert.equal(registry.schedules()[0].next, null);
+	}
+});
 
 test("the same invitation gates web sign-in, native exchange and existing sessions, including after reinvitation", async t => {
 	const email = "guest@example.org", verifier = "v".repeat(43);
@@ -950,13 +1177,17 @@ test("the same invitation gates web sign-in, native exchange and existing sessio
 	assert.equal(await status(web), 200);
 	assert.equal(await status(native), 200);
 	assert.equal(accounts.users().length, 1);
-	env.ALLOWED_EMAILS = "owner@example.org";
+	env.ALLOWED_EMAILS = null;
+	assert.equal((await exchange(pending)).status, 503);
+	assert.equal(await status(native), 503);
+	assert.equal((await signIn()).headers.get("location"), "/signin?error=failed");
+	delete env.ALLOWED_EMAILS;
 	assert.equal((await exchange(pending)).status, 400);
 	assert.equal(await status(web), 401);
 	assert.equal(await status(native), 401);
 	env.ALLOWED_EMAILS = email;
 	await signIn();
-	assert.equal(registry.invited(), true);
+	assert.equal(await registry.invited(), true);
 	assert.equal(await status(web), 401);
 	assert.equal(await status(native), 401);
 });
@@ -1034,7 +1265,7 @@ test("a session alarm stops work after removal without a browser request or oper
 	await f.registry.signedIn({ provider: "github", email: "removed@example.org" }, "owner");
 	await f.get(f.root).send(message("first"), f.root);
 	await f.get(f.root).send(message("later"), f.root);
-	f.env.ALLOWED_EMAILS = "other@example.org";
+	delete f.env.ALLOWED_EMAILS;
 	await f.restart().alarm();
 	assert.equal(f.get(f.root).reply().state, "stopped");
 	assert.equal(f.machine().running, false);
@@ -1047,7 +1278,7 @@ test("the scheduled check reaches an inactive account without snapshot cleanup o
 	const profile = { provider: "google", email: "a@example.org" };
 	const secret = await one.registry.signedIn(profile, a);
 	const schedule = await one.registry.scheduleSave(a, null, { ...daily, projectId: null, model: "opus", effort: "high", on: true, timezone: "UTC" });
-	allow("b@example.org");
+	allow(undefined);
 	const pending = [];
 	await worker.scheduled({}, shared, { waitUntil: p => pending.push(p) });
 	await Promise.all(pending);
@@ -1057,6 +1288,18 @@ test("the scheduled check reaches an inactive account without snapshot cleanup o
 	assert.equal(one.registry.schedules().find(s => s.id === schedule.id).next, null);
 });
 
+for (const Agent of [Gemini, Codex]) test(`${Agent.name} setup checks the invitation even while the browser is idle`, async () => {
+	const { request, env, runner, gemini: agent, user } = await personalRunner(Agent);
+	await request(Agent === Codex ? "codex" : "gemini", {});
+	assert.equal(runner.running, true);
+	delete env.ALLOWED_EMAILS;
+	await agent.alarm();
+	assert.equal(runner.running, false);
+	const setup = Agent === Codex ? agent.prepareCodex(user, false) : agent.open(user);
+	assert.equal((await setup).step, "refused");
+	assert.equal(runner.running, false);
+});
+
 test("an open setup terminal ends when the account loses access", async () => {
 	const { a, one, allow } = invitedPair();
 	await one.registry.signedIn({ provider: "google", email: "a@example.org" }, a);
@@ -1064,10 +1307,23 @@ test("an open setup terminal ends when the account loses access", async () => {
 	const { path } = await one.claude.prepareClaude(a);
 	assert.ok(path);
 	assert.equal(one.home.running, true);
-	allow("b@example.org");
+	allow(undefined);
+	assert.equal((await one.claude.fetch(new Request("https://h.example" + path))).status, 404);
 	await one.claude.alarm();
 	assert.equal(one.home.running, false);
 	assert.equal((await one.claude.fetch(new Request("https://h.example" + path))).status, 404);
+});
+
+test("Slack waits for a temporary invitation failure before dispatch", async t => {
+	const { one, env, link, tick, mention, sessions } = await slackFixture(t);
+	await link(one);
+	await mention("2.0", "Check the PR");
+	env.ALLOWED_EMAILS = null;
+	await tick();
+	assert.deepEqual(sessions(), []);
+	env.ALLOWED_EMAILS = "me@example.org";
+	await tick();
+	assert.equal(sessions().length, 1);
 });
 
 test("removing the Slack owner cancels the linked thread's entire inbox, even after reinvitation", async t => {
@@ -2919,11 +3175,12 @@ test("thread follow-ups queue; patches travel only between the linked pair, in s
 
 test("dictation requires a connected account and hands Whisper only a bounded mono recording", async () => {
 	const user = crypto.randomUUID();
-	const accounts = new Accounts({ storage: storage() }, {});
+	const accounts = new Accounts({ storage: storage() }, { ALLOWED_EMAILS: "person@example.org" });
 	let calls = 0, text = "  Run npm test.  ";
 	const pcm = new Uint8Array(32000).fill(19);
 	const env = {
 		MCP_KEY: "aa".repeat(32),
+		SPENDING: spending(),
 		ACCOUNTS: { getByName: () => accounts },
 		CLAUDE: { getByName: () => ({ info: () => null }) },
 		REGISTRY: { getByName: () => registry },
@@ -2970,4 +3227,226 @@ test("dictation requires a connected account and hands Whisper only a bounded mo
 	assert.equal((await post()).status, 429);
 	assert.equal(calls, 3);
 	assert.deepEqual(await registry.list(), []);
+});
+
+// Two independent account registries share one persistent ledger, just as in production.
+function metered(t) {
+	let now = Date.parse("2027-01-08T18:00:00Z");
+	t.mock.method(Date, "now", () => now);
+	const env = { BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "private" };
+	const ctx = { storage: storage() };
+	let instance = new Spending(ctx, env);
+	const binding = { getByName: () => instance };
+	const plan = { rate_plan: { id: "workers_paid" }, price: 5, currency: "USD", current_period_start: "2027-01-01T12:00Z", current_period_end: "2027-02-01T12:00Z" };
+	const charge = { BillingCurrency: "USD", ServiceName: "Containers", ChargePeriodStart: "2027-01-07", BilledCost: 1 };
+	const data = { missing: false, down: false };
+	t.mock.method(globalThis, "fetch", async url => {
+		assert.ok(url.startsWith("https://api.cloudflare.com/"));
+		if (data.down) return new Response(null, { status: 503 });
+		const rows = data.missing ? [] : [{ BillingPeriodStart: plan.current_period_start, ...charge }];
+		return Response.json({ success: true, result: url.endsWith("billable-usage") ? rows : [plan] });
+	});
+	return { env, binding, data, plan, charge, get ledger() { return instance; }, restart() { instance = new Spending(ctx, env); }, at(iso) { now = Date.parse(iso); } };
+}
+
+test("the spending limit is owner-only and requires explicit, integral cents or null", async t => {
+	const m = metered(t);
+	const identity = { name: "Owner", email: "a@example.org", provider: "google", subject: "a" };
+	const accounts = new Accounts({ storage: storage() }, m.env);
+	accounts.setOwner(identity.email);
+	const { user: owner } = accounts.signIn(identity);
+	const f = family(owner);
+	Object.assign(f.env, m.env, { SPENDING: m.binding, ACCOUNTS: { getByName: () => accounts } });
+	const secret = await f.registry.signedIn(identity, owner);
+	const put = (body, origin = "https://h.example") => worker.fetch(new Request("https://h.example/api/billing", {
+		method: "PUT", headers: { origin, authorization: "Bearer " + owner + "." + secret }, body: JSON.stringify(body),
+	}), f.env, {});
+	const get = path => worker.fetch(new Request("https://h.example/api/" + path, {
+		headers: { authorization: "Bearer " + owner + "." + secret },
+	}), f.env, {});
+	assert.equal((await (await get("me")).json()).billing, true);
+	assert.equal((await (await get("billing")).json()).spending.limitCents, null);
+	for (const limitCents of [-1, 1.2, "30", undefined, 10000000000]) assert.equal((await put({ limitCents })).status, 400);
+	assert.equal((await put({ limitCents: 700 }, "https://other.example")).status, 403);
+	assert.equal((await (await put({ limitCents: 0 })).json()).spending.limitCents, 0);
+	// A previously authorized browser cannot change the limit after losing the role.
+	m.env.ALLOWED_EMAILS = identity.email;
+	accounts.setOwner("other@example.org");
+	assert.equal((await (await get("me")).json()).billing, false);
+	assert.equal((await get("billing")).status, 404);
+	f.env.BILLING_USER_ID = owner;
+	const viewer = await (await get("me")).json();
+	assert.equal(viewer.billing, true);
+	assert.equal(viewer.billingReadOnly, true);
+	const report = await (await get("billing")).json();
+	assert.equal(report.total, 6);
+	assert.equal(report.spending, undefined);
+	assert.equal((await put({ limitCents: null, email: "admin@example.org", role: "admin" })).status, 404);
+	const outage = t.mock.method(accounts, "isAdmin", () => { throw new Error("unavailable"); });
+	assert.equal((await get("billing")).status, 503);
+	assert.equal((await put({ limitCents: null })).status, 503);
+	outage.mock.restore();
+	delete f.env.ACCOUNTS;
+	assert.equal((await put({ limitCents: null })).status, 503);
+	assert.match(await m.ledger.reserve([]), /shared spending limit/);
+	f.env.ACCOUNTS = { getByName: () => accounts };
+	accounts.setOwner(identity.email);
+	assert.equal((await put({ limitCents: null })).status, 200);
+	assert.equal(await m.ledger.reserve([]), undefined);
+	// Full revocation invalidates the login before the billing handler runs.
+	accounts.setOwner("other@example.org");
+	delete m.env.ALLOWED_EMAILS;
+	assert.equal((await get("billing")).status, 401);
+	assert.equal((await put({ limitCents: 100 })).status, 401);
+	assert.equal((await m.ledger.billing()).spending.limitCents, null);
+});
+
+test("two accounts race for the last workspace and private runner, then a late charge stops the winner after restart", async t => {
+	const m = metered(t);
+	const pair = [family("a"), family("b")];
+	for (const f of pair) f.env.SPENDING = m.binding;
+	await m.ledger.billing(615); // $6 reported. One turn reserves about $0.104.
+	m.at("2027-01-08T18:08Z"); // requests share the in-flight refresh
+	const send = f => f.get(f.root).send(message("start"), f.root);
+	const results = await Promise.all(pair.map(send));
+	assert.equal(results.filter(r => r.accepted).length, 1);
+	const loser = pair.find(f => !f.home.running), winner = pair.find(f => f.home.running);
+	assert.equal(loser.machine().running, false);
+	assert.match(results.find(r => !r.accepted).reason, /01 Feb 2027 12:00:00 GMT/);
+	m.restart();
+	const first = (await m.ledger.billing()).spending;
+	assert.ok(first.cloud > 0.10 && first.cloud < 0.11);
+	assert.equal((await send(loser)).accepted, false);
+	assert.deepEqual((await m.ledger.billing()).spending, first);
+	assert.equal((await send(winner)).queued, true);
+	m.charge.BilledCost = 1.10;
+	m.at("2027-01-08T18:14Z");
+	const session = winner.restart();
+	await session.alarm();
+	await winner.claude.alarm();
+	assert.equal(winner.machine().running, false);
+	assert.equal(winner.home.running, false);
+	assert.equal((await session.view()).running, false);
+	assert.equal(session.snapshotId(), "disk");
+	assert.ok(winner.events().some(e => e.type === "harness.notice" && /shared spending/.test(e.message)));
+	assert.ok(winner.events().some(e => e.type === "harness.unqueued"));
+	assert.deepEqual(winner.machine().cli.launches, ["start"]);
+	assert.equal((await m.ledger.billing()).total, 6.1);
+	await m.ledger.billing(700);
+	assert.equal((await send(loser)).accepted, true);
+});
+
+test("stale, pending, regressing and unavailable charges fail closed, including at rollover", async t => {
+	const m = metered(t);
+	m.data.missing = true;
+	assert.match((await m.ledger.billing(1300)).spending.pause, /billing/);
+	m.data.missing = false;
+	m.charge.ChargePeriodStart = "2027-01-05";
+	assert.match((await m.ledger.billing()).spending.pause, /billing/);
+	m.charge.ChargePeriodStart = "2027-01-07";
+	assert.equal((await m.ledger.billing()).spending.pause, undefined);
+	assert.equal(await m.ledger.reserve([{ storage: true }]), undefined);
+	m.data.down = true;
+	m.at("2027-01-08T18:06Z");
+	assert.match(await m.ledger.reserve([]), /billing/);
+	assert.equal((await m.ledger.billing()).total, 6);
+	m.data.down = false;
+	m.charge.BilledCost = 0;
+	assert.match((await m.ledger.billing()).spending.pause, /billing/);
+	m.charge.BilledCost = 1.5;
+	m.charge.ChargePeriodStart = "2027-01-10";
+	m.at("2027-01-10T20:00Z");
+	assert.equal((await m.ledger.billing()).spending.cloud, 0);
+	assert.equal(await m.ledger.reserve([{ mac: "finished" }]), undefined);
+	m.ledger.closeMac("finished");
+	m.at("2027-02-01T11:45Z");
+	m.charge.ChargePeriodStart = "2027-01-31";
+	assert.equal(await m.ledger.reserve([{ mac: "active" }]), undefined);
+	m.at("2027-02-01T12:16Z");
+	assert.match(await m.ledger.reserve([]), /billing/);
+	m.plan.current_period_start = m.plan.current_period_end;
+	m.plan.current_period_end = "2027-03-01T12:00Z";
+	m.charge.ChargePeriodStart = "2027-02-01";
+	m.charge.BilledCost = 0;
+	m.restart();
+	const { spending } = await m.ledger.billing();
+	assert.equal(spending.resetAt, Date.parse(m.plan.current_period_end));
+	assert.equal(spending.limitCents, 1300);
+	assert.equal(spending.committed, 10.49); // Closed January lease dropped, active lease retained.
+	assert.equal(await m.ledger.reserve([]), undefined);
+	assert.match(await m.ledger.reserve([{ mac: "active" }]), /shared spending/);
+	m.ledger.closeMac("active");
+	assert.equal((await m.ledger.billing()).spending.mac, 2.79);
+});
+
+test("paused work cannot start a project builder, provider setup or operator machine", async t => {
+	const m = metered(t);
+	await m.ledger.billing(0);
+	const f = family();
+	f.env.SPENDING = m.binding;
+	const project = f.registry.saveProject(null, { name: "Tools", repo: "acme/tools", branch: "main", accountCheckout: false, archived: false });
+	const builder = f.get("builder");
+	await builder.projectBase("owner", project);
+	await builder.alarm();
+	assert.equal(f.machine("builder").options, undefined);
+	f.privateStore.kv.delete("home");
+	await assert.rejects(f.claude.prepareClaude("owner"), /shared spending/);
+	assert.equal(f.home.options, undefined);
+	await assert.rejects(f.get(f.root).shell("true", 500), /shared spending/);
+	assert.equal(f.machine().options, undefined);
+});
+
+test("a denied Mac create or extension never reaches Namespace and stop remains available", async t => {
+	const f = await macSession(t);
+	let denied = true;
+	f.env.SPENDING = { getByName: () => ({
+		reserve: costs => denied && costs.some(c => c.mac) ? "Paid work is paused by the shared spending limit." : undefined,
+		closeMac() {},
+	}) };
+	assert.match(await (await f.run()).text(), /shared spending/);
+	assert.deepEqual(f.methods, []);
+	denied = false;
+	f.instance.metadata.deadline = new Date(Date.now() + 60000);
+	assert.equal((await f.run()).status, 200);
+	denied = true;
+	await f.restart(f.id).alarm();
+	assert.equal(f.methods.includes("ExtendInstance"), false);
+	assert.equal(f.methods.at(-1), "DestroyInstance");
+	assert.equal(f.store(f.id).get("mac"), undefined);
+});
+
+test("a lowered limit blocks threads and scheduled work while a runner alarm saves the parent", async t => {
+	const m = metered(t);
+	const f = family();
+	f.env.SPENDING = m.binding;
+	await f.registry.signedIn({ name: "Owner", email: "me@example.org", provider: "google" }, "owner");
+	const schedule = await f.registry.scheduleSave("owner", null, { ...daily, projectId: null, model: "opus", effort: "high", on: true, timezone: "UTC" });
+	await f.get(f.root).send(message("work"), f.root);
+	await m.ledger.billing(0);
+	const child = await f.api(f.root, "", batch[0]);
+	assert.equal(child.status, 409);
+	assert.match((await child.json()).error, /shared spending/);
+	const run = await f.registry.scheduleRun(schedule.id);
+	assert.equal(run.state, "failed");
+	assert.match(run.reason, /shared spending/);
+	await f.claude.alarm();
+	assert.equal(f.home.running, false);
+	await f.get(f.root).alarm();
+	assert.equal(f.machine().running, false);
+	assert.equal(f.get(f.root).snapshotId(), "disk");
+	assert.equal(f.get(f.root).reply().state, "stopped");
+	await f.get(f.root).erase();
+});
+
+test("failed spending RPCs deny new work while stop and cleanup still run", async () => {
+	const f = family();
+	const session = f.get(f.root);
+	await session.send(message("start"), f.root);
+	f.env.SPENDING = { getByName() { throw new Error("outage"); } };
+	assert.match((await session.send(message("queue"), f.root)).reason, /billing/);
+	assert.deepEqual(await session.stop(), { stopping: true });
+	await session.alarm();
+	assert.equal(session.snapshotId(), "disk");
+	assert.equal(f.machine().running, false);
+	await session.erase();
 });

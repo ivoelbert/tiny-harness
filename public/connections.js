@@ -26,7 +26,7 @@ const hostOf = (address) => {
 
 const byProject = new Map();
 const pathFor = (scope) => scope ? `?project=${encodeURIComponent(scope)}` : "";
-const serversFor = (scope) => scope ? byProject.get(scope) ?? [] : state.servers;
+const serversFor = (scope) => scope ? byProject.get(scope) ?? [] : state.servers ?? [];
 export const sessionServers = () => serversFor(state.current.setup?.scope);
 const usableServers = () => sessionServers().filter((server) => !server.builtin || server.oauth.signedIn);
 export const enabledServers = (choice) => usableServers().filter(({ name }) => choice.on ? choice.on.includes(name) : !choice.off.includes(name));
@@ -68,7 +68,7 @@ export function renderSessionMcp() {
 			return item;
 		}),
 	);
-	const count = state.servers.filter((s) => !s.builtin || s.oauth.signedIn).length;
+	const count = state.servers?.filter((s) => !s.builtin || s.oauth.signedIn).length ?? 0;
 	$("mcp-count").hidden = !count;
 	$("mcp-count").textContent = String(count);
 }
@@ -258,6 +258,7 @@ export function loadSessionServers() {
 }
 
 export function openConnections(notice, project = null) {
+	if (!project && !state.servers) return toast("Retry loading account connections first.", "alert");
 	managing = project?.id;
 	form.reset();
 	nameTyped = false;

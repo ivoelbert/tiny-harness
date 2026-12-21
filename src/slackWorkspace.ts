@@ -231,7 +231,6 @@ export class Slack extends DurableObject<Env> {
 		};
 		const done = () => this.sql.exec("UPDATE inbox SET state = 'done', data = '' WHERE id = ?", id);
 		try {
-			if (!await registry.invited()) return this.cancelPending(user);
 			if (job.state === "sent") {
 				// Read only the Slack-requested turn. Later messages sent in the app stay private.
 				const { project, session, turn, progress }: Delivery = JSON.parse(job.data);
@@ -374,6 +373,10 @@ export class Slack extends DurableObject<Env> {
 		const jobs = this.sql.exec<Job>(`SELECT * FROM inbox WHERE rowid IN (${HEADS}) AND retry <= ? ORDER BY rowid`, Date.now()).toArray();
 		if (jobs.length) {
 			await this.ctx.storage.setAlarm(Date.now() + 15_000);
+			// Leave the inbox intact for the next alarm if access cannot be checked.
+			const invited = await this.env.REGISTRY.getByName(current.user).invited().catch(() => undefined);
+			if (invited === undefined) return;
+			if (!invited) return this.cancelPending(current.user);
 			const token = await this.token(current);
 			await Promise.all(jobs.map(job => this.process(job, current, token)));
 		}

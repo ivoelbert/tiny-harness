@@ -301,7 +301,11 @@ export function resumePicker() {
 }
 
 function pickRepo() {
-	const github = state.servers.find((s) => s.name === "github");
+	const github = state.servers?.find((s) => s.name === "github");
+	if (!github) {
+		$("project-error").textContent = "Couldn’t load the GitHub connection. Retry loading account connections first.";
+		return;
+	}
 	const connected = github.oauth.signedIn;
 	const mine = [];
 	let next = connected ? 1 : null;
@@ -390,7 +394,8 @@ export function showSetup() {
 	line(choose ? "Repository" : "Started from", setup?.repo ? setup.repo + (choose ? "" : ` · ${setup.branch}`) : "Empty workspace");
 	if (setup?.instructions) line("Instructions", setup.instructions);
 	line("Model and effort", modelText(current) || "Unavailable");
-	line(`Connections · ${projectOf(setup?.scope)?.name ?? "Account"}`, enabledServers(current.connections).map(titleOf).join(", ") || "None");
+	const connections = !setup?.scope && !state.servers ? "Unavailable" : enabledServers(current.connections).map(titleOf).join(", ") || "None";
+	line(`Connections · ${projectOf(setup?.scope)?.name ?? "Account"}`, connections);
 	$("branch").parentNode.hidden = $("branch").disabled = !choose;
 	$("branch").value = setup?.branch ?? "";
 	$("branch-error").textContent = "";

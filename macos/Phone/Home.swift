@@ -226,7 +226,7 @@ private struct AccountMenu: View {
 			Section([profile?.name, profile?.email].compactMap { $0 }.joined(separator: " · ")) {
 				Button("AI Providers…", systemImage: "sparkles") { app.sheet = .plans }
 				Button("Connections…", systemImage: "powerplug") { app.sheet = .connections(nil) }
-				if app.me?.billing == true { Button("Debug…", systemImage: "chart.bar") { app.sheet = .billing } }
+				if app.me?.billing == true { Button("Spending…", systemImage: "chart.bar") { app.sheet = .billing } }
 				Picker("Appearance", systemImage: "circle.lefthalf.filled", selection: $shell.appearance) {
 					Text("Auto").tag("auto")
 					Text("Light").tag("light")

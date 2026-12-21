@@ -2,7 +2,7 @@
 // their projects, sessions, MCP servers and schedules, and the session that is open. `view` is "schedules" while the
 // calendar takes the open session's place. A session with `run` set is a schedule's run that nobody wrote in: it
 // is filed under Scheduled runs until a reply moves it into its project.
-export const state = { me: null, projects: [], project: null, sessions: [], servers: [], schedules: [], current: null, view: "session" };
+export const state = { me: null, projects: [], project: null, sessions: [], servers: null, schedules: null, current: null, view: "session" };
 export const listed = (id) => state.sessions.find((s) => s.id === id);
 export const familyRoot = (row) => row?.parentId ? listed(row.parentId) : row;
 // Restore the parent first, even when a thread has its own archive deadline.

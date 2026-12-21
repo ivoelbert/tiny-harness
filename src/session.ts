@@ -15,7 +15,9 @@ import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR } from "./process";
 import { MACHINES, type Project, type Setup } from "./projects";
 import { MAC_PROMPT, MAC_REQUEST_PROMPT, readerPrompt, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
-import { allowedEmails, canWork } from "./signin";
+import { canWork } from "./signin";
+import { savedDisk, type SavedDisk } from "./snapshots";
+import { closeMac, reserve, runnerCost, spendingRefusal } from "./spending";
 import { privateHome } from "./runner";
 import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal, type StoredSecret } from "./secrets";
 import { replyOf, type ThreadReply } from "./threads";
@@ -133,8 +135,10 @@ export class Session extends DurableObject<Env> {
 		if (ctx.container?.running) {
 			void ctx.blockConcurrencyWhile(async () => {
 				await this.intercept();
-				await this.container.setInactivityTimeout(INACTIVITY_MS);
-				await this.trustCa();
+				if (!await reserve(this.env, this.workspaceCost())) {
+					await this.container.setInactivityTimeout(INACTIVITY_MS);
+					await this.trustCa();
+				} else await this.ctx.storage.setAlarm(Date.now());
 			});
 		}
 	}
@@ -146,6 +150,8 @@ export class Session extends DurableObject<Env> {
 		const owner = this.owner();
 		if (!owner || !await canWork(this.env, owner)) return { accepted: false, reason: "This session is unavailable." };
 		if (planFor(message.model)?.id !== this.provider()) return { accepted: false, reason: "Start a new session to change providers." };
+		const paused = await reserve(this.env);
+		if (paused) return { accepted: false, reason: paused };
 		if (this.turn && message.queue && !message.receipt) return this.enqueueMessage(message);
 		return this.exclusive(async () => {
 			// Serialize duplicate peer requests with admission, including a cold start that lost its response.
@@ -156,6 +162,8 @@ export class Session extends DurableObject<Env> {
 			await this.settle();
 			if (this.turn) return { accepted: false, reason: "A turn is running. Stop it or wait for it to finish." };
 
+			const reason = await this.reserveTurn(user);
+			if (reason) return { accepted: false, reason };
 			const n = (this.kv.get<number>("turns") ?? 0) + 1;
 			const setup = this.kv.get<Setup>("setup");
 			// If the first machine stopped before its first snapshot, the replacement needs a checkout too.
@@ -167,8 +175,9 @@ export class Session extends DurableObject<Env> {
 				try {
 					await this.checkout(user, setup);
 				} catch (error) {
-					this.problem("checkout", error);
 					if (this.container.running) await this.container.destroy();
+					if (spendingRefusal(error)) return { accepted: false, reason: error.message };
+					this.problem("checkout", error);
 					return { accepted: false, code: "checkout", reason: `Couldn’t start the workspace for ${setup.repo} on ${setup.branch}. Try again.` };
 				}
 			}
@@ -381,9 +390,17 @@ export class Session extends DurableObject<Env> {
 	}
 
 	savedDisks() {
-		const disks = this.sql.exec<{ disk: string }>("SELECT disk FROM forks WHERE until > ?", Date.now()).toArray().map(row => row.disk);
-		const current = this.snapshotId();
-		if (current) disks.push(current);
+		const disks: SavedDisk[] = this.sql.exec<{ disk: string }>("SELECT disk FROM forks WHERE until > ?", Date.now()).toArray().map(row => row.disk);
+		const current = this.kv.get<ContainerSnapshot>("snapshot");
+		if (current) {
+			let savedAt = this.kv.get<number>("savedAt");
+			// A newly forked session shares the source save until it makes one of its own.
+			if (savedAt === undefined) {
+				const [point] = this.sql.exec<{ until: number }>("SELECT until FROM forks WHERE disk = ? LIMIT 1", current.id).toArray();
+				if (point) savedAt = point.until - 30 * DAY_MS;
+			}
+			disks.push(savedDisk(current.id, savedAt));
+		}
 		return disks;
 	}
 
@@ -394,6 +411,8 @@ export class Session extends DurableObject<Env> {
 			const points = this.sql.exec<ForkPoint>("SELECT * FROM forks WHERE turn <= ? AND until > ? ORDER BY turn", turn, Date.now()).toArray();
 			const point = points.at(-1);
 			if (this.owner() !== user || point?.turn !== turn) return false;
+			const reason = await reserve(this.env, { storage: true });
+			if (reason) throw new Error(reason);
 			const target = this.env.SESSION.getByName(destination);
 			// An inline message can be visible before the reply but belong to a later turn.
 			const later = new Set(this.sql.exec<{ followup: string }>(`
@@ -688,6 +707,8 @@ export class Session extends DurableObject<Env> {
 	async checkCodex() {
 		if (this.owner() || this.container.running || this.turn || this.snapshotId()) throw new Error("Expected a fresh machine.");
 		try {
+			const reason = await reserve(this.env, this.workspaceCost("standard-1"));
+			if (reason) throw new Error(reason);
 			this.container.start({ image: this.container.images.codex, instance: "standard-1", enableInternet: false, entrypoint: ["tini", "--", "sleep", "infinity"] });
 			await this.container.setInactivityTimeout(120_000);
 			const version = await this.run("codex --version", [], { timeoutMs: 120_000 });
@@ -744,13 +765,16 @@ export class Session extends DurableObject<Env> {
 	// and, unless a turn runs meanwhile, is stopped again later without being saved, so looking around never
 	// changes what the next turn starts from.
 	async shell(command: string, timeoutMs: number): Promise<{ exitCode: number; text: string }> {
-		if (!this.owner()) throw new Error("No such session.");
+		const user = this.owner();
+		if (!user || !await canWork(this.env, user)) throw new Error("This session is unavailable.");
 		await this.exclusive(async () => {
+			const reason = await reserve(this.env, this.workspaceCost());
+			if (reason) throw new Error(reason);
 			if (this.container.running) return;
 			await this.ensureContainer();
 			this.kv.put("inspectOnly", true);
 			this.kv.put("idleSince", Date.now());
-			if (!this.turn) await this.ctx.storage.setAlarm(Date.now() + IDLE_STOP_MS);
+			if (!this.turn) await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
 		});
 		return this.run(command, [], { cwd: "/workspace", timeoutMs });
 	}
@@ -769,6 +793,8 @@ export class Session extends DurableObject<Env> {
 		if (user !== this.owner() || !await canWork(this.env, user)) return;
 		const turn = this.turn;
 		if (!key || !this.container.running || !turn || turn.runnerKey !== key || turn.stopping || turn.waiting || turn.runnerDone) return;
+		const reason = await reserve(this.env);
+		if (reason) return { isError: true, content: [{ type: "text", text: reason }] };
 		const attachment = /^view-(attachments(?: [0-9a-f-]{36})?)$/.exec(command.trim());
 		if (attachment && this.provider() === "gemini") {
 			const images = this.kv.get<string[]>(attachment[1]);
@@ -836,7 +862,7 @@ export class Session extends DurableObject<Env> {
 		const user = this.owner();
 		const setup = this.kv.get<Setup>("setup");
 		const id = this.kv.get<string>("name");
-		if (!user || !macToken(this.env, user) || !id || !setup?.scope || setup.reader) return;
+		if (!user || !macToken(this.env, user) || !id || !setup?.scope || setup.reader || !await canWork(this.env, user)) return;
 		return this.env.REGISTRY.getByName(user).macAccess(setup.scope, id);
 	}
 
@@ -885,6 +911,7 @@ export class Session extends DurableObject<Env> {
 			if (!token) return false;
 			try {
 				await new Namespace(token).destroy(lease.instanceId);
+				await closeMac(this.env, lease.tag);
 			} catch {
 				return false; // The alarm retries even if the Linux container has stopped.
 			}
@@ -928,6 +955,9 @@ export class Session extends DurableObject<Env> {
 		const lease = this.mac ??= { tag: crypto.randomUUID(), used: Date.now() };
 		this.touchMac(lease);
 		try {
+			const reason = lease.instanceId ? await reserve(this.env) : await reserve(this.env, { mac: lease.tag });
+			if (reason) throw new MacError(reason);
+			if (lease.stopping || this.mac !== lease || this.turn !== turn || turn.stopping) throw new MacError("Mac stopped.");
 			if (!lease.ready) {
 				this.append({ type: "harness.mac", state: "starting" });
 				if (!lease.instanceId) {
@@ -967,6 +997,13 @@ export class Session extends DurableObject<Env> {
 		if (lease.stopping || expired || idle || !(await this.macAccess())?.enabled) {
 			if (this.mac === lease) await this.stopMac();
 		} else if (this.mac === lease && lease.ready && lease.ready.deadline - Date.now() < 20 * 60_000) {
+			const reason = await reserve(this.env, { mac: lease.tag });
+			if (this.mac !== lease || lease.stopping) return;
+			if (reason) {
+				this.append({ type: "harness.notice", message: reason });
+				await this.stopMac();
+				return;
+			}
 			const deadline = await new Namespace(macToken(this.env, this.owner())!).extend(lease.ready.instanceId);
 			if (this.mac === lease) {
 				lease.ready.deadline = deadline;
@@ -1029,6 +1066,15 @@ export class Session extends DurableObject<Env> {
 		return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" } });
 	}
 
+	// Preserve the transcript and disk. Stop paths and their final snapshots do
+	// not require admission, even when the ledger itself is unreachable.
+	async pauseSpending(reason: string, key?: string) {
+		if (key && this.turn?.runnerKey !== key) return;
+		if (this.turn && !this.turn.stopping) this.append({ type: "harness.notice", message: reason });
+		await this.stop(key);
+		await this.endIdlePeriod();
+	}
+
 	async alarm(): Promise<void> {
 		const build = this.kv.get<Build>("build");
 		if (build) return this.prebuild(build);
@@ -1036,6 +1082,11 @@ export class Session extends DurableObject<Env> {
 		try {
 			const user = this.owner();
 			if (user && !await canWork(this.env, user)) await this.revoke();
+			if (this.container.running || this.mac || this.turn) {
+				const reason = this.turn && !this.turn.waiting && !this.turn.stopping && user
+					? await this.reserveTurn(user, false) : await reserve(this.env);
+				if (reason) await this.pauseSpending(reason);
+			}
 			await this.exclusive(() => this.tick());
 			await this.maintainMac();
 			if (this.mac && !this.turn) await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
@@ -1070,7 +1121,7 @@ export class Session extends DurableObject<Env> {
 		}
 		if (this.turn) {
 			await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
-			if (!this.turn.waiting && this.container.running) await this.container.setInactivityTimeout(INACTIVITY_MS);
+			if (!this.turn.waiting && !this.turn.stopping && this.container.running) await this.container.setInactivityTimeout(INACTIVITY_MS);
 			// A stalled tail is not evidence that the command is still running.
 			await this.settle();
 			this.follow();
@@ -1080,7 +1131,7 @@ export class Session extends DurableObject<Env> {
 		const due = (this.kv.get<number>("idleSince") ?? 0) + IDLE_STOP_MS;
 		if (Date.now() < due) {
 			// Background jobs can outlive the turn that launched them.
-			await this.ctx.storage.setAlarm(allowedEmails(this.env) ? Math.min(due, Date.now() + 60_000) : due);
+			await this.ctx.storage.setAlarm(Math.min(due, Date.now() + 60_000));
 			return;
 		}
 		if (!this.kv.get<boolean>("inspectOnly")) await this.snapshot();
@@ -1223,6 +1274,13 @@ export class Session extends DurableObject<Env> {
 		// A completion or thread wake can beat the next alarm. Never dequeue after removal.
 		if (!turn.stopping && (turn.watch || pending()) && !await canWork(this.env, this.owner()!)) turn.stopping = true;
 		if (turn.stopping && this.container.running) await this.run("if [ -x /usr/local/bin/tiny ]; then /usr/local/bin/tiny job stop --all; fi", []);
+		if (!turn.stopping && exitCode === 0 && (resume || pending())) {
+			const reason = await this.reserveTurn(this.owner()!);
+			if (reason) {
+				error = reason;
+				exitCode = 1;
+			}
+		}
 		const ok = exitCode === 0 && !turn.stopping;
 		const next = ok ? pending() : undefined;
 		if (ok && turn.watch && !next && !resume) {
@@ -1293,6 +1351,11 @@ export class Session extends DurableObject<Env> {
 
 	private async prebuild(build: Build): Promise<void> {
 		const { user, source } = build;
+		// A builder has no session tick while its five-minute clone runs.
+		const stop = new AbortController();
+		const check = setInterval(async () => {
+			if (await reserve(this.env)) stop.abort();
+		}, TURN_TICK_MS);
 		try {
 			if (!await canWork(this.env, user)) return;
 			// A queued request may have come from a session whose project has since changed.
@@ -1302,7 +1365,7 @@ export class Session extends DurableObject<Env> {
 			if (this.container.running) await this.container.destroy();
 			await this.ensureContainer(undefined, machine);
 			await this.container.interceptOutboundHttp(GIT_HOST, this.ctx.exports.GitEgress({ props: { user, repo: source.repo, github: source.accountCheckout } }));
-			const result = await this.run(PREBUILD, [source.repo], { cwd: "/workspace", timeoutMs: 300_000 });
+			const result = await this.run(PREBUILD, [source.repo], { cwd: "/workspace", timeoutMs: 300_000, signal: stop.signal });
 			if (result.exitCode !== 0) throw new Error(`Clone exited with ${result.exitCode}`);
 			const snapshot = await this.container.snapshotContainer({ name: `tiny-harness-project-${Date.now()}` });
 			this.kv.put<Base>("base", { at: Date.now(), image: this.container.images.base, snapshot: snapshot.id, machine });
@@ -1310,6 +1373,7 @@ export class Session extends DurableObject<Env> {
 		} catch (error) {
 			this.problem("prebuild", error);
 		} finally {
+			clearInterval(check);
 			if (this.container.running) await this.container.destroy();
 		}
 	}
@@ -1370,10 +1434,22 @@ export class Session extends DurableObject<Env> {
 		if (result.exitCode !== 0) this.problem("certificate authority", result.text.slice(0, 500));
 	}
 
+	private workspaceCost(machine = this.machine()) {
+		return { machine, key: machine + ":" + this.ctx.id.toString() };
+	}
+
+	private reserveTurn(user: string, starting = true) {
+		const provider = this.provider();
+		const runner = runnerCost(provider, privateHome(this.env, provider).idFromName(user).toString());
+		return starting ? reserve(this.env, this.workspaceCost(), runner, { storage: true }) : reserve(this.env, this.workspaceCost(), runner);
+	}
+
 	// Starts the container from the last saved state, or from the image for a new session.
 	// A saved state that fails to restore is an error: starting from the image instead would silently drop the user's files.
 	private async ensureContainer(base?: string, machine = this.machine()): Promise<void> {
 		const container = this.container;
+		const reason = await reserve(this.env, this.workspaceCost(machine));
+		if (reason) throw new Error(reason);
 		if (container.running) return;
 		await this.intercept();
 		const pending = this.temporarySecrets();
@@ -1407,12 +1483,13 @@ export class Session extends DurableObject<Env> {
 		this.kv.put("savedAt", started);
 	}
 
-	private async run(script: string, args: string[], options: { stdin?: string; cwd?: string; timeoutMs?: number; env?: Record<string, string> } = {}): Promise<{ exitCode: number; text: string }> {
+	private async run(script: string, args: string[], options: { stdin?: string; cwd?: string; timeoutMs?: number; env?: Record<string, string>; signal?: AbortSignal } = {}): Promise<{ exitCode: number; text: string }> {
+		const timeout = AbortSignal.timeout(options.timeoutMs ?? 30_000);
 		const process = await this.container.exec(["bash", "-c", script, "harness", ...args], {
 			cwd: options.cwd ?? "/",
 			env: { ...CONTAINER_ENV, ...options.env },
 			stderr: "combined",
-			signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
+			signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
 			...(options.stdin === undefined ? {} : { stdin: new Response(options.stdin).body as ReadableStream }),
 		});
 		const output = await process.output();
@@ -1467,11 +1544,11 @@ export class Session extends DurableObject<Env> {
 	private tickClients(): void {
 		// An idle stream may have no session alarm left to check the account.
 		const user = this.owner();
-		if (user && !this.turn && allowedEmails(this.env) && Date.now() >= this.nextStreamCheck) {
+		if (user && !this.turn && Date.now() >= this.nextStreamCheck) {
 			this.nextStreamCheck = Date.now() + TURN_TICK_MS;
-			this.ctx.waitUntil(this.env.REGISTRY.getByName(user).invited().then(ok => {
+			this.ctx.waitUntil(canWork(this.env, user).then(ok => {
 				if (!ok) this.closeStreams();
-			}, () => this.closeStreams()));
+			}));
 		}
 		for (const client of this.clients) {
 			if (roomIn(client)) {

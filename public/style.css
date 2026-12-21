@@ -187,6 +187,8 @@ input:read-only { color: var(--ink-2); }
 	background: var(--yellow); clip-path: polygon(50% 0, 100% 100%, 0 100%); animation-delay: 0.16s;
 }
 .gate-card { width: min(360px, 100%); display: grid; gap: 14px; align-self: center; justify-self: center; padding: 32px 24px; animation: rise 0.6s var(--ease-out) both; }
+#startup .gate-card { align-self: center; }
+#startup.pending #startup-retry { visibility: hidden; }
 .gate-card .logo { width: 32px; height: 32px; margin-bottom: 10px; }
 .gate-card h1 { margin: 0; font: 700 40px/1 var(--sans); letter-spacing: -0.035em; text-wrap: balance; }
 .gate-lede { margin: -2px 0 14px; color: var(--ink-2); font-size: 15px; text-wrap: balance; }
@@ -321,6 +323,7 @@ input:read-only { color: var(--ink-2); }
 
 #main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 #bar { display: flex; align-items: center; gap: 10px; height: 54px; flex: none; padding: 0 12px 0 28px; border-bottom: var(--hair); background: var(--bg); }
+#startup-notice { align-items: center; margin: 0; padding-block: 6px; }
 #menu { display: none; margin-left: -6px; }
 #title { min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 600 16.5px/1.2 var(--sans); letter-spacing: -0.015em; }
 #title.renaming { flex: 1; max-width: 520px; }
@@ -830,9 +833,14 @@ dialog:not([open])::backdrop { opacity: 0; }
 .meter.warn .meter-fill, .meter.full .meter-fill { background: var(--red); }
 .meter.full .meter-value { color: var(--danger); }
 
-/* Cloudflare charges. Reserve the four product rows while the reading arrives. */
-#debug-title { text-transform: none; margin: 0; }
-#debug { height: 372px; }
+/* Shared infrastructure spending. */
+#debug-title { margin: 0; }
+#debug { height: 610px; }
+#debug.viewer { height: 372px; }
+#billing .sub { margin-top: 12px; }
+.bill-limit { display: grid; gap: 12px; margin: 18px 0; }
+.bill-limit .form-foot { gap: 8px; flex-wrap: wrap; }
+.bill-limit .field-error { margin: 0; }
 #billing { flex: 1; }
 #billing:has(.loading, .problem) { align-content: center; }
 #billing .loading { text-align: center; }
@@ -1047,8 +1055,8 @@ select {
 	#bar .icon-btn { width: 40px; height: 40px; justify-content: center; }
 	.side-actions .side-link, .session, .session-group summary, .choices .menu-item { min-height: 42px; }
 	.composer-row .chip { padding: 0 4px; gap: 4px; font-size: 13px; }
-	#project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #plan-code { font-size: 16px; }
-	:is(#library, #channels, #secrets, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
+	#billing input, #project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #plan-code { font-size: 16px; }
+	:is(#debug, #library, #channels, #secrets, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
 	#library.directory #library-list { margin-inline: 14px; }
 	#library.directory #library-title { font-size: 26px; line-height: 34px; }
 	.library-actions .btn { padding-inline: 6px; gap: 4px; }
