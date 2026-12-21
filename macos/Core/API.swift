@@ -77,7 +77,23 @@ struct Invitations: Decodable {
 	var previous: [Account] { accounts.filter { $0.state == .revoked && !$0.pending } }
 }
 
+struct NamespaceUsage: Decodable {
+	let start: String
+	let end: String
+	let checkedAt: Double
+	let wallMinutes: Int
+	let unitMinutes: Int
+
+	var runtime: String {
+		let hours = wallMinutes / 60
+		let minutes = wallMinutes % 60
+		if hours == 0 { return "\(minutes) min" }
+		return minutes == 0 ? "\(hours) h" : "\(hours) h \(minutes) min"
+	}
+}
+
 struct Bill: Decodable {
+	let namespaceUsage: Bool?
 	struct Spending: Decodable {
 		let limitCents: Int?
 		let resetAt: Double

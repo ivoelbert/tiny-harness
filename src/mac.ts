@@ -3,6 +3,7 @@
 const COMPUTE = "https://us.compute.namespaceapis.com";
 const API = "/namespace.cloud.compute.v1beta.";
 export const MAC_LIMIT = 32 * 1024 * 1024;
+export const MAC_IDLE_MINUTES = 5;
 export const MAC_LEASE = 60 * 60_000;
 
 // Deployment capability only. The Worker authenticates the account and the

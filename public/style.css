@@ -848,7 +848,12 @@ dialog:not([open])::backdrop { opacity: 0; }
 /* Shared infrastructure spending. */
 #spending-title { margin: 0; }
 #spending { height: 610px; }
-#billing .sub { margin-top: 12px; }
+#billing .sub { margin: 0 0 12px; }
+#spending:has(.namespace-usage) { height: 790px; }
+.namespace-usage { border-top: var(--hair); padding-top: 16px; }
+.namespace-usage h3 { margin: 0 0 4px; }
+.namespace-usage a { display: inline-block; margin-top: 8px; }
+.namespace-usage .bill-items { margin-bottom: 0; }
 .bill-limit { display: grid; gap: 12px; margin: 18px 0; }
 .bill-limit .form-foot { gap: 8px; flex-wrap: wrap; }
 .bill-limit .field-error { margin: 0; }

@@ -28,6 +28,28 @@ final class AppTests: XCTestCase {
 		}
 	}
 
+	func testNamespaceUsageIsSeparateFromCloudflareAndOwnerOnly() async throws {
+		let app = await TestApp.make(["namespace-failed"])
+		let bill: Bill = try await app.api.get("/billing/cloudflare")
+		XCTAssertEqual(bill.namespaceUsage, true)
+		do {
+			let _: NamespaceUsage = try await app.api.get("/billing/namespace")
+			XCTFail("Expected a failed usage request.")
+		} catch let error as APIError { XCTAssertEqual(error.status, 502) }
+		let saved = try await app.api.setSpendingLimit(0)
+		XCTAssertEqual(saved.total, 12.75)
+		let usage: NamespaceUsage = try await app.api.get("/billing/namespace")
+		XCTAssertEqual(usage.runtime, "4 h 43 min")
+		XCTAssertEqual(usage.unitMinutes, 16980)
+		for state in ["guest", "no-namespace"] {
+			let other = await TestApp.make([state])
+			do {
+				let _: NamespaceUsage = try await other.api.get("/billing/namespace")
+				XCTFail("Unexpected access to Namespace usage.")
+			} catch let error as APIError { XCTAssertEqual(error.status, 404) }
+		}
+	}
+
 	func testSharedSpendingLimit() async throws {
 		let app = await TestApp.make()
 		XCTAssertEqual(Bill.cents("12.43"), 1243)

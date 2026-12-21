@@ -69,6 +69,7 @@ actor Demo: Transport {
 		if state.contains("mac") || macRequest { me["mac"] = true }
 		self.me = me
 		var bill = read("billing.json") as? [String: Any] ?? [:]
+		if state.contains("no-namespace") { bill["namespaceUsage"] = false }
 		if state.contains("billing-pending") {
 			bill["latest"] = NSNull()
 			bill["total"] = NSNull()
@@ -185,6 +186,12 @@ actor Demo: Transport {
 				revision += 1
 			}
 			return ["accounts": invitations, "revision": revision]
+		case ("GET", "billing", 2) where at(1) == "namespace":
+			guard me["billing"] as? Bool == true, bill["namespaceUsage"] as? Bool == true else { throw none }
+			if state.remove("namespace-failed") != nil {
+				throw Refusal(message: "Couldn’t load Mac usage from Namespace.", status: 502)
+			}
+			return try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appending(path: "namespace.json")))
 		case ("PUT", "billing", 2) where at(1) == "cloudflare":
 			guard me["billing"] as? Bool == true, var spend = bill["spending"] as? [String: Any] else { throw none }
 			spend["limitCents"] = body["limitCents"]

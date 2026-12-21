@@ -1,5 +1,7 @@
 # Product
 
+- Cloud Sessions must work from a browser or phone without a local checkout, terminal or toolchain. Run setup and verification in the cloud. When a person needs to sign in or approve access, give them a browser or in-app action. Keep credentials out of chat.
+
 - Design for everyday engineering work on private repositories, including production services and credentials. Keep checkout, write access and secret use explicit. When reviewing a risk, describe the actual permissions and propose a control that preserves the workflow. See [Working with private repositories and production services](README.md#working-with-private-repositories-and-production-services).
 - Make every feature available on web, Mac, and iPhone with every supported model from Claude, OpenAI, and Gemini. Limit a feature to a surface or model only when the feature itself requires it. Explain the constraint and keep the exception as narrow as possible.
 - People sign in with Google or GitHub and connect their own subscription through the provider's stock CLI. Use the plan they chose for the session. Do not replace it with API keys or any other pay-per-token setup. For Claude Pro and Max, follow Anthropic's terms for hosted Claude Code: run the stock CLI, offer no Claude sign-in of our own, and send a plan's token only to Anthropic.

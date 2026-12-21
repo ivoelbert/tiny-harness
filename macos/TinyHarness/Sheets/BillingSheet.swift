@@ -9,6 +9,8 @@ struct BillingSheet: View {
 
 	@State private var amount = ""
 	@State private var saving = false
+	@State private var usage: NamespaceUsage?
+	@State private var usageFailed = false
 
 	private func stamp(_ ms: Double) -> String {
 		Date(timeIntervalSince1970: ms / 1000).formatted(date: .abbreviated, time: .shortened)
@@ -53,9 +55,15 @@ struct BillingSheet: View {
 						LabeledContent("Usage through", value: day(latest))
 					}
 					LabeledContent("Resets", value: stamp(spend.resetAt))
+					DisclosureGroup("Cloudflare details") {
+						ForEach(bill.items, id: \.name) { item in
+							LabeledContent(item.name, value: item.cost, format: .currency(code: bill.currency))
+						}
+						LabeledContent("Last checked", value: stamp(spend.checkedAt))
+					}
 					if let pause = spend.pause { SheetNote(text: pause) }
 				} footer: {
-					SheetNote(text: "Delayed reports can put Cloudflare charges over the limit. The limit excludes cloud Macs. Check Mac charges in Namespace.")
+					SheetNote(text: "The limit covers the entire Cloudflare account and excludes cloud Macs. Delayed reports can put charges over the limit.")
 				}
 				if bill.currency == "USD" {
 					Section {
@@ -71,19 +79,36 @@ struct BillingSheet: View {
 						.buttonStyle(.borderless)
 						if let error { SheetError(text: error) }
 					} footer: {
-						SheetNote(text: "Paid work pauses for everyone when reported charges reach the limit. Set it to zero to pause now.")
+						SheetNote(text: "Set the limit to zero to pause paid work for everyone.")
 					}
 					.disabled(saving)
 				}
-				Section {
-					DisclosureGroup("Cloudflare details") {
-						ForEach(bill.items, id: \.name) { item in
-							LabeledContent(item.name, value: item.cost, format: .currency(code: bill.currency))
+				if bill.namespaceUsage == true {
+					Section {
+						if let usage {
+							LabeledContent("Mac runtime", value: usage.runtime)
+							LabeledContent("Compute unit minutes", value: usage.unitMinutes.formatted())
+							LabeledContent("Last checked", value: stamp(usage.checkedAt))
+						} else if usageFailed {
+							SheetError(text: "Couldn’t load Mac usage from Namespace.")
+							Button("Try Again") { usageFailed = false }
+						} else {
+							ProgressView("Loading Mac usage…")
+								.task {
+									do { usage = try await app.api.get("/billing/namespace") }
+									catch { if !Task.isCancelled { usageFailed = true } }
+								}
 						}
-						LabeledContent("Last checked", value: stamp(spend.checkedAt))
+						Link("Open Namespace Billing", destination: URL(string: "https://cloud.namespace.so/workspace/settings/billing")!)
+					} header: {
+						if let usage {
+							Text("Namespace · \(day(usage.start)) – \(day(usage.end)) UTC")
+						} else {
+							Text("Namespace")
+						}
+					} footer: {
+						SheetNote(text: "Includes all Macs in the Namespace workspace.")
 					}
-				} footer: {
-					SheetNote(text: "Includes the Workers plan and reported usage across the Cloudflare account.")
 				}
 			} else if let error {
 				Section {

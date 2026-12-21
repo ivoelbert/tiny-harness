@@ -10,7 +10,7 @@ import { history, indexConversation, match } from "./conversations";
 import { GITHUB_HOSTS, MAC_HOST, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST } from "./egress";
 import { LineReader, shellCall, shellResult, turnOutput, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
-import { Desktops, MAC_LEASE, MacError, MacRefused, macToken, Namespace, type Mac } from "./mac";
+import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MacError, MacRefused, macToken, Namespace, type Mac } from "./mac";
 import { INSTALL_TINY } from "./tiny";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR } from "./process";
 import { builderKey, builderName, MACHINES, type Project, type Setup } from "./projects";
@@ -1186,7 +1186,7 @@ export class Session extends DurableObject<Env> {
 		const lease = this.mac;
 		if (!lease) return;
 		const expired = lease.ready && lease.ready.deadline <= Date.now();
-		const idle = !this.macBusy && (!lease.ready || Date.now() >= lease.used + IDLE_STOP_MS);
+		const idle = !this.macBusy && (!lease.ready || Date.now() >= lease.used + MAC_IDLE_MINUTES * 60_000);
 		if (lease.stopping || expired || idle || !(await this.macAccess())?.enabled) {
 			if (this.mac === lease) await this.stopMac();
 		} else if (this.mac === lease && lease.ready && lease.ready.deadline - Date.now() < 20 * 60_000) {
