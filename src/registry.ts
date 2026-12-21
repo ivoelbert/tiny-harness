@@ -5,7 +5,7 @@ import { auth } from "@modelcontextprotocol/client";
 import { CATALOG, catalogEntry, ready, urlFor, urlsOf, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
-import { connectionRegistry, startingPoint, type Project, type NewSession, type Setup } from "./projects";
+import { builderKey, builderName, connectionRegistry, startingPoint, type Project, type NewSession, type Setup } from "./projects";
 import { PROVIDERS, LEGACY_MODEL, enabled, planFor, plansFor, type Preferences, type Provider } from "./providers";
 import { privateHome } from "./runner";
 import { describe, nextAfter, occurrences, PAST_DATE, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
@@ -153,12 +153,14 @@ export class Registry extends DurableObject<Env> {
 
 	// Records who signed in and returns the secret for the browser's cookie.
 	async signedIn(identity: Identity, user: string, generation?: number): Promise<string | undefined> {
+		if (this.ctx.storage.kv.get("erased")) return;
 		const epoch = this.ctx.storage.kv.get("accessEpoch");
 		const secret = randomToken();
 		const hash = await sha256(secret);
 		// A fresh login may arrive before the next sweep. Finish the old revocation first.
 		if (this.ctx.storage.kv.get("revoked") === "pending") await this.reconcileAccess(user);
-		if (!await this.permitted(identity.email, generation) || epoch !== this.ctx.storage.kv.get("accessEpoch")
+		const permitted = await this.permitted(identity.email, generation, generation === undefined ? undefined : user);
+		if (!permitted || epoch !== this.ctx.storage.kv.get("accessEpoch") || this.ctx.storage.kv.get("erased")
 			|| this.ctx.storage.kv.get("revoked") === "pending") return;
 		const profile: Profile = { name: identity.name, email: identity.email, provider: identity.provider, avatar: identity.avatar };
 		this.ctx.storage.kv.put("profile", profile);
@@ -168,8 +170,8 @@ export class Registry extends DurableObject<Env> {
 		return secret;
 	}
 
-	private async permitted(email: string, generation?: number) {
-		const result = await this.env.ACCOUNTS.getByName("main").access(email, generation);
+	private async permitted(email: string, generation?: number, user?: string) {
+		const result = await this.env.ACCOUNTS.getByName("main").access(email, generation, user);
 		if (result === "admin" || result === "invited") return true;
 		if (result === "denied") return false;
 		throw new Error("Couldn’t check account access.");
@@ -201,6 +203,7 @@ export class Registry extends DurableObject<Env> {
 
 	async reconcileAccess(user: string, removal?: number) {
 		const kv = this.ctx.storage.kv;
+		if (kv.get("erased")) return true;
 		// A directory removal can arrive during the very first login, before
 		// there is a profile. Ignore late copies after a successful retry.
 		if (removal && removal > (kv.get<number>("lastRemoval") ?? 0)) {
@@ -220,7 +223,10 @@ export class Registry extends DurableObject<Env> {
 		const sessions = this.sql.exec<{ id: string }>("SELECT id FROM sessions").toArray();
 		const stopped = await Promise.allSettled([
 			...this.slackTeams().map(async team => this.env.SLACK.getByName(team).cancelPending(user)),
-			...sessions.map(async ({ id }) => this.env.SESSION.getByName(id).revoke()),
+			...sessions.map(async ({ id }) => {
+				const builder = await this.env.SESSION.getByName(id).revoke(user);
+				if (builder) this.ctx.storage.kv.put("builder:" + builder, true);
+			}),
 		]);
 		// Finish checkpoint attempts before shutting down the shared homes,
 		// including a provider that has since been disabled.
@@ -232,7 +238,57 @@ export class Registry extends DurableObject<Env> {
 		this.ctx.storage.kv.put("revoked", "done");
 	}
 
+	// Counts only. Project credentials and provider homes are always erased, even for archived
+	// projects or providers which are no longer offered.
+	inventory() {
+		if (this.ctx.storage.kv.get("erased")) return null;
+		return {
+			...this.sql.exec<{ sessions: number; threads: number; projects: number; schedules: number; logins: number; connections: number }>(
+				`SELECT (SELECT count(*) FROM sessions WHERE parent_id IS NULL) AS sessions,
+				(SELECT count(*) FROM sessions WHERE parent_id IS NOT NULL) AS threads,
+				(SELECT count(*) FROM projects) AS projects, (SELECT count(*) FROM schedules) AS schedules,
+				(SELECT count(*) FROM logins) AS logins, (SELECT count(*) FROM mcp_servers) AS connections`,
+			).one(),
+			secrets: Array.from(this.ctx.storage.kv.list({ prefix: "secret:" })).length,
+			slackTeams: this.slackTeams().length,
+		};
+	}
+
+	async eraseAccount(user: string, removal: number) {
+		const kv = this.ctx.storage.kv;
+		if (kv.get("erased")) return;
+		if (!await this.reconcileAccess(user, removal)) throw new Error("Account still active.");
+		await this.ctx.storage.deleteAlarm();
+		// Stop all builders before destroying any private home. A previous checkout may
+		// still be used by an older session, including after the project is archived.
+		const projects = this.projects();
+		const builders = new Set(projects.filter(p => p.repo).map(builderKey));
+		for (const [key] of kv.list({ prefix: "builder:" })) builders.add(key.slice("builder:".length));
+		for (const key of builders) await this.env.SESSION.getByName(builderName(user, key)).erase(user);
+		for (const team of this.slackTeams()) await this.env.SLACK.getByName(team).disconnect(user);
+		for (const { id } of PROVIDERS) await privateHome(this.env, id).getByName(user).disconnect();
+		// Keep each locator until its RPC succeeds. An interruption leaves a smaller inventory to retry.
+		for (const { id } of this.sql.exec<{ id: string }>("SELECT id FROM sessions ORDER BY parent_id IS NULL").toArray()) {
+			await this.env.SESSION.getByName(id).erase(user);
+			this.remove(id);
+		}
+		for (const { id } of projects) await this.env.REGISTRY.getByName(connectionRegistry(user, id)).eraseData();
+		await this.eraseData();
+	}
+
+	// Registry objects are scoped to a single immutable ID, including each project's connections.
+	// Drain earlier OAuth writes and fence late callbacks. The empty marker contains no identifiers.
+	async eraseData() {
+		this.ctx.storage.kv.put("erasing", true);
+		await Promise.all(this.queues.values());
+		this.queues.clear();
+		await this.ctx.storage.deleteAlarm();
+		await this.ctx.storage.deleteAll();
+		this.ctx.storage.kv.put("erased", true);
+	}
+
 	async authenticate(secret: string): Promise<boolean> {
+		if (this.ctx.storage.kv.get("erased")) return false;
 		const hash = await sha256(secret);
 		const valid = () => this.sql.exec("SELECT 1 FROM logins WHERE hash = ? AND created_at > ?", hash, Date.now() - SESSION_MS).toArray().length > 0;
 		// A sign-out or revocation can interleave with the account lookup.
@@ -240,7 +296,8 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	async signOut(secret: string): Promise<void> {
-		this.sql.exec("DELETE FROM logins WHERE hash = ?", await sha256(secret));
+		const hash = await sha256(secret);
+		if (!this.ctx.storage.kv.get("erased")) this.sql.exec("DELETE FROM logins WHERE hash = ?", hash);
 	}
 
 	profile(): Profile | undefined {
@@ -289,11 +346,13 @@ export class Registry extends DurableObject<Env> {
 		return this.ctx.storage.kv.get<string[]>("slackTeams") ?? [];
 	}
 
-	slackTeam(team: string, installed: boolean): void {
+	slackTeam(team: string, installed: boolean) {
+		if (this.ctx.storage.kv.get("erased") || (installed && this.ctx.storage.kv.get("revoked"))) return false;
 		const teams = new Set(this.slackTeams());
 		if (installed) teams.add(team);
 		else teams.delete(team);
 		this.ctx.storage.kv.put("slackTeams", [...teams]);
+		return true;
 	}
 
 	slackStart(hash: string, project: string): void {
@@ -310,6 +369,7 @@ export class Registry extends DurableObject<Env> {
 	// ---- Projects ----
 
 	projects(): Project[] {
+		if (this.ctx.storage.kv.get("erased")) return [];
 		return this.sql.exec<{ settings: string }>("SELECT settings FROM projects ORDER BY rowid").toArray().map((row) => {
 			// Only projects that already opted into GitHub keep authenticated checkout on upgrade.
 			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, mac } = JSON.parse(row.settings);
@@ -318,12 +378,16 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	saveProject(id: string | null, settings: Omit<Project, "id">): Project | { error: string } {
+		if (this.ctx.storage.kv.get("revoked") || this.ctx.storage.kv.get("erased")) return { error: "This account no longer has access." };
 		const projects = this.projects();
 		if (id && !projects.some((project) => project.id === id)) return { error: "No such project." };
 		const others = projects.filter((project) => project.id !== id);
 		if (others.some((project) => project.name.toLowerCase() === settings.name.toLowerCase())) return { error: "You already have a project with that name." };
 		// Older clients omit newer settings even when changing only a project's name.
 		const previous = projects.find((p) => p.id === id);
+		if (previous?.repo && (previous.repo !== settings.repo || previous.accountCheckout !== settings.accountCheckout)) {
+			this.ctx.storage.kv.put("builder:" + builderKey(previous), true);
+		}
 		const project = { defaultModel: previous?.defaultModel, machine: previous?.machine, mac: previous?.mac, ...settings, id: id ?? crypto.randomUUID() };
 		this.sql.exec("INSERT INTO projects VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings", project.id, JSON.stringify(project));
 		return project;
@@ -430,6 +494,7 @@ export class Registry extends DurableObject<Env> {
 	// ---- Sessions ----
 
 	list(): SessionInfo[] {
+		if (this.ctx.storage.kv.get("erased")) return [];
 		return this.sql.exec<Row>("SELECT * FROM sessions ORDER BY updated_at DESC").toArray().map(info);
 	}
 
@@ -448,7 +513,7 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	create(options: NewSession, source?: { schedule: string; title: string } | { slackThread: string; title: string }) {
-		if (this.ctx.storage.kv.get("revoked")) return;
+		if (this.ctx.storage.kv.get("revoked") || this.ctx.storage.kv.get("erased")) return;
 		const { projectId } = options;
 		const project = projectId ? this.activeProject(projectId) : undefined;
 		if (projectId && !project) return;
@@ -475,7 +540,7 @@ export class Registry extends DurableObject<Env> {
 		try {
 			const copied = await this.env.SESSION.getByName(source).copyFork(user, turn, id);
 			const row = copied && this.sessionRow(source);
-			if (row) {
+			if (row && !this.ctx.storage.kv.get("revoked")) {
 				const { projectId, title, model, effort } = info(row);
 				const name = `Fork of ${title || "Untitled session"}`.slice(0, TITLE_LENGTH);
 				return this.insert({ title: name, projectId, model, effort, scheduleId: null, run: false, parentId: null }, id);
@@ -731,7 +796,7 @@ export class Registry extends DurableObject<Env> {
 	// The person's own schedule or change. It takes effect at once and replaces a proposal that was waiting.
 	// `user` is this account's ID, which the registry needs when it starts a run by itself.
 	async scheduleSave(user: string, id: string | null, settings: ScheduleSettings): Promise<ScheduleInfo | { error: string }> {
-		if (this.ctx.storage.kv.get("revoked")) return { error: "This account no longer has access." };
+		if (this.ctx.storage.kv.get("revoked") || this.ctx.storage.kv.get("erased")) return { error: "This account no longer has access." };
 		this.ctx.storage.kv.put("user", user);
 		if (settings.projectId && !this.activeProject(settings.projectId)) return { error: "This project is no longer available." };
 		if (id ? !this.scheduleRow(id) : this.scheduleCount() >= MAX_SCHEDULES) return { error: id ? "No such schedule." : `An account holds up to ${MAX_SCHEDULES} schedules. Delete one first.` };
@@ -1172,6 +1237,7 @@ export class Registry extends DurableObject<Env> {
 
 	// Runs the tasks of one MCP server one at a time, in the order they were requested.
 	private exclusive<T>(name: string, task: () => Promise<T>): Promise<T> {
+		if (this.ctx.storage.kv.get("erased") || this.ctx.storage.kv.get("erasing")) return Promise.reject(new Error("Connection unavailable."));
 		const result = (this.queues.get(name) ?? Promise.resolve()).then(task, task);
 		this.queues.set(name, result.catch(() => undefined));
 		return result;

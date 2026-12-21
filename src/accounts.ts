@@ -4,6 +4,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { CleanupReport } from "./snapshots";
 import { addressOf, invitations, type Identity } from "./signin";
 
+export type DeletionRequest = { email?: unknown; user?: unknown; confirm?: unknown };
 export type InvitationChange = { action?: unknown; email?: unknown; revision?: unknown };
 
 export class Accounts extends DurableObject<Env> {
@@ -55,9 +56,11 @@ export class Accounts extends DurableObject<Env> {
 
 	// One authority for sign-in, existing credentials and unattended work. A
 	// failed lookup throws. Only a definite denial may trigger revocation.
-	access(value: string, generation?: number): "admin" | "invited" | "denied" {
+	access(value: string, generation?: number, user?: string): "admin" | "invited" | "denied" {
 		const email = addressOf(value);
 		if (!email || (generation !== undefined && generation !== this.generation(email))) return "denied";
+		// An OAuth callback for a deleted ID must not complete after the same address is invited again.
+		if (user && !this.sql.exec("SELECT 1 FROM users WHERE id = ? AND email = ?", user, email).toArray().length) return "denied";
 		if (email === this.ctx.storage.kv.get<string>("owner")) return "admin";
 		return this.grants().includes(email) ? "invited" : "denied";
 	}
@@ -76,6 +79,7 @@ export class Accounts extends DurableObject<Env> {
 	setOwner(value: string) {
 		const owner = addressOf(value);
 		if (!owner) return false;
+		if (this.deletion(owner)) return "deleting";
 		if (this.pending(owner)) return "pending";
 		const previous = this.ctx.storage.kv.get<string>("owner");
 		if (owner === previous) return true;
@@ -132,6 +136,8 @@ export class Accounts extends DurableObject<Env> {
 			"SELECT DISTINCT email FROM access_log WHERE action = 'revoke' AND actor <> 'system'",
 		).toArray().map(row => row.email);
 		const addresses = new Set([owner, ...grants, ...pending, ...revoked]);
+		// A confirmed deletion cannot be retried or reversed from Invitations.
+		for (const [email, action] of changes) if (action === "delete") addresses.delete(email);
 		const accounts = [...addresses].sort((a, b) => a === owner ? -1 : b === owner ? 1 : a.localeCompare(b)).map(email => ({
 			email, pending: pending.has(email),
 			state: email === owner ? "owner" : !grants.has(email) ? "revoked"
@@ -149,6 +155,7 @@ export class Accounts extends DurableObject<Env> {
 		const email = addressOf(change.email);
 		if (!email || (action === "invite" && email.length > 254)) return { error: "Enter one email address.", status: 400 };
 		if (email === this.ctx.storage.kv.get("owner")) return { error: "The owner must keep access.", status: 409 };
+		if (this.deletion(email)) return { error: "This account is being deleted.", status: 409 };
 		const pending = this.pending(email);
 		if (action === "retry" && pending) {
 			this.record(user, "retry", email);
@@ -174,10 +181,60 @@ export class Accounts extends DurableObject<Env> {
 
 	async reconcile(user: string) {
 		const [account] = this.sql.exec<{ email: string }>("SELECT email FROM users WHERE id = ?", user).toArray();
-		const pending = account && this.pending(account.email);
+		// Cron may retry shutdown. Only an explicit operator retry can resume erasure.
+		const pending = account && (this.deletion(account.email) ?? this.pending(account.email));
 		const done = await this.env.REGISTRY.getByName(user).reconcileAccess(user, pending?.id);
 		if (pending && done) {
 			this.sql.exec("UPDATE access_log SET completed_at = ? WHERE id = ? AND completed_at IS NULL", Date.now(), pending.id);
+		}
+	}
+
+	private deletion(email: string) {
+		return this.sql.exec<{ id: number }>("SELECT id FROM access_log WHERE email = ? AND action = 'delete'", email).toArray()[0];
+	}
+
+	private readonly deleting = new Set<string>();
+
+	// Only the operator route calls this. No work starts from an address alone, even on retry.
+	async accountDeletion(request: DeletionRequest | null, execute: boolean) {
+		const email = addressOf(request?.email);
+		if (!email) return { error: "Enter one verified email address.", status: 400 };
+		const [account] = this.sql.exec<{ id: string }>("SELECT id FROM users WHERE email = ?", email).toArray();
+		if (!account) return { error: "Account not found.", status: 404 };
+		const user = account.id;
+		if (this.isAdmin(user)) return { error: "Transfer ownership before deleting the owner.", status: 409 };
+		const registry = this.env.REGISTRY.getByName(user);
+		let deletion = this.deletion(email);
+		if (!execute) {
+			const identities = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM identities WHERE user_id = ?", user).one().n;
+			return { user, identities, pending: !!deletion, inventory: await registry.inventory() };
+		}
+		if (request?.user !== user || request.confirm !== "DELETE " + user) return { error: "Confirm the exact account ID.", status: 409 };
+		if (this.deleting.has(user)) return { error: "Deletion already running.", status: 409 };
+		if (!deletion) {
+			const remaining = this.grants().filter(entry => entry !== email);
+			this.ctx.storage.transactionSync(() => {
+				this.ctx.storage.kv.put("invitations", remaining);
+				this.record("operator", "delete", email);
+			});
+			deletion = this.deletion(email)!;
+		}
+		this.deleting.add(user);
+		try {
+			// Keep the account reachable by cleanup until every child acknowledges erasure.
+			await registry.eraseAccount(user, deletion.id);
+			this.ctx.storage.transactionSync(() => {
+				// Preserve the migration barrier and a monotonically increasing directory revision.
+				this.record("operator", "deleted", "");
+				this.sql.exec("UPDATE access_log SET email = '' WHERE email = ? AND action = 'migrate'", email);
+				this.sql.exec("DELETE FROM access_log WHERE email = ?", email);
+				this.sql.exec("UPDATE access_log SET actor = 'deleted' WHERE actor = ?", user);
+				this.sql.exec("DELETE FROM identities WHERE user_id = ?", user);
+				this.sql.exec("DELETE FROM users WHERE id = ?", user);
+			});
+			return { deleted: true };
+		} finally {
+			this.deleting.delete(user);
 		}
 	}
 

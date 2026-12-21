@@ -53,6 +53,20 @@ function storage() {
 			const rows = stmt.all(...args).map((row) => Object.fromEntries(Object.entries(row).map(([k,v]) => [k, v instanceof Uint8Array ? v.buffer : v])));
 			return { [Symbol.iterator]: () => rows.values(), one: () => rows[0], toArray: () => rows, rowsWritten: db.prepare("SELECT changes() AS n").get().n };
 		} },
+		transactionSync(task) {
+			const before = new Map(records);
+			db.exec("BEGIN");
+			try {
+				const value = task();
+				db.exec("COMMIT");
+				return value;
+			} catch (error) {
+				db.exec("ROLLBACK");
+				records.clear();
+				for (const [key, value] of before) records.set(key, value);
+				throw error;
+			}
+		},
 		setAlarm(at) { this.alarm = at; },
 		deleteAlarm() { delete this.alarm; },
 		deleteAll() { records.clear(); if (db.isOpen) db.close(); },
@@ -143,7 +157,7 @@ class Machine {
 }
 
 test("scheduled cleanup protects both accounts and reports only aggregate results to operators", async t => {
-	const { a, b, one, two, shared } = invitedPair();
+	const { a, b, one, two, shared } = await managedPair();
 	const inspect = (key = shared.OPERATOR_KEY, method = "GET") => worker.fetch(new Request("https://h.example/ops/snapshot-cleanup", {
 		method, headers: { authorization: "Bearer " + key },
 	}), shared, {});
@@ -1402,6 +1416,168 @@ async function managedPair() {
 	return { ...pair, directory, owner, guest, call, manage, read, change, browser, phone };
 }
 
+function deletionOps(shared) {
+	return (action, body, key = shared.OPERATOR_KEY, method = "POST") => worker.fetch(new Request("https://h.example/ops/accounts/" + action, {
+		method, headers: { authorization: "Bearer " + key }, body: JSON.stringify(body),
+	}), shared, {});
+}
+
+test("account deletion requires operator access, a verified address, the matching ID and explicit confirmation", async () => {
+	const { a, b, shared, owner, guest, phone, directory, read } = await managedPair();
+	const ops = deletionOps(shared);
+	const before = await read();
+	const confirmed = (email, user) => ({ email, user, confirm: "DELETE " + user });
+	for (const path of ["preview", "delete"]) {
+		assert.equal((await ops(path, undefined, shared.OPERATOR_KEY, "GET")).status, 404);
+		assert.equal((await ops(path, confirmed(guest.email, b), phone.authorization.slice(7))).status, 404);
+		assert.equal((await ops(path, null)).status, 400);
+		assert.equal((await ops(path, confirmed(owner.email, a))).status, 409);
+		assert.equal((await ops(path, confirmed("unknown@example.org", b))).status, 404);
+	}
+	assert.equal((await ops("delete", confirmed(guest.email, a))).status, 409);
+	assert.equal((await ops("delete", { email: guest.email, user: b })).status, 409);
+	assert.equal((await ops("delete", { ...confirmed(guest.email, b), confirm: true })).status, 409);
+	assert.deepEqual(await read(), before);
+	assert.equal(directory.access(guest.email), "invited");
+});
+
+test("account deletion resumes after failed shutdown and partial erasure without touching the other account", async t => {
+	const { a, b, shared, one, two, accounts, directory, guest, read, change, call, browser, phone } = await managedPair();
+	delete directory.users; // Exercise the real durable inventory.
+	const ops = deletionOps(shared);
+	const email = guest.email;
+	const preview = () => ops("preview", { email });
+	const erase = () => ops("delete", { email, user: b, confirm: "DELETE " + b });
+	const previous = directory.signIn(guest);
+	directory.signIn({ ...guest, provider: "github", subject: "second" });
+	const gemini = await personalRunner(Gemini, two, email);
+	await gemini.connect();
+	const codex = await personalRunner(Codex, two, email);
+	await connectCodex(codex.request, codex.runner);
+
+	await Promise.all([one, two].map(f => f.get(f.root).send(message("work"), f.root)));
+	const thread = await (await two.api(two.root, "", { name: "Check", prompt: "Review" })).json();
+	const schedule = await two.registry.scheduleSave(b, null, { ...daily, projectId: null, model: "opus", effort: "high", on: true, timezone: "UTC" });
+	const run = await two.registry.scheduleRun(schedule.id);
+	const project = two.registry.saveProject(null, { name: "Private", repo: "example/first", branch: "main", accountCheckout: false, archived: false });
+	two.registry.saveProject(project.id, { ...project, repo: "example/second", archived: true });
+	const builders = ["first", "second"].map(repo => `project:${b}:${project.id}:example/${repo}:false`);
+	for (const id of builders) two.get(id).kv.put("base", { snapshot: "private" });
+	const lookup = shared.SESSION.getByName;
+	shared.SESSION.getByName = id => builders.includes(id) ? two.get(id) : lookup(id);
+	const connections = new Registry({ storage: storage() }, two.env);
+	const registryFor = shared.REGISTRY.getByName;
+	shared.REGISTRY.getByName = id => id === b + ":" + project.id ? connections : registryFor(id);
+	for (const registry of [two.registry, connections, one.registry]) {
+		registry.sql.exec("INSERT INTO mcp_servers (name, url, sealed, header_names) VALUES ('test','https://example.org','sealed','[]')");
+		registry.sql.exec("INSERT INTO mcp_oauth VALUES ('test','sealed')");
+	}
+	const key = "secret:" + project.id + ":DEMO";
+	two.registryStore.kv.put(key, "encrypted");
+	one.registryStore.kv.put(key, "other");
+	const bot = new Slack({ storage: storage() }, two.env);
+	const otherBot = new Slack({ storage: storage() }, two.env);
+	two.env.SLACK = { getByName: id => id === "T1" ? bot : otherBot };
+	for (const [slack, user, id] of [[bot, b, "T1"], [otherBot, a, "T2"]]) {
+		await slack.install({ id, user, member: "M1" }, "fixture");
+		slack.sql.exec("INSERT INTO links VALUES ('p','c','name',0)");
+		slack.sql.exec("INSERT INTO pins VALUES ('thread','p','s')");
+		slack.sql.exec("INSERT INTO inbox VALUES ('event','thread','content','ready',0,0)");
+	}
+	two.registry.slackTeam("T2", true); // Stale index must never disconnect a different installation.
+	const response = await preview();
+	assert.equal(response.headers.get("cache-control"), "no-store");
+	const before = await response.json();
+	assert.deepEqual(before, { user: b, identities: 2, pending: false, inventory: {
+		sessions: 2, threads: 1, schedules: 1, projects: 1, logins: 4, secrets: 1, connections: 1, slackTeams: 2,
+	} });
+	const failedStop = t.mock.method(two.get(two.root), "revoke", async () => { throw new Error("private detail"); });
+	assert.equal((await erase()).status, 503);
+	assert.equal((await (await preview()).json()).pending, true);
+	assert.ok(two.claude.info());
+	assert.equal(two.registryStore.kv.get(key), "encrypted");
+	assert.equal(directory.setOwner(email), "deleting");
+	assert.equal((await change("invite")).status, 409);
+	for (const headers of [browser, phone]) assert.equal((await call(headers, undefined, "me")).status, 401);
+	failedStop.mock.restore();
+
+	const interrupted = t.mock.method(connections, "eraseData", async () => { throw new Error("private detail"); });
+	const interruption = await erase();
+	assert.equal(interruption.status, 503);
+	assert.doesNotMatch(await interruption.text(), /private detail/);
+	assert.equal(two.registry.list().length, 0);
+	for (const id of [two.root, thread.id, run.session, ...builders]) {
+		assert.deepEqual(two.store(id).list({ prefix: "" }), []);
+		assert.equal(two.machine(id).running, false);
+	}
+	for (const home of [two.claude, codex.gemini, gemini.gemini]) {
+		assert.deepEqual(home.ctx.storage.kv.list({ prefix: "" }), []);
+		assert.equal(home.ctx.container.running, false);
+	}
+	assert.deepEqual(bot.kv.list({ prefix: "" }), []);
+	for (const table of ["links", "pins", "inbox"]) assert.equal(bot.sql.exec("SELECT * FROM " + table).toArray().length, 0);
+	assert.equal(otherBot.workspace(a, "p").channels.length, 1);
+	interrupted.mock.restore();
+	const restarted = new Accounts(directory.ctx, shared);
+	shared.ACCOUNTS.getByName = () => restarted;
+	two.registry = new Registry(two.registry.ctx, two.env);
+	assert.ok(restarted.signIn(guest).refused);
+	await restarted.reconcile(b);
+	assert.equal((await change("invite")).status, 409);
+	// Losing the final directory commit must leave the *same* account locked, even
+	// after its registry is gone. A simultaneous request cannot run a second purge.
+	const ready = Promise.withResolvers(), release = Promise.withResolvers();
+	const purge = two.registry.eraseAccount.bind(two.registry);
+	const blocked = t.mock.method(two.registry, "eraseAccount", async (...args) => {
+		await purge(...args);
+		ready.resolve();
+		await release.promise;
+	});
+	const committing = erase();
+	await ready.promise;
+	assert.equal((await erase()).status, 409);
+	const write = restarted.ctx.storage.transactionSync.bind(restarted.ctx.storage);
+	const fault = t.mock.method(restarted.ctx.storage, "transactionSync", task => write(() => {
+		task();
+		throw new Error("commit interrupted");
+	}));
+	release.resolve();
+	assert.equal((await committing).status, 503);
+	fault.mock.restore();
+	blocked.mock.restore();
+	assert.equal((await (await preview()).json()).inventory, null);
+	assert.equal((await change("invite")).status, 409);
+	assert.deepEqual(await (await erase()).json(), { deleted: true });
+	assert.equal((await preview()).status, 404);
+	assert.equal((await erase()).status, 404);
+	for (const registry of [connections, two.registry]) {
+		assert.deepEqual(registry.ctx.storage.kv.list({ prefix: "" }), [["erased", true]]);
+		assert.equal(registry.ctx.storage.alarm, undefined);
+		assert.throws(() => registry.sql.exec("SELECT * FROM mcp_servers"), /closed|not open/);
+	}
+	assert.deepEqual(restarted.users(), [a]);
+	assert.deepEqual((await read()).accounts.map(row => row.state), ["owner"]);
+	assert.equal(restarted.sql.exec("SELECT 1 FROM identities WHERE user_id = ?", b).toArray().length, 0);
+	assert.equal(restarted.sql.exec("SELECT 1 FROM access_log WHERE actor = ? OR email = ?", b, email).toArray().length, 0);
+	assert.equal(one.get(one.root).reply().state, "running");
+	assert.equal(one.registryStore.kv.get(key), "other");
+	assert.equal(one.registry.inventory().connections, 1);
+	await one.finish(one.root, result("still working"));
+	assert.equal((await one.get(one.root).send(message("continue"), one.root)).accepted, true);
+	assert.equal((await change("invite")).status, 200);
+	const fresh = restarted.signIn(guest);
+	assert.ok(fresh.user && fresh.user !== b);
+	const empty = new Registry({ storage: storage() }, shared);
+	accounts.set(fresh.user, { registry: empty });
+	assert.equal(await two.registry.signedIn(guest, b, previous.generation), undefined);
+	assert.ok(await empty.signedIn(guest, fresh.user, fresh.generation));
+	assert.deepEqual(empty.list(), []);
+	assert.deepEqual(empty.projects(), []);
+	assert.deepEqual(empty.slackTeams(), []);
+	assert.equal((await erase()).status, 409);
+	assert.equal(restarted.access(email), "invited");
+});
+
 test("invitations are owner-only with or without billing and import individual grants just once", async () => {
 	const { owner, guest, allow, shared, directory, b, call, manage, read, change, browser, phone } = await managedPair();
 	assert.equal((await (await manage(undefined, "me")).json()).admin, true);
@@ -1689,6 +1865,7 @@ test("the same invitation gates web sign-in, native exchange and existing sessio
 	setGrants(env, email);
 	const web = { cookie: (await signIn()).headers.get("set-cookie").match(/__Host-th-session=[^;]+/)[0] };
 	const native = { authorization: "Bearer " + (await (await exchange(await signIn(true))).json()).token };
+	f.rootStore.put("owner", accounts.users()[0]); // This fixture created its session before sign-in.
 	const pending = await signIn(true);
 	const status = async headers => (await request("/api/me", { headers })).status;
 	assert.equal(await status(web), 200);

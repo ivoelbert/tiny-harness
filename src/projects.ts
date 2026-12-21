@@ -59,3 +59,12 @@ export function startingPoint(project: Project, options: NewSession): Setup {
 export function connectionRegistry(user: string, scope?: string) {
 	return scope ? `${user}:${scope}` : user;
 }
+
+// A project can change repository or checkout grant while older sessions still use the original clone.
+export function builderKey({ id, repo, accountCheckout }: Pick<Project, "id" | "repo" | "accountCheckout">) {
+	return `${id}:${repo}:${accountCheckout}`;
+}
+
+export function builderName(user: string, key: string) {
+	return `project:${user}:${key}`;
+}

@@ -58,7 +58,6 @@ export async function slackApi(request: Request, url: URL, env: Env, user: strin
 		if (!grant?.ok || !grant.team?.id || !grant.authed_user?.id || !grant.bot_user_id || !grant.access_token) return finish("error", "Slack couldn’t connect. Try again.");
 		const installed = await env.SLACK.getByName(grant.team.id).install({ ...grant.team, user, member: grant.authed_user.id, bot: grant.bot_user_id, origin: url.origin }, grant.access_token);
 		if (!installed) return finish("taken", "Another account already connected this workspace.");
-		await registry.slackTeam(grant.team.id, true);
 		return finish("connected", "", grant.team.id);
 	}
 	if (path === "channels" && typeof team === "string" && (await registry.slackTeams()).includes(team)) {
