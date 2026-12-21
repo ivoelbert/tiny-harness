@@ -1,6 +1,6 @@
 # tiny-harness
 
-A small cloud harness for coding agents. Start a session on the web, Mac or iPhone and follow it from any of them. Each session gets its own Linux workspace on your Cloudflare account. The agent works through a single tool, the shell.
+Use cloud coding agents to develop private repositories, review pull requests and ship changes. Start a session on the web, Mac or iPhone and follow it from any of them. Each session gets its own Linux workspace on the deployment’s Cloudflare account. The agent works through a single tool, the shell.
 
 Sign in with Google or GitHub, then open **AI Providers** to connect a plan once for all your devices. Each provider’s own CLI uses your subscription. Each invited account can connect its own subscription through [Claude Code](#personal-claude-sessions). On a private deployment you can also enable [Gemini on Google AI Pro or Ultra](#personal-gemini-4-neon-preview) through Antigravity and [GPT models on ChatGPT](#personal-codex-sessions) through Codex for your own account. Neither requires a Claude connection.
 
@@ -39,6 +39,27 @@ New sessions default to **2 vCPUs and 8 GiB of memory** (Standard 3). Choose a d
 Ask Claude, Codex or Gemini to build an app in Xcode or open it in Simulator. If the deployment owner has configured cloud Macs, the agent can ask for project access in the conversation. Choose **Enable Mac access** and ask the agent to continue, or turn on **Allow a cloud Mac** in project settings ahead of time. A **Mac** button appears when the agent starts the Mac. Open its desktop from the web, Mac or iPhone. **Stop Mac** deletes it immediately. Closing the desktop leaves it available for ten idle minutes. [Setup and limits](docs/mac.md).
 
 Connect services separately in each project, even when you use the same provider. A new session starts with that project's connected services, minus any you switch off. Moving a session only changes where it appears. Existing sessions keep their original connections, including account connections for sessions created before project-specific sign-ins.
+
+## Working with private repositories and production services
+
+Choose the access each task needs. For example, a team can investigate a failing build, push a fix for review and deploy through its usual release process.
+
+| Task | Access to give the session |
+|---|---|
+| Read a private repository and run its tests | Connect GitHub in your account and choose the repository in the project. The checkout can fetch from that repository with GitHub switched off in the session. |
+| Push a branch, open a pull request or read CI logs | Enable the project’s GitHub connection for the session. Git and `gh` act as the connected user. Branch protections and organization policies still apply. |
+| Install private dependencies or query a production service | Use a connection when it supports the operation. For programs that need an environment variable, add a [project secret](#project-secrets) or supply a temporary value for one session. |
+| Release a change | Use your team’s normal review and deployment controls. If a command needs a production credential once, use a short-lived grant and share it through the temporary secret form. |
+
+**Check the scope of a GitHub connection.** The read-only checkout is tied to one repository. With GitHub enabled, commands can also act on other repositories the connection can reach. The current OAuth app requests `repo`, `read:org`, `gist` and `workflow`. The Worker adds credentials to GitHub requests outside the workspace. Code running in the session can use those permissions even though it cannot read the token from `GH_TOKEN`.
+
+**Keep important work in version control.** Commit and push your branch before leaving work you need to keep, including changes made in a fork. A local commit lives on the session disk. Each workspace snapshot expires after 30 days, and the conversation can remain readable after its files expire. Export anything you need outside Git separately.
+
+### How this compares with Amp
+
+[Amp’s GitHub integration](https://ampcode.com/docs/integrations/github) also lets an agent act across the repositories its connection can reach. Amp uses a GitHub App with a choice of all or selected repositories and gives Git and `gh` short-lived tokens. The current tiny-harness OAuth connection lacks that installation-level repository selector.
+
+[Amp’s secret handling](https://ampcode.com/docs/orbs/handling-secrets) and tiny-harness both let project code read secret values and mask them in shell output. Amp supports temporary OIDC identities and writes configured secrets to a private environment file in the orb. Here the harness passes values directly to eligible shell commands. A temporary value limits how long the harness supplies it. The issuing service controls when the credential itself expires.
 
 ## Project secrets
 
