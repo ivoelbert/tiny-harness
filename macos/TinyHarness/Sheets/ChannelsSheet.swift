@@ -2,6 +2,7 @@
 import SwiftUI
 
 struct ChannelsSheet: View {
+	@Environment(AppModel.self) private var app
 	@Environment(\.dismiss) private var dismiss
 	@State var model: ProjectChannels
 	@State var team: String?
@@ -20,8 +21,11 @@ struct ChannelsSheet: View {
 			if let ready = model.ready {
 				if ready { workspaces } else {
 					Section {
-						Text("Ask your deployment admin to enable Slack before you add Tiny to a workspace.")
-						Link("Slack Setup Guide", destination: URL(string: "https://github.com/ivoelbert/tiny-harness/blob/main/docs/slack.md")!)
+						if app.me?.admin == true {
+							Link("Set Up Slack", destination: URL(string: "https://github.com/ivoelbert/tiny-harness/blob/main/docs/slack.md")!)
+						} else {
+							Text("Ask the owner to enable Slack for this workspace.")
+						}
 					}
 				}
 			} else if error == nil { SheetProgress(title: "Loading Slack workspaces…") }

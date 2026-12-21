@@ -182,7 +182,7 @@ anchorPopover($("region-menu"), () => regionsFor.button, "end");
 function renderServers() {
 	const scope = managing;
 	$("mcp-list").replaceChildren(
-		...serversFor(scope).map((server) => {
+		...serversFor(scope).filter(server => !server.builtin || server.builtin.ready || server.oauth.signedIn).map((server) => {
 			const item = el("li");
 			const signedIn = server.oauth.signedIn;
 			const mark = markOf(server, "server-mark");
@@ -193,17 +193,9 @@ function renderServers() {
 			const actions = el("div", "server-actions");
 			if (server.builtin) {
 				// A built-in server: one button, and nothing to fill in.
-				const { ready } = server.builtin;
 				const region = regionOf(server);
 				if (signedIn && region) text.append(el("span", "server-sub wrap", region.host));
-				if (!signedIn && !ready) {
-					item.className = "unready";
-					const sub = el("span", "server-sub wrap", "Not set up on this deployment yet. Whoever runs it sets it up once with ");
-					sub.append(el("code", "", `npm run oauth-app ${server.name}`));
-					text.append(sub);
-				}
 				const connect = signButton(server, { in: "Connect", out: "Disconnect" });
-				connect.disabled = !signedIn && !ready;
 				actions.append(connect);
 				item.append(mark, text, actions);
 				return item;

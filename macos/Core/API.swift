@@ -73,7 +73,8 @@ struct Invitations: Decodable {
 	}
 	let accounts: [Account]
 	let revision: Int
-	let managed: Bool
+	var current: [Account] { accounts.filter { $0.state != .revoked || $0.pending } }
+	var previous: [Account] { accounts.filter { $0.state == .revoked && !$0.pending } }
 }
 
 struct Bill: Decodable {
@@ -86,7 +87,7 @@ struct Bill: Decodable {
 		let committed: Double
 		let pause: String?
 	}
-	let spending: Spending?
+	let spending: Spending
 
 	static func cents(_ text: String) -> Int? {
 		let amount = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")

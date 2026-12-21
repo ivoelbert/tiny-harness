@@ -7,7 +7,7 @@
 	"observability": { "enabled": true },
 	// MCP_KEY: 64 hex characters (`openssl rand -hex 32`) that encrypt connection records and the sign-in cookie.
 	// People sign in with Google or GitHub, once `npm run sign-in <provider>` has stored the deployment's app.
-	// ALLOWED_EMAILS lists individual invitations. Without it only the configured owner can sign in.
+	// The account directory stores the owner and all individual invitations.
 	"secrets": { "required": ["MCP_KEY"] },
 	// The page. Requests that match no file reach the Worker, which serves the page for a session's address, /s/<id>.
 	"assets": { "directory": "./public", "binding": "ASSETS" },

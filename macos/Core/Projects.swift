@@ -140,7 +140,7 @@ final class RepoSearch {
 		} else {
 			lines.append(.note(ready
 				? "Search public repositories by name, or connect GitHub to browse yours. Sessions without a project can also use this connection."
-				: "Search public repositories by name. Private repositories require GitHub sign-in on this deployment."))
+				: "Search public repositories by name. Private repositories are unavailable."))
 			if ready { lines.append(.action("Connect GitHub…", .connect)) }
 		}
 		if !needle.isEmpty && search.isEmpty {

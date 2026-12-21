@@ -327,7 +327,7 @@ function pickRepo() {
 			if (!repos.querySelector("button")) repos.append(el("p", "sessions-empty", more ? "No matches on these pages." : "No repositories found."));
 			if (more) repos.append(row("Load more", "", () => load(more, search), "plus"));
 		} else {
-			repos.append(el("p", "sessions-empty", github.builtin.ready ? "Search public repositories by name, or connect GitHub to browse yours. Sessions without a project can also use this connection." : "Search public repositories by name. Private repositories require GitHub sign-in on this deployment."));
+			repos.append(el("p", "sessions-empty", github.builtin.ready ? "Search public repositories by name, or connect GitHub to browse yours. Sessions without a project can also use this connection." : "Search public repositories by name. Private repositories are unavailable."));
 			if (github.builtin.ready) repos.append(row("Connect GitHub", "", async ({ currentTarget: button }) => {
 				button.disabled = true;
 				try {

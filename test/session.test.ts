@@ -64,28 +64,27 @@ function spending(env = {}) {
 	return { getByName(name) { assert.equal(name, "main"); return instance; } };
 }
 
-test("the configured viewer can read the Cloudflare report without being an administrator", async (t) => {
-	const owner = crypto.randomUUID(), other = crypto.randomUUID();
-	const registries = new Map();
-	const env = { ALLOWED_EMAILS: "person@example.org", CODEX: { getByName: () => ({ info: () => null }) }, CLAUDE: { getByName: () => ({ info: () => null }) }, REGISTRY: { getByName: (user) => registries.get(user) }, BILLING_USER_ID: owner, BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "private" };
-	const accounts = new Accounts({ storage: storage() }, env);
-	env.ACCOUNTS = { getByName: () => accounts };
-	env.SPENDING = spending(env);
+test("an obsolete billing viewer setting grants no access to charges or controls", async t => {
+	const { shared, call, browser, manage, b } = await managedPair();
+	Object.assign(shared, { BILLING_USER_ID: b, BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "private" });
+	shared.SPENDING = spending(shared);
 	const calls = t.mock.method(globalThis, "fetch", async () => new Response("private", { status: 403 }));
-	for (const user of [other, owner]) {
-		const registry = new Registry({ storage: storage() }, env);
-		registries.set(user, registry);
-		const secret = await registry.signedIn({ name: "Someone", email: "person@example.org", provider: "github" }, user);
-		const get = (path) => worker.fetch(new Request(`https://h.example/api/${path}`, { headers: { cookie: `__Host-th-session=${user}.${secret}` } }), env, {});
-		assert.equal((await (await get("me")).json()).billing, user === owner);
-		assert.equal(calls.mock.callCount(), 0);
-		const response = await get("billing");
-		assert.equal(response.status, user === owner ? 502 : 404);
-		assert.equal(response.headers.get("cache-control"), "no-store");
-		assert.doesNotMatch(await response.text(), /private/);
-		assert.equal(calls.mock.callCount(), user === owner ? 2 : 0);
-	}
+	assert.equal((await (await call(browser, undefined, "me")).json()).billing, false);
+	assert.equal((await call(browser, undefined, "billing")).status, 404);
+	assert.equal((await (await manage(undefined, "me")).json()).billing, true);
+	assert.equal(calls.mock.callCount(), 0);
+	const response = await manage(undefined, "billing");
+	assert.equal(response.status, 502);
+	assert.equal(response.headers.get("cache-control"), "no-store");
+	assert.doesNotMatch(await response.text(), /private/);
+	assert.equal(calls.mock.callCount(), 2);
 });
+
+// Simulate changes to the durable directory or a failed read in lower-level tests.
+function setGrants(env, emails) {
+	const list = typeof emails === "string" ? emails.split(/[\s,]+/).filter(Boolean) : emails === undefined ? [] : emails;
+	env.ACCOUNTS.getByName("main").ctx.storage.kv.put("invitations", list);
+}
 
 class Machine {
 	running = false;
@@ -468,13 +467,24 @@ test("a new turn can replace an unanswered Mac request, and renaming a project i
 	assert.equal(f.registry.projects()[0].mac, false);
 });
 
+test("competing Mac approval decisions settle the card exactly once", async t => {
+	const f = await macSession(t, { mac: false });
+	await f.request();
+	const { request } = f.events(f.id).at(-1);
+	const replies = await Promise.all([f.answer(request, "dismiss"), f.answer(request, "enable")]);
+	assert.deepEqual(replies.map(r => r.status).sort(), [200, 409]);
+	assert.equal(f.registry.projects()[0].mac, replies[1].status === 200);
+	assert.equal(f.events(f.id).filter(e => e.type === "harness.mac_answer").length, 1);
+});
+
 test("dismissal suppresses repeat requests this turn and a moved session cannot enable a Mac", async t => {
 	const f = await macSession(t, { mac: false });
 	await f.request();
 	const card = f.events(f.id).at(-1);
 	assert.equal(card.type, "harness.mac_request");
-	const replies = await Promise.all([f.answer(card.request, "dismiss"), f.answer(card.request, "enable")]);
-	assert.deepEqual(replies.map(r => r.status), [200, 409]);
+	// Process dismissal first. Concurrent HTTP requests can finish authentication in either order.
+	assert.equal((await f.answer(card.request, "dismiss")).status, 200);
+	assert.equal((await f.answer(card.request, "enable")).status, 409);
 	assert.match(await (await f.run()).text(), /dismissed/);
 	assert.equal(f.events(f.id).at(-1).action, "dismiss");
 	await f.finish(f.id);
@@ -578,7 +588,6 @@ test("a Mac outlives the agent turn, but not the idle timeout or an explicit sto
 
 test("two invited accounts sync files, fetch artifacts and control independent Mac desktops", async t => {
 	const { a, b, one, two, change, guest } = await managedPair();
-	await change("migrate");
 	const pendingCleanup = async action => (await (await change(action)).json()).accounts.find(row => row.email === guest.email).pending;
 	const token = crypto.randomUUID(), ledger = spending();
 	const machines = new Map(), sockets = new Map();
@@ -752,7 +761,7 @@ test("revoke waits for a pending Mac, shares the destroy attempt and retries aft
 	} });
 	const run = f.run();
 	await started.promise;
-	delete f.env.ALLOWED_EMAILS;
+	setGrants(f.env, undefined);
 	const revoking = f.get(f.id).revoke();
 	const stopping = f.get(f.id).stopMac();
 	release.resolve();
@@ -1260,50 +1269,12 @@ function invitedPair() {
 	directory.users = () => [a, b];
 	shared.ACCOUNTS = { getByName: () => directory };
 	for (const f of accounts.values()) Object.assign(f.env, shared);
-	const allow = emails => { for (const env of [shared, one.env, two.env]) env.ALLOWED_EMAILS = emails; };
+	const allow = emails => setGrants(shared, emails);
 	return { a, b, one, two, accounts, shared, allow };
 }
 
-test("initial owner setup requires an existing identity and an individual invitation, and cannot replace an owner", t => {
-	const store = storage();
-	const env = { ALLOWED_EMAILS: "owner@example.org, guest@example.org" };
-	const restart = () => new Accounts({ storage: store }, env);
-	const accounts = restart();
-	const owner = accounts.signIn({ provider: "google", subject: "owner", email: "owner@example.org" });
-	const guest = accounts.signIn({ provider: "github", subject: "guest", email: "guest@example.org" });
-	const logs = [];
-	t.mock.method(console, "log", message => logs.push(message));
-	t.mock.method(console, "warn", message => logs.push(message));
-	for (const [list, email] of [
-		["@example.org", "owner@example.org"], ["", "owner@example.org"], ["broken", "owner@example.org"],
-		["new@example.org", "new@example.org"], ["owner@example.org", "@example.org"],
-		["owner@example.org", "owner@example.org, guest@example.org"],
-	]) {
-		env.ALLOWED_EMAILS = list;
-		env.INITIAL_OWNER_EMAIL = email;
-		restart();
-		assert.equal(store.kv.get("owner"), undefined);
-	}
-	env.ALLOWED_EMAILS = "owner@example.org,guest@example.org";
-	env.INITIAL_OWNER_EMAIL = " OWNER@example.org ";
-	store.kv.put("invitations", []);
-	restart();
-	assert.equal(store.kv.get("owner"), undefined);
-	store.kv.delete("invitations");
-	assert.equal(restart().isAdmin(owner.user), true);
-	env.INITIAL_OWNER_EMAIL = "guest@example.org";
-	assert.equal(restart().isAdmin(guest.user), false);
-	delete env.INITIAL_OWNER_EMAIL;
-	const persisted = restart();
-	assert.equal(persisted.isAdmin(owner.user), true);
-	assert.equal(persisted.access("owner@example.org"), "admin");
-	assert.equal(persisted.access("guest@example.org"), "invited");
-	assert.equal(logs.filter(line => line === "Initial owner registered.").length, 1);
-	assert.doesNotMatch(JSON.stringify(logs), /@example/);
-});
-
-test("only the operator can set or recover the owner on a domain-only deployment", async () => {
-	const env = { OPERATOR_KEY: crypto.randomUUID(), ALLOWED_EMAILS: "@example.org" };
+test("only the operator can set or recover the owner on a fresh deployment", async () => {
+	const env = { OPERATOR_KEY: crypto.randomUUID() };
 	const store = storage();
 	const accounts = new Accounts({ storage: store }, env);
 	env.ACCOUNTS = { getByName: () => accounts };
@@ -1311,9 +1282,8 @@ test("only the operator can set or recover the owner on a domain-only deployment
 	const setOwner = (email, key = env.OPERATOR_KEY) => worker.fetch(new Request("https://h.example/ops/access/owner", {
 		method: "POST", headers: { authorization: "Bearer " + key }, body: JSON.stringify({ email }),
 	}), env, {});
-	assert.throws(() => accounts.signIn(identity), /domain/);
+	assert.ok(accounts.signIn(identity).refused);
 	assert.equal((await setOwner(identity.email, "guest")).status, 404);
-	assert.ok(accounts.migrateAccess("guest").error);
 	for (const bad of ["", "@example.org", "*@example.org", "a@example.org,b@example.org", "a@.", [], null]) {
 		assert.equal((await setOwner(bad)).status, 400);
 	}
@@ -1323,15 +1293,10 @@ test("only the operator can set or recover the owner on a domain-only deployment
 	assert.ok(signed.user);
 	assert.equal(accounts.isAdmin(signed.user), true);
 	assert.equal(accounts.access(identity.email), "admin");
-	assert.throws(() => accounts.signIn({ ...identity, subject: "other", email: "other@example.org" }), /domain/);
-	assert.match(accounts.migrateAccess(signed.user).error, /domain/);
-	env.ALLOWED_EMAILS = "other@example.org";
-	assert.equal(accounts.access("other@example.org"), "invited");
-	assert.ok(accounts.signIn({ ...identity, email: "other@example.org" }).refused);
+	assert.ok(accounts.signIn({ ...identity, subject: "other", email: "other@example.org" }).refused);
 	assert.deepEqual(accounts.signIn({ ...identity, provider: "github", subject: "2" }), signed);
-	delete env.ALLOWED_EMAILS;
-	assert.deepEqual(accounts.migrateAccess(signed.user), { count: 0 });
 	env.ALLOWED_EMAILS = "other@example.org";
+	env.INITIAL_OWNER_EMAIL = "other@example.org";
 	assert.equal((await setOwner("rescue@example.org")).status, 200);
 	assert.equal((await setOwner("@example.org")).status, 400);
 	const restarted = new Accounts({ storage: store }, env);
@@ -1359,37 +1324,52 @@ test("the operator can restore a previously revoked owner without reviving stale
 	assert.equal(await one.registry.authenticate(fresh), true);
 });
 
-test("migration preserves individual logins, freezes domain-only accounts for review and never reimports", async () => {
-	const { a, b, one, two, shared, allow } = invitedPair();
-	const accounts = shared.ACCOUNTS.getByName("main");
-	const alice = await one.registry.signedIn({ email: "a@example.org" }, a);
-	const bob = await two.registry.signedIn({ email: "b@example.org" }, b);
-	allow("A@example.org @example.org");
-	assert.equal(await one.registry.authenticate(alice), true);
-	await assert.rejects(two.registry.authenticate(bob), /domain/);
-	assert.equal(two.registryStore.kv.get("revoked"), undefined);
-	accounts.setOwner("owner@example.org");
+test("automatic upgrade imports only individual invitations, never reopens revoked access or changes the owner", async () => {
+	const ctx = { storage: storage() };
+	ctx.storage.kv.put("owner", "owner@example.org");
+	const env = { ALLOWED_EMAILS: "A@example.org, a@example.org pending@example.org @example.org" };
+	const accounts = new Accounts(ctx, env);
 	const { user } = accounts.signIn({ email: "owner@example.org", subject: "owner", provider: "github" });
-	const guest = accounts.signIn({ email: "a@example.org", subject: "a", provider: "github" });
-	assert.ok(accounts.migrateAccess(guest.user).error);
-	assert.match(accounts.migrateAccess(user).error, /domain/);
-	allow("A@example.org, b@example.org a@example.org pending@example.org");
-	assert.deepEqual(accounts.migrateAccess(user), { count: 3 });
-	allow("new@example.org");
-	assert.equal(await one.registry.authenticate(alice), true);
-	assert.equal(await two.registry.authenticate(bob), true);
-	assert.equal(accounts.access("pending@example.org"), "invited");
-	assert.equal(accounts.access("new@example.org"), "denied");
-	accounts.ctx.storage.kv.put("invitations", "a@example.org");
-	await assert.rejects(one.registry.authenticate(alice), /Unreadable/);
-	assert.equal(accounts.access("owner@example.org"), "admin");
-	assert.throws(() => accounts.migrateAccess(user), /Unreadable/);
-	accounts.ctx.storage.kv.put("invitations", []);
-	allow("a@example.org, b@example.org");
-	assert.deepEqual(accounts.migrateAccess(user), { count: 0 });
-	assert.equal(await one.registry.authenticate(alice), false);
-	assert.equal(await two.registry.authenticate(bob), false);
-	assert.equal(accounts.access("owner@example.org"), "admin");
+	const alice = accounts.signIn({ email: "a@example.org", subject: "a", provider: "github" });
+	assert.ok(accounts.signIn({ email: "owner@example.org", subject: "a", provider: "github" }).refused);
+	assert.equal(accounts.isAdmin(alice.user), false);
+	const list = accounts.invitationList(user);
+	assert.deepEqual(list.accounts.map(row => row.state), ["owner", "active", "invited"]);
+	assert.equal(accounts.access("other@example.org"), "denied");
+	await accounts.changeInvitation(user, { action: "revoke", email: "pending@example.org", revision: list.revision });
+	env.ALLOWED_EMAILS = "new@example.org pending@example.org";
+	const restarted = new Accounts(ctx, env);
+	assert.equal(restarted.access("new@example.org"), "denied");
+	assert.equal(restarted.access("pending@example.org"), "denied");
+	assert.equal(restarted.access("a@example.org"), "invited");
+	assert.equal(restarted.access("owner@example.org"), "admin");
+	ctx.storage.kv.put("invitations", []);
+	assert.equal(new Accounts(ctx, env).access("new@example.org"), "denied");
+	ctx.storage.kv.put("invitations", "a@example.org");
+	assert.throws(() => restarted.access("a@example.org"), /Unreadable/);
+	assert.equal(restarted.access("owner@example.org"), "admin");
+});
+
+test("upgrading a directory with old accounts keeps inactive addresses out of the list and finishes cleanup", async () => {
+	const jobs = [];
+	const ctx = { storage: storage(), waitUntil: task => jobs.push(task) };
+	const env = { ALLOWED_EMAILS: "friend@example.org" };
+	const original = new Accounts(ctx, env);
+	original.setOwner("owner@example.org");
+	const { user } = original.signIn({ email: "owner@example.org", subject: "owner", provider: "github" });
+	linkAccount(original, "guest", "friend@example.org");
+	linkAccount(original, "former", "old@example.org");
+	// Recreate a pre-directory installation with a verified owner and two existing accounts.
+	ctx.storage.kv.delete("invitations");
+	ctx.storage.sql.exec("DELETE FROM access_log");
+	const stopped = [];
+	env.REGISTRY = { getByName: id => ({ reconcileAccess: () => { stopped.push(id); return true; } }) };
+	const upgraded = new Accounts(ctx, env);
+	await Promise.all(jobs);
+	assert.deepEqual(stopped, ["former"]);
+	assert.deepEqual(upgraded.invitationList(user).accounts.map(row => row.state), ["owner", "active"]);
+	assert.equal(upgraded.access("old@example.org"), "denied");
+	assert.equal(upgraded.access("friend@example.org"), "invited");
 });
 
 // The family fixtures already have stable user IDs. Link those exact IDs in
@@ -1424,17 +1404,11 @@ async function managedPair() {
 
 test("invitations are owner-only with or without billing and import individual grants just once", async () => {
 	const { owner, guest, allow, shared, directory, b, call, manage, read, change, browser, phone } = await managedPair();
-	const initial = await read();
-	allow(owner.email + " @example.org");
-	assert.equal((await manage()).status, 409);
-	assert.equal((await manage({ action: "migrate", revision: initial.revision })).status, 409);
-	allow(owner.email + ", " + guest.email + ", waiting@example.org");
 	assert.equal((await (await manage(undefined, "me")).json()).admin, true);
-	assert.equal((await read()).managed, false);
-	const list = await (await change("migrate")).json();
+	const list = await (await change("invite", "waiting@example.org")).json();
 	assert.equal(list.managed, true);
 	assert.deepEqual(list.accounts.map(row => row.state), ["owner", "active", "invited"]);
-	allow("attacker@example.org,waiting@example.org");
+	shared.ALLOWED_EMAILS = "attacker@example.org,waiting@example.org";
 	assert.equal(directory.access("attacker@example.org"), "denied");
 	assert.equal((await change("revoke", owner.email)).status, 409);
 	for (const email of ["@example.org", "*@example.org", "x@example.org,y@example.org", {}, null]) {
@@ -1453,11 +1427,11 @@ test("invitations are owner-only with or without billing and import individual g
 	assert.equal((await change("invite", " NEW@example.org ")).status, 200);
 	assert.equal(directory.access("new@example.org"), "invited");
 	assert.equal((await manage({ action: "invite", email: "waiting@example.org", revision: list.revision })).status, 409);
-	assert.equal((await change("migrate")).status, 200);
+	assert.ok(!(await read()).accounts.some(row => row.email === "waiting@example.org"));
 	assert.equal(directory.access("waiting@example.org"), "denied");
 	Object.assign(shared, { BILLING_USER_ID: b, BILLING_ACCOUNT_ID: "test", BILLING_API_TOKEN: "test" });
 	const viewer = await (await call(browser, undefined, "me")).json();
-	assert.equal(viewer.billing, true);
+	assert.equal(viewer.billing, false);
 	assert.equal(viewer.admin, false);
 	assert.equal((await call(browser)).status, 403);
 	directory.ctx.storage.kv.delete("invitations");
@@ -1469,8 +1443,7 @@ test("invitations are owner-only with or without billing and import individual g
 test("a pending invitation cannot be canceled by a stale client after the first verified sign-in", async () => {
 	const { change, manage, directory, allow } = await managedPair();
 	const email = "new@example.org";
-	allow("a@example.org,b@example.org," + email);
-	const preview = await (await change("migrate")).json();
+	const preview = await (await change("invite", email)).json();
 	assert.ok(directory.signIn({ provider: "github", subject: "new", email }).user);
 	const stale = await manage({ action: "revoke", email, revision: preview.revision });
 	assert.equal(stale.status, 409);
@@ -1479,8 +1452,7 @@ test("a pending invitation cannot be canceled by a stale client after the first 
 
 test("an interrupted admin revocation stays denied through restarts, retries idle sessions and requires fresh login", async t => {
 	const { a, b, one, two, shared, directory, guest, call, browser, phone, change, read, allow } = await managedPair();
-	await change("migrate");
-	allow(guest.email);
+	shared.ALLOWED_EMAILS = guest.email;
 	const stale = directory.signIn(guest);
 	const row = list => list.accounts.find(account => account.email === guest.email);
 	await Promise.all([one, two].map(f => f.get(f.root).send(message("first"), f.root)));
@@ -1549,13 +1521,13 @@ test("an interrupted admin revocation stays denied through restarts, retries idl
 	assert.match(two.machine().cli.launches[1], /again$/);
 	const audit = restarted.ctx.storage.sql.exec("SELECT * FROM access_log WHERE email = ? ORDER BY id", guest.email).toArray();
 	assert.deepEqual(audit.map(row => row.action), ["import", "revoke", "retry", "invite", "active"]);
-	assert.ok(audit.slice(0, 4).every(row => row.actor === a && row.at > 0));
+	assert.equal(audit[0].actor, "system");
+	assert.ok(audit.slice(1, 4).every(row => row.actor === a && row.at > 0));
 	assert.ok(audit[1].completed_at >= audit[1].at);
 });
 
 test("cron retries a lost registry response and failures sleeping disabled private runners", async t => {
 	const { b, two, shared, change, read, guest } = await managedPair();
-	await change("migrate");
 	const pending = async () => (await read()).accounts.find(account => account.email === guest.email).pending;
 	const unavailable = t.mock.method(two.registry, "reconcileAccess", async () => { throw new Error("offline"); });
 	await change("revoke");
@@ -1584,7 +1556,6 @@ test("cron retries a lost registry response and failures sleeping disabled priva
 for (const Agent of [Gemini, Codex]) test(`admin revocation stops ${Agent.name} work, preserving its private home for a fresh login`, async () => {
 	const { b, one, two, guest, change, directory } = await managedPair();
 	const { request, runner, connect, restartRunner, registry, get } = await personalRunner(Agent, two, guest.email);
-	await change("migrate");
 	if (Agent === Codex) {
 		await connectCodex(request, runner);
 	} else await connect();
@@ -1618,7 +1589,6 @@ test("admin revocation drops Slack requests before and during suspension", async
 	const guest = linkAccount(directory, user, "me@example.org");
 	directory.setOwner("admin@example.org");
 	const { user: admin } = directory.signIn({ email: "admin@example.org", provider: "google", subject: "admin" });
-	directory.migrateAccess(admin);
 	await link(one);
 	await mention("2.0", "Queued");
 	const change = action => directory.changeInvitation(admin, { action, email: guest.email, revision: directory.invitationList(admin).revision });
@@ -1712,11 +1682,11 @@ test("the same invitation gates web sign-in, native exchange and existing sessio
 		const grant = new URL(response.headers.get("location")).searchParams.get("grant");
 		return request("/auth/native/token", { method: "POST", body: JSON.stringify({ grant, verifier }) });
 	};
-	env.ALLOWED_EMAILS = "owner@example.org";
+	setGrants(env, "owner@example.org");
 	assert.equal((await signIn()).headers.get("location"), "/signin?error=not-invited");
 	assert.equal((await signIn(true)).headers.get("location"), "tinyharness://signed-in?error=not-invited");
 	assert.deepEqual(accounts.users(), []);
-	env.ALLOWED_EMAILS = email;
+	setGrants(env, email);
 	const web = { cookie: (await signIn()).headers.get("set-cookie").match(/__Host-th-session=[^;]+/)[0] };
 	const native = { authorization: "Bearer " + (await (await exchange(await signIn(true))).json()).token };
 	const pending = await signIn(true);
@@ -1724,15 +1694,15 @@ test("the same invitation gates web sign-in, native exchange and existing sessio
 	assert.equal(await status(web), 200);
 	assert.equal(await status(native), 200);
 	assert.equal(accounts.users().length, 1);
-	env.ALLOWED_EMAILS = null;
+	setGrants(env, null);
 	assert.equal((await exchange(pending)).status, 503);
 	assert.equal(await status(native), 503);
 	assert.equal((await signIn()).headers.get("location"), "/signin?error=failed");
-	delete env.ALLOWED_EMAILS;
+	setGrants(env, undefined);
 	assert.equal((await exchange(pending)).status, 400);
 	assert.equal(await status(web), 401);
 	assert.equal(await status(native), 401);
-	env.ALLOWED_EMAILS = email;
+	setGrants(env, email);
 	await signIn();
 	assert.equal(await registry.invited(), true);
 	assert.equal(await status(web), 401);
@@ -1812,7 +1782,7 @@ test("a session alarm stops work after removal without a browser request or oper
 	await f.registry.signedIn({ provider: "github", email: "removed@example.org" }, "owner");
 	await f.get(f.root).send(message("first"), f.root);
 	await f.get(f.root).send(message("later"), f.root);
-	delete f.env.ALLOWED_EMAILS;
+	setGrants(f.env, undefined);
 	await f.restart().alarm();
 	assert.equal(f.get(f.root).reply().state, "stopped");
 	assert.equal(f.machine().running, false);
@@ -1839,7 +1809,7 @@ for (const Agent of [Gemini, Codex]) test(`${Agent.name} setup checks the invita
 	const { request, env, runner, gemini: agent, user } = await personalRunner(Agent);
 	await request(Agent === Codex ? "codex" : "gemini", {});
 	assert.equal(runner.running, true);
-	delete env.ALLOWED_EMAILS;
+	setGrants(env, undefined);
 	await agent.alarm();
 	assert.equal(runner.running, false);
 	const setup = Agent === Codex ? agent.prepareCodex(user, "start") : agent.open(user);
@@ -1865,10 +1835,10 @@ test("Slack waits for a temporary invitation failure before dispatch", async t =
 	const { one, env, link, tick, mention, sessions } = await slackFixture(t);
 	await link(one);
 	await mention("2.0", "Check the PR");
-	env.ALLOWED_EMAILS = null;
+	setGrants(env, null);
 	await tick();
 	assert.deepEqual(sessions(), []);
-	env.ALLOWED_EMAILS = "me@example.org";
+	setGrants(env, "me@example.org");
 	await tick();
 	assert.equal(sessions().length, 1);
 });
@@ -1882,10 +1852,10 @@ test("removing the Slack owner cancels the linked thread's entire inbox, even af
 	await mention("2.1", "Review again", { user: "U2" });
 	await mention("2.2", "More");
 	await finish(id, result("Ready"));
-	env.ALLOWED_EMAILS = "elsewhere@example.org";
+	setGrants(env, "elsewhere@example.org");
 	await tick();
-	env.ALLOWED_EMAILS = "me@example.org";
-	await registry.signedIn({ provider: "github", email: env.ALLOWED_EMAILS }, user);
+	setGrants(env, "me@example.org");
+	await registry.signedIn({ provider: "github", email: "me@example.org" }, user);
 	await tick();
 	await tick();
 	assert.equal(machine(id).cli.launches.length, 1);
@@ -3117,7 +3087,7 @@ test("Codex cannot publish an approved home if the invitation is revoked during 
 	const { attempt } = await (await request("codex", {})).json();
 	runner.signedIn = true;
 	runner.snapshotContainer = () => {
-		delete env.ALLOWED_EMAILS;
+		setGrants(env, undefined);
 		return { id: "unpublished" };
 	};
 	assert.equal((await (await request("codex/check", { attempt })).json()).step, "refused");
@@ -3429,7 +3399,7 @@ test("Gemini only accepts the active, unexpired login and never saves a login re
 	const next = await (await request("gemini", { reset: gemini.info().connectedAt })).json();
 	const exec = runner.exec.bind(runner);
 	runner.exec = async (args, options) => {
-		if (args[2].includes("cat >code")) delete env.ALLOWED_EMAILS;
+		if (args[2].includes("cat >code")) setGrants(env, undefined);
 		return exec(args, options);
 	};
 	assert.equal((await submit(next.attempt)).step, "refused");
@@ -4050,19 +4020,18 @@ test("the spending limit is owner-only and requires explicit, integral cents or 
 	assert.equal((await (await get("billing")).json()).spending.limitCents, null);
 	for (const limitCents of [-1, 1.2, "30", undefined, 10000000000]) assert.equal((await put({ limitCents })).status, 400);
 	assert.equal((await put({ limitCents: 700 }, "https://other.example")).status, 403);
-	assert.equal((await (await put({ limitCents: 0 })).json()).spending.limitCents, 0);
+	const paused = (await (await put({ limitCents: 0 })).json()).spending;
+	assert.equal(paused.limitCents, 0);
+	assert.match(paused.pause, /Raise or remove/);
+	assert.doesNotMatch(paused.pause, /ask the owner/i);
 	// A previously authorized browser cannot change the limit after losing the role.
-	m.env.ALLOWED_EMAILS = identity.email;
+	setGrants(f.env, identity.email);
 	accounts.setOwner("other@example.org");
 	assert.equal((await (await get("me")).json()).billing, false);
 	assert.equal((await get("billing")).status, 404);
 	f.env.BILLING_USER_ID = owner;
-	const viewer = await (await get("me")).json();
-	assert.equal(viewer.billing, true);
-	assert.equal(viewer.billingReadOnly, true);
-	const report = await (await get("billing")).json();
-	assert.equal(report.total, 6);
-	assert.equal(report.spending, undefined);
+	assert.equal((await (await get("me")).json()).billing, false);
+	assert.equal((await get("billing")).status, 404);
 	assert.equal((await put({ limitCents: null, email: "admin@example.org", role: "admin" })).status, 404);
 	const outage = t.mock.method(accounts, "isAdmin", () => { throw new Error("unavailable"); });
 	assert.equal((await get("billing")).status, 503);
@@ -4077,7 +4046,7 @@ test("the spending limit is owner-only and requires explicit, integral cents or 
 	assert.equal(await m.ledger.reserve([]), undefined);
 	// Full revocation invalidates the login before the billing handler runs.
 	accounts.setOwner("other@example.org");
-	delete m.env.ALLOWED_EMAILS;
+	setGrants(f.env, undefined);
 	assert.equal((await get("billing")).status, 401);
 	assert.equal((await put({ limitCents: 100 })).status, 401);
 	assert.equal((await m.ledger.billing()).spending.limitCents, null);

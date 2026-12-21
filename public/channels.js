@@ -1,4 +1,5 @@
 // Tiny is added once to a Slack workspace. Only the channel choices belong to this project.
+import { state } from "./state.js";
 import { api } from "./api.js";
 import { $, el, icon, confirmAction } from "./ui.js";
 
@@ -39,12 +40,11 @@ export async function openChannels(project, result, team) {
 	}
 	if (!dialog.open || !loading.isConnected) return;
 	if (!data.ready) {
-		const help = el("p", "sheet-lede", "Ask your tiny-harness admin to ");
-		const link = el("a", "", "enable Slack");
+		if (!state.me?.admin) return content.replaceChildren(el("p", "sheet-lede", "Ask the owner to enable Slack for this workspace."));
+		const link = el("a", "", "Set up Slack");
 		link.href = "https://github.com/ivoelbert/tiny-harness/blob/main/docs/slack.md";
 		link.target = "_blank";
-		help.append(link, " to use Tiny in your channels.");
-		return content.replaceChildren(help);
+		return content.replaceChildren(link);
 	}
 	$("channels-guide").hidden = false;
 	const connected = data.workspaces.find((workspace) => workspace.id === team);
