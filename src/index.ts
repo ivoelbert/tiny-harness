@@ -6,7 +6,7 @@ import { appsOf } from "./catalog";
 import { repositories } from "./checkout";
 import { dictate } from "./dictation";
 import { privateHome } from "./runner";
-import { macToken, Namespace } from "./mac";
+import { macToken } from "./mac";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { connectionRegistry, parseProject, parseSession, serverNames, validBranch, type Project } from "./projects";
@@ -337,7 +337,7 @@ export default {
 			const [profile, states] = await Promise.all([registry.profile(), registry.planStates(user)]);
 			const access = await billingAccess(env, user);
 			return json({
-				profile: profile ?? null, providers: plans, ...states, mac: macToken(env, user) ? true : undefined,
+				profile: profile ?? null, providers: plans, ...states, mac: macToken(env) ? true : undefined,
 				billing: access === "admin" || access === "viewer", billingReadOnly: access === "viewer" || undefined,
 			});
 		}
@@ -477,7 +477,7 @@ export default {
 			if ((!id && method === "POST") || (id && method === "PUT")) {
 				const data = parseProject(await request.json().catch(() => null), plans);
 				if ("error" in data) return json(data, 400);
-				if (data.mac && !macToken(env, user)) return json({ error: "Mac access is unavailable." }, 403);
+				if (data.mac && !macToken(env)) return json({ error: "Mac access is unavailable." }, 403);
 				const project = await registry.saveProject(id ?? null, data);
 				if (!("error" in project)) ctx.waitUntil(prepareProjects(env, user, [project]));
 				return json(project, "error" in project ? 409 : id ? 200 : 201);
@@ -562,8 +562,7 @@ export default {
 		const plan = planFor(defaults.model ?? LEGACY_MODEL, plans);
 
 		if (action === "mac") {
-			const token = macToken(env, user);
-			if (!token) return json({ error: "Mac access is unavailable." }, 403);
+			if (!macToken(env)) return json({ error: "Mac access is unavailable." }, 403);
 			if (method === "POST" && extra === "access") {
 				const { request: card, action: answer } = (await request.json().catch(() => null) ?? {}) as { request?: unknown; action?: unknown };
 				if (typeof card !== "string" || (answer !== "enable" && answer !== "dismiss")) return json({ error: "Choose Enable Mac access or Dismiss." }, 400);
@@ -574,22 +573,10 @@ export default {
 			const socket = method === "GET" && extra === "socket" && request.headers.get("upgrade")?.toLowerCase() === "websocket";
 			if (socket && request.headers.get("origin") !== url.origin) return json({ error: "Forbidden" }, 403);
 			if (!socket && !(method === "POST" && (extra === "desktop" || extra === "heartbeat"))) return json({ error: "Not found" }, 404);
-			const instanceId = await session.desktopMac(user);
-			if (!instanceId) return json({ error: "The Mac isn’t running." }, 409);
-			if (extra === "heartbeat") return json({ ready: true });
-			try {
-				const { username, password, endpoint } = await new Namespace(token).desktop(instanceId);
-				if (!socket) return json({ username, password });
-				const target = new URL(endpoint.includes("://") ? endpoint : `wss://${endpoint}`);
-				if (target.protocol === "wss:" && target.hostname.endsWith(".nscluster.cloud")) {
-					target.protocol = "https:";
-					const upstream = await fetch(target, { redirect: "manual", headers: { Upgrade: "websocket", "x-nsc-ingress-auth": `Bearer ${token}` } });
-					if (upstream.webSocket) return new Response(null, { status: 101, webSocket: upstream.webSocket });
-				}
-			} catch {
-				// Never forward the provider's response or endpoint to the browser.
-			}
-			return json({ error: "Couldn’t connect to the Mac desktop." }, 502);
+			// Only the session that owns the lease may open or relay a desktop.
+			const headers = new Headers({ "X-Account": user });
+			if (socket) headers.set("Upgrade", "websocket");
+			return session.fetch(new Request(`https://session/mac/${extra}`, { headers }));
 		}
 
 		if (action === "fork" && method === "POST") {

@@ -310,9 +310,9 @@ The stock CLI manages its own login in a Linux keyring and keeps conversation hi
 
 The machine sleeps after ten idle minutes. After 30 days without a new save, its disk expires and you need to sign in again. Disconnecting ChatGPT stops Codex turns and discards the keyring password and private history. Messages and project files stay. Cloudflare can retain earlier snapshots for up to 30 days. Disconnect before running `npx wrangler secret delete CODEX_USER_ID`.
 
-### Personal cloud Macs, optional
+### Cloud Macs, optional
 
-Set `MAC_USER_ID` and `NAMESPACE_TOKEN` as [described here](docs/mac.md). Namespace charges separately from Cloudflare. Without both secrets, no account can start a Mac.
+Set [`NAMESPACE_TOKEN`](docs/mac.md) to offer cloud Macs to every invited account. Each project starts with Mac access off. Namespace bills separately from Cloudflare, and the [shared spending limit](docs/spending.md) covers both.
 
 ### Shared spending limit, optional
 

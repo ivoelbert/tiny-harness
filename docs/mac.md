@@ -2,11 +2,12 @@
 
 The working copy and the agent stay on Cloudflare. For Xcode, Simulator and other Apple work, the session starts a disposable [Namespace Mac](https://namespace.so/docs/platform/instances/quickstart). Your own computer can stay off.
 
-## Enable one account
+## Enable cloud Macs for invited accounts
 
-1. Use a dedicated Namespace workspace. The Worker can run commands on every machine in it. Sign in with [`nsc`](https://namespace.so/docs/reference/cli/installation) and check `nsc workspace concurrency` for a macOS slot with 6 vCPUs and 14 GiB in the US region. The image selector is `macos.version=26.x`.
-2. Find your tiny-harness `account.id` in `GET /ops/sessions`. Run `npx wrangler secret put MAC_USER_ID` and enter that ID.
-3. Give the Worker a scoped token. From the repository root, with `jq` installed:
+Setting `NAMESPACE_TOKEN` makes Macs available with Claude, ChatGPT and Gemini on the web, Mac and iPhone. Each account chooses which projects can use them. On upgrade, the old `MAC_USER_ID` setting no longer limits availability. Review invitations, the [shared spending limit](spending.md), [Namespace terms](https://namespace.so/terms) and Apple licensing before rollout.
+
+1. Use a dedicated Namespace workspace. The Worker can run commands on every machine in it. Sign in with [`nsc`](https://namespace.so/docs/reference/cli/installation) and check `nsc workspace concurrency` for a macOS slot with 6 vCPUs and 14 GiB in the US region. The image selector is `macos.version=26.x`. The two-account pilot needs two simultaneous slots.
+2. Give the Worker a scoped token. From the repository root, with `jq` installed:
 
    ```sh
    nsc token create --name "tiny-harness-$(date +%s)" --expires_in 720h --output token \
@@ -16,15 +17,15 @@ The working copy and the agent stay on Cloudflare. For Xcode, Simulator and othe
    ```
 
    Rotate before 30 days by repeating the command, then revoke the previous token in Namespace. The separate `ingress` grant lets the Worker connect to the desktop. No workspace listing, SSH or registry access is needed.
-4. Ask the agent to check the Xcode version in a project session. Choose **Enable Mac access** in the conversation, then ask the agent to continue. You can also enable **Allow a cloud Mac** in project settings ahead of time. Open **Mac** in the session toolbar to use the desktop. Closing the viewer disconnects it. **Stop Mac** destroys the machine, including anything you saved only there.
+3. Ask the agent to check the Xcode version in a project session. Choose **Enable Mac access** in the conversation, then ask the agent to continue. You can also enable **Allow a cloud Mac** in project settings ahead of time. Open **Mac** in the session toolbar to use the desktop. Closing the viewer disconnects it. **Stop Mac** destroys the machine, including anything you saved only there.
 
 Once you enable access, an interactive session and its threads can each start a separate Mac in their original project. Each Mac uses a Namespace concurrency slot and is billed separately. Open the thread to view or stop its Mac. Stopping the parent’s Mac leaves the threads’ Macs running.
 
-Only the parent session can request access. Scheduled runs, Slack sessions, their threads and history readers cannot use a Mac. Turning off project access blocks new commands and stops each running Mac on its next session alarm. Stop running Macs before removing either secret. Check the [Namespace terms](https://namespace.so/terms) and Apple licensing before offering this to other users.
+Only the parent session can request access. Scheduled runs, Slack sessions, their threads and history readers cannot use a Mac. Turning off project access blocks new commands and stops each running Mac on its next session alarm. Stop running Macs before removing the Namespace token.
 
 ## What the agent can do
 
-- `tiny mac request` asks for access without uploading files or starting a Mac. A blocked `tiny mac run` also shows the card. Only the signed-in owner can approve the named project. **Dismiss** keeps access off and suppresses further requests that turn.
+- `tiny mac request` asks for access without uploading files or starting a Mac. A blocked `tiny mac run` also shows the card. Only the signed-in project owner can approve the named project. **Dismiss** keeps access off and suppresses further requests that turn.
 - `tiny mac run 'command'` starts the Mac on demand. Before each command, it mirrors `/workspace` to `~/workspace` and runs zsh there in the logged-in user's desktop session. XCTest needs that session to reach the test manager. Edit files on Linux. The next sync removes Mac-only files in the mirror, so keep derived data and build outputs in `/tmp` or elsewhere outside it.
 - Sync includes tracked files and nonignored new files, up to 32 MiB compressed. It skips symlinks, Git metadata, `.amp`, `.env`, `.env.*` and `node_modules`. Namespace receives those project files and commands. Keep credentials out of them. This integration does not install signing material or forward provider or project environment variables.
 - One command runs at a time. For long builds use `tiny job start` and `tiny job wait` from Linux. Each Mac command request has a 15-minute timeout and returns the last 100,000 bytes of each output stream and the exit status.
@@ -35,6 +36,10 @@ Only the parent session can request access. Scheduled runs, Slack sessions, thei
 
 `MacEgress` routes `tiny mac` commands to the calling session. The Worker fixes the machine shape, API hosts, deadline and [workload permissions](https://namespace.so/docs/platform/instances/permissions). An empty permissions list would grant defaults including the ability to create instances. Instead, the Worker requests only `get` on a fresh unused instance ID, verifies that exact grant with `DescribeInstance`, and destroys the machine on mismatch before uploading files.
 
-The Session stores the lease separately from the Linux snapshot. It reports startup, readiness and shutdown on the event stream. The desktop uses the same authenticated viewer on all three clients. It gets temporary VNC credentials for that Mac only. The Worker supplies the Namespace token upstream when opening the WebSocket. `npm ci` bundles noVNC locally.
+The Session stores the lease separately from the Linux snapshot. It reports startup, readiness and shutdown on the event stream. The desktop uses the same authenticated viewer on all three clients. It gets temporary VNC credentials for that Mac only. The Worker supplies the Namespace token upstream when opening the WebSocket. The session relays the desktop traffic and closes both connections on stop or revocation, even when Namespace needs another attempt to destroy the Mac. `npm ci` bundles noVNC locally.
 
-Namespace bills separately from Cloudflare. A running command or a visible, connected desktop keeps the Mac awake. The Session stops it after ten idle minutes or on archive, and retries failed stops. Namespace also enforces a one-hour deadline that the Session renews while needed. If a Worker loses the creation response before saving an instance ID, that deadline still applies.
+Namespace bills separately from Cloudflare. A running command or a visible, connected desktop keeps the Mac awake. The Session stops it after ten idle minutes or on archive, and retries failed stops. Namespace also enforces a one-hour deadline that the Session renews while needed. If a Worker loses the creation response before saving an instance ID, cleanup stays pending until that deadline. Each start and renewal reserves an hour plus a minute against the shared limit. A confirmed stop releases unused minutes. Stop and cleanup remain available at the limit.
+
+## Live pilot check
+
+Sign in to two invited accounts and enable a project in each. Run both Macs at once, sync distinct test files and fetch a different screenshot from each. Compare the desktops, then stop one Mac and check the other still responds. Restart the first Mac and revoke that account during active work. Confirm the desktop disconnects, Namespace releases its slot and the other account can still run commands. Repeat with a thread and an idle session. Check the shared spending report and stop the remaining Macs. Record results without credentials, screenshots or project data.

@@ -55,7 +55,7 @@
 		<li><strong>Ivo Elbert</strong>, who runs <span class="nowrap">tiny-harness</span>, can read your conversations and logs and run commands in your workspace to diagnose problems. This gives him access to private source code and any secrets in files or running processes. The service keeps provider logins and MCP credentials outside the workspace.</li>
 		<li><strong>Dictation</strong> sends audio to Cloudflare’s Whisper model to transcribe it. The apps discard the recording after transcription or cancellation. The server keeps a shared daily count of seconds and saves no audio. Only the draft you send becomes part of your session.</li>
 		<li><strong>Cloudflare</strong> hosts <span class="nowrap">tiny-harness</span>. Its machines run your sessions and store everything above, and it keeps request logs for a few days.</li>
-		<li><strong>Namespace</strong> hosts disposable cloud Macs for the deployment owner. If you enable this for a project and the agent starts a Mac, Namespace receives a copy of the project files, Mac commands and desktop activity. Stopping the Mac deletes its disk.</li>
+		<li><strong>Namespace</strong> hosts disposable cloud Macs. If you enable Mac access for a project, each session and thread can start its own Mac. Namespace receives the files copied to that Mac, the commands run there and your desktop activity. Stopping the Mac deletes its disk.</li>
 	</ul>
 	<p><span class="nowrap">tiny-harness</span> does not sell your data and uses it only to run your sessions and fix problems in them.</p>
 
