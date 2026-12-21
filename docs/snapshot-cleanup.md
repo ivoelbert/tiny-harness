@@ -44,7 +44,7 @@ Run `node --test test/snapshots.test.ts test/session.test.ts` with Node 26. Synt
 
 In the 24 hours ending **2026-12-21 13:40 UTC**, the deployed half-hour trigger produced 48 reports. Both secret names were present and observability was enabled. Fourteen runs reported deletions, totaling **95 snapshots and 2,765,355,404 listed bytes**, with zero waiting, failed or error reports. The 13:00 UTC run reported two deletions and 25,728,696 bytes. The 13:30 run reported zero.
 
-Account audit records confirmed 95 distinct successful HTTP 200 snapshot deletions on the Worker's account. All 95 were absent in a subsequent complete listing. This also rules out asynchronous acceptance for those deletions under the earlier reporting format. Token policy inspection returned HTTP 403. The owner still needs to verify the exact grant and account restriction. After release, compare the new operator response with two scheduled reports.
+Account audit records confirmed 95 distinct successful HTTP 200 snapshot deletions on the Worker's account. All 95 were absent in a subsequent complete listing. This also rules out asynchronous acceptance for those deletions under the earlier reporting format. The API returned HTTP 403 for token policy inspection, so the scope required a separate dashboard check.
 
 ## Production verification after release
 
@@ -57,4 +57,6 @@ On 2026-12-21 the half-hour trigger was installed and both secret names were pre
 | 15:30 | 29 | 1,473,063,162 | 29 |
 | 16:00 | 6 | 828,135,885 | 6 |
 
-All four reported success with zero pending, waiting, missing or failed operations. All **53 distinct snapshots** were absent from a subsequent complete listing. They totaled **2,588,374,364 listed bytes**. The actor's token policy still returned HTTP 403. The remaining permission check requires the token owner to confirm the exact single-account grant in the [Cloudflare dashboard](https://dash.cloudflare.com/profile/api-tokens). No production configuration changed during verification.
+All four reported success with zero pending, waiting, missing or failed operations. All **53 distinct snapshots** were absent from a subsequent complete listing. They totaled **2,588,374,364 listed bytes**. No production configuration changed during verification.
+
+The token owner confirmed in the [Cloudflare dashboard](https://dash.cloudflare.com/profile/api-tokens) that the cleanup token grants only **Account → Containers → Edit**, restricted to the single account hosting the production Worker.
