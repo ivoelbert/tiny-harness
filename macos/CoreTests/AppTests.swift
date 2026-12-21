@@ -1486,6 +1486,47 @@ final class AppTests: XCTestCase {
 		XCTAssertFalse(viewer.allows(URL(string: "https://other.example.com:8443/")))
 	}
 
+	func testSessionLinkWaitsForLaunchAndSignInAndSupersedesRestore() async {
+		let app = await TestApp.make(["signed-out"])
+		app.defaults.set("s-nightly", forKey: "open")
+		XCTAssertTrue(app.openSessionLink(DEFAULT_SERVER.appending(path: "s/s-flaky")))
+		XCTAssertTrue(app.openSessionLink(DEFAULT_SERVER.appending(path: "s/t-audit")))
+		XCTAssertNil(app.shown)
+		await app.signIn(with: "github")
+		XCTAssertEqual(app.shown, "t-audit")
+		XCTAssertEqual(app.moves, 1)
+		XCTAssertFalse(app.canGoBack)
+	}
+
+	func testSessionLinksStayOnThisServerAndPreserveHistory() async {
+		let app = await TestApp.make()
+		app.open("s-nightly")
+		app.sheet = .plans
+		for url in ["https://other.example/s/s-flaky", "tinyharness://oauth?code=abc",
+		            "https://user@SERVER/s/s-flaky", "http://SERVER/s/s-flaky", "https://SERVER:4000/s/s-flaky",
+		            "https://SERVER/auth/native", "https://SERVER/s/", "https://SERVER/s/a/b",
+		            "https://SERVER/s/a%2Fb", "tinyharness-session://other.example/s/s-flaky"] {
+			XCTAssertFalse(app.openSessionLink(URL(string: url.replacingOccurrences(of: "SERVER", with: DEFAULT_SERVER.host()!))!), url)
+		}
+		XCTAssertFalse(app.openSessionLink(app.browserAddress("s-flaky")))
+		XCTAssertEqual(app.sheet, .plans)
+		XCTAssertTrue(app.openSessionLink(URL(string: "tinyharness-session://\(DEFAULT_SERVER.host()!)/s/s-flaky")!))
+		XCTAssertNil(app.sheet)
+		XCTAssertEqual(app.shown, "s-flaky")
+		app.goBack()
+		XCTAssertEqual(app.shown, "s-nightly")
+	}
+
+	func testSessionLinkRefreshesForNewSlackSessionsAndHandlesMissingOnes() async {
+		let app = await TestApp.make()
+		app.sessions.removeAll { $0.id == "s-flaky" }
+		XCTAssertTrue(app.openSessionLink(URL(string: "/s/s-flaky?source=slack#reply", relativeTo: DEFAULT_SERVER)!.absoluteURL))
+		await TestApp.wait("session refresh") { app.shown == "s-flaky" }
+		app.openSessionLink(DEFAULT_SERVER.appending(path: "s/missing"))
+		await TestApp.wait("unavailable session") { !self.reported.isEmpty }
+		XCTAssertEqual(app.shown, "s-flaky")
+	}
+
 	// ---- Signing in ----
 
 	func testSigningInLoadsTheAccount() async {

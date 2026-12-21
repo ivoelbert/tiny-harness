@@ -304,6 +304,13 @@ export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const url = new URL(request.url);
 		const [root, collection, id, action, extra] = url.pathname.split("/").filter(Boolean);
+		// Apple verifies the apps before handing them session links. Leave sign-in and every other path on the web.
+		if (url.pathname === "/.well-known/apple-app-site-association" && (request.method === "GET" || request.method === "HEAD")) {
+			return Response.json({ applinks: { details: [{
+				appIDs: ["MHPUSV6BZN.dev.tinyharness.mac", "MHPUSV6BZN.dev.tinyharness.ios"],
+				components: [{ "#": "no_universal_links", exclude: true }, { "/": "/s/?*" }],
+			}] } }, { headers: { "cache-control": "public, max-age=3600" } });
+		}
 		// Public: how the harness describes itself to OAuth providers that take a URL as the client ID.
 		if (url.pathname === CLIENT_DOCUMENT_PATH && request.method === "GET") {
 			return Response.json(clientDocument(url.origin), { headers: { "cache-control": "public, max-age=3600" } });

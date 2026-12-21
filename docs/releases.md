@@ -38,6 +38,16 @@ Keep the credentials in the branch-restricted environments. A [reusable workflow
 
 The access checks read the Worker's deployments and the app's builds. They verify authentication without uploading anything. For an Apple 401, check that the issuer UUID, key ID and .p8 file in the [testflight environment](https://github.com/ivoelbert/tiny-harness/settings/environments) match one active App Store Connect **Team Key**. After correcting a credential, rerun the failed access check. A successful read still leaves signing and distribution to the next release.
 
+## Session links
+
+The hosted Worker serves `/.well-known/apple-app-site-association` publicly as JSON. Its app IDs must match the signed apps’ application identifiers. For another deployment, update the domain in both `macos/Mac.entitlements` and `macos/Phone.entitlements`, the app server and the identifiers in the Worker and release checks together.
+
+Before the first release, check that team `MHPUSV6BZN` has enabled **Associated Domains** for `dev.tinyharness.mac` and `dev.tinyharness.ios`. Both releases use the protected `testflight` environment. The team key needs automatic provisioning and distribution access, including permission to use a cloud-managed Developer ID Application certificate. An account holder may need to grant that access. Keep signing material on the release runners. Local ad hoc builds support in-app navigation and the explicit browser handoff.
+
+The archive steps attach the required entitlements before Xcode signs at export. The Mac release checks the exported team and domain before packaging. If export fails, check the App ID capabilities, Developer ID access and provisioning profiles before retrying. Never replace the release signature with an ad hoc one.
+
+After deploying, check that the association URL responds with HTTP 200 without a redirect or sign-in. Apple caches it. Install the new apps and paste a session URL into Notes. Control-click on Mac or long-press on iPhone to check both destinations and set the preferred one. Try a Slack link with the app closed and again while another session is open. A browser that handles the tap itself can still use **Open in app**. The handoff sends only the server and session path. Test **Open in Browser** too, which uses the excluded `#no_universal_links` fragment.
+
 ## If a release fails
 
 Check the failed job under **Check and release**. For a transient error, rerun the failed job. To release the current `main` manually, dispatch just `Deploy`, `Mac app` or `iPhone TestFlight` on `main`. Fix code in a new PR. Never retry uploads in a loop.

@@ -5,6 +5,13 @@ name: Mac app
 
 on:
   workflow_call:
+    secrets:
+      ASC_KEY_ID:
+        required: true
+      ASC_ISSUER_ID:
+        required: true
+      ASC_PRIVATE_KEY:
+        required: true
   workflow_dispatch:
 
 # Serialize publication. A delayed run must not replace a newer release.
@@ -18,6 +25,7 @@ permissions:
 jobs:
   release:
     if: github.ref == 'refs/heads/main'
+    environment: testflight
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -26,7 +34,34 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: macos/package.sh
+      - name: Archive for Apple silicon
+        run: |
+          xcodebuild -project macos/TinyHarness.xcodeproj -scheme TinyHarness -destination 'generic/platform=macOS' \
+            -archivePath "$RUNNER_TEMP/Mac.xcarchive" ARCHS=arm64 CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)" \
+            CODE_SIGNING_ALLOWED=NO -quiet archive
+          # An unsigned archive has no entitlements for automatic export to provision.
+          codesign --force --sign - --options runtime --entitlements macos/Mac.entitlements \
+            "$RUNNER_TEMP/Mac.xcarchive/Products/Applications/tiny-harness.app"
+      - name: Export with Developer ID
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          key="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s' "$ASC_PRIVATE_KEY" > "$key")
+          unset ASC_PRIVATE_KEY
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Mac.xcarchive" -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist .github/MacExportOptions.plist -allowProvisioningUpdates \
+            -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+      - name: Verify session links and package the signed app
+        run: |
+          app="$RUNNER_TEMP/export/tiny-harness.app"
+          codesign --verify --strict "$app"
+          codesign -dv "$app" 2>&1 | grep -Fx 'TeamIdentifier=MHPUSV6BZN'
+          codesign -d --entitlements - "$app" | grep -F 'applinks:tiny-harness.ivo-elbert1.workers.dev'
+          macos/package.sh "$app"
       - name: Publish
         run: |
           build=$(git rev-list --count HEAD)

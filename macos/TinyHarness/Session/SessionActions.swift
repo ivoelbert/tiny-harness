@@ -42,7 +42,7 @@ struct SessionActions: View {
 		if let link = root.slackThread { Button("Open Slack Thread") { Platform.open(link) } }
 		let address = URL(string: "/s/\(row.id)", relativeTo: app.api.base)!.absoluteURL
 		Button("Copy Session Link") { Clipboard.copy(address.absoluteString) }
-		Button("Open in Browser") { Platform.open(address) }
+		Button("Open in Browser") { Platform.open(app.browserAddress(row.id)) }
 			.keyboardShortcut(app.shown == row.id ? KeyboardShortcut("o", modifiers: [.command, .shift]) : nil)
 		Divider()
 		if archive == nil && !row.run {

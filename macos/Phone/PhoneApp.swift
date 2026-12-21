@@ -27,6 +27,7 @@ struct PhoneApp: App {
 	var body: some Scene {
 		WindowGroup {
 			RootView()
+				.onOpenURL { app.openSessionLink($0) }
 				.environment(app)
 				.environment(shell)
 		}

@@ -14,6 +14,9 @@ test("a PR only publishes the platforms that build its files", () => {
 	for (const file of ["Window/Sidebar.swift", "TinyHarnessApp.swift", "Updater.swift"]) {
 		assert.deepEqual(selected(`macos/TinyHarness/${file}`), ["mac", "checkMac"]);
 	}
+	assert.deepEqual(selected("macos/SessionLinks.plist"), ["mac", "phone", "checkCore", "checkMac", "checkPhone"]);
+	assert.deepEqual(selected("macos/Mac.entitlements"), ["mac", "checkMac"]);
+	assert.deepEqual(selected("macos/Phone.entitlements"), ["phone", "checkPhone"]);
 	assert.deepEqual(selected("macos/Phone/Home.swift"), ["phone", "checkPhone"]);
 	assert.deepEqual(selected("macos/TinyHarness/Session/Transcript.swift"), ["mac", "phone", "checkMac", "checkPhone"]);
 	assert.deepEqual(selected("macos/Core/API.swift"), ["mac", "phone", "checkCore", "checkMac", "checkPhone"]);
