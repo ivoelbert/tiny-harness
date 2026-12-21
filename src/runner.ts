@@ -9,7 +9,7 @@ import { enabled, planFor, type Preferences, type Provider } from "./providers";
 import { DETACH, FOLLOW, READ_REST, STATUS, STEER, STOP, TURNS_DIR } from "./process";
 import type { Origin, Session } from "./session";
 import { canWork } from "./signin";
-import { reserve, runnerCost, spendingRefusal } from "./spending";
+import { checkSpending, spendingRefusal } from "./spending";
 import { TITLE_PROMPT } from "./title";
 import { savedDisk } from "./snapshots";
 import { seal, unseal } from "./vault";
@@ -86,13 +86,13 @@ abstract class PrivateRunner extends DurableObject<Env> {
 		return { exitCode, text: new TextDecoder().decode(stdout).trim() };
 	}
 
-	private async fund() {
-		const reason = await reserve(this.env, runnerCost(this.provider, this.ctx.id.toString()));
+	private async requireSpendingAccess() {
+		const reason = await checkSpending(this.env);
 		if (reason) throw new Error(reason);
 	}
 
-	private async keepAlive(funded = false) {
-		if (!funded) await this.fund();
+	private async keepAlive(checked = false) {
+		if (!checked) await this.requireSpendingAccess();
 		const due = Date.now() + IDLE;
 		this.kv.put("due", due);
 		await this.ctx.storage.setAlarm(Math.min(due, Date.now() + 60_000));
@@ -106,7 +106,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	}
 
 	private async start(disk?: string, cleanup = false) {
-		if (!cleanup) await this.fund();
+		if (!cleanup) await this.requireSpendingAccess();
 		const claude = this.provider === "claude";
 		const password = claude ? undefined : disk ? await unseal(this.env.MCP_KEY, "keyring", this.kv.get<string>("keyring")!) : crypto.randomUUID();
 		if (!disk && password) this.kv.put("keyring", await seal(this.env.MCP_KEY, "keyring", password));
@@ -149,7 +149,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			if (this.machine.running && this.active().length) return REFUSED;
 			const terminal = this.kv.get<string>("terminal");
 			if (terminal && this.machine.running && Date.now() < this.kv.get<number>("due")!) {
-				await this.fund();
+				await this.requireSpendingAccess();
 				if (!(await this.run(`test -f /run/agent/signed-in || exit 1\n${CLAUDE_STATUS}`)).exitCode) {
 					await this.save(Date.now());
 					await this.endWarmPeriod();
@@ -211,7 +211,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 				let state;
 				if (pending && valid()) {
 					// Check the cap without extending the fixed ten-minute deadline.
-					const reason = await reserve(this.env);
+					const reason = await checkSpending(this.env);
 					if (reason) throw new Error(reason);
 					state = await this.run("cat /run/agent/device");
 				} else {
@@ -256,7 +256,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const gemini = this.info();
 			if (gemini && (gemini.state === "connected" || reset !== gemini.connectedAt)) return { step: gemini.state, gemini };
 			if (this.machine.running && this.active().length) return REFUSED;
-			await this.fund();
+			await this.requireSpendingAccess();
 			// Each dialog owns one CLI process. A stale tab must never feed a code
 			// to its replacement. Only the attempt ID needs to survive eviction.
 			await this.clear();
@@ -283,7 +283,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			this.kv.delete("login");
 			try {
 				if (!code) return { step: "refused", reason: "code" };
-				await this.fund();
+				await this.requireSpendingAccess();
 				const due = this.kv.get<number>("due");
 				if (!this.machine.running || !due || Date.now() >= due) return expired;
 				if ((await this.run(PASTE, [], code + "\n")).exitCode) return { step: "refused", reason: "code" };
@@ -392,8 +392,8 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 		return this.exclusive(async () => {
 			if (!this.workspace(key)) return { running: false, size: 0, error: "The private runner stopped. Check the workspace before retrying." };
 			// Output can arrive between alarms. Do not extend the machine on an
-			// unfunded status check, or block a stop on a billing read.
-			const reason = stop ? undefined : await reserve(this.env, runnerCost(this.provider, this.ctx.id.toString()));
+			// unsuccessful limit check, or block a stop on a billing read.
+			const reason = stop ? undefined : await checkSpending(this.env);
 			if (!stop && !reason) await this.keepAlive(true);
 			const [status, size] = (await this.run(STATUS, [DIR(key)])).text.split(" ");
 			if (status === "running" && !stop && !reason) return { running: true, size: Number(size) };
@@ -528,7 +528,7 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 	}
 
 	async alarm() {
-		const reason = this.machine.running && await reserve(this.env);
+		const reason = this.machine.running && await checkSpending(this.env);
 		if (reason) {
 			// Let each session stop its jobs and checkpoint before closing the
 			// shared home. Session.stop calls back into status and release.

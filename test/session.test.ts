@@ -84,10 +84,10 @@ test("an obsolete billing viewer setting grants no access to charges or controls
 	shared.SPENDING = spending(shared);
 	const calls = t.mock.method(globalThis, "fetch", async () => new Response("private", { status: 403 }));
 	assert.equal((await (await call(browser, undefined, "me")).json()).billing, false);
-	assert.equal((await call(browser, undefined, "billing")).status, 404);
+	assert.equal((await call(browser, undefined, "billing/cloudflare")).status, 404);
 	assert.equal((await (await manage(undefined, "me")).json()).billing, true);
 	assert.equal(calls.mock.callCount(), 0);
-	const response = await manage(undefined, "billing");
+	const response = await manage(undefined, "billing/cloudflare");
 	assert.equal(response.status, 502);
 	assert.equal(response.headers.get("cache-control"), "no-store");
 	assert.doesNotMatch(await response.text(), /private/);
@@ -736,7 +736,7 @@ test("two invited accounts sync files, fetch artifacts and control independent M
 	assert.ok(!other.upstream.closed && !other.browser.closed);
 	other.browser.receive("continue");
 	assert.deepEqual(other.upstream.sent, ["continue"]);
-	one.env.SPENDING = { getByName: () => ({ reserve: () => "Limit reached.", closeMac() {} }) };
+	one.env.SPENDING = { getByName: () => ({ check: () => "Limit reached." }) };
 	assert.equal((await y.desktop("")).status, 200);
 	assert.equal(machines.size, 0);
 	assert.ok(other.browser.closed && other.upstream.closed);
@@ -789,26 +789,22 @@ test("revoke waits for a pending Mac, shares the destroy attempt and retries aft
 	assert.equal(f.store(f.id).get("mac"), undefined);
 });
 
-test("a rejected Mac start releases its full reservation on each retry", async t => {
+test("a rejected Mac start can retry without tracking a cost", async t => {
 	const f = await macSession(t, { respond: () => new Response(null, { status: 429 }) });
 	const ctx = { storage: storage() };
 	const ledger = new Spending(ctx, f.env);
 	f.env.SPENDING = { getByName: () => ledger };
 	for (let i = 0; i < 2; i++) {
 		assert.match(await (await f.run()).text(), /no Mac available/);
-		assert.deepEqual(ctx.storage.kv.get("ledger").macs, {});
-		assert.deepEqual(ctx.storage.kv.get("ledger").closed, {});
+		assert.equal(ctx.storage.kv.get("ledger"), undefined);
+		assert.equal(f.store(f.id).get("mac"), undefined);
 	}
 	assert.deepEqual(f.methods, ["CreateInstance", "CreateInstance"]);
 });
 
 test("a lost Mac creation response holds revocation pending until the provider deadline", async t => {
 	const f = await macSession(t, { respond: op => { if (op === "CreateInstance") throw new Error("lost response"); } });
-	const ctx = { storage: storage() };
-	const ledger = new Spending(ctx, f.env);
-	f.env.SPENDING = { getByName: () => ledger };
 	assert.equal((await f.run()).status, 502);
-	assert.equal(Object.keys(ctx.storage.kv.get("ledger").macs).length, 1);
 	await assert.rejects(f.restart(f.id).revoke(), /shutdown/);
 	const lease = f.store(f.id).get("mac");
 	assert.ok(lease.uncertainUntil > Date.now());
@@ -4192,7 +4188,7 @@ test("dictation requires a connected account and hands Whisper only a bounded mo
 	assert.deepEqual(await registry.list(), []);
 });
 
-// Two independent account registries share one persistent ledger, just as in production.
+// Two independent account registries share one Cloudflare limit, just as in production.
 function metered(t) {
 	let now = Date.parse("2027-01-08T18:00:00Z");
 	t.mock.method(Date, "now", () => now);
@@ -4209,7 +4205,7 @@ function metered(t) {
 		const rows = data.missing ? [] : [{ BillingPeriodStart: plan.current_period_start, ...charge }];
 		return Response.json({ success: true, result: url.endsWith("billable-usage") ? rows : [plan] });
 	});
-	return { env, binding, data, plan, charge, get ledger() { return instance; }, restart() { instance = new Spending(ctx, env); }, at(iso) { now = Date.parse(iso); } };
+	return { env, binding, data, plan, charge, kv: ctx.storage.kv, get ledger() { return instance; }, restart() { instance = new Spending(ctx, env); }, at(iso) { now = Date.parse(iso); } };
 }
 
 test("the spending limit is owner-only and requires explicit, integral cents or null", async t => {
@@ -4221,14 +4217,16 @@ test("the spending limit is owner-only and requires explicit, integral cents or 
 	const f = family(owner);
 	Object.assign(f.env, m.env, { SPENDING: m.binding, ACCOUNTS: { getByName: () => accounts } });
 	const secret = await f.registry.signedIn(identity, owner);
-	const put = (body, origin = "https://h.example") => worker.fetch(new Request("https://h.example/api/billing", {
+	const put = (body, origin = "https://h.example", path = "billing/cloudflare") => worker.fetch(new Request("https://h.example/api/" + path, {
 		method: "PUT", headers: { origin, authorization: "Bearer " + owner + "." + secret }, body: JSON.stringify(body),
 	}), f.env, {});
 	const get = path => worker.fetch(new Request("https://h.example/api/" + path, {
 		headers: { authorization: "Bearer " + owner + "." + secret },
 	}), f.env, {});
 	assert.equal((await (await get("me")).json()).billing, true);
-	assert.equal((await (await get("billing")).json()).spending.limitCents, null);
+	assert.match((await (await get("billing")).json()).error, /update the app/);
+	assert.equal((await put({ limitCents: 0 }, undefined, "billing")).status, 409);
+	assert.equal((await (await get("billing/cloudflare")).json()).spending.limitCents, null);
 	for (const limitCents of [-1, 1.2, "30", undefined, 10000000000]) assert.equal((await put({ limitCents })).status, 400);
 	assert.equal((await put({ limitCents: 700 }, "https://other.example")).status, 403);
 	const paused = (await (await put({ limitCents: 0 })).json()).spending;
@@ -4239,63 +4237,85 @@ test("the spending limit is owner-only and requires explicit, integral cents or 
 	setGrants(f.env, identity.email);
 	accounts.setOwner("other@example.org");
 	assert.equal((await (await get("me")).json()).billing, false);
-	assert.equal((await get("billing")).status, 404);
+	assert.equal((await get("billing/cloudflare")).status, 404);
 	f.env.BILLING_USER_ID = owner;
 	assert.equal((await (await get("me")).json()).billing, false);
-	assert.equal((await get("billing")).status, 404);
+	assert.equal((await get("billing/cloudflare")).status, 404);
 	assert.equal((await put({ limitCents: null, email: "admin@example.org", role: "admin" })).status, 404);
 	const outage = t.mock.method(accounts, "isAdmin", () => { throw new Error("unavailable"); });
-	assert.equal((await get("billing")).status, 503);
+	assert.equal((await get("billing/cloudflare")).status, 503);
 	assert.equal((await put({ limitCents: null })).status, 503);
 	outage.mock.restore();
 	delete f.env.ACCOUNTS;
 	assert.equal((await put({ limitCents: null })).status, 503);
-	assert.match(await m.ledger.reserve([]), /shared spending limit/);
+	assert.match(await m.ledger.check(), /shared spending limit/);
 	f.env.ACCOUNTS = { getByName: () => accounts };
 	accounts.setOwner(identity.email);
 	assert.equal((await put({ limitCents: null })).status, 200);
-	assert.equal(await m.ledger.reserve([]), undefined);
+	assert.equal(await m.ledger.check(), undefined);
 	// Full revocation invalidates the login before the billing handler runs.
 	accounts.setOwner("other@example.org");
 	setGrants(f.env, undefined);
-	assert.equal((await get("billing")).status, 401);
+	assert.equal((await get("billing/cloudflare")).status, 401);
 	assert.equal((await put({ limitCents: 100 })).status, 401);
 	assert.equal((await m.ledger.billing()).spending.limitCents, null);
 });
 
-test("two accounts race for the last workspace and private runner, then a late charge stops the winner after restart", async t => {
+test("upgrades discard Mac and Cloudflare estimates while preserving the saved limit and report", async t => {
+	const m = metered(t);
+	m.charge.BilledCost = 8.21;
+	await m.ledger.billing(20000);
+	m.kv.put("ledger", {
+		until: {}, cloud: { "2027-01-08": 3310000 }, closed: { "2027-01-08": 177930000 },
+		macs: { active: { from: Date.now(), until: Date.now() + 3600000 } },
+	});
+	m.restart();
+	assert.equal(m.kv.get("ledger"), undefined);
+	assert.equal(await m.ledger.check(), undefined);
+	m.data.down = true;
+	const stale = await m.ledger.billing();
+	assert.equal(stale.total.toFixed(2), "13.21");
+	assert.match(stale.spending.pause, /billing/);
+	m.data.down = false;
+	const bill = await m.ledger.billing();
+	assert.equal(bill.total.toFixed(2), "13.21");
+	assert.deepEqual(bill.spending, { limitCents: 20000, resetAt: Date.parse(m.plan.current_period_end), checkedAt: Date.now(), pause: undefined });
+	await m.ledger.billing(null);
+	m.restart();
+	assert.equal((await m.ledger.billing()).spending.limitCents, null);
+});
+
+test("both accounts can work until Cloudflare reports the limit, then both stop after restart", async t => {
 	const m = metered(t);
 	const pair = [family("a"), family("b")];
 	for (const f of pair) f.env.SPENDING = m.binding;
-	await m.ledger.billing(615); // $6 reported. One turn reserves about $0.104.
-	m.at("2027-01-08T18:08Z"); // requests share the in-flight refresh
+	await m.ledger.billing(610);
+	m.at("2027-01-08T18:08Z");
 	const send = f => f.get(f.root).send(message("start"), f.root);
 	const results = await Promise.all(pair.map(send));
-	assert.equal(results.filter(r => r.accepted).length, 1);
-	const loser = pair.find(f => !f.home.running), winner = pair.find(f => f.home.running);
-	assert.equal(loser.machine().running, false);
-	assert.match(results.find(r => !r.accepted).reason, /01 Feb 2027 12:00:00 GMT/);
+	assert.ok(results.every(r => r.accepted));
+	assert.equal((await m.ledger.billing()).total, 6);
+	assert.equal(m.kv.get("ledger"), undefined);
+	assert.equal((await send(pair[0])).queued, true);
 	m.restart();
-	const first = (await m.ledger.billing()).spending;
-	assert.ok(first.cloud > 0.10 && first.cloud < 0.11);
-	assert.equal((await send(loser)).accepted, false);
-	assert.deepEqual((await m.ledger.billing()).spending, first);
-	assert.equal((await send(winner)).queued, true);
 	m.charge.BilledCost = 1.10;
 	m.at("2027-01-08T18:14Z");
-	const session = winner.restart();
-	await session.alarm();
-	await winner.claude.alarm();
-	assert.equal(winner.machine().running, false);
-	assert.equal(winner.home.running, false);
-	assert.equal((await session.view()).running, false);
-	assert.equal(session.snapshotId(), "disk");
-	assert.ok(winner.events().some(e => e.type === "harness.notice" && /shared spending/.test(e.message)));
-	assert.ok(winner.events().some(e => e.type === "harness.unqueued"));
-	assert.deepEqual(winner.machine().cli.launches, ["start"]);
+	for (const f of pair) {
+		const session = f.restart();
+		await session.alarm();
+		await f.claude.alarm();
+		assert.equal(f.machine().running, false);
+		assert.equal(f.home.running, false);
+		assert.equal((await session.view()).running, false);
+		assert.equal(session.snapshotId(), "disk");
+		assert.ok(f.events().some(e => e.type === "harness.notice" && /shared spending/.test(e.message)));
+		assert.deepEqual(f.machine().cli.launches, ["start"]);
+		assert.match((await send(f)).reason, /01 Feb 2027 12:00:00 GMT/);
+	}
+	assert.ok(pair[0].events().some(e => e.type === "harness.unqueued"));
 	assert.equal((await m.ledger.billing()).total, 6.1);
-	await m.ledger.billing(700);
-	assert.equal((await send(loser)).accepted, true);
+	await m.ledger.billing(611);
+	assert.equal((await send(pair[1])).accepted, true);
 });
 
 test("stale, pending, regressing and unavailable charges fail closed, including at rollover", async t => {
@@ -4307,10 +4327,10 @@ test("stale, pending, regressing and unavailable charges fail closed, including 
 	assert.match((await m.ledger.billing()).spending.pause, /billing/);
 	m.charge.ChargePeriodStart = "2027-01-07";
 	assert.equal((await m.ledger.billing()).spending.pause, undefined);
-	assert.equal(await m.ledger.reserve([{ storage: true }]), undefined);
+	assert.equal(await m.ledger.check(), undefined);
 	m.data.down = true;
 	m.at("2027-01-08T18:06Z");
-	assert.match(await m.ledger.reserve([]), /billing/);
+	assert.match(await m.ledger.check(), /billing/);
 	assert.equal((await m.ledger.billing()).total, 6);
 	m.data.down = false;
 	m.charge.BilledCost = 0;
@@ -4318,27 +4338,22 @@ test("stale, pending, regressing and unavailable charges fail closed, including 
 	m.charge.BilledCost = 1.5;
 	m.charge.ChargePeriodStart = "2027-01-10";
 	m.at("2027-01-10T20:00Z");
-	assert.equal((await m.ledger.billing()).spending.cloud, 0);
-	assert.equal(await m.ledger.reserve([{ mac: "finished" }]), undefined);
-	m.ledger.closeMac("finished");
+	assert.equal((await m.ledger.billing()).total, 6.5);
 	m.at("2027-02-01T11:45Z");
 	m.charge.ChargePeriodStart = "2027-01-31";
-	assert.equal(await m.ledger.reserve([{ mac: "active" }]), undefined);
+	assert.equal(await m.ledger.check(), undefined);
 	m.at("2027-02-01T12:16Z");
-	assert.match(await m.ledger.reserve([]), /billing/);
+	assert.match(await m.ledger.check(), /billing/);
 	m.plan.current_period_start = m.plan.current_period_end;
 	m.plan.current_period_end = "2027-03-01T12:00Z";
 	m.charge.ChargePeriodStart = "2027-02-01";
 	m.charge.BilledCost = 0;
 	m.restart();
-	const { spending } = await m.ledger.billing();
+	const { spending, total } = await m.ledger.billing();
 	assert.equal(spending.resetAt, Date.parse(m.plan.current_period_end));
 	assert.equal(spending.limitCents, 1300);
-	assert.equal(spending.committed, 10.49); // Closed January lease dropped, active lease retained.
-	assert.equal(await m.ledger.reserve([]), undefined);
-	assert.match(await m.ledger.reserve([{ mac: "active" }]), /shared spending/);
-	m.ledger.closeMac("active");
-	assert.equal((await m.ledger.billing()).spending.mac, 2.79);
+	assert.equal(total, 5);
+	assert.equal(await m.ledger.check(), undefined);
 });
 
 test("paused work cannot start a project builder, provider setup or operator machine", async t => {
@@ -4362,8 +4377,7 @@ test("a denied Mac create or extension never reaches Namespace and stop remains 
 	const f = await macSession(t);
 	let denied = true;
 	f.env.SPENDING = { getByName: () => ({
-		reserve: costs => denied && costs.some(c => c.mac) ? "Paid work is paused by the shared spending limit." : undefined,
-		closeMac() {},
+		check: () => denied ? "Paid work is paused by the shared spending limit." : undefined,
 	}) };
 	assert.match(await (await f.run()).text(), /shared spending/);
 	assert.deepEqual(f.methods, []);

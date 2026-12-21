@@ -401,10 +401,12 @@ export default {
 			}
 		}
 
-		if (collection === "billing" && !id && (method === "GET" || method === "PUT")) {
+		if (collection === "billing" && (!id || id === "cloudflare") && !action && (method === "GET" || method === "PUT")) {
 			try {
 				if (!billingConfig(env) || !await env.ACCOUNTS.getByName("main").isAdmin(user)) return json({ error: "Not found" }, 404);
 			} catch { return accessUnavailable(); }
+			// Older clients require estimated amounts and describe a different limit.
+			if (!id) return json({ error: "Spending now covers Cloudflare only. Reload the page or update the app to view or change the limit." }, 409);
 			let limit: number | null | undefined;
 			if (method === "PUT") {
 				const body = await request.json<{ limitCents?: number | null }>().catch(() => null);

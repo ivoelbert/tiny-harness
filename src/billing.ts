@@ -59,7 +59,6 @@ export async function readBilling({ accountId, token }: { accountId: string; tok
 	const today = day(now);
 	const usage = new Map<string, number>();
 	let latest: string | null = null;
-	let containersThrough: string | null = null;
 	for (const charge of charges) {
 		const service = product(charge);
 		if (day(Date.parse(charge.BillingPeriodStart)) !== start) continue;
@@ -69,8 +68,7 @@ export async function readBilling({ accountId, token }: { accountId: string; tok
 		// BilledCost is for this day. CumulatedContractedCost would count earlier days again.
 		usage.set(service, (usage.get(service) ?? 0) + charge.BilledCost);
 		if (!latest || date > latest) latest = date;
-		if (service === "Containers" && (!containersThrough || date > containersThrough)) containersThrough = date;
 	}
 	const items = [{ name: "Workers plan", cost: plan.price }, ...Array.from(usage, ([name, cost]) => ({ name, cost })).sort((a, b) => b.cost - a.cost)];
-	return { start, end, resetAt: Date.parse(plan.current_period_end), currency: plan.currency, latest, containersThrough, items, total: latest ? items.reduce((sum, item) => sum + item.cost, 0) : null };
+	return { start, end, resetAt: Date.parse(plan.current_period_end), currency: plan.currency, latest, items, total: latest ? items.reduce((sum, item) => sum + item.cost, 0) : null };
 }
