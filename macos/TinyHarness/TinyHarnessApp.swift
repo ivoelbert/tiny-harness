@@ -30,6 +30,7 @@ struct TinyHarnessApp: App {
 	var body: some Scene {
 		Window("tiny-harness", id: "main") {
 			RootView()
+				.onOpenURL { app.openSessionLink($0) }
 				.environment(app)
 				.environment(shell)
 		}
@@ -108,7 +109,7 @@ struct TinyHarnessApp: App {
 					.disabled(!signedIn)
 			}
 			CommandGroup(replacing: .help) {
-				Button("tiny-harness in the Browser") { Platform.open(app.address) }
+				Button("tiny-harness in the Browser") { Platform.open(app.browserAddress(app.shown)) }
 				Button("Privacy") { Platform.open(URL(string: "/privacy", relativeTo: app.api.base)!.absoluteURL) }
 			}
 		}

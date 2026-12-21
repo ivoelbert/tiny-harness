@@ -15,6 +15,7 @@ import SwiftUI
 
 // Selectable text that takes the height its words need at the width it is given.
 struct ProseText: NSViewRepresentable {
+	@Environment(AppModel.self) private var app
 	let text: NSAttributedString
 	// Prose stops at the measure. Code and table cells pass their own limit.
 	var maxWidth: CGFloat = .infinity
@@ -23,6 +24,7 @@ struct ProseText: NSViewRepresentable {
 
 	func makeNSView(context: Context) -> ProseTextView {
 		let view = ProseTextView.make()
+		view.app = app
 		view.textStorage?.setAttributedString(text)
 		return view
 	}
@@ -44,6 +46,7 @@ struct ProseText: NSViewRepresentable {
 }
 
 final class ProseTextView: NSTextView {
+	weak var app: AppModel?
 	static func make() -> ProseTextView {
 		// TextKit 1, whose layout manager says exactly how much room the text used.
 		let storage = NSTextStorage()
@@ -93,9 +96,8 @@ final class ProseTextView: NSTextView {
 	// The transcript scrolls, not this text.
 	override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
 
-	// Only web and mail links exist in the text (Markdown.safeLink), and they open in the browser.
 	override func clicked(onLink link: Any, at charIndex: Int) {
-		if let url = link as? URL { Platform.open(url) }
+		if let url = link as? URL, app?.openSessionLink(url) != true { Platform.open(url) }
 	}
 
 	// A press on text that selects nothing must not start dragging the window.
@@ -106,6 +108,7 @@ final class ProseTextView: NSTextView {
 
 // The same text on the iPhone. The selection, its handles, and its menu are the system's, in the person's blue.
 struct ProseText: UIViewRepresentable {
+	@Environment(AppModel.self) private var app
 	let text: NSAttributedString
 	// Prose stops at the measure. Code and table cells pass their own limit.
 	var maxWidth: CGFloat = .infinity
@@ -114,6 +117,7 @@ struct ProseText: UIViewRepresentable {
 
 	func makeUIView(context: Context) -> ProseTextView {
 		let view = ProseTextView.make()
+		view.app = app
 		view.textStorage.setAttributedString(text)
 		return view
 	}
@@ -131,7 +135,14 @@ struct ProseText: UIViewRepresentable {
 	}
 }
 
-final class ProseTextView: UITextView {
+final class ProseTextView: UITextView, UITextViewDelegate {
+	weak var app: AppModel?
+
+	func textView(_ textView: UITextView, primaryActionFor item: UITextItem, defaultAction: UIAction) -> UIAction? {
+		guard case .link(let url) = item.content, app?.sessionID(for: url) != nil else { return defaultAction }
+		return UIAction { [weak self] _ in self?.app?.openSessionLink(url) }
+	}
+
 	static func make() -> ProseTextView {
 		// TextKit 1, whose layout manager says exactly how much room the text used.
 		let view = ProseTextView(usingTextLayoutManager: false)
@@ -144,7 +155,7 @@ final class ProseTextView: UITextView {
 		view.textContainer.lineFragmentPadding = 0
 		view.dataDetectorTypes = []
 		view.adjustsFontForContentSizeCategory = false
-		// Only web and mail links exist in the text (Markdown.safeLink), and a tap opens them in the browser.
+		view.delegate = view
 		view.linkTextAttributes = [.foregroundColor: Th.Native.ink, .underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: Th.Native.red]
 		view.setContentHuggingPriority(.defaultLow, for: .horizontal)
 		view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

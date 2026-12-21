@@ -430,6 +430,7 @@
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SessionLinks.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "tiny-harness";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate a draft. Cloudflare Whisper transcribes up to two minutes of audio for you to review before sending.";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
@@ -454,10 +455,11 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
-				CODE_SIGN_ENTITLEMENTS = Microphone.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Mac.entitlements;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SessionLinks.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "tiny-harness";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate a draft. Cloudflare Whisper transcribes up to two minutes of audio for you to review before sending.";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
@@ -536,8 +538,10 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SessionLinks.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "tiny-harness";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate a draft. Cloudflare Whisper transcribes up to two minutes of audio for you to review before sending.";
+				CODE_SIGN_ENTITLEMENTS = Phone.entitlements;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -566,8 +570,10 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SessionLinks.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "tiny-harness";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate a draft. Cloudflare Whisper transcribes up to two minutes of audio for you to review before sending.";
+				CODE_SIGN_ENTITLEMENTS = Phone.entitlements;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

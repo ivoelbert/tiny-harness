@@ -34,6 +34,22 @@ const { catalogEntry } = await import("../src/catalog.ts");
 const { default: worker, Spending, Claude, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
 hooks.deregister();
 
+test("Apple can associate session paths with both apps without signing in or redirecting the web page", async () => {
+	const origin = "https://tiny-harness.ivo-elbert1.workers.dev";
+	const association = await worker.fetch(new Request(origin + "/.well-known/apple-app-site-association"), {}, {});
+	assert.equal(association.status, 200);
+	assert.match(association.headers.get("content-type"), /^application\/json/);
+	const { applinks } = await association.json();
+	assert.deepEqual(applinks.details, [{
+		appIDs: ["MHPUSV6BZN.dev.tinyharness.mac", "MHPUSV6BZN.dev.tinyharness.ios"],
+		components: [{ "#": "no_universal_links", exclude: true }, { "/": "/s/?*" }],
+	}]);
+	const page = await worker.fetch(new Request(origin + "/s/abc"), {
+		ASSETS: { fetch: (request) => new Response(request.url) },
+	}, {});
+	assert.equal(await page.text(), origin + "/");
+});
+
 const message = (text: string) => ({ text, model: "opus", effort: "high", queue: true } as const);
 const result = (text: string) => JSON.stringify({ type: "result", result: text }) + "\n";
 
