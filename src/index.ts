@@ -16,6 +16,7 @@ import { projectBase, type Message } from "./session";
 import { slackApi, slackNative, slackWebhook } from "./slack";
 import {
 	PROVIDERS,
+	allowedEmails,
 	appsFor,
 	avatarAllowed,
 	beginSignIn,
@@ -26,6 +27,7 @@ import {
 	NATIVE_CALLBACK,
 	nativeChallenge,
 	nativeGrant,
+	parseSessionToken,
 	redeemGrant,
 	safeNext,
 	sameText,
@@ -58,8 +60,7 @@ const redirect = (location: string, cookies: string[] = []) => {
 async function signedInUser(request: Request, env: Env): Promise<string | undefined> {
 	const session = sessionOf(request);
 	if (!session) return undefined;
-	const { ALLOWED_EMAILS: allowed } = env as { ALLOWED_EMAILS?: string };
-	return (await env.REGISTRY.getByName(session.user).authenticate(session.secret, allowed)) ? session.user : undefined;
+	return (await env.REGISTRY.getByName(session.user).authenticate(session.secret)) ? session.user : undefined;
 }
 
 // A request that changes something must come from this site's own page. The cookie is SameSite=Lax, which already
@@ -144,7 +145,8 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 	if (step === "native" && sub === "token" && request.method === "POST") {
 		const { grant, verifier } = ((await request.json().catch(() => null)) ?? {}) as { grant?: unknown; verifier?: unknown };
 		const token = typeof grant === "string" && typeof verifier === "string" ? await redeemGrant(key, grant, verifier) : undefined;
-		if (!token) return json({ error: "This sign-in has ended. Sign in again." }, 400);
+		const session = token && parseSessionToken(token);
+		if (!session || !await env.REGISTRY.getByName(session.user).authenticate(session.secret)) return json({ error: "This sign-in has ended. Sign in again." }, 400);
 		return json({ token });
 	}
 	if (!isProvider(step) || request.method !== "GET") return new Response("Not found\n", { status: 404 });
@@ -160,25 +162,35 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 	// A sign-in the Mac app started ends at the app, with its refusal or its grant, instead of at the page.
 	const back = (refused: Refusal, next: string) => nativeChallenge(next) ? redirect(`${NATIVE_CALLBACK}?error=${refused}`, [clearFlowCookie()]) : redirect(`/signin?${new URLSearchParams({ error: refused, ...(next !== "/" ? { next } : {}) })}`, [clearFlowCookie()]);
 	if ("refused" in finished) return back(finished.refused, finished.next);
-	// ALLOWED_EMAILS is an optional variable of the Worker; see mayJoin().
-	const { ALLOWED_EMAILS: allowed } = env as { ALLOWED_EMAILS?: string };
-	const account = await env.ACCOUNTS.getByName("main").signIn(finished.identity, allowed);
+	const account = await env.ACCOUNTS.getByName("main").signIn(finished.identity, allowedEmails(env));
 	if ("refused" in account) return back(account.refused, finished.next);
-	const secret = await env.REGISTRY.getByName(account.user).signedIn(finished.identity);
+	const secret = await env.REGISTRY.getByName(account.user).signedIn(finished.identity, account.user);
 	const challenge = nativeChallenge(finished.next);
 	if (challenge) return redirect(`${NATIVE_CALLBACK}?${new URLSearchParams({ grant: await nativeGrant(key, `${account.user}.${secret}`, challenge) })}`, [clearFlowCookie()]);
 	return redirect(safeNext(finished.next), [clearFlowCookie(), sessionCookie(account.user, secret)]);
 }
 
-// The operator API: whoever runs the harness reads any session, its log, and its machine, to find what went
-// wrong in it. It answers only to OPERATOR_KEY, a Worker secret, and to anyone else as if it did not exist. It
-// returns no credential: none is ever in a session's log or machine.
+// An allowlist secret update has no webhook. Check dormant accounts on the existing cron
+// and let the operator apply the new list immediately, without waiting for client traffic.
+async function reconcileAccess(env: Env) {
+	if (!allowedEmails(env)) return;
+	const users = await env.ACCOUNTS.getByName("main").users();
+	await Promise.all(users.map(user => env.REGISTRY.getByName(user).reconcileAccess(user)));
+}
+
+// The operator can inspect sessions and apply the deployment's current email allowlist.
+// Answer only to OPERATOR_KEY, a Worker secret, and to anyone else as if this API did not exist.
 async function handleOps(request: Request, env: Env, url: URL, collection?: string, id?: string, action?: string, extra?: string): Promise<Response> {
 	const key = (env as { OPERATOR_KEY?: string }).OPERATOR_KEY;
 	const given = /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
 	if (!key || !sameText(given, key)) return new Response("Not found\n", { status: 404 });
 	console.log(JSON.stringify({ ops: request.method, path: url.pathname }));
 	const method = request.method;
+	if (url.pathname === "/ops/access" && method === "POST") {
+		if (!allowedEmails(env)?.match(/[^,\s]/)) return json({ error: "No email allowlist is configured." }, 409);
+		await reconcileAccess(env);
+		return json({ checked: true });
+	}
 	if (url.pathname === "/ops/codex" && method === "POST") {
 		try {
 			return json(await env.SESSION.get(env.SESSION.newUniqueId()).checkCodex());
@@ -234,6 +246,7 @@ async function handleOps(request: Request, env: Env, url: URL, collection?: stri
 
 export default {
 	async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+		ctx.waitUntil(reconcileAccess(env));
 		ctx.waitUntil(env.ACCOUNTS.getByName("main").retireClaudeLogins());
 		ctx.waitUntil(
 			cleanUpSnapshots(env).then(
@@ -331,7 +344,7 @@ export default {
 
 		if (collection === "claude") {
 			const claude = env.CLAUDE.getByName(user);
-			if (!action && method === "POST" && (!id || id === "check")) return json(await claude.prepareClaude());
+			if (!action && method === "POST" && (!id || id === "check")) return json(await claude.prepareClaude(user));
 			if (!id && method === "DELETE") {
 				await claude.disconnect();
 				return json({ removed: true });

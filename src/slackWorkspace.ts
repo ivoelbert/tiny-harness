@@ -5,7 +5,6 @@ import { appsOf } from "./catalog";
 import { connectionRegistry, type Project } from "./projects";
 import { LEGACY_MODEL, type Preferences } from "./providers";
 import type { SessionInfo } from "./registry";
-import { mayJoin } from "./signin";
 import { fallbackTitle } from "./title";
 import { seal, unseal } from "./vault";
 
@@ -78,6 +77,10 @@ export class Slack extends DurableObject<Env> {
 		if (previous && (previous.user !== info.user || previous.member !== info.member)) return false;
 		this.kv.put("install", { ...info, sealed, version: crypto.randomUUID() });
 		return true;
+	}
+
+	cancelPending(user: string) {
+		if (this.installation()?.user === user) this.sql.exec("UPDATE inbox SET state = 'done', data = '' WHERE state <> 'done'");
 	}
 
 	async disconnect(user: string) {
@@ -228,8 +231,7 @@ export class Slack extends DurableObject<Env> {
 		};
 		const done = () => this.sql.exec("UPDATE inbox SET state = 'done', data = '' WHERE id = ?", id);
 		try {
-			const email = (await registry.profile())?.email;
-			if (!email || !mayJoin(email, (this.env as { ALLOWED_EMAILS?: string }).ALLOWED_EMAILS)) return done();
+			if (!await registry.invited()) return this.cancelPending(user);
 			if (job.state === "sent") {
 				// Read only the Slack-requested turn. Later messages sent in the app stay private.
 				const { project, session, turn, progress }: Delivery = JSON.parse(job.data);

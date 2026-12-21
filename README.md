@@ -196,7 +196,11 @@ npm run sign-in google   # redirect URI: <your address>/auth/google/callback
 npm run sign-in github   # callback URL: <your address>/auth/github/callback
 ```
 
-Optional: `ALLOWED_EMAILS` limits who may sign in, such as `ana@example.com, @acme.dev`. Empty lets anyone with a verified email in. Store it as a secret, `npx wrangler secret put ALLOWED_EMAILS`, so the list stays out of the repository; putting it again replaces the whole list. Taking someone off ends their sign-ins at once.
+For an invite-only deployment, store the complete list of verified addresses or domains in the Worker secret `ALLOWED_EMAILS` with `npx wrangler secret put ALLOWED_EMAILS`. For example, `ana@example.com, @acme.dev` admits Ana and everyone in that domain. **An empty or missing list allows any verified email.** The web, Mac and iPhone apps use the same list. Each account connects its own eligible plans and services. Keep deployment credentials with the operator.
+
+To revoke access, replace the list, keeping your own address and removing any domain rule that still admits the account. Once the change is live, send an operator-authenticated `POST /ops/access` with no body to apply it to all accounts, including inactive ones. Wait for success before adding someone back. The Worker also checks every 30 minutes. A removal reversed between checks may go unnoticed.
+
+API requests and scheduled starts check the current list independently. Active sessions and setup terminals check every 15 seconds, and idle workspaces check at least once a minute. Revocation invalidates existing sign-ins, stops work and queued replies, and switches off schedules. A fresh sign-in after reinvitation keeps the saved work and private CLI homes. Schedules stay off until the account owner enables them again.
 
 GitHub checks pull requests before merging and [releases the affected apps from `main`](docs/releases.md). The web and Worker deployment uses `CLOUDFLARE_API_TOKEN` in the `production` environment. A deploy does not stop running containers. Only new sessions start from a new image.
 

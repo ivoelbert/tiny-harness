@@ -60,6 +60,14 @@ export function appsFor(env: object): Partial<Record<Provider, App>> {
 	return apps;
 }
 
+export const allowedEmails = (env: Env) => (env as { ALLOWED_EMAILS?: string }).ALLOWED_EMAILS;
+
+// Background work has an owner but no browser cookie. Consult the same account as the API,
+// even when the work uses a project-specific connection registry.
+export function canWork(env: Env, user: string) {
+	return !allowedEmails(env) || env.REGISTRY.getByName(user).invited();
+}
+
 // Who may have an account. ALLOWED_EMAILS lists addresses and whole domains, such as "ana@example.com, @acme.dev";
 // when it is empty, anyone with a verified email may.
 export function mayJoin(email: string, allowed: string | undefined): boolean {
@@ -90,6 +98,10 @@ export const clearSessionCookie = () => cookie(SESSION_COOKIE, "", 0);
 export function sessionOf(request: Request): { user: string; secret: string } | undefined {
 	const bearer = /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
 	const value = bearer ?? cookiesOf(request).get(SESSION_COOKIE) ?? "";
+	return parseSessionToken(value);
+}
+
+export function parseSessionToken(value: string) {
 	const match = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([A-Za-z0-9_-]{43})$/.exec(value);
 	return match ? { user: match[1], secret: match[2] } : undefined;
 }
