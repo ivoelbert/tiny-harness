@@ -15,7 +15,7 @@ final class AppTests: XCTestCase {
 		let app = await TestApp.make(["guest"])
 		XCTAssertEqual(app.me?.billing, false)
 		do {
-			let _: Bill = try await app.api.get("/billing")
+			let _: Bill = try await app.api.get("/billing/cloudflare")
 			XCTFail("A guest read spending.")
 		} catch let error as APIError {
 			XCTAssertEqual(error.status, 404)
@@ -37,10 +37,19 @@ final class AppTests: XCTestCase {
 		XCTAssertNil(Bill.cents(""))
 		let saved = try await app.api.setSpendingLimit(0)
 		XCTAssertEqual(saved.spending.limitCents, 0)
-		let fetched: Bill = try await app.api.get("/billing")
+		let fetched: Bill = try await app.api.get("/billing/cloudflare")
 		XCTAssertEqual(fetched.spending.limitCents, 0)
+		XCTAssertEqual(fetched.total, 12.75)
 		let removed = try await app.api.setSpendingLimit(nil)
 		XCTAssertNil(removed.spending.limitCents)
+	}
+
+	func testPendingCloudflareReportHasNoTotal() async throws {
+		let app = await TestApp.make(["billing-pending"])
+		let bill: Bill = try await app.api.get("/billing/cloudflare")
+		XCTAssertNil(bill.total)
+		XCTAssertNil(bill.latest)
+		XCTAssertEqual(bill.items.map(\.name), ["Workers plan"])
 	}
 
 	// ---- The list ----

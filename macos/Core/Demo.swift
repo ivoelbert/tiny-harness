@@ -72,10 +72,6 @@ actor Demo: Transport {
 		if state.contains("billing-pending") {
 			bill["latest"] = NSNull()
 			bill["total"] = NSNull()
-			if var spend = bill["spending"] as? [String: Any] {
-				spend["committed"] = 11.74
-				bill["spending"] = spend
-			}
 			bill["items"] = (bill["items"] as? [[String: Any]])?.filter { $0["name"] as? String == "Workers plan" }
 		}
 		self.bill = bill
@@ -185,12 +181,12 @@ actor Demo: Transport {
 				revision += 1
 			}
 			return ["accounts": invitations, "revision": revision]
-		case ("PUT", "billing", 1):
+		case ("PUT", "billing", 2) where at(1) == "cloudflare":
 			guard me["billing"] as? Bool == true, var spend = bill["spending"] as? [String: Any] else { throw none }
 			spend["limitCents"] = body["limitCents"]
 			bill["spending"] = spend
 			return bill
-		case ("GET", "billing", 1):
+		case ("GET", "billing", 2) where at(1) == "cloudflare":
 			guard me["billing"] as? Bool == true else { throw none }
 			if state.remove("billing-failed") != nil {
 				throw Refusal(message: "Couldn’t load spending. Try again in a moment.", status: 502)

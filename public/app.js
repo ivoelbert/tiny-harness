@@ -339,15 +339,14 @@ function showBill(bill) {
 	const spend = bill.spending;
 	const rows = el("dl", "bill-items");
 	const row = (title, value) => rows.append(el("dt", "", title), el("dd", "", value));
-	const asOf = bill.latest ? `Usage through ${date.format(new Date(bill.latest))}.` : "Usage pending.";
-	const total = money.format(bill.total ?? bill.items[0].cost);
-	row("Cloudflare charges", total);
-	row("Recent usage (est.)", money.format(spend.cloud));
-	row("Cloud Macs (est.)", money.format(spend.mac));
-	const summaryRows = el("dl", "bill-items");
-	if (spend.limitCents !== null) summaryRows.append(el("dt", "", "Remaining"), el("dd", "", money.format(Math.max(0, spend.limitCents / 100 - spend.committed))));
-	summaryRows.append(el("dt", "", "Resets"), el("dd", "", stamp.format(spend.resetAt)));
-	body.replaceChildren(el("div", "bill-total", money.format(spend.committed)), el("p", "sheet-lede", `Estimated total · ${cycle}`), summaryRows);
+	if (bill.total !== null && spend.limitCents !== null) row("Remaining", money.format(Math.max(0, spend.limitCents / 100 - bill.total)));
+	if (bill.latest) row("Usage through", date.format(new Date(bill.latest)));
+	row("Resets", stamp.format(spend.resetAt));
+	body.replaceChildren(
+		el("div", "bill-total", bill.total === null ? "Pending" : money.format(bill.total)),
+		el("p", "sheet-lede", `Cloudflare charges · ${cycle}`), rows,
+		el("p", "sheet-lede", "Delayed reports can put Cloudflare charges over the limit. The limit excludes cloud Macs. Check Mac charges in Namespace."),
+	);
 	if (spend.pause) body.append(el("p", "sheet-lede", spend.pause));
 	if (bill.currency === "USD") {
 		const form = el("form", "bill-limit");
@@ -359,7 +358,7 @@ function showBill(bill) {
 		input.pattern = "[0-9]{1,8}([.,][0-9]{1,2})?";
 		input.title = "Enter a USD amount with up to two decimal places.";
 		input.value = spend.limitCents === null ? "" : (spend.limitCents / 100).toFixed(2);
-		label.append(el("span", "field-label", "Shared limit (USD)"), input);
+		label.append(el("span", "field-label", "Limit (USD)"), input);
 		const save = el("button", "btn btn-primary", "Save limit");
 		const remove = el("button", "btn btn-secondary", "Remove limit");
 		remove.type = "button";
@@ -373,7 +372,7 @@ function showBill(bill) {
 			input.disabled = save.disabled = remove.disabled = true;
 			error.textContent = "";
 			try {
-				const result = await api("PUT", "/billing", { limitCents });
+				const result = await api("PUT", "/billing/cloudflare", { limitCents });
 				if (form.isConnected && $("spending").open) showBill(result);
 			} catch (cause) {
 				error.textContent = cause.message;
@@ -388,16 +387,15 @@ function showBill(bill) {
 		remove.addEventListener("click", () => submit(null));
 		const actions = el("div", "form-foot");
 		actions.append(save, remove);
-		form.append(label, el("p", "field-help", "One limit for everyone. Set it to zero to pause paid work."), actions, error);
+		form.append(label, el("p", "field-help", "Paid work pauses for everyone when reported charges reach the limit. Set it to zero to pause now."), actions, error);
 		body.append(form);
 	}
-	body.append(rows, el("p", "sheet-lede", "We estimate recent usage until Cloudflare reports it. Each Mac reserves an hour plus startup time. Late charges, storage and shutdown costs can exceed the limit."));
 	const detail = el("details", "sub");
 	const items = el("dl", "bill-items");
 	for (const item of bill.items) items.append(el("dt", "", item.name), el("dd", "", money.format(item.cost)));
 	const summary = el("summary");
 	summary.append(icon("chevron-right"), "Cloudflare details");
-	detail.append(summary, items, el("p", "sheet-lede", `${asOf} Last checked ${stamp.format(spend.checkedAt)}.`));
+	detail.append(summary, items, el("p", "sheet-lede", `Includes the Workers plan and reported usage across the Cloudflare account. Last checked ${stamp.format(spend.checkedAt)}.`));
 	body.append(detail);
 }
 
@@ -408,7 +406,7 @@ async function openSpending() {
 	body.replaceChildren(loading);
 	if (!dialog.open) dialog.showModal();
 	try {
-		const bill = await api("GET", "/billing");
+		const bill = await api("GET", "/billing/cloudflare");
 		if (!dialog.open || !loading.isConnected) return;
 		showBill(bill);
 	} catch (error) {

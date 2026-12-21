@@ -311,15 +311,15 @@ Upgrading keeps the same private homes, including the original owner’s. `CODEX
 
 ### Cloud Macs, optional
 
-Set [`NAMESPACE_TOKEN`](docs/mac.md) to offer cloud Macs to every invited account. Each project starts with Mac access off. Namespace bills separately from Cloudflare, and the [shared spending limit](docs/spending.md) covers both.
+Set [`NAMESPACE_TOKEN`](docs/mac.md) to offer cloud Macs to every invited account. Each project starts with Mac access off. Check Mac charges in Namespace. The [shared spending limit](docs/spending.md) uses Cloudflare charges only.
 
 ### Shared spending limit, optional
 
-The established administrator controls one USD ceiling for everyone on the web, Mac and iPhone. Open **Spending** in the account menu to see the Workers Paid cycle, local reset time, last Cloudflare charges, estimated commitments and current limit. People pay for their model subscriptions separately. **The limit starts off.**
+The owner can pause paid work for everyone when reported Cloudflare charges reach a USD limit. Open **Spending** on the web, Mac or iPhone to see the Workers Paid cycle, local reset time, latest usage date, account charges and current limit. Delayed reporting means charges can exceed the limit. People pay for their model subscriptions separately. **The limit starts off.**
 
 1. Create a [custom Cloudflare token](https://dash.cloudflare.com/profile/api-tokens) with only **Account → Billing → Read**, limited to the deployment account.
 2. Run `npm run billing`. Enter the Cloudflare account ID (unless `CLOUDFLARE_ACCOUNT_ID` is set) and the token. The command checks both billing APIs before storing `BILLING_ACCOUNT_ID` and `BILLING_API_TOKEN` as Worker secrets. Only the owner can view spending or change the shared limit. Clients never receive the token.
-3. Follow [Spending and rollout](docs/spending.md) before inviting people. Compare the estimates to both providers, leave room for delayed charges, then enter the amount in Spending and choose **Save limit**. Zero pauses paid work. **Remove limit** restores uncapped operation. Only then use `npm run billing remove` if you also want to hide Spending and remove the billing credentials.
+3. Follow [Spending and rollout](docs/spending.md) before inviting people. Check the charges against Cloudflare, leave room for delayed reporting, then enter the amount in Spending and choose **Save limit**. Zero pauses paid work. **Remove limit** restores uncapped operation. Only then use `npm run billing remove` if you also want to hide Spending and remove the billing credentials.
 
 ## API
 
@@ -333,8 +333,8 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `POST /api/codex`, `POST /api/codex/check`, `POST /api/codex/cancel`, `DELETE /api/codex` | Start or resume device sign-in, check or cancel with the returned `attempt`, or disconnect your ChatGPT plan |
 | `POST /api/gemini`, `POST /api/gemini/code`, `DELETE /api/gemini` | Start Antigravity sign-in for the caller, submit the returned `attempt` with the one-time `code`, or disconnect. Reset an ended home with `reset` set to its `connectedAt` |
 | `GET /api/invitations`, `POST /api/invitations` | Owner only. Read the directory or send `invite`, `revoke` or `retry` as the action with the email and current revision. |
-| `GET /api/billing` | Owner only. Returns the Cloudflare cycle, reported charges, estimates, shared limit and pause reason. |
-| `PUT /api/billing` | Administrator only. Send `{"limitCents":0}` to pause, a positive integer in USD cents to set the shared limit, or `{"limitCents":null}` to remove it. Returns the updated billing view. |
+| `GET /api/billing/cloudflare` | Owner only. Returns the Cloudflare cycle, reported charges, shared limit and pause reason. |
+| `PUT /api/billing/cloudflare` | Administrator only. Send `{"limitCents":0}` to pause, a positive integer in USD cents to set the shared limit, or `{"limitCents":null}` to remove it. Returns the updated billing view. |
 | `POST /api/claude` | Prepare a private terminal. Returns a same-origin path or connected state |
 | `GET /api/claude/terminal/<id>/` | Open the temporary terminal as its signed-in owner. Its WebSocket also requires a matching origin |
 | `POST /api/claude/check` | Check local CLI sign-in and save the home, or return the terminal path |

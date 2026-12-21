@@ -82,9 +82,6 @@ struct Bill: Decodable {
 		let limitCents: Int?
 		let resetAt: Double
 		let checkedAt: Double
-		let cloud: Double
-		let mac: Double
-		let committed: Double
 		let pause: String?
 	}
 	let spending: Spending
@@ -375,7 +372,7 @@ final class API {
 
 	func setSpendingLimit(_ cents: Int?) async throws -> Bill {
 		let body: [String: Any] = ["limitCents": cents as Any? ?? NSNull()]
-		return try JSONDecoder().decode(Bill.self, from: await call("PUT", "/billing", body))
+		return try JSONDecoder().decode(Bill.self, from: await call("PUT", "/billing/cloudflare", body))
 	}
 
 	func providers() async -> [ProviderInfo] {

@@ -40,17 +40,26 @@ struct BillingSheet: View {
 			if let bill {
 				let spend = bill.spending
 				Section {
-					LabeledContent("Estimated total", value: spend.committed, format: .currency(code: bill.currency))
-						.fontWeight(.semibold)
-					if let limit = spend.limitCents {
-						LabeledContent("Remaining", value: max(0, Double(limit) / 100 - spend.committed), format: .currency(code: bill.currency))
+					if let total = bill.total {
+						LabeledContent("Cloudflare charges", value: total, format: .currency(code: bill.currency))
+							.fontWeight(.semibold)
+						if let limit = spend.limitCents {
+							LabeledContent("Remaining", value: max(0, Double(limit) / 100 - total), format: .currency(code: bill.currency))
+						}
+					} else {
+						LabeledContent("Cloudflare usage", value: "Pending")
+					}
+					if let latest = bill.latest {
+						LabeledContent("Usage through", value: day(latest))
 					}
 					LabeledContent("Resets", value: stamp(spend.resetAt))
 					if let pause = spend.pause { SheetNote(text: pause) }
+				} footer: {
+					SheetNote(text: "Delayed reports can put Cloudflare charges over the limit. The limit excludes cloud Macs. Check Mac charges in Namespace.")
 				}
 				if bill.currency == "USD" {
 					Section {
-						SheetField("Shared limit (USD)", text: $amount, prompt: "No limit").typedExactly()
+						SheetField("Limit (USD)", text: $amount, prompt: "No limit").typedExactly()
 						HStack {
 							Button("Save Limit") { if let cents = Bill.cents(amount) { save(cents) } }
 								.disabled(Bill.cents(amount) == nil || Bill.cents(amount) == spend.limitCents)
@@ -62,16 +71,9 @@ struct BillingSheet: View {
 						.buttonStyle(.borderless)
 						if let error { SheetError(text: error) }
 					} footer: {
-						SheetNote(text: "One limit for everyone. Set it to zero to pause paid work.")
+						SheetNote(text: "Paid work pauses for everyone when reported charges reach the limit. Set it to zero to pause now.")
 					}
 					.disabled(saving)
-				}
-				Section {
-					LabeledContent("Cloudflare charges", value: bill.total ?? bill.items.first?.cost ?? 0, format: .currency(code: bill.currency))
-					LabeledContent("Recent usage (est.)", value: spend.cloud, format: .currency(code: bill.currency))
-					LabeledContent("Cloud Macs (est.)", value: spend.mac, format: .currency(code: bill.currency))
-				} footer: {
-					SheetNote(text: "We estimate recent usage until Cloudflare reports it. Each Mac reserves an hour plus startup time. Late charges, storage and shutdown costs can exceed the limit.")
 				}
 				Section {
 					DisclosureGroup("Cloudflare details") {
@@ -81,7 +83,7 @@ struct BillingSheet: View {
 						LabeledContent("Last checked", value: stamp(spend.checkedAt))
 					}
 				} footer: {
-					SheetNote(text: bill.latest.map { "Account-wide usage through \(day($0))." } ?? "Only the plan fee is available so far.")
+					SheetNote(text: "Includes the Workers plan and reported usage across the Cloudflare account.")
 				}
 			} else if let error {
 				Section {
@@ -98,7 +100,7 @@ struct BillingSheet: View {
 						if !Task.isCancelled { slow = true }
 					}
 					.task {
-						do { load(try await app.api.get("/billing")) } catch {
+						do { load(try await app.api.get("/billing/cloudflare")) } catch {
 							if !Task.isCancelled { self.error = error.localizedDescription }
 							slow = false
 						}
