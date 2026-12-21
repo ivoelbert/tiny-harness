@@ -25,6 +25,34 @@ export class Accounts extends DurableObject<Env> {
 				PRIMARY KEY (provider, subject)
 			)`,
 		);
+		const initial = (env as { INITIAL_OWNER_EMAIL?: string }).INITIAL_OWNER_EMAIL;
+		if (initial !== undefined) this.initializeOwner(initial);
+	}
+
+	// An operator can designate an existing invitee at deployment time. The
+	// directory owns both the verified identities and the synchronous write.
+	private initializeOwner(value: string) {
+		const email = addressOf(value);
+		const kv = this.ctx.storage.kv;
+		if (kv.get("owner") !== undefined || kv.get("invitations") !== undefined) return;
+		try {
+			if (!email || !this.legacy().emails.has(email)) {
+				console.warn("Initial owner setup requires an individual invitation.");
+				return;
+			}
+		} catch {
+			console.warn("Initial owner setup could not read invitations.");
+			return;
+		}
+		const [account] = this.sql.exec<{ id: string }>(
+			"SELECT users.id FROM users JOIN identities ON users.id = identities.user_id WHERE users.email = ? LIMIT 1", email,
+		).toArray();
+		if (!account) {
+			console.warn("Initial owner setup requires an existing verified account.");
+			return;
+		}
+		kv.put("owner", email);
+		console.log("Initial owner registered.");
 	}
 
 	// One authority for sign-in, existing credentials and unattended work. A
