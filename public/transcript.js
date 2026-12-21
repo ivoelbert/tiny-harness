@@ -1,7 +1,7 @@
 // The open session's transcript: how each stored event is drawn, the status of the turn that runs, Send and
 // Stop, scrolling with the newest output, and the plan's usage the events report.
 import { render } from "./markdown.js";
-import { state, modelText, readyToSend } from "./state.js";
+import { state, modelText, readyToSend, beginTurn } from "./state.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { recordUsage } from "./plans.js";
 import { sessionServers, titleOf, MARKS } from "./connections.js";
@@ -273,11 +273,6 @@ function unqueue(session, key) {
 	session.queued.delete(key);
 }
 
-// Different image-only messages have the same empty text.
-function sameMessage(sent, event) {
-	return sent?.text === event.text && (sent.previews ?? []).join() === (event.previews ?? []).join();
-}
-
 // Either event can arrive first. Keep just the ID once the stream confirms the optimistic message.
 function showFollowup(event) {
 	const { followups } = state.current;
@@ -539,18 +534,17 @@ export function show(event, live) {
 			break;
 		case "harness.user": {
 			if (event.queuedId) unqueue(current, event.queuedId);
+			const shown = current.sent;
+			if (beginTurn(current, event)) {
+				setStatus("Working");
+				updateAct();
+				break;
+			}
 			if (event.followupId) showFollowup(event);
 			else {
-				const shown = current.sent;
-				current.sent = null;
-				if (!sameMessage(shown, event) || event.agent || event.queuedId) {
-					shown?.node.remove();
-					showUserMessage(event);
-				} else shown.confirmed = true;
+				shown?.node.remove();
+				showUserMessage(event);
 			}
-			// A turn runs from the user's message to its turn_end event.
-			current.started = true;
-			current.startedAt = current.ready ? Date.now() : -1;
 			setRunning(true);
 			break;
 		}

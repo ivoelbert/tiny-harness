@@ -15,6 +15,21 @@ export function readyToSend({ text, images = [], dictating } = {}) {
 	return !dictating && !!(text?.trim() || images.length) && images.length <= 4 && images.every(image => image.data);
 }
 
+// The stream confirms a local send after workspace setup. Keep its clock and row together.
+// A follow-up that becomes a new turn gets a fresh clock even when its row is already visible.
+export function beginTurn(session, event) {
+	const { sent } = session;
+	session.started = true;
+	if (!event.followupId) session.sent = null;
+	if (sent && !event.followupId && !event.agent && !event.queuedId && !event.scheduled &&
+		sent.text === event.text && (sent.previews ?? []).join() === (event.previews ?? []).join()) {
+		sent.confirmed = true;
+		return true;
+	}
+	session.startedAt = session.ready ? Date.now() : -1;
+	return false;
+}
+
 // Keep the sidebar in project directory order, with unfiled sessions last. The index itself stays in
 // recent activity order for search and project pages.
 export function sessionListing(sessions, projects, open) {

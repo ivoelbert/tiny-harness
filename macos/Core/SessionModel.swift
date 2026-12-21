@@ -366,13 +366,16 @@ final class SessionModel {
 		case "harness.unqueued":
 			if let id = event["id"] as? String { queued.removeAll { $0.id == id } }
 		case "harness.followup":
-			if let id = event["followupId"] as? String { showMessage(event, followupId: id) }
+			if let id = event["followupId"] as? String { _ = showMessage(event, followupId: id) }
 		case "harness.user":
 			if let id = event["queuedId"] as? String { queued.removeAll { $0.id == id } }
-			// The turn starts even if its message was already shown by harness.followup.
-			showMessage(event, followupId: event["followupId"] as? String)
+			// Count workspace setup from Send. A queued follow-up gets its own clock when it starts.
+			let confirmed = showMessage(event, followupId: event["followupId"] as? String)
+			if !confirmed {
+				startedAt = at.map { Date(timeIntervalSince1970: $0 / 1000) } ?? (ready ? Date() : nil)
+			}
 			started = true
-			startedAt = at.map { Date(timeIntervalSince1970: $0 / 1000) } ?? (ready ? Date() : nil)
+			if !stopping { status = "Working" }
 			setRunning(true)
 		case "assistant":
 			// A reply that streamed in is already on screen, so its final copy replaces it without an entrance.
@@ -692,19 +695,19 @@ final class SessionModel {
 		}
 	}
 
-	private func showMessage(_ event: [String: Any], followupId: String?) {
+	// Returns true only when this event confirms the message that started the local timer.
+	private func showMessage(_ event: [String: Any], followupId: String?) -> Bool {
 		// The optimistic send, the stored follow-up and a possible next turn all share one row.
 		if let followupId {
 			if submittingFollowup == followupId { submittingFollowup = nil }
-			if event["type"] as? String == "harness.user" { status = "Starting" }
-			if items.contains(where: { $0.followupId == followupId }) { return }
+			if items.contains(where: { $0.followupId == followupId }) { return false }
 		}
 		let text = event["text"] as? String ?? ""
 		let previews = Self.previews(event)
 		let agent = event["agent"] as? Bool == true
 		if followupId == nil, let shown = sent {
 			sent = nil
-			if shown.text == text && shown.previews.map(\.data) == previews.map(\.data) && !agent && event["queuedId"] == nil { return }
+			if shown.text == text && shown.previews.map(\.data) == previews.map(\.data) && !agent && event["queuedId"] == nil && event["scheduled"] as? Bool != true { return true }
 			removeMessage(shown.id)
 		}
 		var sender = ""
@@ -720,7 +723,7 @@ final class SessionModel {
 		item.followupId = followupId
 		item.fromAgent = agent
 		items.append(item)
-		if followupId == nil { status = "Starting" }
+		return false
 	}
 
 	private func removeMessage(_ id: Int) {
@@ -755,7 +758,7 @@ final class SessionModel {
 		shown.followupId = followupId
 		items.append(shown)
 		if followupId == nil {
-			status = branch.map { "Checking out \($0)" } ?? "Starting"
+			status = branch == nil ? "Starting" : "Preparing workspace"
 			startedAt = Date()
 			setRunning(true)
 			sent = shown
