@@ -71,10 +71,16 @@ export class Slack extends DurableObject<Env> {
 
 	private installation() { return this.kv.get<Installed>("install"); }
 
+	private changes = 0;
+
 	async install(info: Installation, token: string) {
 		const sealed = await seal(this.env.MCP_KEY, `slack:${info.id}`, token);
 		const previous = this.installation();
 		if (previous && (previous.user !== info.user || previous.member !== info.member)) return false;
+		// Register before persisting a grant so a concurrent deletion can always find it.
+		const version = this.changes;
+		if (!await this.env.REGISTRY.getByName(info.user).slackTeam(info.id, true) || version !== this.changes) return false;
+		this.changes++;
 		this.kv.put("install", { ...info, sealed, version: crypto.randomUUID() });
 		return true;
 	}
@@ -86,12 +92,16 @@ export class Slack extends DurableObject<Env> {
 	}
 
 	async disconnect(user: string) {
+		if (this.kv.get("suspended") === user) this.kv.delete("suspended");
 		const current = this.installation();
-		if (!current || current.user !== user) return;
+		if (current && current.user !== user) return;
+		this.changes++;
+		if (!current) return;
 		this.kv.delete("install");
 		this.sql.exec("DELETE FROM links");
 		this.sql.exec("DELETE FROM pins");
 		this.sql.exec("DELETE FROM inbox");
+		await this.ctx.storage.deleteAlarm();
 		await this.env.REGISTRY.getByName(user).slackTeam(current.id, false);
 	}
 

@@ -1,6 +1,6 @@
 // The Worker: signs people in with Google or GitHub, and routes API requests to the account's registry and its
 // session Durable Objects. Files in public/ are served before this code runs, and they hold no secrets.
-import type { InvitationChange } from "./accounts";
+import type { DeletionRequest, InvitationChange } from "./accounts";
 import { billingConfig } from "./billing";
 import { spendingRefusal } from "./spending";
 import { appsOf } from "./catalog";
@@ -205,9 +205,19 @@ async function handleOps(request: Request, env: Env, url: URL, collection?: stri
 			: last.status;
 		return json({ status, last: last ?? null });
 	}
+	if (method === "POST" && (url.pathname === "/ops/accounts/preview" || url.pathname === "/ops/accounts/delete")) {
+		const body = await request.json<DeletionRequest>().catch(() => null);
+		try {
+			const result = await env.ACCOUNTS.getByName("main").accountDeletion(body, id === "delete");
+			return json(result, result.status);
+		} catch {
+			return json({ error: "Couldn’t confirm completion. Preview again and retry only the same account ID." }, 503);
+		}
+	}
 	if (url.pathname === "/ops/access/owner" && method === "POST") {
 		const body = await request.json<{ email?: string }>().catch(() => null);
 		const result = body?.email && await env.ACCOUNTS.getByName("main").setOwner(body.email);
+		if (result === "deleting") return json({ error: "This account is being deleted." }, 409);
 		if (result === "pending") return json({ error: "Finish cleanup through /ops/access before restoring this owner." }, 409);
 		if (!result) return json({ error: "Enter one verified email address." }, 400);
 		return json({ configured: true });

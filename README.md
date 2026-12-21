@@ -244,6 +244,8 @@ npm run sign-in github   # callback URL: <your address>/auth/github/callback
 
 API requests and scheduled starts check access independently. Active sessions and setup terminals check every 15 seconds, and idle workspaces check at least once a minute. A temporary lookup failure blocks access and can interrupt work. Logins and schedules survive the outage. Revocation invalidates existing sign-ins, stops work and queued replies, and switches off schedules. A fresh sign-in after reinvitation keeps the saved work and private CLI homes. Schedules stay off until the account owner enables them again.
 
+For a verified permanent deletion request, follow the [operator deletion procedure](docs/account-deletion.md). See the [two-account pilot checklist](docs/pilot.md) to verify a release with invited testers.
+
 GitHub checks pull requests before merging and [releases the affected apps from `main`](docs/releases.md). The web and Worker deployment uses `CLOUDFLARE_API_TOKEN` in the `production` environment. A deploy does not stop running containers. Only new sessions start from a new image.
 
 ### GitHub, once per deployment

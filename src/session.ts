@@ -12,7 +12,7 @@ import { MCP_HOST } from "./mcp";
 import { Desktops, MAC_LEASE, MacError, MacRefused, macToken, Namespace, type Mac } from "./mac";
 import { INSTALL_TINY } from "./tiny";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR } from "./process";
-import { MACHINES, type Project, type Setup } from "./projects";
+import { builderKey, builderName, MACHINES, type Project, type Setup } from "./projects";
 import { MAC_PROMPT, MAC_REQUEST_PROMPT, readerPrompt, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
 import { canWork } from "./signin";
@@ -45,7 +45,7 @@ type HistoryRow = { seq: number; at: number; json: string };
 
 export function projectBase(env: Env, user: string, source: Source, options?: BaseRequest) {
 	const { id, repo, accountCheckout, machine } = source;
-	return env.SESSION.getByName(`project:${user}:${id}:${repo}:${accountCheckout}`).projectBase(user, { id, repo, accountCheckout, machine }, options);
+	return env.SESSION.getByName(builderName(user, builderKey(source))).projectBase(user, { id, repo, accountCheckout, machine }, options);
 }
 
 const DEFAULT_MACHINE = "standard-3";
@@ -356,7 +356,8 @@ export class Session extends DurableObject<Env> {
 
 	// Use the usual stop path to abort commands, cancel queued inputs and settle run records.
 	// This can be called by the account sweep or the session's own alarm after eviction.
-	async revoke() {
+	async revoke(user?: string) {
+		if (user && this.owner() && this.owner() !== user) throw new Error("Session owner mismatch.");
 		this.closeStreams();
 		this.kv.delete("temporarySecrets");
 		// Cut off desktops immediately, even if stopping the runner or saving the
@@ -366,6 +367,9 @@ export class Session extends DurableObject<Env> {
 			await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
 			throw new Error("Session shutdown is incomplete. Retrying.");
 		}
+		// An old session can be the last reference to an earlier checkout, even after a move.
+		const setup = this.kv.get<Setup>("setup");
+		if (setup?.scope && setup.repo) return builderKey({ ...setup, id: setup.scope });
 	}
 
 	private async revokeWorkspace() {
@@ -1112,15 +1116,19 @@ export class Session extends DurableObject<Env> {
 		await this.ctx.storage.setAlarm(Date.now());
 	}
 
-	async erase(): Promise<void> {
+	async erase(account?: string): Promise<void> {
 		await this.exclusive(async () => {
+			const owner = this.owner() ?? this.kv.get<Build>("build")?.user;
+			if (account && owner && account !== owner) throw new Error("Session owner mismatch.");
 			if (!await this.stopMac()) throw new Error("Mac shutdown is incomplete. Retry deletion.");
 			for (const command of this.commands) command.abort();
-			if (this.owner() && this.kv.get("name")) await this.runner().forget(this.kv.get<string>("name"));
+			// Account deletion clears the entire private home. Never start it just to remove a conversation.
+			if (!account && this.owner() && this.kv.get("name")) await this.runner().forget(this.kv.get<string>("name"));
 			this.closeStreams();
 			if (this.container.running) await this.container.destroy();
 			await this.ctx.storage.deleteAlarm();
 			await this.ctx.storage.deleteAll();
+			this.problems.length = 0;
 			this.turn = undefined;
 		});
 	}
@@ -1172,7 +1180,7 @@ export class Session extends DurableObject<Env> {
 
 	async alarm(): Promise<void> {
 		const build = this.kv.get<Build>("build");
-		if (build) return this.prebuild(build);
+		if (build) return this.exclusive(() => this.prebuild(build));
 		// An alarm that throws is retried only a few times, so this one never throws and always decides its successor.
 		try {
 			const user = this.owner();
@@ -1443,6 +1451,7 @@ export class Session extends DurableObject<Env> {
 		const last = this.kv.get<Build>("build");
 		if (last && options.maintenance) return current?.snapshot;
 		if (last && !failed && last.image === image && (last.source.machine ?? DEFAULT_MACHINE) === machine && now - last.at < 10 * 60_000) return current?.snapshot;
+		if (!await canWork(this.env, user)) return current?.snapshot;
 		this.kv.put<Build>("build", { user, source, image, at: now });
 		await this.ctx.storage.setAlarm(now);
 		return current?.snapshot;
