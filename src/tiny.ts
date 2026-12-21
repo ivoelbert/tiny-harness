@@ -1,3 +1,4 @@
+import { MAC_IDLE_MINUTES } from "./mac.ts";
 import { JOBS } from "./jobs.ts";
 import { MAC_CLI } from "./macCli.ts";
 
@@ -40,7 +41,7 @@ tiny mac stop
 
 Edit on Linux. Each run mirrors the workspace to ~/workspace on the Mac.
 Keep build products in /tmp and secrets and signing keys off the Mac.
-Use tiny job start for long runs. The Mac stops after 10 idle minutes.""",
+Use tiny job start for long runs. The Mac stops after ${MAC_IDLE_MINUTES} idle minutes.""",
     'threads': """tiny threads list [--wait SECONDS]       Show threads and model choices
 tiny threads start '{"name":"Review","prompt":"Review the latest commit."}'
 tiny threads batch '[{"name":"Tests","prompt":"Run npm test."}]'

@@ -1,6 +1,6 @@
 # tiny-harness
 
-Use cloud coding agents to develop private repositories, review pull requests and ship changes. Start a session on the web, Mac or iPhone and follow it from any of them. Each session gets its own Linux workspace on the deployment’s Cloudflare account. The agent works through a single tool, the shell.
+Use cloud coding agents to develop private repositories, review pull requests and ship changes. Start a session on the web, Mac or iPhone and follow it from any of them. Each session gets its own Linux workspace on the deployment’s Cloudflare account. The agent handles the checkout, tools and commands there. You can work entirely from your browser or phone. The agent works through a single tool, the shell.
 
 Sign in with Google or GitHub, then open **AI Providers** to connect a plan once for all your devices. Every invited account can use its own subscriptions through [Claude Code](#personal-claude-sessions), [Codex on ChatGPT](#personal-codex-sessions) and [Gemini through Antigravity](#gemini-4-neon). You can connect any one or a combination.
 
@@ -36,7 +36,7 @@ The fork starts its own project machine when you send a message. Queued messages
 
 New sessions default to **2 vCPUs and 8 GiB of memory** (Standard 3). Choose a different **Machine size** in project settings for new sessions and their threads. Larger machines cost more.
 
-Ask Claude, Codex or Gemini to build an app in Xcode or open it in Simulator. If the deployment owner has configured cloud Macs, the agent can ask for project access in the conversation. Choose **Enable and continue** on the Mac access card, or turn on **Allow a cloud Mac** in project settings ahead of time. A **Mac** button appears when the agent starts the Mac. Open its desktop from the web, Mac or iPhone. **Stop Mac** deletes it immediately. Closing the desktop leaves it available for ten idle minutes. [Setup and limits](docs/mac.md).
+Ask Claude, Codex or Gemini to build an app in Xcode or open it in Simulator. If the deployment owner has configured cloud Macs, the agent can ask for project access in the conversation. Choose **Enable and continue** on the Mac access card, or turn on **Allow a cloud Mac** in project settings ahead of time. A **Mac** button appears when the agent starts the Mac. Open its desktop from the web, Mac or iPhone. **Stop Mac** deletes it immediately. Closing the desktop leaves it available for five idle minutes. [Setup and limits](docs/mac.md).
 
 Connect services separately in each project, even when you use the same provider. A new session starts with that project's connected services, minus any you switch off. Moving a session only changes where it appears. Existing sessions keep their original connections, including account connections for sessions created before project-specific sign-ins.
 
@@ -330,6 +330,8 @@ The owner can pause paid work for everyone when reported Cloudflare charges reac
 2. Run `npm run billing`. Enter the Cloudflare account ID (unless `CLOUDFLARE_ACCOUNT_ID` is set) and the token. The command checks both billing APIs before storing `BILLING_ACCOUNT_ID` and `BILLING_API_TOKEN` as Worker secrets. Only the owner can view spending or change the shared limit. Clients never receive the token.
 3. Follow [Spending and rollout](docs/spending.md) before inviting people. Check the charges against Cloudflare, leave room for delayed reporting, then enter the amount in Spending and choose **Save limit**. Zero pauses paid work. **Remove limit** restores uncapped operation. Only then use `npm run billing remove` if you also want to hide Spending and remove the billing credentials.
 
+To show Mac runtime and compute unit minutes in Spending, set the optional [`NAMESPACE_USAGE_TOKEN` Worker secret](docs/spending.md#namespace-mac-usage). The report has no effect on the Cloudflare limit.
+
 ## API
 
 Every `/api` route needs the sign-in cookie, and requests that change something need the page's own `Origin`.
@@ -342,6 +344,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `POST /api/codex`, `POST /api/codex/check`, `POST /api/codex/cancel`, `DELETE /api/codex` | Start or resume device sign-in, check or cancel with the returned `attempt`, or disconnect your ChatGPT plan |
 | `POST /api/gemini`, `POST /api/gemini/code`, `DELETE /api/gemini` | Start Antigravity sign-in for the caller, submit the returned `attempt` with the one-time `code`, or disconnect. Reset an ended home with `reset` set to its `connectedAt` |
 | `GET /api/invitations`, `POST /api/invitations` | Owner only. Read the directory or send `invite`, `revoke` or `retry` as the action with the email and current revision. |
+| `GET /api/billing/namespace` | Owner only. Read Mac usage for the current month. |
 | `GET /api/billing/cloudflare` | Owner only. Returns the Cloudflare cycle, reported charges, shared limit and pause reason. |
 | `PUT /api/billing/cloudflare` | Administrator only. Send `{"limitCents":0}` to pause, a positive integer in USD cents to set the shared limit, or `{"limitCents":null}` to remove it. Returns the updated billing view. |
 | `POST /api/claude` | Prepare a private terminal. Returns a same-origin path or connected state |

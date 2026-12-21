@@ -8,6 +8,7 @@ import { repositories } from "./checkout";
 import { dictate } from "./dictation";
 import { privateHome } from "./runner";
 import { macToken } from "./mac";
+import { readNamespaceUsage } from "./namespaceUsage";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
 import { connectionRegistry, parseProject, parseSession, serverNames, validBranch, type Project } from "./projects";
@@ -401,10 +402,16 @@ export default {
 			}
 		}
 
-		if (collection === "billing" && (!id || id === "cloudflare") && !action && (method === "GET" || method === "PUT")) {
+		if (collection === "billing" && (!id || id === "cloudflare" || id === "namespace") && !action && (method === "GET" || method === "PUT")) {
 			try {
 				if (!billingConfig(env) || !await env.ACCOUNTS.getByName("main").isAdmin(user)) return json({ error: "Not found" }, 404);
 			} catch { return accessUnavailable(); }
+			const usageToken = (env as { NAMESPACE_USAGE_TOKEN?: string }).NAMESPACE_USAGE_TOKEN;
+			if (id === "namespace") {
+				if (method !== "GET" || !usageToken) return json({ error: "Not found" }, 404);
+				try { return json(await readNamespaceUsage(usageToken)); }
+				catch { return json({ error: "Couldn’t load Mac usage from Namespace." }, 502); }
+			}
 			// Older clients require estimated amounts and describe a different limit.
 			if (!id) return json({ error: "Spending now covers Cloudflare only. Reload the page or update the app to view or change the limit." }, 409);
 			let limit: number | null | undefined;
@@ -416,7 +423,8 @@ export default {
 				}
 			}
 			try {
-				return json(await env.SPENDING.getByName("main").billing(limit));
+				const bill = await env.SPENDING.getByName("main").billing(limit);
+				return json({ ...bill, namespaceUsage: !!usageToken });
 			} catch {
 				return json({ error: "Couldn’t load spending. Try again in a moment." }, 502);
 			}

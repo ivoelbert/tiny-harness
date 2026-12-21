@@ -584,7 +584,7 @@ test("the alarm renews an active Mac, then forgets it if the provider deadline p
 	assert.equal(f.methods.filter(m => m === "ExtendInstance").length, 1);
 });
 
-test("a Mac outlives the agent turn, but not the idle timeout or an explicit stop", async t => {
+test("a Mac outlives the agent turn and stops after five idle minutes or an explicit stop", async t => {
 	const f = await macSession(t);
 	await f.run();
 	assert.deepEqual(await (await f.api("", "DELETE")).json(), { stopped: true });
@@ -594,8 +594,13 @@ test("a Mac outlives the agent turn, but not the idle timeout or an explicit sto
 	assert.equal((await f.run()).status, 403);
 	assert.equal((await f.api("/heartbeat")).status, 200);
 	const store = f.store(f.id);
-	store.put("mac", { ...store.get("mac"), used: Date.now() - 600001 });
-	await f.restart(f.id).alarm();
+	let now = store.get("mac").used + 5 * 60_000 - 1;
+	t.mock.method(Date, "now", () => now);
+	const session = f.restart(f.id);
+	await session.alarm();
+	assert.ok(store.get("mac"));
+	now++;
+	await session.alarm();
 	assert.equal(store.get("mac"), undefined);
 	assert.equal(f.methods.filter(m => m === "DestroyInstance").length, 2);
 });
@@ -4210,6 +4215,41 @@ function metered(t) {
 	});
 	return { env, binding, data, plan, charge, kv: ctx.storage.kv, get ledger() { return instance; }, restart() { instance = new Spending(ctx, env); }, at(iso) { now = Date.parse(iso); } };
 }
+
+test("Namespace requires the owner and its own credential and never changes Cloudflare spending", async t => {
+	const { shared, call, browser, phone, manage, directory, guest } = await managedPair();
+	Object.assign(shared, { BILLING_ACCOUNT_ID: "account", BILLING_API_TOKEN: "cloudflare", NAMESPACE_TOKEN: "mac-control" });
+	const cloud = { total: 13.21, spending: { limitCents: 50000 } };
+	shared.SPENDING = { getByName: () => ({ billing: () => cloud }) };
+	const get = () => manage(undefined, "billing/namespace");
+	const bill = async () => (await manage(undefined, "billing/cloudflare")).json();
+	let failure = true;
+	const requests = t.mock.method(globalThis, "fetch", async (url, options) => {
+		assert.equal(options.headers.authorization, "Bearer usage");
+		if (failure) return new Response("private error", { status: 403 });
+		return Response.json({ total: { instanceMinutes: { wall: "10", unit: "720" } } });
+	});
+	assert.equal((await get()).status, 404);
+	assert.deepEqual(await bill(), { ...cloud, namespaceUsage: false });
+	shared.NAMESPACE_USAGE_TOKEN = "usage";
+	for (const headers of [browser, phone]) assert.equal((await call(headers, undefined, "billing/namespace")).status, 404);
+	assert.equal(requests.mock.callCount(), 0);
+	const error = await get();
+	assert.equal(error.status, 502);
+	assert.doesNotMatch(await error.text(), /private/);
+	assert.deepEqual(await bill(), { ...cloud, namespaceUsage: true });
+	failure = false;
+	const response = await get();
+	assert.equal(response.status, 200);
+	assert.equal(response.headers.get("cache-control"), "no-store");
+	const report = await response.json();
+	assert.equal(report.wallMinutes, 10);
+	assert.equal(report.unitMinutes, 720);
+	assert.deepEqual(await bill(), { ...cloud, namespaceUsage: true });
+	directory.setOwner(guest.email);
+	assert.equal((await get()).status, 404);
+	assert.equal(requests.mock.callCount(), 2);
+});
 
 test("the spending limit is owner-only and requires explicit, integral cents or null", async t => {
 	const m = metered(t);

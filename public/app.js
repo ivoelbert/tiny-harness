@@ -351,7 +351,7 @@ function showBill(bill) {
 	body.replaceChildren(
 		el("div", "bill-total", bill.total === null ? "Pending" : money.format(bill.total)),
 		el("p", "sheet-lede", `Cloudflare charges · ${cycle}`), rows,
-		el("p", "sheet-lede", "Delayed reports can put Cloudflare charges over the limit. The limit excludes cloud Macs. Check Mac charges in Namespace."),
+		el("p", "sheet-lede", "The limit covers the entire Cloudflare account and excludes cloud Macs. Delayed reports can put charges over the limit."),
 	);
 	if (spend.pause) body.append(el("p", "sheet-lede", spend.pause));
 	if (bill.currency === "USD") {
@@ -393,7 +393,7 @@ function showBill(bill) {
 		remove.addEventListener("click", () => submit(null));
 		const actions = el("div", "form-foot");
 		actions.append(save, remove);
-		form.append(label, el("p", "field-help", "Paid work pauses for everyone when reported charges reach the limit. Set it to zero to pause now."), actions, error);
+		form.append(label, el("p", "field-help", "Set the limit to zero to pause paid work for everyone."), actions, error);
 		body.append(form);
 	}
 	const detail = el("details", "sub");
@@ -402,7 +402,41 @@ function showBill(bill) {
 	const summary = el("summary");
 	summary.append(icon("chevron-right"), "Cloudflare details");
 	detail.append(summary, items, el("p", "sheet-lede", `Includes the Workers plan and reported usage across the Cloudflare account. Last checked ${stamp.format(spend.checkedAt)}.`));
-	body.append(detail);
+	rows.after(detail);
+	if (bill.namespaceUsage) {
+		const section = el("section", "namespace-usage");
+		const report = el("div");
+		report.setAttribute("aria-live", "polite");
+		const link = el("a", "sheet-lede", "Open Namespace billing");
+		link.href = "https://cloud.namespace.so/workspace/settings/billing";
+		link.target = "_blank";
+		link.rel = "noopener noreferrer";
+		section.append(el("h3", "", "Namespace"), report, link);
+		body.append(section);
+		void loadNamespaceUsage(report, date, stamp);
+	}
+}
+
+async function loadNamespaceUsage(report, date, stamp) {
+	report.replaceChildren(el("p", "sheet-lede", "Loading Mac usage…"));
+	try {
+		const usage = await api("GET", "/billing/namespace");
+		if (!report.isConnected || !$("spending").open) return;
+		const period = date.formatRange(new Date(usage.start), new Date(usage.end));
+		const hours = Math.floor(usage.wallMinutes / 60);
+		const minutes = usage.wallMinutes % 60;
+		const runtime = [hours && `${hours} h`, (minutes || !hours) && `${minutes} min`].filter(Boolean).join(" ");
+		const rows = el("dl", "bill-items");
+		const row = (title, value) => rows.append(el("dt", "", title), el("dd", "", value));
+		row("Mac runtime", runtime);
+		row("Compute unit minutes", usage.unitMinutes.toLocaleString());
+		row("Last checked", stamp.format(usage.checkedAt));
+		report.replaceChildren(el("p", "sheet-lede", `All Macs in the workspace · ${period} (UTC)`), rows);
+	} catch {
+		const retry = el("button", "btn btn-secondary", "Try again");
+		retry.addEventListener("click", () => loadNamespaceUsage(report, date, stamp));
+		report.replaceChildren(el("p", "field-error", "Couldn’t load Mac usage from Namespace."), retry);
+	}
 }
 
 async function openSpending() {
