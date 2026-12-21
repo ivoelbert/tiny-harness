@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { classify, toStored, turnOutput } from "../src/events.ts";
 import { CODEX_SERVER, CODEX_TURN } from "../src/privateCodex.ts";
 import { PRIVATE_FORK } from "../src/privateFork.ts";
-import { CODEX_PROMPT, THREADS_PROMPT } from "../src/prompt.ts";
+import { CODEX_PROMPT } from "../src/prompt.ts";
 import { TITLE_PROMPT } from "../src/title.ts";
 import { command, fixture } from "./codex-fixture.mjs";
 
@@ -128,10 +128,9 @@ supports_websockets=false
 			if (error) reject(error);
 			else resolve(stdout.trim().split("\n").map(line => JSON.parse(turnOutput(line, "codex").json)));
 		});
-		// Existing sessions started before the thread instructions were added.
-		const prompt = text === "First question" ? "Use the remote workspace." : CODEX_PROMPT;
+		const prompt = CODEX_PROMPT;
 		const images = text === "Sibling question" ? [jpeg] : undefined;
-		proc.stdin.end(JSON.stringify({ prompt, text, images, update: resume.length ? THREADS_PROMPT : undefined }));
+		proc.stdin.end(JSON.stringify({ prompt, text, images }));
 	});
 	const history = (...args) => new Promise((resolve, reject) => {
 		const proc = execFile(process.execPath, ["--input-type=module", "-", "codex", ...args], { cwd: home, env, timeout: 10000 }, (error, stdout) => {
@@ -156,7 +155,7 @@ supports_websockets=false
 	const point = await history(first[0].session_id);
 	const second = await turn("Follow-up", first[0].session_id);
 	assert.ok(bindings.has("/mcp/resumed"));
-	assert.match(JSON.stringify(requests.at(-1).input), /threads\.internal/);
+	assert.match(JSON.stringify(requests.at(-1).input), /tiny --help/);
 	assert.equal(second[0].session_id, first[0].session_id);
 	assert.equal(second.at(-1).result, "Second reply");
 	const fork = await history(first[0].session_id, point);

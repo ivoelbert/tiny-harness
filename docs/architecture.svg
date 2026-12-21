@@ -51,7 +51,7 @@
 <rect class="node" x="288.5" y="264.5" width="169" height="53" rx="6"/><text x="300" y="287">API routes</text><text class="sub" x="300" y="304">account, model catalog</text>
 <rect class="node" x="288.5" y="376.5" width="169" height="53" rx="6"/><text x="300" y="399">Registry</text><text class="sub" x="300" y="416">sealed credentials, tokens</text>
 <rect class="node" x="542.5" y="264.5" width="169" height="53" rx="6"/><text x="554" y="287">Session object</text><text class="sub" x="554" y="304">event log, snapshot ID</text>
-<rect class="node" x="542.5" y="376.5" width="169" height="53" rx="6"/><text x="554" y="399">MCP gateway</text><text class="sub" x="554" y="416">http://mcp.internal</text>
+<rect class="node" x="542.5" y="376.5" width="169" height="53" rx="6"/><text x="554" y="399">MCP gateway</text><text class="sub" x="554" y="416">tiny mcp</text>
 <rect class="node" x="866.5" y="264.5" width="193" height="53" rx="6"/><text x="878" y="287">Linux workspace</text><text class="sub" x="878" y="304">all providers</text>
 <rect class="node" x="866.5" y="376.5" width="193" height="53" rx="6"/><text x="878" y="399">Shell and files</text><text class="sub" x="878" y="416">optional project secrets</text>
 <rect class="node" x="542.5" y="526.5" width="169" height="53" rx="6"/><text x="554" y="549">MCP servers</text><text class="sub" x="554" y="566">Slack, Linear, your own</text>

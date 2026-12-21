@@ -1,12 +1,9 @@
 // Installed at launch, not baked into the image: a session can restore a much older disk.
 // One detached parent per command. Only that parent ever signals processes, never a PID from disk.
-export const JOBS = String.raw`#!/usr/bin/python3 -I
-import fcntl, json, os, re, secrets, select, shutil, signal, subprocess, sys, time
-from pathlib import Path
+export const JOBS = String.raw`
+import fcntl, secrets, select, signal, time
 
 root = Path('/var/lib/tiny-harness/jobs')
-root.mkdir(mode=0o700, parents=True, exist_ok=True)
-usage = "usage: job start 'command' | wait ID [seconds] | status [ID] | stop ID | stop --all"
 
 def seconds(value, maximum):
     if not re.fullmatch('[0-9]{1,9}', value):
@@ -119,13 +116,14 @@ def report(job, end, show):
         return int(state.split()[1])
     return {'running': 124, 'timed out': 124, 'cancelled': 130, 'lost': 125}[state]
 
-def main():
+def job_command(args):
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Serialize admission, pruning and stop --all, never a command or a wait.
     registry = os.open(root, os.O_RDONLY)
     fcntl.flock(registry, fcntl.LOCK_EX)
     jobs = sorted(root.iterdir(), key=lambda job: job.stat().st_mtime)
     duration = 0
-    match sys.argv[1:]:
+    match args:
         case ['start', command] if command.strip():
             return start(command, jobs)
         case ['status'] | ['stop', '--all']:
@@ -135,11 +133,11 @@ def main():
             if not jobs:
                 sys.exit('Unknown job.')
             show = True
-            if sys.argv[1] == 'wait':
-                duration = seconds(sys.argv[3] if len(sys.argv) == 4 else '60', 90)
+            if args[0] == 'wait':
+                duration = seconds(args[2] if len(args) == 3 else '60', 90)
         case _:
-            sys.exit(usage)
-    if sys.argv[1] == 'stop':
+            usage('job')
+    if args[0] == 'stop':
         for job in jobs:
             if live(job):
                 (job / 'stop').touch()
@@ -148,11 +146,6 @@ def main():
     end = time.monotonic() + duration
     for job in jobs:
         code = report(job, end, show)
-        if sys.argv[1] == 'wait':
+        if args[0] == 'wait':
             return code
-
-try:
-    sys.exit(main())
-except FileNotFoundError:
-    sys.exit('Unknown job.')
 `;

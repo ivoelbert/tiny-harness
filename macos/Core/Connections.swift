@@ -338,7 +338,7 @@ struct ServerForm {
 	}
 
 	// Where the agent will reach the server.
-	var address: String { "mcp.internal/\(MCP.key(name).nonEmpty ?? "example")" }
+	var address: String { "tiny mcp list \(MCP.key(name).nonEmpty ?? "example")" }
 
 	struct Entry { let title: String; let url: String; let headers: [String: String]; let tools: [String]? }
 

@@ -4,7 +4,7 @@ import { turnOutput } from "./events";
 import { CODEX_ENDPOINT, CODEX_SERVER, CODEX_TURN, START_CODEX } from "./privateCodex";
 import { PRIVATE_FORK } from "./privateFork";
 import { GEMINI_TITLE, LOGIN, NEON_TURN, PASTE } from "./privateGemini";
-import { CODEX_PROMPT, NEON_PROMPT, originPrompt, SECRETS_PROMPT, THREADS_PROMPT } from "./prompt";
+import { CODEX_PROMPT, NEON_PROMPT, originPrompt } from "./prompt";
 import { enabled, planFor, type Preferences, type Provider } from "./providers";
 import { DETACH, FOLLOW, READ_REST, STATUS, STEER, STOP, TURNS_DIR } from "./process";
 import type { Origin, Session } from "./session";
@@ -15,7 +15,6 @@ import { seal, unseal } from "./vault";
 type Run = { user: string; session: string; key: string };
 type Home = { connectedAt: number; savedAt: number; disk: string; ended?: boolean };
 const HOST = "workspace.internal";
-const PROMPT_VERSION = 4;
 const IDLE = 10 * 60_000;
 const DIR = (key: string) => `${TURNS_DIR}/${key}`;
 const REFUSED = { step: "refused", reason: "failed" };
@@ -274,9 +273,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const command = codex ? [CODEX_TURN, CODEX_ENDPOINT, model] : [NEON_TURN, "/opt/neon-turn.mjs", dir];
 			const args = [dir, "node", "--input-type=module", "-e", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
 			const prompt = (codex ? CODEX_PROMPT : NEON_PROMPT) + originPrompt(origin);
-			// Codex replays the original developer instructions on resume. Teach older conversations once.
-			const update = codex && conversation && this.kv.get(`threads:${run.session}`) !== PROMPT_VERSION ? SECRETS_PROMPT + THREADS_PROMPT : undefined;
-			const launched = await this.run(DETACH, args, JSON.stringify({ dir, prompt, text, update, images }), 120_000);
+			const launched = await this.run(DETACH, args, JSON.stringify({ dir, prompt, text, images }), 120_000);
 			if (launched.exitCode) throw new Error("The agent did not start.");
 		});
 	}
@@ -373,7 +370,6 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 					}
 					await this.save(home.connectedAt);
 					if (conversation) this.kv.put(`conversation:${active.session}`, conversation);
-					if (completedTurn && this.provider === "codex") this.kv.put(`threads:${active.session}`, PROMPT_VERSION);
 					if (point) this.kv.put(`fork:${active.session}:${completedTurn}`, point);
 				}
 			}
@@ -427,7 +423,6 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 			}
 			for (const [key] of this.kv.list({ prefix: `fork:${session}:` })) this.kv.delete(key);
 			this.kv.delete(`conversation:${session}`);
-			this.kv.delete(`threads:${session}`);
 		});
 	}
 
@@ -488,7 +483,7 @@ export async function workspaceTool(request: Request, session: DurableObjectStub
 	const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
 	if (method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tiny", version: "1" } });
 	if (method === "ping") return reply({});
-	if (method === "tools/list") return reply({ tools: [{ name: "bash", description: "Run Bash in the remote /workspace. Use job for work longer than 110 seconds.",
+	if (method === "tools/list") return reply({ tools: [{ name: "bash", description: "Run Bash in the remote /workspace. Use tiny job for work longer than 110 seconds. Run tiny --help for workspace commands.",
 		inputSchema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } }] });
 	if (method === "tools/call" && params?.name === "bash") {
 		const command = params.arguments?.command;

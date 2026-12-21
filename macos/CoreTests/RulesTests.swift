@@ -190,19 +190,19 @@ final class ServerFormTests: XCTestCase {
 		var form = ServerForm()
 		form.url = "https://mcp.glideapps.dev/mcp"
 		XCTAssertEqual(form.name, "Glideapps")
-		XCTAssertEqual(form.address, "mcp.internal/glideapps")
+		XCTAssertEqual(form.address, "tiny mcp list glideapps")
 		form.url = "https://api.linear.app/mcp"
 		XCTAssertEqual(form.name, "Linear")
 		form.name = "My tracker"
 		form.url = "https://www.example.com/mcp"
 		XCTAssertEqual(form.name, "My tracker")
-		XCTAssertEqual(form.address, "mcp.internal/my-tracker")
+		XCTAssertEqual(form.address, "tiny mcp list my-tracker")
 	}
 
 	func testWhatIsSaved() {
 		var form = ServerForm()
 		XCTAssertNil(form.entry)
-		XCTAssertEqual(form.address, "mcp.internal/example")
+		XCTAssertEqual(form.address, "tiny mcp list example")
 		form.url = " https://mcp.warehouse.example/mcp "
 		form.tools = "run_query, list_tables ,,"
 		// A value typed and then hidden again by switching the token off is not sent.

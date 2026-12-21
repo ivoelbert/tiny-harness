@@ -63,7 +63,7 @@ Choose the access each task needs. For example, a team can investigate a failing
 
 ## Project secrets
 
-Open **Secrets** on a project to add, replace or delete a shell variable such as `SERVICE_TOKEN`. You can also ask the agent to request one. Review the project, name and reason on its card, then enter the value in the masked field, never in chat. The agent can list names and propose changes through `http://secrets.internal/`. Only you can save or delete a value. Each request expires after one day.
+Open **Secrets** on a project to add, replace or delete a shell variable such as `SERVICE_TOKEN`. You can also ask the agent to request one. Review the project, name and reason on its card, then enter the value in the masked field, never in chat. The agent can list names and propose changes through `tiny secrets`. Only you can save or delete a value. Each request expires after one day.
 
 For a **temporary secret**, ask the agent for temporary access or select **Only until this machine sleeps** when answering a regular request. The agent can request this directly with `"ephemeral":true`. The encrypted value stays in this session and takes precedence over a project secret with the same name. It expires when the machine stops, normally after 10 idle minutes. If you answer while the machine is asleep, send your next message within 10 minutes. Waking the machine again won’t recover an expired secret.
 
@@ -105,6 +105,25 @@ To involve another agent, ask “Message the release session about issue 34 and 
 
 Keep unrelated work in separate projects. Agents can read other unarchived conversations in the same account and project, including scheduled runs and threads. Slack-linked sessions and their threads stay separate. Moving a session changes where it appears, without granting access to a new project.
 
+## Workspace commands
+
+Claude, Codex and Gemini use Bash to run `tiny` in the Linux workspace. Start with `tiny --help`. Each group has examples and describes its inputs and results.
+
+```sh
+tiny --help
+tiny job start 'npm test'
+tiny mac run 'xcodebuild -version'
+tiny threads --help
+tiny sessions search 'snapshot cleanup'
+tiny secrets list
+tiny schedules list
+tiny mcp list
+```
+
+Service commands print JSON. Pass `-` to read a JSON argument or message from stdin. Errors go to stderr. An invalid invocation exits with 2 and a failed request with 1. `tiny job wait` and `tiny mac run` return the command's exit status. File downloads write raw bytes.
+
+The harness installs `tiny` at the start of every turn, including after a workspace wakes. Update saved scripts to use `tiny job` and `tiny mac`. The standalone commands are gone. The HTTP routes behind `tiny` are private to the harness and can change. The Worker enforces access for each session and handles approvals.
+
 ## How it works
 
 ![tiny-harness architecture: the Worker keeps plan and MCP credentials outside the session container. Project secrets reach shell commands.](docs/architecture.svg)
@@ -114,14 +133,14 @@ Keep unrelated work in separate projects. Agents can read other unarchived conve
 - **Providers** (`src/providers.ts`): the Worker decides which providers an account can use. The same catalog supplies models, effort levels, image and fork support, and usage labels to all three apps and validates choices for sessions, threads and schedules.
 - **Registry** (`src/registry.ts`): one Durable Object per account for its profile, sign-ins, sessions, projects and account MCP servers. It checks the selected plan before starting work. Each project stores its own MCP servers in a separate Registry named for the account and project.
 - **Session** (`src/session.ts`): one Durable Object per session. It owns the workspace container, streams events to the apps and keeps a SQLite log for replay.
-- **Cloud Mac** (`src/mac.ts`): the session can rent a disposable Namespace Mac. `mac run` copies the Linux working tree before each command, and `mac get` copies a file back. Only the Linux workspace gets a snapshot.
-- **Container** (`Dockerfile`): Debian with Node, Python, git, GitHub's `gh` and Playwright with Chromium. Bash commands run in the foreground by default. Each turn installs `job` (`src/jobs.ts`) for explicit background work: start, wait, check status or stop. A job keeps the last 8 KiB of output and runs for at most an hour while the machine is awake.
+- **Cloud Mac** (`src/mac.ts`): the session can rent a disposable Namespace Mac. `tiny mac run` copies the Linux working tree before each command, and `tiny mac get` copies a file back. Only the Linux workspace gets a snapshot.
+- **Container** (`Dockerfile`): Debian with Node, Python, git, GitHub's `gh` and Playwright with Chromium. Bash commands run in the foreground by default. Use `tiny job` (`src/jobs.ts`) to start, wait for, check or stop background work. A job keeps the last 8 KiB of output and runs for at most an hour while the machine is awake.
 - Each account has a separate private machine per connected CLI (Claude Code, Codex or Antigravity). The runner in `src/runner.ts` saves the CLI home independently of project disks. Each CLI contacts its provider directly. Its one shell tool goes through the Worker to the current session’s workspace, which checks the account and turn key and masks project secrets in the result.
 - **Turn** (`src/process.ts`, `src/events.ts`): a detached process writes JSON events to a file. The Session translates the CLI’s output into the shared transcript and checks the process and file size every 15 seconds. After a disconnect it reads from the last saved byte rather than running the command again.
 - **Titles** (`src/title.ts`): the session asks its own CLI to name the first message in a separate request without project tools. If it gets no name, it uses the beginning of the message. An image-only message gets “Shared images”.
 - **Persistence**: after every turn the container's disk is saved as a snapshot. A container with no turn for 10 minutes is stopped, and the next message restores the snapshot. Files and the conversation come back; processes do not. Cloudflare keeps every snapshot for 30 days. Every 30 minutes the Worker deletes snapshots that no session or project needs, if you gave it a token for that (see Set up).
-- **Schedules** (`src/schedules.ts`): the Registry stores each account's schedules and wakes on a Durable Object alarm at the next time one is due. It then creates a session and sends it the saved message, as the page would. `src/schedules.ts` works out the times, in the schedule's timezone, for the alarm and the calendar alike. The agent proposes a schedule at `http://schedules.internal`, a handler in the Worker like `mcp.internal`.
-- **Threads** (`src/threads.ts`): the agent starts and reads threads at `http://threads.internal` (`ThreadsEgress`). The parent can read every result in a turn as it arrives, including earlier turns with `?turn=1`. A wait saves the parent's disk and a list of running threads. The Registry signals completion and a Session alarm checks for missed signals. Waiting holds no agent process open.
+- **Schedules** (`src/schedules.ts`): the Registry stores each account's schedules and wakes on a Durable Object alarm at the next time one is due. It then creates a session and sends it the saved message, as the page would. `src/schedules.ts` works out the times, in the schedule's timezone, for the alarm and the calendar alike. The agent proposes a schedule with `tiny schedules propose`.
+- **Threads** (`src/threads.ts`): the agent starts and reads threads with `tiny threads`. The parent can read every result in a turn as it arrives, including earlier turns with `--turn 1`. A wait saves the parent's disk and a list of running threads. The Registry signals completion and a Session alarm checks for missed signals. Waiting holds no agent process open.
 - **Compaction**: the transcript marks where a CLI reports that it summarized the conversation to make room.
 - **Pictures**: you can send pictures to all three agents. Claude Code can also see a picture a command prints as a single `data:image/png;base64,...` line. The transcript shows it under the command.
 
@@ -136,9 +155,9 @@ The agent runs arbitrary commands with open internet access. The Worker keeps pl
 - **Claude Code** runs unmodified in `Dockerfile.claude`. The stock CLI handles authentication, storage, refresh and inference. The Worker passes through a temporary ttyd terminal, checks CLI status locally by exit code and stores a private snapshot ID. It has no Claude token store, OAuth exchange or model gateway. Restricted mode on turns and titles confines file mentions, and turns allow only the current workspace MCP tool. See the [transition notes](docs/claude.md) for trust boundaries and operator responsibilities.
 - **GitHub**: `gh` and `git` in the container talk to `github.com`, `api.github.com` and `uploads.github.com` as usual, and the Worker intercepts that HTTPS (`GitHubEgress`). When the session may use the account's or project's GitHub connection, under the same rule as every connection, the handler adds its token and forwards the request to the same host; otherwise it forwards it with no credential. The container holds only a placeholder `GH_TOKEN`, and it trusts the certificate authority Cloudflare makes for each container to sign that intercepted HTTPS. Redirects go back to the container, so the token never reaches another host. GitHub is not offered as an MCP server: `gh` reaches the whole API, and the sign-in only borrows the OAuth setup of GitHub's MCP server.
 - **MCP credentials**: see below.
-- **Schedules**: a schedule acts later with nobody watching, so the agent can only propose one. At `http://schedules.internal` (`SchedulesEgress`) a session can read its own project's schedules and propose a new one or a change: a name, the message, the times, and the model. It cannot start, pause, run, or delete a schedule, nor reach another project's. A proposal does nothing until the person starts it on its card, which shows the whole message every run would be sent, and a proposal that was replaced since the card was drawn cannot be started. A run gets the project's connections, as a session made by hand does. In a run the saved message is the person's request, and the system prompt tells the agent that nobody is there to answer.
+- **Schedules**: a schedule acts later with nobody watching, so the agent can only propose one. With `tiny schedules` a session can read its own project's schedules and propose a new one or a change: a name, the message, the times, and the model. It cannot start, pause, run, or delete a schedule, nor reach another project's. A proposal does nothing until the person starts it on its card, which shows the whole message every run would be sent, and a proposal that was replaced since the card was drawn cannot be started. A run gets the project's connections, as a session made by hand does. In a run the saved message is the person's request, and the system prompt tells the agent that nobody is there to answer.
 - **Threads**: a session's agent can delete only its own idle threads. A thread can send a note only while both it and its parent are active. A parent and child can each upload one file up to 1 MiB for the other. The account's Registry keeps each upload until the sender replaces it or the thread is deleted. Anything running in the container can use these routes, including commands steered by a page the agent read. The batch size does not limit total plan usage.
-- **Project conversations**: `GET http://threads.internal/sessions?q=…` searches messages and titles. Append `/<id>` to the collection path for a turn, or `/<id>/history` for paged text. `POST /sessions/<id>/ask` starts a reader. `POST /sessions/<id>/message` contacts an independent session. Both take plain text. The harness tells the agent to message only on request. Code in the container can also call the route during a user or schedule turn, without a separate approval. The recipient cannot have additional enabled connections or relay a message to another independent session from that turn.
+- **Project conversations**: `tiny sessions search` finds messages and titles. Use `tiny sessions get ID` for a turn or `tiny sessions history ID` for paged text. Repeat with `--cursor` and the returned `next` token even if a page is empty. `tiny sessions ask` starts a reader. `tiny sessions message` contacts an independent session. Both take plain text. The harness tells the agent to message only on request. Code in the container can also call the route during a user or schedule turn, without a separate approval. The recipient cannot have additional enabled connections or relay a message to another independent session from that turn.
 - **Cloudflare token** (optional): deleting old snapshots needs a Cloudflare API token, because a Worker cannot delete a snapshot itself. It is a Worker secret (`SNAPSHOT_API_TOKEN`) and is sent only to `api.cloudflare.com`, to list and delete snapshots. Give it the Containers Edit permission and nothing else. Cleanup keeps current session and project snapshots, unexpired fork points, their ancestors and anything less than 15 minutes old.
 - **Page**: it loads nothing from other sites (enforced by a Content-Security-Policy in `public/_headers`) and renders the agent's Markdown with `textContent` only. The one thing it draws from a session is a picture a command returned, as PNG, JPEG, GIF, or WebP data inside the page.
 - **Sign-in**: Google or GitHub, run by the Worker with PKCE and a sealed, ten-minute cookie that ties the provider's answer to the browser that asked. An account needs a verified email. The browser then holds an `HttpOnly`, `Secure`, `SameSite=Lax` cookie for 90 days; only its hash is stored, and signing out deletes it. Requests that change something must come from the page's own origin. `ALLOWED_EMAILS` makes the deployment invite-only.
@@ -150,13 +169,13 @@ Keep credentials out of session files. Anything in a file can reach a future ses
 
 ## MCP servers, without tools
 
-You can connect remote MCP servers (Streamable HTTP), but the model never gets them as tools. Its only tool stays the shell. The Worker is the MCP client, and the container reaches it at `http://mcp.internal`:
+The Worker connects to remote MCP servers over Streamable HTTP. The agent uses the shell to discover available tools, read each input schema and make calls.
 
 ```sh
-curl -s http://mcp.internal/                           # the servers this session can use, and how to use them
-curl -s http://mcp.internal/linear                     # a server's tools: name and one-sentence summary
-curl -s http://mcp.internal/linear/list_issues         # one tool: full description and input schema
-curl -s http://mcp.internal/linear/list_issues -d '{}' # call it; the body is the tool's arguments as JSON
+tiny mcp list
+tiny mcp list linear
+tiny mcp describe linear list_issues
+tiny mcp call linear list_issues '{}'
 ```
 
 The agent reads tool definitions only when it needs them, so a server with a hundred tools costs no context until it is used.

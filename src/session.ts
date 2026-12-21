@@ -9,9 +9,8 @@ import { history, indexConversation, match } from "./conversations";
 import { GITHUB_HOSTS, MAC_HOST, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST } from "./egress";
 import { LineReader, shellCall, shellResult, turnOutput, type Line } from "./events";
 import { MCP_HOST } from "./mcp";
-import { JOBS } from "./jobs";
 import { MAC_LEASE, MacError, macToken, Namespace, type Mac } from "./mac";
-import { MAC_CLI } from "./macCli";
+import { INSTALL_TINY } from "./tiny";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR } from "./process";
 import { MACHINES, type Project, type Setup } from "./projects";
 import { MAC_PROMPT, MAC_REQUEST_PROMPT, readerPrompt, slackPrompt } from "./prompt";
@@ -83,18 +82,7 @@ const CONTAINER_ENV = {
 	IS_SANDBOX: "1",
 };
 
-const INSTALL_TOOLS = `
-cat > /usr/local/bin/job.new <<'JOB_SCRIPT'
-${JOBS}
-JOB_SCRIPT
-chmod 755 /usr/local/bin/job.new && mv /usr/local/bin/job.new /usr/local/bin/job || exit 1
-cat > /usr/local/bin/mac.new <<'MAC_SCRIPT'
-${MAC_CLI}
-MAC_SCRIPT
-chmod 755 /usr/local/bin/mac.new && mv /usr/local/bin/mac.new /usr/local/bin/mac || exit 1
-`;
-
-const LAUNCH = INSTALL_TOOLS + `rm -rf -- "${TURNS_DIR}"/[0-9]*\n` + DETACH;
+const LAUNCH = INSTALL_TINY + `rm -rf -- "${TURNS_DIR}"/[0-9]*\n` + DETACH;
 
 // Trusts the certificate authority that signs the HTTPS this container sends to GitHubEgress. Cloudflare makes a
 // new one for every container, so this runs on each start and again when this object reattaches to a container.
@@ -316,7 +304,7 @@ export class Session extends DurableObject<Env> {
 			const access = await this.macAccess();
 			if (access) stdin = (access.enabled ? MAC_PROMPT : MAC_REQUEST_PROMPT) + stdin;
 			const images = message.images?.map(image => image.data);
-			const installed = await this.run(INSTALL_TOOLS, []);
+			const installed = await this.run(INSTALL_TINY, []);
 			if (installed.exitCode !== 0) throw new Error("Couldn’t install the session commands.");
 			const input = this.runnerInput(stdin, images);
 			const claude = this.provider() === "claude";
@@ -932,7 +920,7 @@ export class Session extends DurableObject<Env> {
 			}
 			return new Response("No Mac started. Tell the user what you can test if they choose Enable Mac access on the card in this conversation. Wait for their next message before retrying.\n", { status: action === "request" ? 200 : 403 });
 		}
-		if (action === "request") return new Response("Mac access is enabled. Use mac run 'command'.\n");
+		if (action === "request") return new Response("Mac access is enabled. Use tiny mac run 'command'.\n");
 		if (this.macBusy || this.mac?.stopping) return new Response("The Mac is busy. Wait for the previous command to finish.", { status: 409 });
 		if (action === "file" && !this.mac?.ready) return new Response("The Mac isn’t running.", { status: 409 });
 		this.macBusy = true;
@@ -1211,7 +1199,7 @@ export class Session extends DurableObject<Env> {
 					...this.kv.get<Preferences>("preferences")!, agent: true,
 					fromThread: done.length === 1 ? threads.find((t) => t.id === done[0])?.title : undefined,
 					text: done.length === 1 ? "The thread is no longer running." : `${done.length} threads have finished or stopped.`,
-					context: `Read the results at http://threads.internal/<id> and continue the original task. Finished or removed: ${done.join(", ")}.`,
+					context: `Read the results with tiny threads get ID and continue the original task. Finished or removed: ${done.join(", ")}.`,
 				};
 			}
 		}
@@ -1234,7 +1222,7 @@ export class Session extends DurableObject<Env> {
 		}
 		// A completion or thread wake can beat the next alarm. Never dequeue after removal.
 		if (!turn.stopping && (turn.watch || pending()) && !await canWork(this.env, this.owner()!)) turn.stopping = true;
-		if (turn.stopping && this.container.running) await this.run("if [ -x /usr/local/bin/job ]; then /usr/local/bin/job stop --all; fi", []);
+		if (turn.stopping && this.container.running) await this.run("if [ -x /usr/local/bin/tiny ]; then /usr/local/bin/tiny job stop --all; fi", []);
 		const ok = exitCode === 0 && !turn.stopping;
 		const next = ok ? pending() : undefined;
 		if (ok && turn.watch && !next && !resume) {

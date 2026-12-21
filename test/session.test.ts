@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buffer } from "node:stream/consumers";
+import { INSTALL_TINY, TINY } from "../src/tiny.ts";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -124,7 +130,7 @@ class Machine {
 			this.followups.push(await new Response(options.stdin).json());
 		} else if (script.includes("state=gone")) text = this.status;
 		else if (script.includes("kill -TERM")) this.status = "143";
-		else if (script.includes("job stop --all")) this.stoppedJobs = true;
+		else if (script.includes("/usr/local/bin/tiny job stop --all")) this.stoppedJobs = true;
 		return { output: () => ({ exitCode: 0, stdout: Buffer.from(text) }) };
 	}
 }
@@ -274,7 +280,7 @@ async function macSession(t, { mac = true, respond = () => undefined } = {}) {
 test("a project thread gets its own Mac and loses access on revocation", async t => {
 	const f = await macSession(t);
 	const child = await f.thread();
-	assert.match(f.machine(child).cli.launches[0], /mac run/);
+	assert.match(f.machine(child).cli.launches[0], /tiny mac run/);
 	assert.ok(f.registry.secretAccess(f.project.id, child).error);
 	assert.equal((await f.run()).status, 200);
 	assert.equal((await f.run(child)).status, 200);
@@ -332,8 +338,8 @@ test("a history reader cannot use the Mac available to ordinary threads", async 
 
 test("a blocked Mac command offers one project approval, which works after the turn without starting a Mac", async t => {
 	const f = await macSession(t, { mac: false });
-	assert.match(f.machine(f.id).cli.launches[0], /mac request/);
-	assert.doesNotMatch(f.machine(f.id).cli.launches[0], /mac run/);
+	assert.match(f.machine(f.id).cli.launches[0], /tiny mac request/);
+	assert.doesNotMatch(f.machine(f.id).cli.launches[0], /tiny mac run/);
 	const denied = await f.run();
 	assert.equal(denied.status, 403);
 	assert.match(await denied.text(), /Enable Mac access/);
@@ -357,7 +363,7 @@ test("a blocked Mac command offers one project approval, which works after the t
 	assert.equal(f.registry.projects()[0].mac, true);
 	assert.deepEqual(f.methods, []);
 	await f.get(f.id).send(message("test it"), f.id);
-	assert.match(f.machine(f.id).cli.launches.at(-1), /mac run/);
+	assert.match(f.machine(f.id).cli.launches.at(-1), /tiny mac run/);
 	assert.equal((await f.run()).status, 200);
 	f.revoke();
 	assert.equal((await f.answer(request, "enable")).status, 409);
@@ -404,7 +410,7 @@ test("dismissal suppresses repeat requests this turn and a moved session cannot 
 
 test("Mac startup is lazy, the checkout precedes every command, and the desktop follows this session across eviction", async t => {
 	const f = await macSession(t);
-	assert.match(f.machine(f.id).cli.launches[0], /mac run/);
+	assert.match(f.machine(f.id).cli.launches[0], /tiny mac run/);
 	assert.equal((await f.api("/desktop")).status, 409);
 	assert.deepEqual(f.methods, []);
 	assert.deepEqual(await (await f.run()).json(), { stdout: "ok", stderr: "warning", exitCode: 9 });
@@ -1866,9 +1872,96 @@ function projectFamily() {
 		await get(id).send(message("Check issues"), id);
 		return id;
 	};
-	const read = async (id, url) => (await f.machine(id).threads.fetch(new Request(url))).json();
+	const read = async (id, path) => (await f.api(id, path)).json();
 	return { ...f, start, read, projectId };
 }
+
+test("tiny installs on clean and restored disks and documents each group without network access", t => {
+	const bin = mkdtempSync(join(tmpdir(), "tiny-bin-"));
+	t.after(() => rmSync(bin, { recursive: true, force: true }));
+	const install = () => execFileSync("bash", ["-c", INSTALL_TINY.replaceAll("/usr/local/bin", bin)]);
+	install();
+	const executable = join(bin, "tiny");
+	const read = (...args) => execFileSync(executable, args, { encoding: "utf8" });
+	const help = read("--help");
+	for (const group of ["job", "mac", "threads", "sessions", "secrets", "schedules", "mcp", "slack"]) {
+		assert.ok(help.includes(group));
+		assert.ok(read(group, "--help").includes(`tiny ${group} `));
+	}
+	for (const name of ["job", "mac", "tiny"]) writeFileSync(join(bin, name), "old");
+	install();
+	assert.deepEqual(readdirSync(bin), ["tiny"]);
+	assert.equal(read("--help"), help);
+	for (const args of [["unknown"], ["sessions", "search", "one", "two"], ["secrets", "request", "TOKEN", "test", "--value"]]) {
+		const result = spawnSync(executable, args, { encoding: "utf8" });
+		assert.equal(result.status, 2);
+		assert.match(result.stderr, /--help/);
+		assert.equal(result.stdout, "");
+	}
+});
+
+// Route Python's HTTP connections to the same gateway handlers the workspace uses.
+test("tiny preserves quoted text, approval cards and reader restrictions through the gateways", async t => {
+	const { start, machine, events, finish, registry } = projectFamily();
+	const caller = await start(), peer = await start();
+	const text = "Córdoba & #42 + 'quotes' $(false)";
+	await finish(peer, result(text));
+	let current = caller;
+	const server = createServer(async (req, res) => {
+		const service = req.headers.host.split(".")[0];
+		const body = ["POST", "PUT"].includes(req.method) ? await buffer(req) : undefined;
+		const response = await machine(current)[service].fetch(new Request(`http://${req.headers.host}${req.url}`, {
+			method: req.method, body, headers: req.headers,
+		}));
+		res.writeHead(response.status).end(Buffer.from(await response.arrayBuffer()));
+	});
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	t.after(() => server.close());
+	const script = TINY.replace("service + '.internal'", `"127.0.0.1:${server.address().port}"`)
+		.replace("headers or {}", "{'Host': service + '.internal'}");
+	function cli(args, code = 0, input = "") {
+		return new Promise((resolve, reject) => {
+			const proc = execFile("python3", ["-I", "-c", script, ...args], { timeout: 5000 }, (error, stdout, stderr) => {
+				if ((error?.code ?? 0) !== code) return reject(error ?? new Error(stdout));
+				if (code) return resolve(stderr);
+				try { resolve(JSON.parse(stdout)); } catch (e) { reject(e); }
+			});
+			proc.stdin.end(input);
+		});
+	}
+	assert.match(machine(caller).cli.prompt, /tiny --help/);
+	assert.deepEqual((await cli(["sessions", "search", text])).sessions.map(s => s.id), [peer]);
+	assert.equal((await cli(["sessions", "get", peer, "--turn", "1"])).reply, text);
+	assert.deepEqual(await cli(["secrets", "list"]), { names: [], ephemeral: [] });
+	await cli(["secrets", "request", "SERVICE_KEY", "Health check", "--ephemeral"]);
+	assert.equal(events(caller).at(-1).type, "harness.secret");
+	assert.equal(events(caller).at(-1).ephemeral, true);
+	const proposal = await cli(["schedules", "propose", "-"], 0, JSON.stringify(daily));
+	assert.match(proposal.state, /waiting for the user/);
+	assert.equal(registry.schedules()[0].settings, null);
+	assert.equal(events(caller).at(-1).type, "harness.schedule");
+	assert.deepEqual((await cli(["mcp", "list"])).servers, []);
+	assert.match(await cli(["mcp", "call", "missing", "test", "{}"], 1), /No MCP server/);
+	assert.match(await cli(["threads", "send", "archive", "{}"], 1), /thread ID/);
+	const { receipt } = await cli(["sessions", "message", peer, text]);
+	await finish(peer, result("confirmed"));
+	assert.equal((await cli(["sessions", "reply", peer, receipt])).reply, "confirmed");
+	const { threads: [child] } = await cli(["threads", "batch", JSON.stringify([{ name: "Review", prompt: text }])]);
+	assert.equal(child.state, "running");
+	assert.deepEqual(await cli(["threads", "put", child.id, "package.json"]), { bytes: readFileSync("package.json").length });
+	current = child.id;
+	assert.equal((await cli(["threads", "get-file", "parent"])).name, "tiny-harness");
+	assert.match(await cli(["threads", "start", "{}"], 1), /only its parent/);
+	current = caller;
+	const reader = await cli(["sessions", "ask", peer, "What happened?"]);
+	assert.equal((await cli(["threads", "get", reader.id])).state, "running");
+	current = reader.id;
+	assert.ok((await cli(["sessions", "history", peer])).messages.some(m => m.text === text));
+	for (const args of [["threads", "list"], ["sessions", "history", caller], ["schedules", "list"]]) {
+		assert.match(await cli(args, 1), /only read its assigned conversation/);
+	}
+});
 
 test("project sessions read turns without exposing tools, archived sessions or Slack conversations", async () => {
 	const { registry, get, api, finish, root, start } = projectFamily();
@@ -1930,10 +2023,10 @@ test("search finds earlier evidence across tied pages and keeps tools and thinki
 	const answer = "The Córdoba review found a preview regression in #123.";
 	const content = [{ type: "thinking", thinking: "private" }, { type: "tool_use", input: { command: "private" } }, { type: "text", text: answer }];
 	await finish(peer, JSON.stringify({ type: "assistant", message: { content } }) + "\n" + result(answer));
-	const search = async q => (await api(caller, `sessions?q=${q}`)).json();
+	const search = (q, cursor = "") => read(caller, `sessions?q=${q}&cursor=${cursor}`);
 	const first = await search("REGRESSION+preview");
 	assert.deepEqual(first.sessions.map(s => s.id), [ids[1]]);
-	const last = await read(caller, first.next);
+	const last = await search("REGRESSION+preview", first.next);
 	assert.equal(last.next, undefined);
 	assert.deepEqual(last.sessions.map(s => [s.id, s.match.turn, s.match.excerpt]), [[peer, 1, answer]]);
 	restart(peer);
@@ -1942,8 +2035,8 @@ test("search finds earlier evidence across tied pages and keeps tools and thinki
 	const path = `sessions/${peer}/history`;
 	const history = await (await api(caller, path)).json();
 	assert.deepEqual(history.messages.map(m => m.text), ["Check issues", answer, "Completed", "What changed?", "Fixed in #222", "Completed"]);
-	assert.deepEqual((await read(caller, (await search("private")).next)).sessions, []);
-	assert.equal((await read(caller, (await search("%23222")).next)).sessions[0].match.turn, 2);
+	assert.deepEqual((await search("private", (await search("private")).next)).sessions, []);
+	assert.equal((await search("%23222", (await search("%23222")).next)).sessions[0].match.turn, 2);
 });
 
 test("a reader can follow the whole saved conversation but cannot act for either session", async () => {
@@ -1960,18 +2053,18 @@ test("a reader can follow the whole saved conversation but cannot act for either
 	const reader = await started.json();
 	assert.equal(registry.threads(caller)[0].id, reader.id);
 	assert.equal(events(reader.id)[0].text, question);
-	assert.match(machine(reader.id).cli.launches[0], new RegExp(`${path}/history`));
+	assert.match(machine(reader.id).cli.launches[0], new RegExp(`tiny sessions history ${peer}`));
 	assert.equal(get(reader.id).mcpAccess().choice.on.length, 0);
 	assert.equal((await machine(reader.id).schedules.fetch(new Request("http://schedules.internal/"))).status, 403);
 	assert.equal((await api(reader.id, `sessions/${caller}/history`)).status, 403);
 	assert.equal((await api(reader.id, `${path}/message`, "Act")).status, 403);
 	assert.equal((await api(reader.id, "parent", "Interrupt")).status, 403);
 	const page = await (await api(reader.id, `${path}/history`)).json();
-	const second = await read(reader.id, page.next), third = await read(reader.id, second.next);
+	const second = await read(reader.id, `${path}/history?cursor=${page.next}`), third = await read(reader.id, `${path}/history?cursor=${second.next}`);
 	assert.equal(third.next, undefined);
 	assert.equal([page, second, third].flatMap(p => p.messages).filter(m => m.role === "answer").map(m => m.text).join(""), long);
 	await finish(reader.id, result("Turn 1: two issues remain."));
-	assert.equal((await read(caller, reader.read)).reply, "Turn 1: two issues remain.");
+	assert.equal((await read(caller, reader.id)).reply, "Turn 1: two issues remain.");
 	assert.deepEqual(machine(peer).cli.launches, ["Check issues"]);
 	await registry.archive(peer, true);
 	assert.equal((await api(reader.id, `${path}/history`)).status, 404);
@@ -1984,7 +2077,8 @@ test("peer messages survive retries, queue behind work and track the exact reply
 	const send = async text => (await api(caller, `sessions/${peer}/message`, text)).json();
 	const [a, b] = await Promise.all([send("What shipped?"), send("What shipped?")]);
 	assert.equal(a.state, "queued");
-	assert.equal(a.read, b.read);
+	assert.ok(a.receipt);
+	assert.equal(a.receipt, b.receipt);
 	assert.equal(events(peer).filter(e => e.type === "harness.queued").length, 1);
 	assert.equal(events(caller).filter(e => e.type === "harness.thread").length, 1);
 	restart(peer);
@@ -1997,9 +2091,9 @@ test("peer messages survive retries, queue behind work and track the exact reply
 	assert.equal(later.state, "running");
 	const cancelled = await send("One more");
 	await get(peer).stop();
-	assert.equal((await read(caller, cancelled.read)).state, "cancelled");
-	assert.equal((await read(caller, later.read)).state, "stopped");
-	assert.equal((await read(caller, a.read)).reply, "Shipped #34");
+	assert.equal((await read(caller, `sessions/${peer}?receipt=${cancelled.receipt}`)).state, "cancelled");
+	assert.equal((await read(caller, `sessions/${peer}?receipt=${later.receipt}`)).state, "stopped");
+	assert.equal((await read(caller, `sessions/${peer}?receipt=${a.receipt}`)).reply, "Shipped #34");
 	assert.equal((await send("What shipped?")).state, "done");
 	assert.equal(machine(peer).cli.launches.length, 3);
 	get(peer).setConnections({ on: ["github"] });
@@ -2021,10 +2115,10 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} reads on the asking pla
 	await get(peer).send({ text: "Review", model: "sonnet", effort: "low" }, peer);
 	await finish(peer, result("Issue 34 remains"));
 	const reader = await (await api(id, `sessions/${peer}/ask`, "What's left?")).json();
-	assert.match(turns[0].prompt, /threads\.internal\/sessions/);
+	assert.match(turns[0].prompt, /tiny sessions/);
 	assert.equal(events(reader.id)[0].model, choice.model);
 	assert.equal(events(reader.id)[0].effort, choice.effort);
-	assert.ok(runner.launches[1].includes(`sessions/${peer}/history`));
+	assert.ok(runner.launches[1].includes(`tiny sessions history ${peer}`));
 	assert.equal((await api(id, `sessions/${peer}/message`, "Check #34")).status, 202);
 	assert.equal(events(peer).at(-1).model, "sonnet");
 	assert.match(machine(peer).cli.launches[1], /Check #34/);
@@ -2041,7 +2135,7 @@ test("a GPT session proposes a schedule on its own model, and only approval lets
 	const { id: projectId } = registry.saveProject(null, { name: "Review", repo: "", branch: "main", archived: false, accountCheckout: false });
 	const { id } = await (await request("sessions", { ...choice, projectId })).json();
 	await request(`sessions/${id}/messages`, { text: "Review daily", timezone: "America/Argentina/Cordoba" });
-	assert.match(runner.prompt, /schedules\.internal/);
+	assert.match(runner.prompt, /tiny schedules/);
 	assert.doesNotMatch(runner.prompt, /scheduled run/);
 	const gateway = machine(id).schedules;
 	const url = "http://schedules.internal/";
@@ -2065,7 +2159,7 @@ test("a GPT session proposes a schedule on its own model, and only approval lets
 	assert.equal(launches[1][3], "");
 	assert.equal(events(run.session)[0].scheduled, true);
 	assert.match(runner.prompt, /This is a scheduled run/);
-	assert.match(runner.prompt, /threads\.internal/);
+	assert.match(runner.prompt, /tiny threads/);
 	assert.deepEqual(runner.launches, ["Review daily", daily.prompt]);
 	assert.equal((await request(`${path}/run`, {})).status, 409);
 	turns[1].status = "0";
@@ -2073,7 +2167,7 @@ test("a GPT session proposes a schedule on its own model, and only approval lets
 	await get(run.session).alarm();
 	assert.equal(registry.runsOf(card.schedule, Infinity, 1)[0].state, "done");
 	const detail = await (await gateway.fetch(new Request(url + card.schedule))).json();
-	const conversation = await machine(id).threads.fetch(new Request(detail["latest runs"][0].conversation));
+	const conversation = await machine(id).threads.fetch(new Request(`http://threads.internal/sessions/${detail["latest runs"][0].session}?turn=1`));
 	assert.equal((await conversation.json()).reply, "Reviewed");
 });
 
@@ -2169,7 +2263,7 @@ test("Run now and automatic runs use the schedule's plan even when Claude is con
 	assert.deepEqual(machine(session).cli.launches, []);
 	assert.deepEqual(runner.launches, [daily.prompt]);
 	assert.equal(launches[0][0], neon.effort);
-	assert.match(runner.prompt, /schedules\.internal/);
+	assert.match(runner.prompt, /tiny schedules/);
 	assert.match(runner.prompt, /This is a scheduled run/);
 });
 
@@ -2230,7 +2324,7 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} starts sibling threads 
 	const help = await (await api(id, "")).text();
 	assert.ok(help.includes(choice.model));
 	assert.doesNotMatch(help, /opus/);
-	assert.match(turns[0].prompt, /threads\.internal/);
+	assert.match(turns[0].prompt, /tiny threads/);
 	const first = { name: "Issue 1", prompt: "Investigate" };
 	const second = { name: "Issue 2", prompt: "Reproduce", model: codex ? "gpt-6.2-sol" : "neon", effort: "low" };
 	assert.equal((await api(id, "batch", [first, { ...second, model: "opus" }])).status, 400);
