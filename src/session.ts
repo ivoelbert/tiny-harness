@@ -4,6 +4,7 @@
 // writes its events to a file, so the turn survives this object being evicted or redeployed. This object
 // follows that file, copies the events into its SQLite log, and forwards them to open pages.
 import { DurableObject } from "cloudflare:workers";
+import { capabilities, connectionTarget, type ConnectionRequest, type Target } from "./connect";
 import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
 import { history, indexConversation, match } from "./conversations";
 import { GITHUB_HOSTS, MAC_HOST, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST } from "./egress";
@@ -25,7 +26,7 @@ import { replyOf, type ThreadReply } from "./threads";
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
 // `agent` is set for a message the agent of a thread's session wrote, instead of the person.
 type SlackThread = { team: string; thread: string; event: string };
-export type Message = Preferences & { text: string; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; followupId?: string; fromThread?: string; receipt?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
+export type Message = Preferences & { text: string; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; receipt?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
 type Delivery = { accepted: true; turn?: number; queued?: true; failed?: true; duplicate?: true } | { accepted: false; reason: string; code?: string };
 type Watch = { ids: string[]; mode: "next" | "all" };
 type Report = { id: string; running: boolean; outcome?: { ok: boolean; stopped: boolean; archive?: boolean } };
@@ -155,8 +156,14 @@ export class Session extends DurableObject<Env> {
 		if (planFor(message.model)?.id !== this.provider()) return { accepted: false, reason: "Start a new session to change providers." };
 		const paused = await checkSpending(this.env);
 		if (paused) return { accepted: false, reason: paused };
-		if (this.turn && message.queue && !message.receipt) return this.enqueueMessage(message);
+		if (this.turn && message.queue && !message.receipt && !message.cardTurn) return this.enqueueMessage(message);
 		return this.exclusive(async () => {
+			if (message.cardTurn) {
+				const latest = this.reply();
+				if (latest.turn !== message.cardTurn || latest.queued || !["running", "done"].includes(latest.state) || this.turn?.stopping) {
+					return { accepted: false, reason: "The conversation changed. Send a message to continue." };
+				}
+			}
 			// Serialize duplicate peer requests with admission, including a cold start that lost its response.
 			if (message.receipt && this.kv.get(`receipt:${message.receipt}`)) return { accepted: true, duplicate: true };
 			if (this.turn && message.queue) return this.enqueueMessage(message);
@@ -254,6 +261,9 @@ export class Session extends DurableObject<Env> {
 	}
 
 	private begin(id: string, n: number, message: { text: string; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; followupId?: string }, scheduled?: boolean, queuedId?: string): Turn {
+		const pending = this.kv.get<ConnectionRequest>("connection");
+		if (pending) this.closeConnection(pending, "expired");
+		this.kv.delete("secretCards");
 		const turn: Turn = { id, n, offset: 0, stopping: false, agent: message.agent };
 		if (this.owner()) turn.runnerKey = crypto.randomUUID(); // The offline Codex fixture runs locally.
 		this.turn = turn;
@@ -465,7 +475,7 @@ export class Session extends DurableObject<Env> {
 		for (const { seq, at, json } of rows) {
 			const event = JSON.parse(json);
 			// A fork owns neither the original queue nor its name or actionable proposals.
-			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.secret", "harness.secret_answer", "harness.mac", "harness.mac_request", "harness.mac_answer"].includes(event.type)) continue;
+			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.connection", "harness.connection_answer", "harness.secret", "harness.secret_answer", "harness.mac", "harness.mac_request", "harness.mac_answer"].includes(event.type)) continue;
 			if (event.type === "harness.turn_end") delete event.continuing;
 			this.sql.exec("INSERT INTO events VALUES (?, ?, ?)", seq, at, JSON.stringify(event));
 		}
@@ -481,6 +491,86 @@ export class Session extends DurableObject<Env> {
 		this.kv.put("turns", point.turn);
 		this.kv.put("snapshot", { id: point.disk });
 		for (const p of points) this.sql.exec("INSERT INTO forks VALUES (?, ?, ?, ?)", p.turn, p.seq, p.disk, p.until);
+	}
+
+	// A card is a shortcut for the person's next message. Only a signed-in action can
+	// send it. No model text or credential is interpolated into that message.
+	private async continueCard(turn: number, text: string) {
+		const user = this.owner(), id = this.kv.get<string>("name");
+		const preferences = this.kv.get<Preferences>("preferences");
+		if (!user || !id || !preferences || turn !== this.kv.get("turns")) return;
+		try {
+			const registry = this.env.REGISTRY.getByName(user);
+			const scope = this.kv.get<Setup>("setup")?.scope;
+			if (!await registry.connectionScope(id, scope)) return;
+			const { error } = await registry.requirePlan(user, preferences.model);
+			const result = error ? { accepted: false, reason: error } as const
+				: await this.send({ ...preferences, text, queue: true, cardTurn: turn }, id);
+			if (!result.accepted && turn === this.kv.get("turns")) this.append({ type: "harness.notice", message: result.reason });
+		} catch {
+			this.append({ type: "harness.notice", message: "Couldn’t confirm continuation. Check the conversation before sending another message." });
+		}
+	}
+
+	async requestConnection(user: string, target?: Target) {
+		const turn = this.turn;
+		const unavailable = { error: "Connections require an interactive session in its original scope." };
+		if (!turn || turn.agent || turn.stopping || turn.waiting || turn.runnerDone || user !== this.owner()) return unavailable;
+		const { scope, choice } = this.mcpAccess();
+		const project = await this.env.REGISTRY.getByName(user).connectionScope(turn.id, scope);
+		if (!project) return unavailable;
+		const available = await capabilities(this.env, user, scope, choice);
+		if (turn !== this.turn || turn.stopping || turn.runnerDone) return unavailable;
+		if (!target) return { ...project, provider: this.provider(), available };
+		const entry = connectionTarget(target, available);
+		if (!entry) return { error: "Unavailable. See tiny connect list." };
+		if (entry.state === "connected" && (!("enabled" in entry) || entry.enabled)) return { message: "Already connected." };
+		const pending = this.kv.get<ConnectionRequest>("connection");
+		if (pending && (pending.kind !== target.kind || pending.name !== target.name)) return { error: "Another connection is waiting. Request one at a time." };
+		if (!pending) {
+			const card = { ...project, ...target, title: entry.title, request: crypto.randomUUID(), turn: turn.n };
+			this.kv.put("connection", card);
+			this.append({ type: "harness.connection", ...card });
+		}
+		return { message: "Card shown. End the turn. Approval continues the conversation." };
+	}
+
+	private closeConnection(card: ConnectionRequest, action: "dismiss" | "use" | "expired") {
+		this.kv.delete("connection");
+		const answer = { request: card.request, action, connections: action === "use" && card.kind !== "provider" ? this.connections() : undefined };
+		this.append({ type: "harness.connection_answer", ...answer });
+		return answer;
+	}
+
+	async answerConnection(request: string, action: "use" | "dismiss") {
+		const result = await this.exclusive(async () => {
+			const card = this.kv.get<ConnectionRequest>("connection");
+			const user = this.owner(), id = this.kv.get<string>("name");
+			const stale = { error: "This connection request is no longer current." };
+			if (!card || card.request !== request || !user || !id) return stale;
+			if (action === "use") {
+				const { scope, choice } = this.mcpAccess();
+				const available = await capabilities(this.env, user, scope, choice);
+				const entry = connectionTarget(card, available);
+				if (!entry || !["connected", "configured"].includes(entry.state)) return { error: "Finish connecting first." };
+				const project = await this.env.REGISTRY.getByName(user).connectionScope(id, scope);
+				if (!project || scope !== card.projectId || project.projectName !== card.projectName || this.turn?.stopping || this.owner() !== user) return stale;
+				if (card.kind !== "provider") {
+					// Merge just the named grant into the latest choice, including concurrent edits.
+					const current = this.connections();
+					this.setConnections("on" in current ? { on: [...new Set([...current.on, card.name])] } : { off: current.off.filter(n => n !== card.name) });
+				}
+			}
+			return { card, answer: this.closeConnection(card, action) };
+		});
+		if ("error" in result) return result;
+		const { card, answer } = result;
+		if (action === "use") {
+			const text = card.kind === "provider" ? "AI provider connected. Continue with the current model."
+				: card.kind === "github" ? "GitHub enabled for this session. Continue." : "MCP server enabled for this session. Check tiny mcp list and continue.";
+			await this.continueCard(card.turn, text);
+		}
+		return answer;
 	}
 
 	mcpAccess() {
@@ -548,7 +638,6 @@ export class Session extends DurableObject<Env> {
 			const now = Date.now();
 			const pendingUntil = this.container.running ? undefined : now + IDLE_STOP_MS;
 			this.kv.put<TemporarySecrets>("temporarySecrets", { records: [...otherSecrets(), change.secret], pendingUntil });
-			this.recordSecretAnswer(change.request, change.action);
 			if (!this.turn) {
 				this.kv.put("idleSince", now);
 				await this.ctx.storage.setAlarm(now + TURN_TICK_MS);
@@ -567,15 +656,28 @@ export class Session extends DurableObject<Env> {
 		}
 		const result = await this.env.REGISTRY.getByName(user).secretAccess(turn.secrets.scope, turn.id, proposal);
 		if (result.error) return { error: result.error };
-		if (result.card) this.append({ type: "harness.secret", ...result.card });
+		if (result.card) {
+			if (this.turn === turn) {
+				const cards = this.kv.get<string[]>("secretCards") ?? [];
+				this.kv.put("secretCards", [...cards, result.card.request]);
+			}
+			this.append({ type: "harness.secret", ...result.card });
+		}
 		const names = new Set(result.secrets?.map(s => s.name));
 		const ephemeral = this.temporarySecrets()?.records.map(s => s.name) ?? [];
 		for (const name of ephemeral) names.add(name);
 		return { names: [...names], ephemeral };
 	}
 
-	recordSecretAnswer(request: string, action: SecretChange["action"]) {
-		if (this.owner()) this.append({ type: "harness.secret_answer", request, action });
+	async recordSecretAnswer(request: string, action: SecretChange["action"], resume = false) {
+		if (!this.owner()) return;
+		this.append({ type: "harness.secret_answer", request, action });
+		const cards = this.kv.get<string[]>("secretCards") ?? [];
+		if (!cards.includes(request)) return;
+		this.kv.put("secretCards", cards.filter(key => key !== request));
+		if (resume && (action === "save" || action === "ephemeral") && cards.length === 1) {
+			await this.continueCard(this.kv.get<number>("turns")!, "Secret shared. Continue without displaying its value.");
+		}
 	}
 
 	// Called by the schedules gateway when the agent proposes a schedule or a change to one, so the conversation
@@ -889,8 +991,9 @@ export class Session extends DurableObject<Env> {
 
 	// The agent can ask, but only the signed-in client can answer. A pending card
 	// survives the end of the turn, including when the user answers on another device.
-	async answerMacRequest(request: string, action: "enable" | "dismiss") {
-		return this.exclusive(async () => {
+	async answerMacRequest(request: string, action: "enable" | "dismiss", resume = false) {
+		let turn = 0;
+		const result = await this.exclusive(async () => {
 			const card = this.kv.get<MacRequest>("macRequest");
 			if (!card || card.request !== request) return { error: "This request is no longer pending." };
 			const { projectId, projectName } = card;
@@ -900,11 +1003,14 @@ export class Session extends DurableObject<Env> {
 					return { error: "This project changed. Ask the agent to request Mac access again." };
 				}
 			} else if (this.turn) this.kv.put("macDismissed", this.turn.n);
+			turn = card.turn;
 			const answer = { request, projectId, action };
 			this.kv.delete("macRequest");
 			this.append({ type: "harness.mac_answer", ...answer });
 			return answer;
 		});
+		if (turn && resume && action === "enable") await this.continueCard(turn, "Mac access enabled. Continue.");
+		return result;
 	}
 
 	private touchMac(lease: MacLease) {
@@ -1014,7 +1120,7 @@ export class Session extends DurableObject<Env> {
 				this.kv.put("macRequest", { ...card, turn: turn.n });
 				this.append({ type: "harness.mac_request", ...card });
 			}
-			return new Response("No Mac started. Tell the user what you can test if they choose Enable Mac access on the card in this conversation. Wait for their next message before retrying.\n", { status: action === "request" ? 200 : 403 });
+			return new Response("No Mac started. Tell the user what you can test if they enable Mac access on the card in this conversation. End the turn. Approval can continue the conversation.\n", { status: action === "request" ? 200 : 403 });
 		}
 		if (action === "request") return new Response("Mac access is enabled. Use tiny mac run 'command'.\n");
 		if (this.macBusy || this.mac?.stopping || (this.mac?.uncertainUntil && !this.mac.instanceId)) return new Response("The Mac is busy. Wait for the previous command to finish.", { status: 409 });
@@ -1399,6 +1505,8 @@ export class Session extends DurableObject<Env> {
 			return;
 		}
 		if (!ok) {
+			const card = this.kv.get<ConnectionRequest>("connection");
+			if (card) this.closeConnection(card, "expired");
 			const cancelled = this.sql.exec<{ id: string }>("SELECT id FROM pending").toArray();
 			for (const row of cancelled) this.unqueue(row.id);
 			if (cancelled.length) this.append({ type: "harness.notice", message: "The agent stopped before it could read all your messages." });

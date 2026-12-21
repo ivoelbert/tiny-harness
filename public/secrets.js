@@ -87,9 +87,10 @@ function setTemporary(enabled) {
 	const adding = editing.version === null;
 	$("secret-title").textContent = enabled ? "share temporary secret" : `${editing.projectName} · ${adding ? "add" : "replace"} secret`;
 	$("secret-help").textContent = enabled
-		? "From your next turn, commands in this chat can read the value until the machine sleeps. Project secrets stay unchanged. Send your next message within 10 minutes. Code can keep copies."
+		? "From your next turn, commands in this chat can read the value until the machine sleeps. Project secrets stay unchanged. Code can keep copies."
 		: $("secrets-help").textContent;
-	save.textContent = enabled ? "Share secret" : adding ? "Save secret" : "Replace secret";
+	const verb = enabled ? "Share" : adding ? "Save" : "Replace";
+	save.textContent = verb + (editing.card ? " and continue" : " secret");
 }
 temporary.onclick = () => setTemporary(temporary.getAttribute("aria-checked") !== "true");
 
@@ -161,7 +162,7 @@ async function act(info, row, action) {
 
 async function write({ projectId, name, version, request, session, card }, action) {
 	const sending = action === "save" || action === "ephemeral";
-	const response = api("POST", path(projectId), { name, version, action, request, session, value: sending ? input.value : undefined });
+	const response = api("POST", path(projectId), { name, version, action, request, session, resume: sending && !!card, value: sending ? input.value : undefined });
 	if (sending) input.value = "";
 	if (!(await response).ok) throw new Error("Couldn’t update this secret. Please try again.");
 	if (card) answered(card, action);

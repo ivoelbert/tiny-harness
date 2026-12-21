@@ -6,6 +6,8 @@ struct ConnectionsSheet: View {
 	@Environment(AppModel.self) private var app
 	@Environment(\.dismiss) private var dismiss
 	let projectId: String?
+	var target: String? = nil
+	var completed: (() -> Void)? = nil
 
 	@State private var error: String?
 	@State private var loading = false
@@ -19,7 +21,7 @@ struct ConnectionsSheet: View {
 
 	private var project: Project? { app.projects.first { $0.id == projectId } }
 	private var servers: [Server] {
-		app.mcp.servers(for: projectId).filter { $0.builtin?.ready != false || $0.oauth.signedIn }
+		app.mcp.servers(for: projectId).filter { (target == nil || $0.name == target) && ($0.builtin?.ready != false || $0.oauth.signedIn) }
 	}
 
 	var body: some View {
@@ -33,14 +35,14 @@ struct ConnectionsSheet: View {
 			if let error { Section { SheetError(text: error) } }
 			Section {
 				ForEach(servers) { row($0) }
-				if servers.isEmpty {
+				if servers.isEmpty && target == nil {
 					if loading { ProgressView().controlSize(.small).frame(maxWidth: .infinity) } else { Text("No connections yet.").foregroundStyle(.secondary) }
 				}
 			}
 			// Adding a server is a button that turns into its form, so the whole of it can be clicked.
 			if adding {
 				Section("New Server") { fields }
-			} else {
+			} else if target == nil {
 				Section {
 					LabeledContent {
 						Button("Add Server…") { adding = true }.accessibilityIdentifier("add-server")
@@ -53,7 +55,10 @@ struct ConnectionsSheet: View {
 		.toolbar {
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}
-		.task(id: projectId) { await load() }
+		.task(id: projectId) {
+			await load()
+			if let target, servers.isEmpty { form.name = target; adding = true }
+		}
 	}
 
 	// A project's servers load the first time they are needed.
@@ -106,11 +111,7 @@ struct ConnectionsSheet: View {
 
 	// What a server's row says under its name, a fact to a line.
 	private func facts(_ server: Server) -> [String] {
-		if let builtin = server.builtin {
-			// A built-in service has nothing to fill in: show the region when connected.
-			if server.oauth.signedIn, let region = builtin.regions?.first(where: { $0.url == server.url }) { return [region.host] }
-			return []
-		}
+		if server.builtin != nil { return [] }
 		// A server of the person's own: where the agent calls it and where that goes, then how it signs in.
 		let place = ["tiny mcp list \(server.name)", MCP.host(server.url)]
 		let signIn = MCP.facts(server)
@@ -129,26 +130,15 @@ struct ConnectionsSheet: View {
 		let builtin = server.builtin != nil
 		let opens = opening == server.name
 		if server.oauth.signedIn {
-			Button(builtin ? "Disconnect" : "Sign Out") { act(server, signIn: false, region: nil) }
+			Button(builtin ? "Disconnect" : "Sign Out") { act(server, signIn: false) }
 				.disabled(busy == server.name)
-		} else if let regions = server.builtin?.regions, server.builtin?.ready != false {
-			// A service with a server per region first asks where the person uses it.
-			Menu(opens ? "Opening…" : "Connect") {
-				Section("Where do you use \(server.shownTitle)?") {
-					ForEach(regions) { region in
-						Button("\(region.host) (\(region.title))") { act(server, signIn: true, region: region.id) }
-					}
-				}
-			}
-			.menuStyle(.button)
-			.fixedSize()
-			// The browser shows one sign-in at a time.
-			.disabled(opening != nil)
 		} else {
-			Button(opens ? "Opening…" : builtin ? "Connect" : "Sign In") { act(server, signIn: true, region: nil) }
+			Button(opens ? "Opening…" : builtin ? "Connect" : "Sign In") { act(server, signIn: true) }
 				.disabled(busy == server.name || opening != nil || server.builtin?.ready == false)
 		}
-		if !builtin {
+		if !builtin && target != nil {
+			if !server.requiresOAuth { Button("Use without OAuth") { completed?() }.disabled(opening != nil) }
+		} else if !builtin {
 			Button(role: .destructive) { remove(server) } label: { Image(systemName: "trash") }
 				.buttonStyle(.borderless)
 				.disabled(busy == server.name)
@@ -163,13 +153,16 @@ struct ConnectionsSheet: View {
 		if app.sheet == .connections(scope) { self.error = error.localizedDescription } else { app.report(error) }
 	}
 
-	private func act(_ server: Server, signIn: Bool, region: String?) {
+	private func act(_ server: Server, signIn: Bool) {
 		let scope = projectId
 		error = nil
 		if signIn { opening = server.name } else { busy = server.name }
 		Task {
 			do {
-				if signIn { _ = try await app.mcp.connect(server.name, project: scope, region: region) } else { try await app.mcp.signOut(server.name, project: scope) }
+				if signIn {
+					try await app.mcp.signIn(server.name, project: scope)
+					if target == server.name { completed?() }
+				} else { try await app.mcp.signOut(server.name, project: scope) }
 			} catch { failed(error, scope: scope) }
 			if signIn { opening = nil } else { busy = nil }
 		}
@@ -196,6 +189,7 @@ struct ConnectionsSheet: View {
 			.accessibilityIdentifier("server-url")
 		SheetField("Name", text: $form.name, prompt: "Example")
 			.onSubmit(save)
+			.disabled(target != nil)
 			.accessibilityIdentifier("server-name")
 		LabeledContent("List tools with", value: form.address)
 		SheetField("Allowed tools", text: $form.tools, prompt: Th.phone ? "All, or names with commas" : "All tools, or names separated by commas")
@@ -210,6 +204,7 @@ struct ConnectionsSheet: View {
 		LabeledContent {
 			Button("Cancel") {
 				adding = false
+				if target != nil { dismiss() }
 				incomplete = false
 				form = ServerForm()
 			}
@@ -234,6 +229,7 @@ struct ConnectionsSheet: View {
 				try await app.mcp.save(title: entry.title, url: entry.url, headers: entry.headers, tools: entry.tools, project: scope)
 				form = ServerForm()
 				adding = false
+				if !entry.headers.isEmpty { completed?() }
 			} catch { failed(error, scope: scope) }
 			saving = false
 		}

@@ -226,6 +226,11 @@ async function start() {
 }
 
 function resumeConnections() {
+	const error = sessionStorage.getItem("connectionError");
+	if (error) {
+		sessionStorage.removeItem("connectionError");
+		toast(error, "alert");
+	}
 	const notice = sessionStorage.getItem("mcpNotice");
 	if (notice) {
 		sessionStorage.removeItem("mcpNotice");
@@ -286,6 +291,7 @@ function refreshPlans() {
 		} catch {}
 	}, 500);
 }
+planHooks.refresh = refreshPlans;
 hooks.turnFailed = refreshPlans;
 document.addEventListener("visibilitychange", () => {
 	if (document.hidden || !state.me || $("plan").open) return;

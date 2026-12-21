@@ -233,11 +233,8 @@ struct Project: Decodable, Identifiable, Hashable {
 }
 struct ProviderInfo: Decodable, Identifiable { let id: String; let title: String }
 // An MCP server as GET /api/mcp lists it (McpServerInfo in src/mcp.ts). `name` is the key the agent calls it by.
-// `builtin` is set for a server of the catalog: `ready` is false while the deployment lacks its provider's OAuth app,
-// and `regions` lists the servers of a provider that runs one per region.
 struct Server: Decodable, Identifiable, Equatable {
-	struct Region: Decodable, Equatable, Identifiable { let id: String; let title: String; let host: String; let url: String }
-	struct Builtin: Decodable, Equatable { let title: String; var ready = true; var regions: [Region]? }
+	struct Builtin: Decodable, Equatable { let title: String; var ready = true }
 	struct OAuth: Decodable, Equatable { var signedIn = false; var issuer: String? }
 	let name: String
 	let title: String?
@@ -246,10 +243,10 @@ struct Server: Decodable, Identifiable, Equatable {
 	var tools: [String]?
 	var oauth = OAuth()
 	let builtin: Builtin?
+	let requiresOAuth: Bool
 	var id: String { name }
 	var shownTitle: String { builtin?.title ?? title ?? name }
-	// A catalog server works once signed in; a server of the person's own works once saved.
-	var usable: Bool { builtin == nil || oauth.signedIn }
+	var usable: Bool { (builtin == nil && !requiresOAuth) || oauth.signedIn }
 
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -259,10 +256,11 @@ struct Server: Decodable, Identifiable, Equatable {
 		headerNames = try c.decodeIfPresent([String].self, forKey: .headerNames) ?? []
 		tools = try c.decodeIfPresent([String].self, forKey: .tools)
 		oauth = try c.decodeIfPresent(OAuth.self, forKey: .oauth) ?? OAuth()
+		requiresOAuth = try c.decodeIfPresent(Bool.self, forKey: .requiresOAuth) ?? false
 		builtin = try c.decodeIfPresent(Builtin.self, forKey: .builtin)
 	}
 
-	private enum CodingKeys: String, CodingKey { case name, title, url, headerNames, tools, oauth, builtin }
+	private enum CodingKeys: String, CodingKey { case name, title, url, headerNames, tools, oauth, builtin, requiresOAuth }
 }
 
 struct APIError: LocalizedError {

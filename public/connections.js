@@ -1,13 +1,14 @@
 // MCP servers: the Connections dialog, the chip in the composer with its menu of switches for the open session, and
 // the marks that show a server wherever the page names it.
 import { api } from "./api.js";
-import { state } from "./state.js";
+import { openPlan, planHooks } from "./plans.js";
+import { state, providers } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover } from "./ui.js";
 
 export const titleOf = (server) => server.builtin?.title ?? server.title ?? server.name;
 
 // The built-in servers that have a mark in the sprite. Others show their first letter.
-export const MARKS = { github: "github", slack: "slack", posthog: "posthog", datadog: "datadog" };
+export const MARKS = { github: "github" };
 
 // A server's mark: its logo when the sprite has one, otherwise its first letter.
 export function markOf(server, className = "mark") {
@@ -28,7 +29,7 @@ const byProject = new Map();
 const pathFor = (scope) => scope ? `?project=${encodeURIComponent(scope)}` : "";
 const serversFor = (scope) => scope ? byProject.get(scope) ?? [] : state.servers ?? [];
 export const sessionServers = () => serversFor(state.current.setup?.scope);
-const usableServers = () => sessionServers().filter((server) => !server.builtin || server.oauth.signedIn);
+const usableServers = () => sessionServers().filter((server) => (!server.builtin && !server.requiresOAuth) || server.oauth.signedIn);
 export const enabledServers = (choice) => usableServers().filter(({ name }) => choice.on ? choice.on.includes(name) : !choice.off.includes(name));
 
 // Standalone sessions opt out. Project sessions start with just the connections explicitly chosen.
@@ -68,7 +69,7 @@ export function renderSessionMcp() {
 			return item;
 		}),
 	);
-	const count = state.servers?.filter((s) => !s.builtin || s.oauth.signedIn).length ?? 0;
+	const count = state.servers?.filter((s) => (!s.builtin && !s.requiresOAuth) || s.oauth.signedIn).length ?? 0;
 	$("mcp-count").hidden = !count;
 	$("mcp-count").textContent = String(count);
 }
@@ -88,7 +89,9 @@ function setConnections(choice) {
 	if (!session.id) return;
 	session.saving = (session.saving ?? Promise.resolve()).then(async () => {
 		try {
-			session.saved = await api("PUT", `/sessions/${session.id}/mcp`, choice);
+			const saved = await api("PUT", `/sessions/${session.id}/mcp`, choice);
+			if (session.connections === choice) session.connections = saved;
+			session.saved = saved;
 			return true;
 		} catch (error) {
 			if (session.connections === choice) session.connections = session.saved;
@@ -99,31 +102,20 @@ function setConnections(choice) {
 	});
 }
 
-// A button that starts a sign-in at the server's provider, or forgets the sign-in. For a provider with a server
-// per region, it first asks where the person uses it.
 function signButton(server, labels) {
 	const signedIn = server.oauth.signedIn;
 	const button = el("button", `btn ${signedIn ? "btn-ghost" : "btn-secondary"}`, signedIn ? labels.out : labels.in);
 	button.type = "button";
-	if (!signedIn && server.builtin?.regions) {
-		button.setAttribute("aria-haspopup", "menu");
-		button.popoverTargetElement = $("region-menu");
-		// Runs before the button opens the menu, so the menu shows this server's regions.
-		button.addEventListener("click", () => {
-			clearMessages();
-			regionsFor = { server, button, labels };
-			renderRegions();
-		});
-		return button;
-	}
 	button.addEventListener("click", () => signInOrOut(server, button, labels));
 	return button;
 }
 
-export async function startOAuth(button, name, scope, region, picker) {
-	const { url } = await api("POST", `/mcp/${name}/signin${pathFor(scope)}`, region ? { region } : undefined);
+export async function startOAuth(button, name, scope, picker, card) {
+	const { url } = await api("POST", `/mcp/${name}/signin${pathFor(scope)}`);
 	if (new URL(url).protocol !== "https:") throw new Error("The provider did not return a secure sign-in page.");
-	if (!button.closest("dialog[open]")) return;
+	if (card?.answered || !button.isConnected || (button !== card?.foot && !button.closest("dialog[open]"))) return;
+	if (card) sessionStorage.setItem("mcpCard", JSON.stringify({ id: card.session.id, request: card.event.request, name }));
+	else sessionStorage.removeItem("mcpCard");
 	sessionStorage.setItem("mcpScope", scope ?? "");
 	sessionStorage.setItem("mcpReturn", location.pathname);
 	if (picker) sessionStorage.setItem("repoReturn", JSON.stringify(picker));
@@ -131,7 +123,7 @@ export async function startOAuth(button, name, scope, region, picker) {
 	location.assign(url);
 }
 
-async function signInOrOut(server, button, labels, region) {
+async function signInOrOut(server, button, labels) {
 	const scope = managing;
 	const signedIn = server.oauth.signedIn;
 	clearMessages();
@@ -144,7 +136,7 @@ async function signInOrOut(server, button, labels, region) {
 		} else {
 			// The Worker answers with the provider's sign-in page. The provider sends the browser back to /oauth/callback.
 			button.replaceChildren(el("span", "spinner"), el("span", "", "Opening"));
-			await startOAuth(button, server.name, scope, region);
+			await startOAuth(button, server.name, scope, undefined, connecting);
 		}
 	} catch (error) {
 		button.disabled = false;
@@ -153,36 +145,10 @@ async function signInOrOut(server, button, labels, region) {
 	}
 }
 
-// The region a built-in server is stored at, once someone chose one.
-const regionOf = (server) => server.builtin?.regions?.find((region) => region.url === server.url);
-
-// The menu of a provider's regions, each shown by the address people open the provider at.
-let regionsFor;
-function renderRegions() {
-	const { server, button, labels } = regionsFor;
-	const chosen = regionOf(server);
-	$("region-label").textContent = `Where do you use ${titleOf(server)}?`;
-	$("region-options").replaceChildren(
-		...server.builtin.regions.map((region) => {
-			const item = el("button", "menu-item");
-			item.type = "button";
-			item.setAttribute("role", "menuitemradio");
-			item.setAttribute("aria-checked", String(region === chosen));
-			item.append(el("span", "option-text", region.host), el("span", "menu-state", region.title), icon("check", "option-check"));
-			item.addEventListener("click", () => {
-				$("region-menu").hidePopover();
-				void signInOrOut(server, button, labels, region.id);
-			});
-			return item;
-		}),
-	);
-}
-anchorPopover($("region-menu"), () => regionsFor.button, "end");
-
 function renderServers() {
 	const scope = managing;
 	$("mcp-list").replaceChildren(
-		...serversFor(scope).filter(server => !server.builtin || server.builtin.ready || server.oauth.signedIn).map((server) => {
+		...serversFor(scope).filter(s => !connecting || s.name === connecting.event.name).filter(server => !server.builtin || server.builtin.ready || server.oauth.signedIn).map((server) => {
 			const item = el("li");
 			const signedIn = server.oauth.signedIn;
 			const mark = markOf(server, "server-mark");
@@ -193,8 +159,6 @@ function renderServers() {
 			const actions = el("div", "server-actions");
 			if (server.builtin) {
 				// A built-in server: one button, and nothing to fill in.
-				const region = regionOf(server);
-				if (signedIn && region) text.append(el("span", "server-sub wrap", region.host));
 				const connect = signButton(server, { in: "Connect", out: "Disconnect" });
 				actions.append(connect);
 				item.append(mark, text, actions);
@@ -224,7 +188,12 @@ function renderServers() {
 					say($("mcp-error"), error.message, "alert");
 				}
 			});
-			actions.append(signButton(server, { in: "Sign in", out: "Sign out" }), remove);
+			actions.append(signButton(server, { in: "Sign in", out: "Sign out" }));
+			if (connecting && !server.requiresOAuth) {
+				const use = el("button", "btn btn-secondary", "Use without OAuth");
+				use.onclick = () => respond(connecting, false, true);
+				actions.append(use);
+			} else if (!connecting) actions.append(remove);
 			item.append(mark, text, actions);
 			return item;
 		}),
@@ -249,13 +218,21 @@ export function loadSessionServers() {
 	if (scope && !byProject.has(scope)) void loadServers(scope).catch((error) => toast(error.message, "alert"));
 }
 
-export function openConnections(notice, project = null) {
+export function openConnections(notice, project = null, card) {
+	connecting = card;
 	if (!project && !state.servers) return toast("Retry loading account connections first.", "alert");
 	managing = project?.id;
 	form.reset();
 	nameTyped = false;
 	showAddress();
-	$("mcp-add").open = false;
+	nameInput.readOnly = !!card;
+	$("mcp-add").hidden = !!card && serversFor(managing).some(s => s.name === card.event.name);
+	$("mcp-add").open = !!card && !$("mcp-add").hidden;
+	if (card) {
+		nameTyped = true;
+		nameInput.value = card.event.name;
+		showAddress();
+	}
 	$("mcp-title").textContent = project ? `${project.name} · connections` : "account connections";
 	$("mcp-description").textContent = project ? "New sessions in this project can use these services. Connect a different account in each project." : "Sessions without a project use these services. Your GitHub account also lets you pick and clone repositories.";
 	renderServers();
@@ -308,7 +285,7 @@ form.elements.url.addEventListener("input", () => {
 });
 form.addEventListener("submit", async (event) => {
 	event.preventDefault();
-	const scope = managing;
+	const scope = managing, card = connecting;
 	const data = new FormData(form);
 	const tools = String(data.get("tools")).split(",").map((tool) => tool.trim()).filter(Boolean);
 	const value = String(data.get("value"));
@@ -322,16 +299,109 @@ form.addEventListener("submit", async (event) => {
 			tools: tools.length ? tools : null,
 		});
 		await loadServers(scope);
-		if (scope !== managing) return;
+		if (scope !== managing || card !== connecting) return;
 		form.reset();
 		nameTyped = false;
 		showAddress();
 		$("mcp-add").open = false;
 		clearMessages();
 		say($("mcp-notice"), `${title} saved`, "check");
+		if (card && card.event.name === toKey(title)) {
+			$("mcp-add").hidden = true;
+			if (value) await respond(card, false, true);
+		}
 	} catch (error) {
 		say($("mcp-error"), error.message, "alert");
 	} finally {
 		button.disabled = false;
 	}
 });
+
+// Only the card that opened the form can continue the session. A normal settings
+// change, reconnect, or replay on another device must never submit an answer.
+let connecting;
+$("mcp").addEventListener("close", () => { if (!$("mcp").open) connecting = undefined; });
+
+export function connectionCard(session, event) {
+	const { request, kind, name, title, projectName } = event;
+	const requests = session.connectionRequests ??= new Map();
+	if (!request || !name || requests.has(request)) return;
+	const card = el("div", "proposal");
+	const foot = el("div", "proposal-foot");
+	foot.setAttribute("aria-live", "polite");
+	const provider = kind === "provider";
+	const scope = provider ? "Account" : projectName ?? "Account";
+	const label = provider ? "AI provider" : kind === "github" ? "GitHub access" : "MCP server";
+	const description = provider ? "Use this plan across devices. This session keeps its current model."
+		: kind === "github" ? "Give this session access to gh and git push as you."
+		: "Allow this session to call this server’s tools.";
+	const use = el("button", "btn btn-primary", "Connect and continue");
+	const dismiss = el("button", "btn btn-ghost", "Dismiss");
+	const info = { session, event, foot };
+	requests.set(request, info);
+	use.onclick = () => respond(info, false);
+	dismiss.onclick = () => respond(info, true);
+	foot.append(use, dismiss);
+	card.append(el("p", "proposal-kind", label + " · " + scope), el("p", "proposal-name", title),
+		el("p", "proposal-prompt", description), foot);
+	return card;
+}
+
+async function respond(info, dismiss, confirmed = false) {
+	const { session, event, foot } = info;
+	const { request, kind, name, projectId } = event;
+	if (info.answered || info.busy) return;
+	info.busy = true;
+	foot.inert = true;
+	try {
+		if (!dismiss && !confirmed) {
+			if (kind === "provider") {
+				if (!providers().some(p => p.id === name)) throw new Error("This provider is unavailable.");
+				if (state.me[name]?.state !== "connected") {
+					openPlan(name, () => respond(info, false, true));
+					return;
+				}
+			} else {
+				const project = state.projects.find(p => p.id === projectId);
+				if (projectId && (!project || project.archived || project.name !== event.projectName)) throw new Error("This project has changed.");
+				await loadServers(projectId);
+				if (state.current !== session || info.answered) return;
+				const server = serversFor(projectId).find(s => s.name === name);
+				if (!server?.oauth.signedIn && !server?.headerNames.length) {
+					if (server?.builtin) {
+						await startOAuth(foot, name, projectId, undefined, info);
+					} else {
+						openConnections(null, project, info);
+					}
+					return;
+				}
+			}
+		}
+		await session.saving;
+		const result = await api("POST", `/sessions/${session.id}/connection`, { request, action: dismiss ? "dismiss" : "use" });
+		settleConnection(session, result, true);
+	} catch (error) {
+		if (!info.answered) toast(error.message, "alert");
+	} finally {
+		foot.inert = false;
+		info.busy = false;
+	}
+}
+
+export function settleConnection(session, event, live) {
+	const info = session.connectionRequests?.get(event.request);
+	if (!info || info.answered) return;
+	info.answered = true;
+	const used = event.action === "use";
+	info.foot.replaceChildren(used ? el("span", "badge badge-ok", info.event.kind === "provider" ? "Connected" : "Enabled")
+		: event.action === "dismiss" ? "Dismissed" : "No longer waiting");
+	if (connecting === info) $("mcp").close();
+	if (!live || !used) return;
+	if (event.connections) {
+		if (session.connections === session.saved || !session.saving) {
+			session.connections = session.saved = event.connections;
+			if (state.current === session) renderSessionMcp();
+		}
+		void loadServers(info.event.projectId).catch(error => toast(error.message, "alert"));
+	} else planHooks.refresh();
+}

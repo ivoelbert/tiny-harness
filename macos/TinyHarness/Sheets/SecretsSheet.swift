@@ -141,14 +141,14 @@ struct SecretEditorSheet: View {
 				}
 				SheetError(text: error)
 			} footer: {
-				SheetNote(text: temporary ? "Send your next message within 10 minutes. Code can keep copies of the value." : "The value goes directly to the project, not into chat. You can’t view it here after saving.")
+				SheetNote(text: temporary ? "Code can keep copies of the value." : "The value goes directly to the project, not into chat. You can’t view it here after saving.")
 			}
 			.disabled(saving)
 		}
 		.toolbar {
 			ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
 			ToolbarItem(placement: .confirmationAction) {
-				Button(action: submit) { BusyLabel(title: temporary ? "Share" : secret.version == nil ? "Save" : "Replace", busy: saving) }
+				Button(action: submit) { BusyLabel(title: (temporary ? "Share" : secret.version == nil ? "Save" : "Replace") + (request == nil ? "" : " and Continue"), busy: saving) }
 					.disabled(saving || value.isEmpty).accessibilityIdentifier("save-secret")
 			}
 		}

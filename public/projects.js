@@ -235,13 +235,13 @@ function paintMacRequest(info) {
 	info.status = status;
 	info.error.textContent = "";
 	if (status === "waiting") {
-		const enable = el("button", "btn btn-primary", "Enable Mac access");
+		const enable = el("button", "btn btn-primary", "Enable and continue");
 		const dismiss = el("button", "btn btn-ghost", "Dismiss");
 		enable.onclick = () => answerMacRequest(info, "enable");
 		dismiss.onclick = () => answerMacRequest(info, "dismiss");
 		foot.replaceChildren(enable, dismiss);
 	} else if (status === "enabled") {
-		foot.replaceChildren(el("span", "badge badge-ok", "Mac access enabled"), "Ask the agent to continue.");
+		foot.replaceChildren(el("span", "badge badge-ok", "Mac access enabled"));
 	} else foot.textContent = status;
 }
 
@@ -253,7 +253,7 @@ async function answerMacRequest(info, action) {
 	info.error.textContent = "";
 	for (const button of foot.children) button.disabled = true;
 	try {
-		const answer = await api("POST", `/sessions/${session.id}/mac/access`, { request, action });
+		const answer = await api("POST", `/sessions/${session.id}/mac/access`, { request, action, resume: action === "enable" });
 		if (answer.request !== request || answer.action !== action || answer.projectId !== info.projectId) {
 			throw new Error("Couldn’t confirm the answer. Check the project’s Mac access.");
 		}
@@ -331,7 +331,7 @@ function pickRepo() {
 			if (github.builtin.ready) repos.append(row("Connect GitHub", "", async ({ currentTarget: button }) => {
 				button.disabled = true;
 				try {
-					await startOAuth(button, "github", null, null, { id: editing?.id, name: fields.name.value, directory: library.open, settings: projectSettings() });
+					await startOAuth(button, "github", null, { id: editing?.id, name: fields.name.value, directory: library.open, settings: projectSettings() });
 				} catch (error) {
 					button.disabled = false;
 					repos.replaceChildren(el("p", "field-error", error.message), button);

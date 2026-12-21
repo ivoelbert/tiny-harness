@@ -3,7 +3,7 @@ import { api } from "./api.js";
 import { state, providers, planFor, connected, hasDraft, usageKey, usagePlan, usageWindows } from "./state.js";
 import { $, el, icon, confirmAction, plural, timeOf } from "./ui.js";
 
-export const planHooks = { changed: () => {} };
+export const planHooks = { refresh: () => {}, changed: () => {} };
 const byId = id => providers().find(plan => plan.id === id);
 
 // The stock CLIs have different sign-in requirements and retain different data on disconnect.
@@ -167,6 +167,14 @@ function showState(connected) {
 	$("plan-done").hidden = !connected;
 	dialog.setAttribute("aria-labelledby", connected ? "plan-connected" : codex ? "codex-title" : provider === "claude" ? "claude-title" : "plan-title");
 	if (!connected) return;
+	if (afterConnect) {
+		const done = afterConnect;
+		afterConnect = undefined;
+		queueMicrotask(() => {
+			dialog.close();
+			done();
+		});
+	}
 	const plan = byId(provider);
 	const info = state.me[provider];
 	$("plan-connected").textContent = `${plan.name} is connected`;
@@ -211,7 +219,7 @@ async function prepareSignIn(reset) {
 		if (provider === "gemini" && step.gemini) {
 			state.me.gemini = step.gemini;
 			planHooks.changed();
-			return openPlan(provider);
+			return openPlan(provider, afterConnect);
 		}
 		if (step.step === "open" && step.attempt && new URL(step.url).origin === "https://accounts.google.com") {
 			if (reset) {
@@ -351,10 +359,12 @@ copy.addEventListener("click", async () => {
 	}
 });
 
-export function openPlan(id) {
+let afterConnect;
+export function openPlan(id, onConnected) {
 	const plan = byId(id);
 	if (!plan || state.me[id] === undefined) return;
 	const gemini = id === "gemini";
+	afterConnect = onConnected;
 	provider = id;
 	attempt++;
 	$("plan-mark").className = `plan-mark ${id}`;
@@ -403,6 +413,7 @@ export function openPlan(id) {
 }
 dialog.addEventListener("close", () => {
 	if (dialog.open) return;
+	afterConnect = undefined;
 	attempt++;
 	clearDevice();
 	cancelDevice(device);

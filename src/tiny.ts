@@ -19,6 +19,7 @@ groups = {
     'sessions': 'Search project history, ask questions and coordinate',
     'secrets': 'List variable names and request changes on a secure card',
     'schedules': 'Inspect schedules and propose changes for approval',
+    'connect': 'List or request AI providers, GitHub and MCP servers',
     'mcp': 'Discover and call connected tools',
     'slack': 'Keep a Slack session or report back to its thread',
 }
@@ -76,7 +77,7 @@ tiny secrets request SERVICE_KEY 'Check service health' [--ephemeral]
 tiny secrets remove SERVICE_KEY 'Retire this key'
 
 Use --ephemeral for one-off access until this workspace sleeps. Never send a
-value. Only propose removal on explicit request. Wait for the user's next turn.""",
+value. Only propose removal on explicit request. End the turn. Saving can resume work.""",
     'schedules': """tiny schedules list                       Check timezone and model choices
 tiny schedules get ID                     Inspect prompt and latest runs
 tiny schedules propose '{"name":"Review","prompt":"Review open issues in owner/repo.","repeat":{"days":["mon"],"at":"09:00"}}'
@@ -88,6 +89,16 @@ all instructions in prompt. Use a local 24-hour time and one of days (sun–sat)
 hours (1,2,3,4,6,8,12), monthDay or date (YYYY-MM-DD for a future one-off run).
 Optional fields are timezone (IANA), model and effort. Only the user can apply
 a proposal on its card, pause, run or delete a schedule.""",
+    'connect': """tiny connect list
+tiny connect request provider codex
+tiny connect request github
+tiny connect request mcp NAME
+
+Providers belong to the account. GitHub (gh and push) and MCP use this
+session's original scope. Use a lowercase server key even for a new server.
+Configured means a custom MCP endpoint exists, not that OAuth succeeded.
+Explain why access is needed in chat. Request one card at a time and end
+the turn. Approval continues the conversation. Never ask for credentials.""",
     'mcp': """tiny mcp list                         Show this session's servers
 tiny mcp list SERVER                  List available tools
 tiny mcp describe SERVER TOOL         Check the input schema before calling
@@ -151,6 +162,12 @@ def options(args, *allowed):
 
 def service_command(args):
     match args:
+        case ['connect', 'list']:
+            return api('mcp', '/-/connect')
+        case ['connect', 'request', 'github']:
+            return api('mcp', '/-/connect', 'POST', json.dumps(dict(kind='github', name='github')))
+        case ['connect', 'request', 'mcp' | 'provider' as kind, name]:
+            return api('mcp', '/-/connect', 'POST', json.dumps(dict(kind=kind, name=name)))
         case ['secrets', 'list']:
             return api('secrets')
         case ['secrets', 'request' | 'remove' as action, name, reason, *flags]:

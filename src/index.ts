@@ -469,8 +469,8 @@ export default {
 		// app calls "finish" with its bearer token (newState() in oauth.ts).
 		if (collection === "mcp" && id && method === "POST" && !extra && validName(id)) {
 			if (action === "signin") {
-				const { region, native } = ((await request.json().catch(() => null)) ?? {}) as { region?: unknown; native?: unknown };
-				const started = await registry.oauthStart(id, url.origin, appsOf(env), typeof region === "string" ? region : undefined, native === true);
+				const { native } = ((await request.json().catch(() => null)) ?? {}) as { native?: unknown };
+				const started = await registry.oauthStart(id, url.origin, appsOf(env), native === true);
 				return json(started, "url" in started ? 200 : 400);
 			}
 			if (action === "signout") {
@@ -489,16 +489,15 @@ export default {
 			if (method !== "POST") return json({ error: "Method not allowed" }, 405);
 			if (!/^application\/json(?:;|$)/i.test(request.headers.get("content-type") ?? "")) return json({ error: "Send JSON." }, 415);
 			if (Number(request.headers.get("content-length")) > 32_768) return json({ error: "Secret too large." }, 413);
-			const change = await secretChange(env.MCP_KEY, user, id, await request.json().catch(() => null));
+			const body = await request.json<Record<string, unknown>>().catch(() => null);
+			const change = await secretChange(env.MCP_KEY, user, id, body);
 			if ("error" in change) return json(change, 400);
-			if (change.action === "ephemeral") {
-				const result = await env.SESSION.getByName(change.session).shareSecret(user, id, change);
-				return json(result, "error" in result ? 409 : 200);
-			}
-			const result = await registry.changeSecret(id, change);
+			const result = change.action === "ephemeral"
+				? await env.SESSION.getByName(change.session).shareSecret(user, id, change)
+				: await registry.changeSecret(id, change);
 			if ("error" in result) return json(result, 409);
 			if (change.session && change.request) {
-				await env.SESSION.getByName(change.session).recordSecretAnswer(change.request, change.action);
+				await env.SESSION.getByName(change.session).recordSecretAnswer(change.request, change.action, body?.resume === true);
 			}
 			return json(result);
 		}
@@ -595,12 +594,19 @@ export default {
 		const session = env.SESSION.getByName(id);
 		const plan = planFor(defaults.model ?? LEGACY_MODEL, plans);
 
+		if (action === "connection" && method === "POST" && !extra) {
+			const { request: card, action: answer } = await request.json<Record<string, unknown>>().catch(() => null) ?? {};
+			if (typeof card !== "string" || (answer !== "use" && answer !== "dismiss")) return json({ error: "Choose Use or Dismiss." }, 400);
+			const result = await session.answerConnection(card, answer);
+			return json(result, "error" in result ? 409 : 200);
+		}
+
 		if (action === "mac") {
 			if (!macToken(env)) return json({ error: "Mac access is unavailable." }, 403);
 			if (method === "POST" && extra === "access") {
-				const { request: card, action: answer } = (await request.json().catch(() => null) ?? {}) as { request?: unknown; action?: unknown };
+				const { request: card, action: answer, resume } = await request.json<Record<string, unknown>>().catch(() => null) ?? {};
 				if (typeof card !== "string" || (answer !== "enable" && answer !== "dismiss")) return json({ error: "Choose Enable Mac access or Dismiss." }, 400);
-				const result = await session.answerMacRequest(card, answer);
+				const result = await session.answerMacRequest(card, answer, resume === true);
 				return json(result, "error" in result ? 409 : 200);
 			}
 			if (method === "DELETE" && !extra) return await session.stopMac() ? json({ stopped: true }) : json({ error: "Couldn’t stop the Mac. Retrying." }, 502);

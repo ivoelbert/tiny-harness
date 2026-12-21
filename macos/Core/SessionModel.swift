@@ -56,7 +56,7 @@ struct Step: Identifiable, Equatable {
 
 // Items and what they hold are Equatable so the transcript can tell which rows changed and draw only those.
 struct Item: Identifiable, Equatable {
-	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal, secret, macRequest }
+	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal, secret, macRequest, connection }
 	let id: Int
 	var kind: Kind
 	var text = ""
@@ -71,6 +71,7 @@ struct Item: Identifiable, Equatable {
 	// The schedule the agent proposed here, which the person answers on its card (Schedules.swift).
 	var proposal: ProposalInfo?
 	var secret: SecretRequest?
+	var connection: ConnectionRequest?
 	var macRequest: MacRequest?
 	// Messages between a session and a thread are not the person's, so they are not set in their blue.
 	var fromAgent = false
@@ -451,6 +452,13 @@ final class SessionModel {
 			if let request = event["request"] as? String, let action = event["action"] as? String, let answer = SecretAction(rawValue: action) {
 				settleSecret(request, action: answer)
 			}
+		case "harness.connection":
+			guard let card = ConnectionRequest(event), !items.contains(where: { $0.connection?.request == card.request }) else { break }
+			var item = make(.connection)
+			item.connection = card
+			items.append(item)
+		case "harness.connection_answer":
+			settleConnection(event, live: ready && !replay)
 		case "harness.mac_request":
 			guard let info = MacRequest(event), !items.contains(where: { $0.macRequest?.request == info.request }) else { break }
 			if let index = items.lastIndex(where: { $0.macRequest != nil }), items[index].macRequest?.answer == nil {

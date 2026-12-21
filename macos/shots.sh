@@ -25,6 +25,7 @@ typeset -A states=(
 	mac "TH_DEMO_STATE=mac TH_DEMO_OPEN=s-flaky"
 	mac-sheet "TH_DEMO_STATE=mac TH_DEMO_OPEN=s-flaky TH_DEMO_SHEET=mac"
 	mac-project "TH_DEMO_STATE=mac TH_DEMO_PLACE=project TH_DEMO_SHEET=project"
+	connect "TH_DEMO_STATE=connect TH_DEMO_OPEN=s-connect"
 	mac-request "TH_DEMO_STATE=mac-request TH_DEMO_OPEN=s-mac"
 	mac-enabled "TH_DEMO_STATE=mac-enabled TH_DEMO_OPEN=s-mac"
 	mac-dismissed "TH_DEMO_STATE=mac-dismissed TH_DEMO_OPEN=s-mac"

@@ -82,6 +82,10 @@ actor Demo: Transport {
 		if !empty && state.contains("secret-request") {
 			sessions.insert(["id": "s-secrets", "title": "Switch to the operator API", "projectId": "p-harness", "updatedAt": Date().timeIntervalSince1970 * 1000], at: 0)
 		}
+		if !empty && state.contains("connect") {
+			sessions.insert(["id": "s-connect", "title": "Review the latest PR", "projectId": "p-harness", "updatedAt": Date().timeIntervalSince1970 * 1000], at: 0)
+			choices["s-connect"] = ["on": [String]()]
+		}
 		if !empty && macRequest {
 			sessions.insert(["id": "s-mac", "title": "Test the iPhone app", "projectId": "p-harness", "updatedAt": Date().timeIntervalSince1970 * 1000], at: 0)
 		}
@@ -236,6 +240,17 @@ actor Demo: Transport {
 			return [:] as [String: Any]
 		case ("POST", "sessions", 3) where at(2) == "messages": return try message(at(1)!, body)
 		case ("POST", "sessions", 3) where at(2) == "fork": return try fork(at(1)!, turn: body["turn"] as? Int)
+		case ("POST", "sessions", 3) where at(2) == "connection":
+			guard let id = at(1), let action = body["action"] as? String, let key = body["request"] as? String,
+				let event = log(id).last(where: { $0.event["request"] as? String == key })?.event,
+				let card = ConnectionRequest(event) else { throw none }
+			var answer: [String: Any] = ["request": key, "action": action]
+			if action == "use" {
+				choices[id] = ["on": [card.name]]
+				answer["connections"] = choices[id]
+			}
+			emit(id, answer.merging(["type": "harness.connection_answer"]) { $1 })
+			return answer
 		case ("POST", "sessions", 4) where at(2) == "mac" && at(3) == "access":
 			let id = at(1)!
 			let row = sessions[try session(id)]
@@ -274,9 +289,7 @@ actor Demo: Transport {
 		case (_, "slack", _): return try slackAnswer(method, at(1), query, body)
 		case ("GET", "mcp", 1): return list(project)
 		case ("POST", "mcp", 3) where at(2) == "signin":
-			let found = try server(at(1)!, project)
-			if let region = body["region"] as? String, let builtin = found["builtin"] as? [String: Any], let regions = builtin["regions"] as? [[String: Any]],
-			   let url = regions.first(where: { $0["id"] as? String == region })?["url"] { change(at(1)!, project) { $0["url"] = url } }
+			_ = try server(at(1)!, project)
 			return ["url": "https://demo.invalid/oauth?server=\(at(1)!)"]
 		case ("POST", "oauth", 2) where at(1) == "finish":
 			let state = URLComponents(string: "?\(body["query"] as? String ?? "")")?.queryItems?.first { $0.name == "state" }?.value ?? ""
@@ -444,7 +457,7 @@ actor Demo: Transport {
 		sessions[0]["title"] = "Fork of \(row["title"] as? String ?? "Untitled session")"
 		choices[id] = choices[source]
 		let omitted = ["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer",
-			"harness.secret", "harness.secret_answer", "harness.mac_request", "harness.mac_answer"]
+			"harness.connection", "harness.connection_answer", "harness.secret", "harness.secret_answer", "harness.mac_request", "harness.mac_answer"]
 		logs[id] = history[...end].filter { !omitted.contains($0.event["type"] as? String ?? "") }
 		return sessions[0]
 	}

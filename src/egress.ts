@@ -3,6 +3,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { Client, SdkHttpError, StreamableHTTPClientTransport, UnauthorizedError, type AuthProvider } from "@modelcontextprotocol/client";
 import { appsOf, catalogEntry } from "./catalog";
+import { targetOf } from "./connect";
 import { githubToken } from "./checkout";
 import { MAC_LIMIT } from "./mac";
 import { MCP_HOST, parseRoute, redact, summary, toKey } from "./mcp";
@@ -89,6 +90,13 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 		if (!sessionId || !user) return reply(503, { error: "The MCP gateway lost track of this session. It works again after the container restarts." });
 		if (!await canWork(this.env, user)) return new Response(null, { status: 403 });
 		const session = this.env.SESSION.get(this.env.SESSION.idFromString(sessionId));
+		if (url.pathname === "/-/connect" && ["GET", "POST"].includes(request.method)) {
+			const post = request.method === "POST";
+			const target = post ? targetOf(await request.json().catch(() => null)) : undefined;
+			if (post && !target) return reply(400, { error: "See tiny connect --help." });
+			const result = await session.requestConnection(user, target);
+			return reply("error" in result ? 409 : post ? 202 : 200, result);
+		}
 		if (request.method === "POST" && (url.pathname === "/-/keep" || url.pathname === "/-/report")) {
 			const report = url.pathname === "/-/report" ? (await request.text()).trim() : undefined;
 			if (report !== undefined && (!report || report.length > 3600)) return reply(400, { error: "Send 1–3600 characters of Markdown." });
@@ -190,7 +198,7 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 			if (refusedSignIn(error)) {
 				const entry = catalogEntry(name);
 				const how = entry ? `press Connect next to ${entry.title}` : `sign in to ${name}`;
-				return reply(401, { error: `The MCP server ${name} needs the user to sign in. Only the user can do that: ask them to open "MCP servers" in tiny-harness and ${how}. Nothing in this container can.` }, secrets);
+				return reply(401, { error: `The MCP server ${name} needs the user to sign in. Only the user can do that: offer a card with tiny connect request mcp ${name} so they can ${how}. Nothing in this container can.` }, secrets);
 			}
 			return reply(502, { error: `The MCP server ${name} did not answer the request: ${String(error)}` }, secrets);
 		}
@@ -210,7 +218,7 @@ export class SecretsEgress extends WorkerEntrypoint<Env, { session: string; user
 		if (proposal && "error" in proposal) return reply(400, proposal);
 		const result = await session.requestSecret(user, proposal);
 		if ("error" in result) return reply(409, result);
-		if (proposal) return reply(202, { message: "The user can answer on the card. No change yet. Continue after their next message." });
+		if (proposal) return reply(202, { message: "The user can answer on the card. No change yet. End the turn. Saving can continue the conversation." });
 		return reply(200, { names: result.names, ephemeral: result.ephemeral });
 	}
 }

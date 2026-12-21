@@ -31,11 +31,10 @@ struct MacRequestCard: View {
 			HStack(spacing: 8) {
 				Circle().fill(Th.blueMark).frame(width: 7, height: 7)
 				Text("Mac access enabled").font(.jost(13.5, 500)).foregroundStyle(Th.blueMark).fixedSize()
-				Text("Ask the agent to continue.").foregroundStyle(Th.ink2)
 			}
 		case .waiting:
 			HStack(spacing: 8) {
-				Button("Enable Mac access") { Task { await session.answer(info, action: .enable) } }
+				Button("Enable and continue") { Task { await session.answer(info, action: .enable) } }
 					.buttonStyle(.paper(.act, height: Th.row))
 				Button("Dismiss") { Task { await session.answer(info, action: .dismiss) } }
 					.buttonStyle(.paper(.quiet, height: Th.row))
