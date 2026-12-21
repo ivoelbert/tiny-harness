@@ -481,6 +481,15 @@ button.thread-link:hover { background: var(--fill); }
 .thread-link:focus-visible { outline-offset: -2px; }
 .thread-link .call-status { color: var(--ink-3); }
 .thread-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 500 12.5px var(--text); }
+.gallery { display: flex; gap: 12px; max-width: var(--measure); margin-bottom: 16px; }
+.reply-file { min-width: 0; max-width: var(--measure); margin: 0 0 16px; }
+.gallery .reply-file { flex: 1; margin: 0; }
+.reply-file .picture, .reply-file video { border: var(--rule); background: var(--code-bg); }
+.reply-file video, .reply-file .picture img { display: block; width: 100%; height: auto; max-height: 360px; object-fit: contain; }
+.reply-file figcaption { display: flex; align-items: baseline; gap: 10px; margin-top: 6px; font-size: 14px; }
+.reply-file figcaption span:first-child { flex: 1; min-width: 0; }
+.reply-file figcaption a, .file-duration, .file-error { font: 500 14px/1.4 var(--sans); color: var(--ink-2); }
+button.file-error { text-decoration: underline; }
 .pictures { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 12px 12px; }
 .picture { display: block; max-width: 100%; background: var(--code-bg); transition: opacity 0.12s var(--ease); }
 .picture:hover { opacity: 0.85; }
@@ -916,6 +925,10 @@ details.sub .form-grid { margin-top: 12px; }
 /* A picture, full size. */
 #viewer { max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); border: 0; background: var(--code-bg); overflow: visible; }
 #viewer img { display: block; max-width: calc(100vw - 36px); max-height: calc(100dvh - 36px); }
+#viewer .viewer-scroll { max-width: calc(100vw - 36px); max-height: calc(100dvh - 36px); overflow: auto; }
+#viewer-zoom { display: block; cursor: zoom-in; }
+#viewer-zoom[aria-pressed="true"] { cursor: zoom-out; }
+#viewer-zoom[aria-pressed="true"] img { max-width: none; max-height: none; }
 #viewer-close { position: absolute; top: -14px; right: -14px; }
 
 /* Give the Mac the whole screen without moving the conversation underneath. */

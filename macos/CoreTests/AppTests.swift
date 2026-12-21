@@ -363,6 +363,29 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(request.httpBody, pcm)
 	}
 
+	func testReplyAttachmentsStayBetweenParagraphsAndOutsideFoldedCommands() async {
+		let app = await TestApp.make()
+		let session = SessionModel(id: "s-hello", projectId: nil, model: "opus", effort: "low", app: app)
+		let files: [[String: Any]] = [
+			["line": 1, "label": "Before", "mime": "image/png"],
+			["line": 2, "label": "After", "mime": "image/jpeg"],
+			["line": 4, "label": "Demo", "mime": "video/mp4", "duration": 6],
+			["line": 5, "label": "CSV", "mime": "application/octet-stream"],
+			["line": 6, "label": "Draft", "error": "File unavailable"],
+		]
+		let text = "Compare\r\n![Before](a.png)\r\n![After](b.jpg)\r\nRecording\r\n![Demo](clip.mp4)\r\n[CSV](data.csv)\r\n![Draft](missing.png)"
+		let blocks: [[String: Any]] = [
+			["type": "tool_use", "name": "Bash", "id": "t"],
+			["type": "text", "text": text, "attachments": files],
+		]
+		session.apply(["type": "assistant", "message": ["content": blocks]], replay: true)
+		XCTAssertEqual(session.items.map(\.text), ["", "Compare", "", "Recording", "", "", ""])
+		XCTAssertEqual(session.items.first?.kind, .steps)
+		XCTAssertEqual(session.items.flatMap(\.files).map(\.label), ["Before", "After", "Demo", "CSV", "Draft"])
+		XCTAssertEqual(session.items.flatMap(\.files).first(where: \.video)?.duration, 6)
+		XCTAssertEqual(session.items.last?.files.first?.error, "File unavailable")
+	}
+
 	func testPastedImagesFollowTheDraftAndReplayAsPreviews() async throws {
 		let app = await TestApp.make()
 		let png = try sampleImage()

@@ -85,7 +85,7 @@ struct TranscriptView: View {
 				if session.ready {
 					if session.items.isEmpty && !session.sending && !session.started { WelcomeView(session: session) }
 					ForEach(session.items) { item in
-						ItemView(item: item, first: item.id == session.items.first?.id, session: session) { preview = Pictures.file($0) }
+						ItemView(item: item, first: item.id == session.items.first?.id, session: session, preview: $preview) { preview = Pictures.file($0) }
 							.equatable()
 							.onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView(axis: .vertical)).minY } action: {
 								reading.rows[item.id] = $0
@@ -185,6 +185,7 @@ private struct ItemView: View, Equatable {
 	let item: Item
 	let first: Bool
 	let session: SessionModel
+	@Binding var preview: URL?
 	let show: (Picture) -> Void
 
 	nonisolated static func == (a: ItemView, b: ItemView) -> Bool { a.item == b.item && a.first == b.first }
@@ -216,7 +217,16 @@ private struct ItemView: View, Equatable {
 			.frame(maxWidth: .infinity, alignment: .trailing)
 			.padding(.top, first ? 4 : 24).padding(.bottom, 16)
 		case .reply:
-			MarkdownView(text: item.text).padding(.bottom, 16).enter(item, session)
+			if item.files.isEmpty {
+				MarkdownView(text: item.text).padding(.bottom, 16).enter(item, session)
+			} else if let id = session.id {
+				HStack(alignment: .top, spacing: 12) {
+					ForEach(item.files, id: \.line) { file in
+						ReplyFileView(file: file, session: id, preview: $preview)
+					}
+				}
+				.frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)
+			}
 		case .thought:
 			ThoughtView(id: item.id, text: item.text, session: session).padding(.bottom, 12).enter(item, session)
 		case .steps:

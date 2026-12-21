@@ -573,7 +573,7 @@ export default {
 			}
 			return json({ error: "Not found" }, 404);
 		}
-		if (collection !== "sessions" || (extra && action !== "queue" && action !== "mac")) return json({ error: "Not found" }, 404);
+		if (collection !== "sessions" || (extra && action !== "queue" && action !== "mac" && action !== "files")) return json({ error: "Not found" }, 404);
 		if (!id) {
 			// A schedule's runs are filed with their schedule, so the list leaves them and their threads out unless asked.
 			if (method === "GET") {
@@ -608,6 +608,10 @@ export default {
 		if (!defaults) return json({ error: "No such session" }, 404);
 		const session = env.SESSION.getByName(id);
 		const plan = planFor(defaults.model ?? LEGACY_MODEL, plans);
+
+		if (action === "files" && extra && method === "GET") {
+			return session.attachment(extra, request.headers.get("Range"), url.searchParams.has("preview"), url.searchParams.has("download"));
+		}
 
 		if (action === "connection" && method === "POST" && !extra) {
 			const { request: card, action: answer } = await request.json<Record<string, unknown>>().catch(() => null) ?? {};

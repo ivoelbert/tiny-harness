@@ -9,6 +9,7 @@ import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
 import { history, indexConversation, match } from "./conversations";
 import { GITHUB_HOSTS, MAC_HOST, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST } from "./egress";
 import { LineReader, shellCall, shellResult, turnOutput, type Line } from "./events";
+import { Media, turnBytes } from "./media";
 import { MCP_HOST } from "./mcp";
 import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MacError, MacRefused, macToken, Namespace, type Mac } from "./mac";
 import { INSTALL_TINY } from "./tiny";
@@ -54,7 +55,7 @@ const DEFAULT_MACHINE = "standard-3";
 // The turn in progress. `offset` is how many bytes of its output file are already in the log.
 type Turn = {
 	id: string; n: number; offset: number; stopping: boolean; agent?: boolean; archive?: boolean; canReport?: boolean;
-	watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true;
+	attachmentBytes?: number; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true;
 	runnerKey?: string; conversation?: string; runnerDone?: { error?: string; forkable?: boolean };
 	secrets?: { scope: string; versions: SecretInfo[] };
 };
@@ -103,6 +104,7 @@ const KEEP_ALIVE = encoder.encode(": keep-alive\n\n");
 export class Session extends DurableObject<Env> {
 	private readonly sql: SqlStorage;
 	private readonly kv: SyncKvStorage;
+	private readonly media: Media;
 	private turn: Turn | undefined;
 	// The task that follows the running turn's output. At most one exists.
 	private following: Turn | undefined;
@@ -123,6 +125,7 @@ export class Session extends DurableObject<Env> {
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		this.sql = ctx.storage.sql;
+		this.media = new Media(this.sql);
 		this.kv = ctx.storage.kv;
 		this.mac = this.kv.get<MacLease>("mac");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, json TEXT NOT NULL)");
@@ -464,11 +467,19 @@ export class Session extends DurableObject<Env> {
 				after = rows.at(-1)!.seq;
 			}
 			const provider = this.provider();
+			await this.media.copy(point.seq, target);
 			const history = { provider, id: destination, privateFrom: this.kv.get<number>("privateFrom") };
 			await target.restoreFork(user, this.kv.get<Setup>("setup"), this.connections(), this.machine(), history, points);
 			if (provider === "claude" && (!history.privateFrom || turn < history.privateFrom)) return true;
 			return await this.runner().fork(user, this.kv.get<string>("name")!, destination, points.map(p => p.turn));
 		});
+	}
+
+	importPart(part: Parameters<Media["writePart"]>[0]) { this.media.writePart(part); }
+	importFile(row: Parameters<Media["importFile"]>[0]) { this.media.importFile(row); }
+
+	attachment(id: string, range: string | null, preview: boolean, download: boolean) {
+		return this.media.response(id, range, preview, download);
 	}
 
 	importHistory(rows: HistoryRow[]) {
@@ -1379,11 +1390,12 @@ export class Session extends DurableObject<Env> {
 			: (await this.container.exec(["bash", "-c", script, "read", turnDir(turn.n), String(offset + 1)], { stderr: "ignore", signal: script === FOLLOW ? undefined : AbortSignal.timeout(30_000) })).stdout;
 		if (!stream) return;
 		const reader = new LineReader(offset);
-		for await (const chunk of stream as ReadableStream<Uint8Array>) this.ingest(turn, reader.push(chunk));
+		for await (const chunk of stream as ReadableStream<Uint8Array>) await this.ingest(turn, reader.push(chunk));
 	}
 
-	// Runs without awaiting, so the stored events and the stored offset are written together or not at all.
-	private ingest(turn: Turn, lines: Line[]): void {
+	// Capture before committing a reply. An alarm may read the same offset while the follower
+	// waits for a file, so recheck the cursor after that await. Commit the event and offset together.
+	private async ingest(turn: Turn, lines: Line[]) {
 		if (lines.length === 0 || this.turn !== turn || turn.waiting) return;
 		const provider = this.provider();
 		for (const line of lines) {
@@ -1392,9 +1404,24 @@ export class Session extends DurableObject<Env> {
 			if (output.kind === "receipt") {
 				this.sql.exec("DELETE FROM pending WHERE id = ? AND json_extract(message, '$.liveTurn') = ?", output.id, turn.n);
 			} else if (output.kind === "store") {
+				let attachments: Awaited<ReturnType<Media["capture"]>> | undefined;
+				if (output.json.includes("](") || output.json.includes('"attachments"')) {
+					this.kv.put("turn", turn);
+					const saved = await this.media.capture(this.container, output.json, turnBytes - (turn.attachmentBytes ?? 0));
+					if (this.turn !== turn || turn.waiting || line.end <= turn.offset) {
+						this.media.discard(saved.files);
+						if (this.turn !== turn || turn.waiting) return;
+						continue;
+					}
+					attachments = saved;
+				}
 				if (turn.runnerKey && output.conversation) turn.conversation = output.conversation;
 				if (output.failed) turn.failed = true;
-				this.appendJson(output.json);
+				const seq = this.appendJson(attachments?.json ?? output.json);
+				if (attachments?.files.length) {
+					this.media.commit(attachments.files, seq);
+					turn.attachmentBytes = (turn.attachmentBytes ?? 0) + attachments.files.reduce((sum, file) => sum + file.size, 0);
+				}
 			} else if (output.kind === "live") {
 				this.publish(frame(output.json));
 			}
@@ -1717,7 +1744,7 @@ export class Session extends DurableObject<Env> {
 		this.appendJson(JSON.stringify(event));
 	}
 
-	private appendJson(json: string): void {
+	private appendJson(json: string): number {
 		const { seq } = this.sql.exec<{ seq: number }>("INSERT INTO events (at, json) VALUES (?, ?) RETURNING seq", Date.now(), json).one();
 		const bytes = frame(json, seq);
 		for (const client of this.clients) {
@@ -1729,6 +1756,7 @@ export class Session extends DurableObject<Env> {
 				client.caughtUp = false;
 			}
 		}
+		return seq;
 	}
 
 	// Forwards an event that is not stored, such as partial output, to the pages that are up to date.
