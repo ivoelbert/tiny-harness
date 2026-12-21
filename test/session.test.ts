@@ -1001,7 +1001,45 @@ function invitedPair() {
 	return { a, b, one, two, accounts, shared, allow };
 }
 
-test("only the operator can bootstrap or recover the owner, even on a domain-only deployment", async () => {
+test("initial owner setup requires an existing identity and an individual invitation, and cannot replace an owner", t => {
+	const store = storage();
+	const env = { ALLOWED_EMAILS: "owner@example.org, guest@example.org" };
+	const restart = () => new Accounts({ storage: store }, env);
+	const accounts = restart();
+	const owner = accounts.signIn({ provider: "google", subject: "owner", email: "owner@example.org" });
+	const guest = accounts.signIn({ provider: "github", subject: "guest", email: "guest@example.org" });
+	const logs = [];
+	t.mock.method(console, "log", message => logs.push(message));
+	t.mock.method(console, "warn", message => logs.push(message));
+	for (const [list, email] of [
+		["@example.org", "owner@example.org"], ["", "owner@example.org"], ["broken", "owner@example.org"],
+		["new@example.org", "new@example.org"], ["owner@example.org", "@example.org"],
+		["owner@example.org", "owner@example.org, guest@example.org"],
+	]) {
+		env.ALLOWED_EMAILS = list;
+		env.INITIAL_OWNER_EMAIL = email;
+		restart();
+		assert.equal(store.kv.get("owner"), undefined);
+	}
+	env.ALLOWED_EMAILS = "owner@example.org,guest@example.org";
+	env.INITIAL_OWNER_EMAIL = " OWNER@example.org ";
+	store.kv.put("invitations", []);
+	restart();
+	assert.equal(store.kv.get("owner"), undefined);
+	store.kv.delete("invitations");
+	assert.equal(restart().isAdmin(owner.user), true);
+	env.INITIAL_OWNER_EMAIL = "guest@example.org";
+	assert.equal(restart().isAdmin(guest.user), false);
+	delete env.INITIAL_OWNER_EMAIL;
+	const persisted = restart();
+	assert.equal(persisted.isAdmin(owner.user), true);
+	assert.equal(persisted.access("owner@example.org"), "admin");
+	assert.equal(persisted.access("guest@example.org"), "invited");
+	assert.equal(logs.filter(line => line === "Initial owner registered.").length, 1);
+	assert.doesNotMatch(JSON.stringify(logs), /@example/);
+});
+
+test("only the operator can set or recover the owner on a domain-only deployment", async () => {
 	const env = { OPERATOR_KEY: crypto.randomUUID(), ALLOWED_EMAILS: "@example.org" };
 	const store = storage();
 	const accounts = new Accounts({ storage: store }, env);
