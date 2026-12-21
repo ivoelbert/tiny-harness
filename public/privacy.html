@@ -24,7 +24,7 @@
 </header>
 <main class="doc-body">
 	<h1>Privacy</h1>
-	<p class="doc-date">Updated December 20, 2026</p>
+	<p class="doc-date">Updated December 21, 2026</p>
 	<p><span class="nowrap">tiny-harness</span> runs coding agents in the cloud on your own plans. The model you choose determines which provider runs a session and its threads. Connecting another plan doesn’t switch an existing session.</p>
 	<p>This page lists what <span class="nowrap">tiny-harness</span> keeps, who else sees it, and how to remove it. Ivo Elbert runs <span class="nowrap">tiny-harness</span>; write to <a href="mailto:ivo.elbert1@gmail.com">ivo.elbert1@gmail.com</a> with any question.</p>
 
@@ -36,7 +36,7 @@
 		<li><strong>ChatGPT, for the deployment owner only:</strong> Codex keeps its login in a Linux keyring and saves conversation history on a private Cloudflare machine, separate from the project files. Anyone with Cloudflare write access to that machine can open a shell on it.</li>
 		<li><strong>Your projects:</strong> names, repository and branch choices, default models, machine sizes and project connections. Older projects may also have saved instructions. Archiving a project hides it without deleting it.</li>
 		<li><strong>Secrets</strong> are stored by name with encrypted values. Project secrets stay with the project. A temporary secret belongs to one session until its machine sleeps. If you share it while the machine is asleep, it expires unless you wake the machine within 10 minutes. The value you enter in the form stays out of chat.</li>
-		<li><strong>Your sessions:</strong> the messages you send, what the agent does and answers, and the session's files, which are saved after every turn so they are there when you come back.</li>
+		<li><strong>Your sessions:</strong> the messages you send, what the agent does and answers, and the session’s files, including private source code and local changes. The service saves a disk snapshot after each turn.</li>
 		<li><strong>Your connections:</strong> the MCP servers you add, with their addresses and the credentials or sign-ins you give them, stored encrypted.</li>
 		<li><strong>Slack channels:</strong> if you add Tiny, it keeps an encrypted bot token, your Slack member and workspace IDs, channel choices and thread links. It temporarily queues requests and reads the surrounding thread for context, including messages by other people. Context sent to a work session can stay in that session.</li>
 		<li><strong>In your browser:</strong> your model and effort preferences and the latest usage figures a provider reports for your account.</li>
@@ -50,14 +50,18 @@
 		<li><strong>OpenAI</strong> handles the owner’s ChatGPT sign-in and receives the messages and tool results Codex sends to GPT models under OpenAI’s terms and privacy policy.</li>
 		<li><strong>The MCP servers you connect</strong> receive the calls the agent makes to them.</li>
 		<li><strong>Slack</strong> receives Tiny’s answers and session links. Everyone who can read the thread can see those replies, including anything they say about your repository. The session itself stays private.</li>
-		<li><strong>GitHub</strong> receives public repository searches and requests to list or clone repositories. Browsing your repositories and cloning one you picked from that list use your account’s GitHub connection. Sessions you let use GitHub act there as you: what the agent does with GitHub’s own tools reaches it through your connection.</li>
-		<li><strong>Code in your project</strong> receives project and temporary secrets as environment variables in interactive sessions. It can save them in files or send them elsewhere, including to a model. Only add secrets to projects you trust.</li>
-		<li><strong>Ivo Elbert</strong>, who runs <span class="nowrap">tiny-harness</span>, can open a session, its log, and its files to find and fix a problem in it. This access can reveal secrets in running processes or files. Plan and MCP credentials stay outside the session.</li>
+		<li><strong>GitHub</strong> receives public repository searches and requests to list or clone repositories. Browsing your repositories and cloning one you picked from that list use your account’s GitHub connection. The checkout has read access to the selected repository. If you also enable GitHub in a session, commands can act as you across the repositories your connection can reach.</li>
+		<li><strong>Code in your project</strong> can read the secrets supplied to interactive shell commands. This includes dependencies and build scripts. They can save values in files that become part of a snapshot or send them over the internet. Masking shell output cannot prevent this.</li>
+		<li><strong>Ivo Elbert</strong>, who runs <span class="nowrap">tiny-harness</span>, can read your conversations and logs and run commands in your workspace to diagnose problems. This gives him access to private source code and any secrets in files or running processes. The service keeps provider logins and MCP credentials outside the workspace.</li>
 		<li><strong>Dictation</strong> sends audio to Cloudflare’s Whisper model to transcribe it. The apps discard the recording after transcription or cancellation. The server keeps a shared daily count of seconds and saves no audio. Only the draft you send becomes part of your session.</li>
 		<li><strong>Cloudflare</strong> hosts <span class="nowrap">tiny-harness</span>. Its machines run your sessions and store everything above, and it keeps request logs for a few days.</li>
 		<li><strong>Namespace</strong> hosts disposable cloud Macs for the deployment owner. If you enable this for a project and the agent starts a Mac, Namespace receives a copy of the project files, Mac commands and desktop activity. Stopping the Mac deletes its disk.</li>
 	</ul>
 	<p><span class="nowrap">tiny-harness</span> does not sell your data and uses it only to run your sessions and fix problems in them.</p>
+
+	<h2>How long your work stays available</h2>
+	<p>Each workspace snapshot expires 30 days after it’s saved. Your conversation can remain available after the files expire. Commit and push changes you want to keep, and export any other files you need. Local commits expire with the workspace.</p>
+	<p>If your invitation is revoked, you lose access and the service stops your work. Your account and saved data remain subject to the same retention periods. You can request deletion by email.</p>
 
 	<h2>Removing it</h2>
 	<ul>
