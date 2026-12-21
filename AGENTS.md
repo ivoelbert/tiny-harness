@@ -4,6 +4,13 @@
 - Make every feature available on web, Mac, and iPhone with every supported model from Claude, OpenAI, and Gemini. Limit a feature to a surface or model only when the feature itself requires it. Explain the constraint and keep the exception as narrow as possible.
 - People sign in with Google or GitHub and connect their own subscription through the provider's stock CLI. Use the plan they chose for the session. Do not replace it with API keys or any other pay-per-token setup. For Claude Pro and Max, follow Anthropic's terms for hosted Claude Code: run the stock CLI, offer no Claude sign-in of our own, and send a plan's token only to Anthropic.
 
+## Upgrades and migrations
+
+- Ship the complete workflow on web, Mac and iPhone. Migrate existing data and settings automatically. People should be able to use the new feature immediately, without an import prompt or a setup step to finish the upgrade.
+- Give each setting one source of truth. Preserve existing choices and permissions. Retire the old read and write paths when the migration finishes. Clearing the new list must never reactivate a fallback or restore a removed grant. Older clients must use the same rules.
+- Keep deployment commands, environment variable names and recovery procedures in operator documentation. In the app, explain what happened and what the person can do. Ask for a decision only when the outcome genuinely requires their choice.
+- Test a fresh install and an upgrade with existing data. Repeat the upgrade after changing or clearing a setting and verify the change survives a restart. Check that an interrupted migration can resume safely.
+
 # Design
 
 tiny-harness has to be a delightful tool. Hold everything a person sees here, the page in `public/` and every word the harness shows them, to the standard of the best software you have used: simple, professional, and immaculate in its use of color, space, density, and motion. Polish is the product here. A change that works but looks or feels rough is not finished.
