@@ -101,7 +101,7 @@ export async function cleanUp(api: ReturnType<typeof cleanupConfig>, currentSnap
 		const seen = new Set<string>();
 		let page: string | null | undefined;
 		do {
-			const response = await fetch(`${base}?per_page=1000${page ? `&page_token=${encodeURIComponent(page)}` : ""}`, { headers, redirect: "error" });
+			const response = await fetch(`${base}?per_page=1000${page ? `&page_token=${encodeURIComponent(page)}` : ""}`, { headers, redirect: "manual" });
 			if (response.status !== 200) {
 				report.httpStatus = response.status;
 				throw new Error("Listing failed");
@@ -124,7 +124,7 @@ export async function cleanUp(api: ReturnType<typeof cleanupConfig>, currentSnap
 		report.eligible = candidates.length;
 		stage = "delete";
 		for (const snapshot of candidates.slice(0, MAX_PER_RUN)) {
-			const response = await fetch(`${base}/${snapshot.id}`, { method: "DELETE", headers, redirect: "error" });
+			const response = await fetch(`${base}/${snapshot.id}`, { method: "DELETE", headers, redirect: "manual" });
 			await response.body?.cancel();
 			if (response.status === 202) report.pending++;
 			else if (response.ok) {

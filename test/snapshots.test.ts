@@ -47,6 +47,7 @@ test("all pages precede inventory, which precedes bounded deletion with distinct
 	const calls = [];
 	const statuses = [200, 202, 404, 409, 403];
 	t.mock.method(globalThis, "fetch", async (url, options) => {
+		assert.equal(options.redirect, "manual"); // Workers supports manual or follow.
 		const { pathname, searchParams } = new URL(url);
 		const page = searchParams.get("page_token");
 		if (options.method === "DELETE") {
