@@ -3,7 +3,7 @@
 // The parts live in their own modules: ui.js (small shared pieces), api.js, state.js, plans.js, connections.js, and
 // transcript.js (drawing one session). This one ties them together.
 import { dictation } from "./dictation.js";
-import { api, onSignedOut } from "./api.js";
+import { api, onSignedOut, startup, SESSIONS } from "./api.js";
 import { state, listed, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
 import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
@@ -99,8 +99,9 @@ const SIGN_IN_ERRORS = {
 	failed: "The sign-in did not finish. Please try again.",
 };
 
-let signIns = null;
-async function showSignIn(reason = "") {
+function showSignIn(reason = "") {
+	if (!$("signin").hidden) return;
+	$("startup").hidden = true;
 	voice.cancel();
 	setMac();
 	state.current.stream?.abort();
@@ -118,7 +119,22 @@ async function showSignIn(reason = "") {
 	const next = /^\/[sp]\//.test(location.pathname) ? location.pathname : location.pathname === "/schedules" ? location.pathname + location.search : params.get("next") ?? "/";
 	if (location.pathname !== "/signin") history.replaceState(null, "", next === "/" ? "/signin" : `/signin?next=${encodeURIComponent(next)}`);
 	$("signin-error").replaceChildren(...(SIGN_IN_ERRORS[reason] ? [icon("info"), el("span", "", SIGN_IN_ERRORS[reason])] : []));
-	signIns ??= await fetch("/auth/providers").then((response) => response.json()).then((body) => body.providers, () => []);
+	void loadSignIns(next);
+}
+
+async function loadSignIns(next) {
+	const signIns = await fetch("/auth/providers", { signal: AbortSignal.timeout(15_000) })
+		.then(response => response.ok ? response.json() : null)
+		.then(body => body?.providers, () => null);
+	if (!Array.isArray(signIns)) {
+		const retry = el("button", "btn btn-secondary", "Retry");
+		retry.onclick = () => {
+			retry.disabled = true;
+			void loadSignIns(next);
+		};
+		$("providers").replaceChildren(el("p", "gate-note", "Couldn’t load sign-in options."), retry);
+		return;
+	}
 	$("providers").replaceChildren(
 		...signIns.map((provider) => {
 			const link = el("a", "btn btn-secondary provider");
@@ -147,16 +163,53 @@ async function signOut() {
 	location.replace("/signin");
 }
 
+function showMissingServices() {
+	const notice = $("startup-notice");
+	const missing = [];
+	if (!state.servers) missing.push("account connections");
+	if (!state.schedules) missing.push("schedules");
+	notice.hidden = !missing.length;
+	const message = missing.length ? `Couldn’t load ${missing.join(" or ")}.` : "";
+	notice.querySelector("span").textContent = state.servers ? message : `${message} Enabled connections still apply.`;
+}
+scheduleHooks.loaded = showMissingServices;
+
+// Retry just the unavailable services. Keep the session, its stream and any draft in place.
+$("service-retry").onclick = async ({ currentTarget: button }) => {
+	button.disabled = true;
+	const data = await startup(state);
+	button.disabled = false;
+	if (!data || !state.me) return;
+	if (!state.servers && data.servers) {
+		state.servers = data.servers;
+		renderSessionMcp();
+		resumeConnections();
+	}
+	if (!state.schedules && data.schedules) setSchedules(data.schedules);
+	showMissingServices();
+};
+
+$("startup-retry").onclick = start;
 async function start() {
 	const params = new URLSearchParams(location.search);
 	if (location.pathname === "/signin" && params.has("error")) return showSignIn(params.get("error"));
+	const retry = $("startup-retry");
+	retry.disabled = true;
+	let data;
 	try {
-		let schedules;
-		[state.me, state.sessions, state.servers, state.projects, schedules] = await Promise.all([api("GET", "/me"), api("GET", SESSIONS), api("GET", "/mcp"), api("GET", "/projects"), api("GET", "/schedules")]);
-		setSchedules(schedules);
-	} catch {
+		data = await startup();
+	} catch (error) {
+		$("startup-message").textContent = navigator.onLine ? error.message : "You’re offline. Check your connection and retry.";
+		$("startup").classList.remove("pending");
+		retry.disabled = false;
 		return;
 	}
+	if (!data) return; // A 401 already opened sign-in.
+	$("startup").hidden = true;
+	const { schedules, ...account } = data;
+	Object.assign(state, account);
+	if (schedules) setSchedules(schedules);
+	showMissingServices();
 	if (location.pathname === "/signin") history.replaceState(null, "", "/");
 	$("signin").hidden = true;
 	$("app").hidden = false;
@@ -168,6 +221,10 @@ async function start() {
 		showProjects(state.project);
 		return openChannels(state.project, params.get("slack"), params.get("team"));
 	}
+	if (state.servers) resumeConnections();
+}
+
+function resumeConnections() {
 	const notice = sessionStorage.getItem("mcpNotice");
 	if (notice) {
 		sessionStorage.removeItem("mcpNotice");
@@ -374,10 +431,6 @@ window.addEventListener("popstate", () => {
 	for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
 	if (!$("app").hidden) openLocation();
 });
-
-// The list of sessions with the runs of schedules, which the Worker leaves out unless asked. The page keeps them
-// so a run opens like any session, and files them with their schedule.
-const SESSIONS = "/sessions?runs=1";
 
 // Schedules take the open session's place. The session stays as it is underneath, and opening any session comes back.
 function showCalendar(project, push = true) {

@@ -7,7 +7,7 @@ import { $, el, icon, toast, confirmAction, anchorPopover, duration, fillModels 
 import { openPlan } from "./plans.js";
 
 // What the rest of the page does for schedules; app.js sets it.
-export const scheduleHooks = { openSession: () => {}, refreshSessions: () => {} };
+export const scheduleHooks = { loaded: () => {}, openSession: () => {}, refreshSessions: () => {} };
 
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const DAY_NAMES = { sun: "Sunday", mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday" };
@@ -30,7 +30,7 @@ const dayKey = (date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDat
 const addDays = (date, n) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + n);
 const monthOf = (date) => new Date(date.getFullYear(), date.getMonth(), 1);
 
-const byId = (id) => state.schedules.find((schedule) => schedule.id === id);
+const byId = (id) => state.schedules?.find((schedule) => schedule.id === id);
 const projectName = (id) => (id ? state.projects.find((project) => project.id === id)?.name ?? "" : "");
 export const runDetail = (session) => [whenText(session.createdAt), projectName(session.projectId)].filter(Boolean).join(" · ");
 const visible = () => state.view === "schedules";
@@ -46,12 +46,18 @@ export async function loadSchedules() {
 	if (loading === request) setSchedules(schedules);
 }
 
-const due = () => state.schedules.some((s) => s.next && s.next <= Date.now());
+const due = () => state.schedules?.some((s) => s.next && s.next <= Date.now());
 
 export function setSchedules(schedules) {
+	if (!Array.isArray(schedules)) throw new Error("Couldn’t load schedules.");
 	// The calendar can learn that a run was due before the session list does.
 	if (due()) scheduleHooks.refreshSessions();
+	const first = !state.schedules;
 	state.schedules = schedules;
+	if (first) {
+		scheduleHooks.loaded();
+		if (visible() && !cal.data.has(+cal.month)) void refreshCalendar();
+	}
 	// The list now knows every proposal, so it decides which ones still wait.
 	fresh.clear();
 	changed();
@@ -69,7 +75,7 @@ function putSchedule(id, schedule) {
 }
 
 function changed() {
-	const waiting = state.schedules.filter((schedule) => schedule.proposal).length;
+	const waiting = state.schedules?.filter((schedule) => schedule.proposal).length ?? 0;
 	$("schedules-count").hidden = !waiting;
 	$("schedules-count").textContent = String(waiting);
 	$("schedules-count").title = waiting === 1 ? "1 proposed schedule waits for you" : `${waiting} proposed schedules wait for you`;
@@ -88,6 +94,7 @@ const fresh = new Set();
 
 function statusOf(info) {
 	if (answers.has(info.proposal)) return answers.get(info.proposal) ? "started" : "dismissed";
+	if (!state.schedules) return "unknown";
 	if (fresh.has(info.proposal) || byId(info.schedule)?.proposal?.id === info.proposal) return "waiting";
 	return "gone";
 }
@@ -135,7 +142,8 @@ function paintCard(card) {
 			open.addEventListener("click", () => openSchedule(info.schedule));
 			foot.append(el("span", "grow"), open);
 		}
-	} else foot.replaceChildren(el("span", "", status === "dismissed" ? "Dismissed" : "No longer waiting"));
+	} else if (status === "unknown") foot.replaceChildren(el("span", "", "Schedule status unavailable"));
+	else foot.replaceChildren(el("span", "", status === "dismissed" ? "Dismissed" : "No longer waiting"));
 }
 
 // The answer shows at once, and is taken back if the Worker refuses it.
@@ -377,6 +385,8 @@ function scheduleList(mine) {
 const nextText = (schedule) => (schedule.elapsed ? "Ended" : !schedule.settings.on ? "Off" : schedule.next ? `Next ${whenText(schedule.next)}` : "Project archived");
 
 function renderCalendar() {
+	$("calendar").hidden = !state.schedules;
+	if (!state.schedules) return;
 	const mode = modeNow();
 	const data = cal.data.get(+cal.month);
 	const mine = state.schedules.filter((schedule) => shows(schedule.settings ?? schedule.proposal.settings));

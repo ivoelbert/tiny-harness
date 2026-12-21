@@ -80,6 +80,15 @@
 	</div>
 </main>
 
+<main id="startup" class="gate pending">
+	<div class="gate-card">
+		<svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
+		<h1>tiny-harness</h1>
+		<p id="startup-message" class="gate-lede" role="status">Loading your account…</p>
+		<button type="button" id="startup-retry" class="btn btn-primary" disabled>Retry</button>
+	</div>
+</main>
+
 <div id="app" hidden>
 	<aside id="sidebar" aria-label="Projects and sessions">
 		<div class="side-top">
@@ -145,6 +154,11 @@
 				<svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>
 			</button>
 		</header>
+		<div id="startup-notice" class="banner banner-error" hidden>
+			<svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+			<span class="grow" role="status"></span>
+			<button type="button" id="service-retry" class="btn btn-secondary">Retry</button>
+		</div>
 		<div id="session-menu" class="menu" popover>
 			<button type="button" class="menu-item" data-action="rename">
 				<svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg>
