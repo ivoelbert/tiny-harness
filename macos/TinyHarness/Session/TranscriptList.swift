@@ -104,6 +104,10 @@ final class TranscriptScroll: NSScrollView {
 	override func viewWillMove(toWindow window: NSWindow?) {
 		super.viewWillMove(toWindow: window)
 		if window == nil { endGlide(); endSwell() }
+		if let watch { NSEvent.removeMonitor(watch) }
+		watch = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+			self?.steer(event) == true ? nil : event
+		}
 	}
 
 	// A scroll bar that is always shown stands over the margin and takes no width, so the transcript and the composer
@@ -286,6 +290,79 @@ final class TranscriptScroll: NSScrollView {
 		endGlide()
 		pulling = event.phase != [] || event.momentumPhase != []
 		super.scrollWheel(with: event)
+	}
+
+	// ---- What the wheel turns when a block that scrolls is under the pointer ----
+
+	// A table, a block of code and a long output are SwiftUI scroll views inside the rows. Each keeps every wheel event
+	// that reaches it, also those it has no use for, so the transcript stopped dead once one came under the pointer.
+	// So the events are taken before any view has them, and each movement goes to one view from its start to its end.
+	private enum Target {
+		// Something over the transcript, or beside it. AppKit delivers those.
+		case elsewhere
+		// Not clear yet whether the fingers go down or across. What has come so far waits here.
+		case open([NSEvent])
+		case transcript
+		case block(NSScrollView)
+	}
+	private var target = Target.elsewhere
+	private var watch: Any?
+	private var turnedAt: TimeInterval = -1
+
+	// Whether the event was dealt with here.
+	private func steer(_ event: NSEvent) -> Bool {
+		guard let window, event.window === window else { return false }
+		if event.phase == [], event.momentumPhase == [] {
+			// A mouse's wheel has no start or end. Turned without a pause, it stays with the transcript.
+			let going = if case .transcript = target { event.timestamp - turnedAt < 0.3 } else { false }
+			if !going { target = aim(event, [event]) ?? .transcript }
+			turnedAt = event.timestamp
+		} else if event.phase.contains(.mayBegin) || event.phase.contains(.began) {
+			var waiting: [NSEvent] = []
+			if case .open(let events) = target, event.phase.contains(.began) { waiting = events }
+			target = aim(event, waiting + [event]) ?? .open(waiting + [event])
+			if case .open = target { return true }
+			return give(waiting + [event])
+		} else if case .open(let events) = target {
+			let ended = !event.phase.isDisjoint(with: [.ended, .cancelled]) || event.momentumPhase != []
+			target = aim(event, events + [event]) ?? (ended ? .transcript : .open(events + [event]))
+			if case .open = target { return true }
+			return give(events + [event])
+		}
+		return give([event])
+	}
+
+	private func give(_ events: [NSEvent]) -> Bool {
+		switch target {
+		case .elsewhere, .open: return false
+		case .transcript: for event in events { scrollWheel(with: event) }
+		case .block(let block): for event in events { block.scrollWheel(with: event) }
+		}
+		return true
+	}
+
+	// Where a movement that began with these events goes, or nil while that is not clear.
+	private func aim(_ event: NSEvent, _ events: [NSEvent]) -> Target? {
+		guard let frame = window?.contentView?.superview, let hit = frame.hitTest(frame.convert(event.locationInWindow, from: nil)), hit.isDescendant(of: self) else { return .elsewhere }
+		var blocks: [NSScrollView] = []
+		var view: NSView? = hit
+		while let next = view, next !== self {
+			if let block = next as? NSScrollView { blocks.append(block) }
+			view = next.superview
+		}
+		let across = events.reduce(0) { $0 + $1.scrollingDeltaX }, down = events.reduce(0) { $0 + $1.scrollingDeltaY }
+		let wide = blocks.first { ($0.documentView?.frame.width ?? 0) - $0.contentView.bounds.width > 1 }
+		let tall = blocks.filter { ($0.documentView?.frame.height ?? 0) - $0.contentView.bounds.height > 1 }
+		if wide == nil, tall.isEmpty { return .transcript }
+		// The first points of a movement say little about where it is going.
+		if event.hasPreciseScrollingDeltas, event.phase != [], abs(across) + abs(down) < 3 { return nil }
+		if abs(across) > abs(down) { return wide.map(Target.block) ?? .transcript }
+		// A block at its end has no more to show that way, so the transcript goes on.
+		let further = tall.first {
+			guard let inside = $0.documentView?.frame else { return false }
+			return down > 0 ? $0.contentView.bounds.minY - inside.minY > 1 : inside.maxY - $0.contentView.bounds.maxY > 1
+		}
+		return further.map(Target.block) ?? .transcript
 	}
 
 	@objc private func scrolled() {
