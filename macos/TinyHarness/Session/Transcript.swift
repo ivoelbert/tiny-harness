@@ -5,6 +5,96 @@
 import QuickLook
 import SwiftUI
 
+#if os(macOS)
+
+// The Mac's transcript is a list of rows in AppKit's scroll view (TranscriptList.swift).
+struct TranscriptView: View {
+	@Environment(AppModel.self) private var app
+	let session: SessionModel
+	@State private var far = false
+	@State private var toEnd = 0
+	// The picture on show in Quick Look.
+	@State private var preview: URL?
+
+	// Rows that are not items, which are numbered from one.
+	private enum Extra { static let welcome = -1, live = -2, status = -3 }
+
+	private var rows: [TranscriptRow] {
+		var rows: [TranscriptRow] = []
+		func add(_ id: Int, _ item: Item?, guess: CGFloat, @ViewBuilder _ view: @escaping () -> some View) {
+			let first = rows.isEmpty
+			rows.append(TranscriptRow(id: id, stamp: .init(item: item, first: first), guess: guess) { [app] in
+				AnyView(view()
+					.frame(maxWidth: Th.column, alignment: .leading)
+					.padding(.horizontal, Th.gutter).padding(.top, first ? 20 : 0)
+					.frame(maxWidth: .infinity)
+					.foregroundStyle(Th.ink)
+					.environment(app))
+			})
+		}
+		if session.items.isEmpty && !session.sending && !session.started { add(Extra.welcome, nil, guess: 400) { WelcomeView(session: session) } }
+		for item in session.items {
+			let first = rows.isEmpty
+			add(item.id, item, guess: Self.guess(item)) { ItemView(item: item, first: first, session: session, preview: $preview) { preview = Pictures.file($0) } }
+		}
+		add(Extra.live, nil, guess: 0) { LiveReply(session: session) }
+		add(Extra.status, nil, guess: 20) { StatusLine(session: session).padding(.bottom, 20) }
+		return rows
+	}
+
+	// About how tall an item is, from the length of its text, for the scroll bar until it is measured.
+	private static func guess(_ item: Item) -> CGFloat {
+		let lines = CGFloat(item.text.count / 88 + item.text.count { $0 == "\n" } + 1)
+		return switch item.kind {
+		case .reply: lines * Th.textLine + 16
+		case .user: lines * Th.messageLine + 70
+		case .steps, .thought: 44
+		case .proposal, .secret, .connection, .macRequest: 200
+		default: 40
+		}
+	}
+
+	var body: some View {
+		ZStack {
+			if session.ready {
+				TranscriptList(rows: rows, unfolded: session.unfolded, toEnd: toEnd, start: session.readingAt) { place, away in
+					session.readingAt = place
+					if far != away { far = away }
+				}
+			} else {
+				Loader().frame(maxWidth: Th.column).padding(.horizontal, Th.gutter).padding(.top, 20)
+					.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+			}
+		}
+		// What the person sends is shown, wherever they were reading.
+		.onChange(of: session.sending) { if session.sending { toEnd += 1 } }
+		// The words go out softly under the toolbar and the composer, which have no lines of their own.
+		.overlay(alignment: .top) { fade(.top, 14) }
+		.overlay(alignment: .bottom) { fade(.bottom, 18) }
+		.overlay(alignment: .bottom) {
+			ZStack {
+				if far && session.ready {
+					Button { toEnd += 1 } label: { Icon(name: "arrow-down") }
+						.buttonStyle(.floating)
+						.help("Scroll to the newest")
+						.accessibilityLabel("Scroll to the newest")
+						.padding(.bottom, 12)
+						.transition(.opacity.combined(with: .offset(y: 6)))
+				}
+			}
+			.animation(Th.easeOut(0.25), value: far)
+		}
+		.quickLookPreview($preview)
+	}
+
+	private func fade(_ edge: UnitPoint, _ height: CGFloat) -> some View {
+		LinearGradient(colors: [Th.bg, Th.bg.opacity(0)], startPoint: edge, endPoint: edge == .top ? .bottom : .top)
+			.frame(height: height).padding(.trailing, 16).allowsHitTesting(false)
+	}
+}
+
+#else
+
 struct TranscriptView: View {
 	@Environment(AppModel.self) private var app
 	let session: SessionModel
@@ -101,7 +191,7 @@ struct TranscriptView: View {
 			}
 			.background { ScrollReach.Inside(reach: reading.reach) }
 			.frame(maxWidth: Th.column, alignment: .leading)
-			.padding(.horizontal, Th.gutter).padding(.top, Th.phone ? 20 : 28).padding(.bottom, Th.phone ? 16 : 24)
+			.padding(.horizontal, Th.gutter).padding(.top, 20).padding(.bottom, 16)
 			.frame(maxWidth: .infinity)
 		}
 		.dismissingKeyboard()
@@ -109,16 +199,16 @@ struct TranscriptView: View {
 		// read as a mistake on paper.
 		.scrollEdgeEffectStyle(.hard, for: .top)
 		.scrollPosition($position)
-		// Only the iPhone watches the height, for its keyboard. The Mac is not told of a change it has no use for.
+		// The height is watched for the keyboard.
 		.onScrollGeometryChange(for: Offsets.self) { g in
-			Offsets(top: g.contentOffset.y, below: g.contentSize.height - g.visibleRect.maxY, height: Th.phone ? g.visibleRect.height : 0)
+			Offsets(top: g.contentOffset.y, below: g.contentSize.height - g.visibleRect.maxY, height: g.visibleRect.height)
 		} action: { old, new in
 			reading.top = new.top
 			reading.note()
 			if new.below < 80 { reading.following = true }
 			else if new.top < old.top - 2 { reading.following = false }
 			// The iPhone's keyboard takes room from the transcript without moving it. A reader at the end stays there.
-			if Th.phone && new.height < old.height && reading.following && new.below > 0.5 { position.scrollTo(edge: .bottom) }
+			if new.height < old.height && reading.following && new.below > 0.5 { position.scrollTo(edge: .bottom) }
 			// Offered only to a reader who has left the end, so it does not show for a moment while a session loads.
 			let away = new.below > 240 && !reading.following
 			if far != away { far = away }
@@ -168,6 +258,8 @@ private struct Growth: View {
 	}
 }
 
+#endif
+
 // The reply being written, word by word. Its text changes too often to be worth keeping once set.
 private struct LiveReply: View {
 	let session: SessionModel
@@ -203,19 +295,20 @@ private struct ItemView: View, Equatable {
 								.accessibilityLabel("Image preview")
 						}
 					}
-					.enter(item, session, from: CGSize(width: 32, height: 0), duration: 0.45)
+					.enter(item, session, from: CGSize(width: 0, height: 14), duration: 0.4)
 				}
-				// Messages between agents are plain square blocks: the blue and its half circle are the person's.
+				// The person's message: their blue, round but for the corner it is spoken from. One agent's message to
+				// another is the same shape without the color.
 				if !item.text.isEmpty {
-					ProseText(text: Prose.plain(item.text, font: Fonts.native("Geist", Th.text, 450), color: item.fromAgent ? Th.Native.ink : Th.Native.white, height: Th.messageLine), maxWidth: 460, hugs: true)
-						.padding(.vertical, 8).padding(.leading, item.fromAgent ? 14 : 20).padding(.trailing, 14)
-						.background(UnevenRoundedRectangle(topLeadingRadius: item.fromAgent ? 0 : 20, bottomLeadingRadius: item.fromAgent ? 0 : 20).fill(item.fromAgent ? Th.fill : Th.blue))
-						.enter(item, session, from: CGSize(width: 32, height: 0), duration: 0.45)
+					ProseText(text: Prose.plain(item.text, font: Fonts.text(Th.text), color: item.fromAgent ? Th.Native.ink : Th.Native.white, height: Th.messageLine), maxWidth: 460, hugs: true)
+						.padding(.vertical, 9).padding(.horizontal, 15)
+						.background(UnevenRoundedRectangle(topLeadingRadius: Th.messageCorner, bottomLeadingRadius: Th.messageCorner, bottomTrailingRadius: 3, topTrailingRadius: Th.messageCorner, style: .continuous).fill(item.fromAgent ? Th.fill : Th.blue))
+						.enter(item, session, from: CGSize(width: 0, height: 14), duration: 0.4)
 				}
-				if !item.meta.isEmpty { Text(item.meta).font(.jost(12)).foregroundStyle(Th.ink3).enter(item, session, duration: 0.4) }
+				if !item.meta.isEmpty && !item.usual { Text(item.meta).font(.ui(11)).foregroundStyle(Th.ink3).padding(.trailing, 2).enter(item, session, duration: 0.4) }
 			}
 			.frame(maxWidth: .infinity, alignment: .trailing)
-			.padding(.top, first ? 4 : 24).padding(.bottom, 16)
+			.padding(.top, first ? 4 : 28).padding(.bottom, 18)
 		case .reply:
 			if item.files.isEmpty {
 				MarkdownView(text: item.text).padding(.bottom, 16).enter(item, session)
@@ -234,13 +327,13 @@ private struct ItemView: View, Equatable {
 		case .note:
 			HStack(alignment: .top, spacing: 8) {
 				Icon(name: "info").padding(.top, 2)
-				Text(item.text).font(.jost(13.5)).fixedSize(horizontal: false, vertical: true)
+				Text(item.text).font(.ui(12.5)).fixedSize(horizontal: false, vertical: true)
 			}
 			.foregroundStyle(Th.ink3).padding(.bottom, 14).enter(item, session)
 		case .divider:
 			HStack(spacing: 12) {
 				Rectangle().fill(Th.line).frame(height: 1)
-				Text(item.text).font(.jost(12.5)).foregroundStyle(Th.ink3).fixedSize()
+				Text(item.text).font(.ui(11.5)).foregroundStyle(Th.ink3).fixedSize()
 				Rectangle().fill(Th.line).frame(height: 1)
 			}
 			.padding(.vertical, 24).enter(item, session)
@@ -263,10 +356,10 @@ private struct ItemView: View, Equatable {
 				MacRequestCard(info: info, session: session).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)
 			}
 		case .end, .stopped:
-			// How a turn ended: a black square and its time, or a red square when it was stopped.
+			// How long the turn took, or a red square when it was stopped.
 			HStack(spacing: 8) {
-				Rectangle().fill(item.kind == .stopped ? Th.red : Th.ink).frame(width: 7, height: 7)
-				Text(item.text).font(.jost(12.5)).foregroundStyle(Th.ink3)
+				if item.kind == .stopped { Mark(.failed, size: 8) }
+				Text(item.text).font(.ui(11.5)).monospacedDigit().foregroundStyle(Th.ink3)
 					.accessibilityIdentifier(item.kind == .stopped ? "turn-stopped" : "turn-end")
 				if let turn = item.forkTurn, session.provider?.forks == true {
 					Button {
@@ -277,7 +370,7 @@ private struct ItemView: View, Equatable {
 							Text("Fork").fixedSize()
 						}
 					}
-					.buttonStyle(.chip(tone: Th.ink2))
+					.buttonStyle(.chip(tone: Th.ink3))
 					.disabled(session.forking != nil)
 					.help("Fork this session from this reply")
 					if session.forking == turn {
@@ -349,8 +442,8 @@ private struct ThoughtView: View {
 		VStack(alignment: .leading, spacing: 0) {
 			Button { withAnimation(Th.ease(0.2)) { session.fold(id) } } label: {
 				HStack(spacing: 8) {
-					Triangle().fill(Th.yellow).frame(width: 10, height: 9)
-					Text("Thought").font(.jost(13.5))
+					Mark(.thread, size: 9)
+					Text("Thought").font(.ui(12.5))
 					Icon(name: "chevron-right", size: 12).rotationEffect(.degrees(open ? 90 : 0))
 				}
 				.frame(height: Th.phone ? 36 : 26)
@@ -358,10 +451,10 @@ private struct ThoughtView: View {
 			.buttonStyle(FoldStyle())
 			.accessibilityValue(open ? "Expanded" : "Collapsed")
 			if open {
-				ProseText(text: Prose.plain(text, font: Fonts.native("Geist", Th.text, 400), color: Th.Native.ink2, height: Th.textLine), maxWidth: Th.measure)
+				ProseText(text: Prose.plain(text, font: Fonts.text(Th.text), color: Th.Native.ink2, height: Th.textLine), maxWidth: Th.measure)
 					.padding(.leading, 16).padding(.vertical, 2)
-					.overlay(alignment: .leading) { Rectangle().fill(Th.yellow).frame(width: 2) }
-					.padding(.leading, 4).padding(.top, 4).padding(.bottom, 8)
+					.overlay(alignment: .leading) { Capsule().fill(Th.yellow).frame(width: 3) }
+					.padding(.leading, 3).padding(.top, 4).padding(.bottom, 8)
 					.transition(.opacity)
 			}
 		}
@@ -380,32 +473,55 @@ private struct StepsCard: View {
 		let activity = item.activity
 		VStack(alignment: .leading, spacing: 0) {
 			Button { withAnimation(Th.ease(0.2)) { session.fold(item.id) } } label: {
-				HStack(spacing: 6) {
-					Icon(name: "chevron-right", size: 14).rotationEffect(.degrees(open ? 90 : 0))
-					if activity.running { Triangle().fill(Th.yellow).frame(width: 10, height: 9) }
-					Text(activity.label).lineLimit(1)
+				HStack(spacing: 8) {
+					Score(steps: item.steps)
+					Text(activity.label).font(.ui(12.5)).lineLimit(1)
+					Icon(name: "chevron-right", size: 12).rotationEffect(.degrees(open ? 90 : 0))
 				}
-				.font(.jost(14))
 				.frame(maxWidth: .infinity, minHeight: Th.row, alignment: .leading)
 			}
-			.buttonStyle(FoldStyle(color: Th.ink2))
+			.buttonStyle(FoldStyle(color: activity.running ? Th.ink : Th.ink3))
 			.accessibilityValue(open ? "Expanded" : "Collapsed")
 			if open {
 				VStack(spacing: 0) {
 					ForEach(Array(item.steps.enumerated()), id: \.element.id) { index, step in
-						if index > 0 { Rectangle().fill(Th.line).frame(height: 1) }
+						if index > 0 { Rectangle().fill(Th.line).frame(height: 1).padding(.leading, 38) }
 						StepRowView(step: step, session: session, show: show)
 					}
 				}
-				.background(Th.surface)
-				.overlay(Rectangle().strokeBorder(Th.line, lineWidth: 1).allowsHitTesting(false))
+				.background(Th.codeBg)
+				.framed(corner: Th.card)
+				.padding(.top, 2).padding(.bottom, 6)
 				.transition(.opacity)
 			}
 		}
 	}
 }
 
-// A row's square is yellow while the agent runs it, plain once it is done, and red when it failed.
+// A turn's steps as shapes in a row, in the order they were taken. One still going is an outline, and fills when done.
+private struct Score: View {
+	let steps: [Step]
+	// Enough to show how a turn went. The words beside it have the count.
+	private static let most = 12
+
+	var body: some View {
+		HStack(spacing: 3) {
+			ForEach(steps.suffix(Self.most)) { step in Mark(step.mark, size: 8, open: step.running).animation(Th.ease(0.3), value: step.running) }
+		}
+	}
+}
+
+private extension Step {
+	var mark: Mark.Kind {
+		switch kind {
+		case .command: .command
+		case .mcp: .service
+		case .threads: .thread
+		}
+	}
+}
+
+// A step's own shape heads its row, changing while it runs and a red square when it failed.
 private struct StepRowView: View {
 	let step: Step
 	let session: SessionModel
@@ -419,7 +535,7 @@ private struct StepRowView: View {
 					mark
 					HStack(alignment: .firstTextBaseline, spacing: 10) {
 						Text(step.title)
-							.font(step.mono ? .mono(12) : .geist(Th.text, 500))
+							.font(step.mono ? .mono(12) : .text(Th.text, .medium))
 							.foregroundStyle(step.running ? Th.ink : Th.ink2)
 							.lineLimit(1).layoutPriority(1)
 						// A phone's row has room for what the step is, not also for its command.
@@ -428,7 +544,7 @@ private struct StepRowView: View {
 						}
 					}
 					Spacer(minLength: 0)
-					if !step.meta.isEmpty { Text(step.meta).font(.jost(12.5)).foregroundStyle(step.failed ? Th.danger : Th.ink3).fixedSize() }
+					if !step.meta.isEmpty { Text(step.meta).font(.ui(11.5)).foregroundStyle(step.failed ? Th.danger : Th.ink3).fixedSize() }
 					Icon(name: "chevron-right", size: 14).foregroundStyle(Th.ink3).rotationEffect(.degrees(open ? 90 : 0))
 				}
 				.padding(.horizontal, 12).frame(minHeight: Th.row)
@@ -439,12 +555,12 @@ private struct StepRowView: View {
 				VStack(alignment: .leading, spacing: 10) {
 					switch step.kind {
 					case .command:
-						OutputText(text: step.command, color: Th.Native.ink, ruled: true)
+						OutputText(text: step.command, color: Th.Native.ink, command: true)
 						if let output = step.output {
 							if !output.isEmpty { OutputText(text: output, color: Th.Native.ink2) }
 							else if step.pictures.isEmpty {
-								Text("The command printed nothing.").font(.jost(13)).foregroundStyle(Th.ink3)
-									.padding(.vertical, 10).padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading).background(Th.codeBg)
+								Text("The command printed nothing.").font(.ui(12)).foregroundStyle(Th.ink3)
+									.padding(.vertical, 10).padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading).background(Th.bg, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
 							}
 						}
 					case .threads:
@@ -454,7 +570,7 @@ private struct StepRowView: View {
 								ThreadRow(link: link)
 							}
 						}
-						.background(Th.codeBg)
+						.background(Th.bg, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
 					case .mcp:
 						VStack(spacing: 0) {
 							ForEach(Array(step.calls.enumerated()), id: \.element.id) { index, call in
@@ -462,7 +578,7 @@ private struct StepRowView: View {
 								CallRow(call: call)
 							}
 						}
-						.background(Th.codeBg)
+						.background(Th.bg, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
 					}
 				}
 				.padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 10)
@@ -483,20 +599,22 @@ private struct StepRowView: View {
 	}
 
 	private var mark: some View {
-		Group {
-			switch step.kind {
-			case .mcp:
-				// The server's logo when the app has one, as the page's sprite does, otherwise its first letter.
-				if ServerMark.logos.contains(step.server) { Image(step.server).renderingMode(.template).resizable().scaledToFit().frame(width: 12, height: 12) }
-				else { Text(step.title.prefix(1).uppercased()).font(.jost(11.5, 700)) }
-			case .threads: Icon(name: "threads", size: 13, weight: 2)
-			case .command: Icon(name: step.failed ? "x" : "terminal", size: 13, weight: 2)
+		ZStack {
+			if step.running { Morph(size: 14) }
+			else if step.failed { Mark(.failed, size: 16) }
+			else {
+				Mark(step.mark, size: 16)
+				// The service's logo when the app has one, otherwise its first letter.
+				if step.kind == .mcp {
+					Group {
+						if ServerMark.logos.contains(step.server) { Image(step.server).renderingMode(.template).resizable().scaledToFit().frame(width: 10, height: 10) }
+						else { Text(step.title.prefix(1).uppercased()).font(.system(size: 9.5, weight: .bold)) }
+					}
+					.foregroundStyle(Th.bg)
+				}
 			}
 		}
-		.foregroundStyle(step.failed ? Th.white : step.running ? Th.black : Th.ink)
-		.frame(width: 20, height: 20)
-		.background(step.failed ? Th.red : step.running ? Th.yellow : Th.fillStrong)
-		.animation(Th.ease(0.3), value: step.running)
+		.frame(width: 16, height: 16)
 	}
 }
 
@@ -504,19 +622,22 @@ private struct StepRowView: View {
 private struct OutputText: View {
 	let text: String
 	let color: NativeColor
-	var ruled = false
+	// A command is colored as the shell code it is.
+	var command = false
 
 	var body: some View {
 		let shown = text.count > 200_000 ? String(text.prefix(200_000)) + "\n…" : text
 		ScrollView(.vertical) {
-			ProseText(text: Prose.plain(shown, font: Fonts.native("Geist Mono", 12, 400), color: color, height: 18))
+			ProseText(text: command ? Prose.code(shown, lang: "sh") : Prose.plain(shown, font: Fonts.mono(Th.code - 0.5), color: color, height: 18))
 				.frame(maxWidth: .infinity, alignment: .leading)
 				.padding(.vertical, 10).padding(.horizontal, 12)
 		}
 		.frame(maxHeight: 360)
 		.fixedSize(horizontal: false, vertical: true)
-		.background(Th.codeBg)
-		.overlay(alignment: .leading) { if ruled { Rectangle().fill(Th.ink).frame(width: 3) } }
+		// A short one leaves the wheel to the transcript.
+		.scrollBounceBehavior(.basedOnSize)
+		.background(Th.bg)
+		.framed()
 	}
 }
 
@@ -538,9 +659,9 @@ private struct ThreadRow: View {
 	private var row: some View {
 		HStack(spacing: 10) {
 			Icon(name: link.deleted ? "trash" : "chevron-right", size: 12, weight: 2.4).foregroundStyle(Th.ink3)
-			Text(link.name).font(.geist(12.5, 500)).foregroundStyle(link.deleted ? Th.ink2 : Th.ink).lineLimit(1)
+			Text(link.name).font(.ui(12.5, .medium)).foregroundStyle(link.deleted ? Th.ink2 : Th.ink).lineLimit(1)
 			Spacer(minLength: 0)
-			Text(link.deleted ? "Deleted" : link.again ? "Written to again" : "Started").font(.jost(12.5)).foregroundStyle(Th.ink3).fixedSize()
+			Text(link.deleted ? "Deleted" : link.again ? "Written to again" : "Started").font(.ui(11.5)).foregroundStyle(Th.ink3).fixedSize()
 		}
 		.padding(.vertical, 7).padding(.horizontal, 12)
 	}
@@ -601,13 +722,13 @@ private struct CallRow: View {
 		VStack(alignment: .leading, spacing: 4) {
 			HStack(alignment: .firstTextBaseline, spacing: 10) {
 				Icon(name: call.ok ? "check" : "x", size: 12, weight: 2.4).foregroundStyle(call.ok ? Th.blueMark : Th.danger).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
-				Text(call.tool).font(.mono(12, 500))
+				Text(call.tool).font(.mono(12, .medium))
 				Text(arguments).font(.mono(12)).foregroundStyle(Th.ink3).lineLimit(1).help(call.arguments)
 				Spacer(minLength: 0)
-				Text(Words.short(call.ms)).font(.jost(12.5)).foregroundStyle(Th.ink3)
+				Text(Words.short(call.ms)).font(.ui(11.5)).foregroundStyle(Th.ink3)
 			}
 			if !call.ok, let error = call.error {
-				Text(error).font(.jost(12.5)).foregroundStyle(Th.danger).padding(.leading, 24).fixedSize(horizontal: false, vertical: true)
+				Text(error).font(.ui(11.5)).foregroundStyle(Th.danger).padding(.leading, 24).fixedSize(horizontal: false, vertical: true)
 			}
 		}
 		.padding(.vertical, 7).padding(.horizontal, 12)
@@ -628,9 +749,9 @@ private struct PictureButton: View {
 				.resizable().interpolation(tiny ? .none : .high).scaledToFit()
 				.frame(maxWidth: tiny ? 96 : min(image.size.width, 520), maxHeight: tiny ? 96 : min(image.size.height, 320))
 				.background(Th.codeBg)
-				.edge()
+				.framed()
 		}
-		.buttonStyle(.lift)
+		.buttonStyle(ImagePreviewStyle())
 		.help("Open the picture")
 		.accessibilityLabel("Picture")
 	}
@@ -648,10 +769,10 @@ private struct StatusLine: View {
 	private var line: some View {
 		HStack(spacing: 10) {
 			Morph(size: 14)
-			Text(session.status).font(.jost(14)).foregroundStyle(Th.ink2).lineLimit(1)
+			Text(session.status).font(.ui(13, .medium)).foregroundStyle(Th.ink).lineLimit(1)
 			TimelineView(.periodic(from: .now, by: 1)) { context in
 				Text(session.startedAt.map { Words.duration(context.date.timeIntervalSince($0) * 1000) } ?? "")
-					.font(.jost(13)).foregroundStyle(Th.ink3)
+					.font(.ui(12)).monospacedDigit().foregroundStyle(Th.ink3)
 			}
 		}
 		.frame(height: 28).padding(.top, 4).padding(.bottom, 8)
@@ -667,11 +788,11 @@ private struct Loader: View {
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 12) {
-			UnevenRoundedRectangle(topLeadingRadius: 20, bottomLeadingRadius: 20).fill(Th.fill)
+			UnevenRoundedRectangle(topLeadingRadius: Th.messageCorner, bottomLeadingRadius: Th.messageCorner, bottomTrailingRadius: 3, topTrailingRadius: Th.messageCorner, style: .continuous).fill(Th.fill)
 				.frame(width: 320, height: 38).frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 4).padding(.bottom, 12)
-			Rectangle().fill(Th.fill).frame(height: 14)
-			Rectangle().fill(Th.fill).frame(height: 14)
-			GeometryReader { box in Rectangle().fill(Th.fill).frame(width: box.size.width * 0.58) }.frame(height: 14)
+			Capsule().fill(Th.fill).frame(height: 14)
+			Capsule().fill(Th.fill).frame(height: 14)
+			GeometryReader { box in Capsule().fill(Th.fill).frame(width: box.size.width * 0.58) }.frame(height: 14)
 		}
 		.opacity(shown ? 1 : 0)
 		.onAppear { withAnimation(Th.ease(0.3).delay(0.35)) { shown = true } }

@@ -56,6 +56,16 @@ enum Launch {
 		case let id?: if let plan = app.plans.first(where: { $0.rawValue == id }) { app.sheet = .plan(plan) }
 		default: break
 		}
+		// TH_DEMO_UNFOLD=1 opens each run of steps and its first step, and TH_DEMO_SAY sends a message.
+		guard env["TH_DEMO_UNFOLD"] != nil || env["TH_DEMO_SAY"] != nil else { return }
+		Task {
+			while !app.current.ready { try? await Task.sleep(for: .milliseconds(50)) }
+			if env["TH_DEMO_UNFOLD"] != nil { app.current.unfolded = Set(app.current.items.flatMap { item in [item.id] + item.steps.prefix(1).map(\.id) }) }
+			if let text = env["TH_DEMO_SAY"] {
+				app.current.draft = text
+				await app.current.send()
+			}
+		}
 		#endif
 	}
 }

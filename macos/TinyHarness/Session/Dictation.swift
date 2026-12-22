@@ -161,7 +161,7 @@ struct VoiceWave: View {
 		let recording = voice.phase == .recording
 		let label = recording ? "Recording" : "Transcribing"
 		if reduceMotion {
-			Text(label).font(.jost(14, 500)).lineLimit(1)
+			Text(label).font(.ui(13, .medium)).lineLimit(1)
 		} else {
 			let levels = voice.levels
 			Canvas { context, size in

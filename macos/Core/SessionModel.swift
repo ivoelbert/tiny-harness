@@ -76,6 +76,8 @@ struct Item: Identifiable, Equatable {
 	var macRequest: MacRequest?
 	// Messages between a session and a thread are not the person's, so they are not set in their blue.
 	var fromAgent = false
+	// The message went out as the one before it did, so its model and effort go without saying.
+	var usual = false
 	// Arrived while the person watched, so it animates in. History drawn while the session loads appears whole.
 	var fresh = false
 
@@ -707,6 +709,8 @@ final class SessionModel {
 		}
 	}
 
+	private var lastMeta: String? { items.last { $0.kind == .user && !$0.fromAgent }?.meta }
+
 	// Returns true only when this event confirms the message that started the local timer.
 	private func showMessage(_ event: [String: Any], followupId: String?) -> Bool {
 		// The optimistic send, the stored follow-up and a possible next turn all share one row.
@@ -734,6 +738,7 @@ final class SessionModel {
 		item.previews = previews
 		item.followupId = followupId
 		item.fromAgent = agent
+		item.usual = sender.isEmpty && item.meta == lastMeta
 		items.append(item)
 		return false
 	}
@@ -768,6 +773,7 @@ final class SessionModel {
 		var shown = make(.user, text: text, meta: app.meta(model, effort))
 		shown.previews = previews
 		shown.followupId = followupId
+		shown.usual = shown.meta == lastMeta
 		items.append(shown)
 		if followupId == nil {
 			status = branch == nil ? "Starting" : "Preparing workspace"

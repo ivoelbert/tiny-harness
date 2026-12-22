@@ -1,5 +1,4 @@
-// Writing to the agent: the composer, its menus, and messages waiting for a turn. The composer is paper with the
-// black edge. Its text is the system's own text view.
+// Writing to the agent: the composer, its menus, and messages waiting for a turn. Its text is the system's own text view.
 #if os(macOS)
 import AppKit
 #else
@@ -21,7 +20,7 @@ private struct DraftImage: View {
 				.accessibilityHidden(true)
 				.padding([.top, .trailing], 8)
 			Button(action: remove) { Icon(name: "x", size: 14, weight: 2.2) }
-				.buttonStyle(FloatingStyle(diameter: Th.phone ? 20 : 18, target: Th.phone ? Th.row : 22, visible: Th.phone || hovered || focused))
+				.buttonStyle(FloatingStyle(diameter: Th.phone ? 20 : 18, target: Th.phone ? Th.row : 22, visible: Th.phone || hovered || focused, solid: true))
 				.focused($focused)
 				.focusShape(Circle())
 				.offset(x: Th.phone ? 10 : 0, y: Th.phone ? -10 : 0)
@@ -57,7 +56,7 @@ struct Composer: View {
 				if session.draft.isEmpty {
 					// A phone has room for fewer words, and the composer must not grow to hold its own hint.
 					Text(session.running && session.ready ? "Send a follow-up" : Th.phone ? "Ask the agent to build or fix something" : "Ask the agent to build, fix, or explore something")
-						.font(.geist(Th.text)).foregroundStyle(Th.ink3).lineLimit(1).frame(height: Th.messageLine).padding(.top, 2)
+						.font(.text(Th.text)).foregroundStyle(Th.ink3).lineLimit(1).frame(height: Th.messageLine).padding(.top, 2)
 						.allowsHitTesting(false).accessibilityHidden(true)
 				}
 				// Only the session on show answers a request to write. An iPhone keeps the screens under it alive.
@@ -78,7 +77,7 @@ struct Composer: View {
 					if voice.phase == .recording || voice.phase == .transcribing {
 						VoiceWave(voice: voice).frame(maxWidth: .infinity, alignment: .leading)
 					} else {
-						Text(voice.label).font(.jost(14, 500)).lineLimit(1)
+						Text(voice.label).font(.ui(13, .medium)).lineLimit(1)
 						Spacer(minLength: 0)
 					}
 				}
@@ -96,7 +95,7 @@ struct Composer: View {
 				}
 				if session.ready && session.running {
 					Button { Task { await session.stop() } } label: {
-						RoundedRectangle(cornerRadius: 2.5).frame(width: 12, height: 12)
+						RoundedRectangle(cornerRadius: 2).frame(width: 10, height: 10)
 					}
 					.buttonStyle(ActStyle(stop: true))
 					.disabled(session.id == nil || (session.sending && !session.started) || session.stopping)
@@ -105,14 +104,14 @@ struct Composer: View {
 					.accessibilityIdentifier("stop")
 					.padding(.trailing, 4)
 				}
-				Button { Task { await session.send() } } label: { Icon(name: "arrow-up", size: 17, weight: 2.4) }
+				Button { Task { await session.send() } } label: { Icon(name: "arrow-up", size: 16, weight: 2.4) }
 					.buttonStyle(ActStyle(stop: false))
 					.disabled(session.dictating || !session.ready || session.sending || session.stopping || !session.hasDraft || session.planUnavailable)
 					.help("Send (Return)")
 					.accessibilityLabel("Send")
 					.accessibilityIdentifier("act")
 			}
-			.padding(.leading, -6)
+			.padding(.leading, -8)
 			// A project's servers load the first time one of its sessions needs them.
 			.task(id: app.mcp.scope(of: session)) { await app.mcp.ensure(app.mcp.scope(of: session)) }
 		}
@@ -123,14 +122,17 @@ struct Composer: View {
 		.onChange(of: shell.dictationRequest) {
 			if app.current === session && !session.sending { voice.toggle(session, in: app) }
 		}
-		.padding(.top, 12).padding(.trailing, 12).padding(.bottom, 10).padding(.leading, 16)
-		.background(Th.surface)
-		.edge()
-		// Focus shows as the person's blue, a bar under the composer.
-		.background(Th.blueMark.offset(y: focused ? 4 : 0))
+		.padding(.top, 13).padding(.trailing, 9).padding(.bottom, 9).padding(.leading, 18)
+		// Focus shows as the person's blue, in the edge.
+		.card(corner: Th.composerCorner, line: focused ? Th.blueMark.opacity(0.55) : Th.fillStrong)
+		.background {
+			RoundedRectangle(cornerRadius: Th.composerCorner, style: .continuous).fill(Th.surface)
+				.shadow(color: .black.opacity(0.07), radius: 14, y: 5).shadow(color: .black.opacity(0.04), radius: 2, y: 1)
+		}
 		.animation(Th.ease(0.2), value: focused)
-		.frame(maxWidth: Th.column)
-		.padding(.horizontal, Th.phone ? 10 : 28).padding(.bottom, Th.phone ? 10 : 20)
+		// Its words begin where the conversation's do, so its edge stands a little outside them.
+		.frame(maxWidth: Th.column + (Th.phone ? 0 : 36))
+		.padding(.horizontal, Th.phone ? 10 : Th.gutter - 18).padding(.bottom, Th.phone ? 10 : 18)
 		.frame(maxWidth: .infinity)
 	}
 }
@@ -146,14 +148,14 @@ struct QueuedMessages: View {
 				ForEach(session.queued) { message in
 					HStack(spacing: 10) {
 						Text(message.fromAgent ? "Queued by agent" : "Queued")
-							.font(.jost(12.5, 600)).foregroundStyle(Th.ink2).fixedSize()
+							.font(.ui(11.5, .semibold)).foregroundStyle(Th.ink2).fixedSize()
 						if !message.previews.isEmpty {
 							HStack(spacing: 4) {
 								ForEach(message.previews) { ImagePreview(picture: $0, side: 24) }
 							}
 						}
 						Text(message.text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
-							.font(.geist(Th.text)).lineLimit(1).truncationMode(.tail)
+							.font(.text(Th.text)).lineLimit(1).truncationMode(.tail)
 							.frame(maxWidth: .infinity, alignment: .leading)
 							.help("\(message.text)\n\(message.meta)")
 						Button { Task { await session.cancelQueued(message.id) } } label: { Icon(name: "x") }
@@ -170,9 +172,9 @@ struct QueuedMessages: View {
 		.scrollBounceBehavior(.basedOnSize)
 		.defaultScrollAnchor(.bottom)
 		.frame(height: 34 * CGFloat(min(session.queued.count, 3)))
-		.background(Th.fill)
-		.frame(maxWidth: Th.column)
-		.padding(.horizontal, Th.phone ? 10 : 28)
+		.background(Th.fill, in: RoundedRectangle(cornerRadius: Th.card, style: .continuous))
+		.frame(maxWidth: Th.column + (Th.phone ? 0 : 36))
+		.padding(.horizontal, Th.phone ? 10 : Th.gutter - 18).padding(.bottom, 6)
 	}
 }
 
@@ -250,14 +252,14 @@ struct ComposerText: NSViewRepresentable {
 		let style = NSMutableParagraphStyle()
 		style.minimumLineHeight = Th.messageLine
 		style.maximumLineHeight = Th.messageLine
-		let font = Fonts.native("Geist", Th.text, 400)
+		let font = Fonts.text(Th.text)
 		field.font = font
 		field.defaultParagraphStyle = style
 		// The letters stand in the middle of their line, as the placeholder's do.
 		field.typingAttributes = [.font: font, .paragraphStyle: style, .foregroundColor: Th.Native.ink, .baselineOffset: (Th.messageLine - (font.ascender - font.descender + font.leading)) / 2]
 		field.textColor = Th.Native.ink
-		field.insertionPointColor = Th.Native.ink
-		field.selectedTextAttributes = [.backgroundColor: Th.Native.yellow, .foregroundColor: Th.Native.black]
+		field.insertionPointColor = Th.Native.blueMark
+		field.selectedTextAttributes = [.backgroundColor: Th.Native.selection]
 		field.string = text
 		field.setAccessibilityLabel("Message")
 		field.setAccessibilityIdentifier("composer")
@@ -403,9 +405,9 @@ struct ComposerText: UIViewRepresentable {
 		field.smartDashesType = .no
 		field.textContainerInset = UIEdgeInsets(top: 2, left: 0, bottom: 2, right: 0)
 		field.textContainer.lineFragmentPadding = 0
-		field.font = Fonts.native("Geist", Th.text, 400)
+		field.font = Fonts.text(Th.text)
 		field.textColor = Th.Native.ink
-		field.tintColor = Th.Native.ink
+		field.tintColor = Th.Native.blueMark
 		field.text = text
 		coordinator.dress(field)
 		field.accessibilityLabel = "Message"
@@ -440,7 +442,7 @@ struct ComposerText: UIViewRepresentable {
 			let style = NSMutableParagraphStyle()
 			style.minimumLineHeight = Th.messageLine
 			style.maximumLineHeight = Th.messageLine
-			let font = Fonts.native("Geist", Th.text, 400)
+			let font = Fonts.text(Th.text)
 			let attributes: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: style, .foregroundColor: Th.Native.ink, .baselineOffset: (Th.messageLine - (font.ascender - font.descender + font.leading)) / 2]
 			field.textStorage.addAttributes(attributes, range: NSRange(location: 0, length: field.textStorage.length))
 			field.typingAttributes = attributes
@@ -481,11 +483,11 @@ private struct ModelChip: View {
 				ViewThatFits(in: .horizontal) {
 					HStack(spacing: 6) {
 						Text(session.modelName)
-						Text(effort.name).font(.jost(13.5)).foregroundStyle(Th.ink2)
+						Text(effort.name).font(.ui(12.5)).foregroundStyle(Th.ink2)
 					}
 					HStack(spacing: 6) {
 						Text(session.modelName).lineLimit(1)
-						Text(effort.label).font(.jost(13.5)).foregroundStyle(Th.ink2).fixedSize()
+						Text(effort.label).font(.ui(12.5)).foregroundStyle(Th.ink2).fixedSize()
 					}
 				}
 				Icon(name: "chevron-down", size: 14).foregroundStyle(Th.ink3)
@@ -513,7 +515,7 @@ private struct ModelMenu: View {
 				Button { app.choose(model: option.value, effort: session.effort) } label: {
 					HStack(spacing: 6) {
 						VStack(alignment: .leading, spacing: 1) {
-							Text(option.label).font(.jost(14, chosen ? 600 : 400))
+							Text(option.label).font(.ui(13, chosen ? .semibold : .regular))
 							if !compact { MenuHint(text: option.hint) }
 						}
 						Spacer(minLength: 0)
@@ -558,7 +560,7 @@ private struct ModelMenu: View {
 					}
 				}
 				.padding(.horizontal, 4).padding(.top, 2)
-				Text(efforts[level].hint).font(.jost(12.5)).foregroundStyle(Th.ink3).padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
+				Text(efforts[level].hint).font(.ui(11.5)).foregroundStyle(Th.ink3).padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
 			}
 		}
 	}
@@ -576,7 +578,7 @@ private struct EffortStepStyle: ButtonStyle {
 					.fill(chosen ? Th.red : below ? Th.ink : state.lit ? Th.ink3 : Th.fillStrong)
 					.frame(maxWidth: 36).frame(height: CGFloat(index + 1) * 6)
 					.frame(height: 30, alignment: .bottom)
-				label.font(.jost(12, chosen ? 600 : 400)).foregroundStyle(chosen || state.lit ? Th.ink : Th.ink3)
+				label.font(.ui(11, chosen ? .semibold : .regular)).foregroundStyle(chosen || state.lit ? Th.ink : Th.ink3)
 			}
 			.padding(.top, 6).padding(.bottom, 4)
 			.frame(maxWidth: .infinity)
@@ -611,7 +613,7 @@ extension PopoverAttachmentAnchor {
 struct MenuLabel: View {
 	let text: String
 	var body: some View {
-		Text(text.lowercased()).font(.jost(12.5, 600)).lineLimit(2)
+		Text(text.sentence).foregroundStyle(Th.ink3).font(.ui(11.5, .semibold)).lineLimit(2)
 			.fixedSize(horizontal: false, vertical: true)
 			.padding(.horizontal, 10).padding(.vertical, 6)
 			.accessibilityAddTraits(.isHeader)
@@ -621,7 +623,7 @@ struct MenuLabel: View {
 // The quiet second line of a menu row.
 struct MenuHint: View {
 	let text: String
-	var body: some View { Text(text).font(.jost(12.5)).foregroundStyle(Th.ink3) }
+	var body: some View { Text(text).font(.ui(11.5)).foregroundStyle(Th.ink3) }
 }
 
 struct ChosenMark: View {
@@ -722,7 +724,7 @@ private struct ConnectionsMenu: View {
 			.frame(maxHeight: 320)
 			.fixedSize(horizontal: false, vertical: true)
 			Text("Switch off connections when the agent reads content you don’t trust.")
-				.font(.jost(12.5)).lineSpacing(2).foregroundStyle(Th.ink3)
+				.font(.ui(11.5)).lineSpacing(2).foregroundStyle(Th.ink3)
 				.fixedSize(horizontal: false, vertical: true)
 				.padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
 			MenuRule()
@@ -747,11 +749,11 @@ private struct ActStyle: ButtonStyle {
 			let color: Color = stop ? Th.red : state.enabled ? Th.blueMark : Th.fillStrong
 			label
 				.foregroundStyle(state.enabled || stop ? Th.white : Th.ink3)
-				.frame(width: 34, height: 34)
-				.background(RoundedRectangle(cornerRadius: stop ? 0 : 17).fill(state.down ? color.mix(with: Th.black, by: 0.28) : state.lit ? color.mix(with: Th.black, by: 0.14) : color))
+				.frame(width: 30, height: 30)
+				.background(RoundedRectangle(cornerRadius: stop ? 8 : 15, style: stop ? .continuous : .circular).fill(state.down ? color.mix(with: Th.black, by: 0.28) : state.lit ? color.mix(with: Th.black, by: 0.14) : color))
 				.opacity(stop && !state.enabled ? 0.6 : 1)
 				.scaleEffect(state.down ? 0.94 : 1)
-				.focusShape(RoundedRectangle(cornerRadius: stop ? 0 : 17))
+				.focusShape(RoundedRectangle(cornerRadius: stop ? 8 : 15))
 		}
 		.makeBody(configuration: configuration)
 	}

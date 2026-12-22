@@ -47,7 +47,7 @@ struct SignInView: View {
 			Logo(size: 32).padding(.bottom, 10)
 			Headline(text: "sign in to tiny-harness", size: Th.phone ? 34 : 40)
 			Text("Coding agents in the cloud, on your own plan.")
-				.font(.jost(15)).foregroundStyle(Th.ink2)
+				.font(.ui(14)).foregroundStyle(Th.ink2)
 				.padding(.top, -2).padding(.bottom, 14)
 			if let error = app.signInError {
 				Problem(text: error).transition(.opacity).accessibilityIdentifier("sign-in-error")
@@ -71,7 +71,7 @@ struct SignInView: View {
 			.disabled(app.signingInWith != nil)
 			if app.providers.isEmpty {
 				Text("Sign-in is unavailable. Contact the owner for help.")
-					.font(.jost(13.5)).foregroundStyle(Th.ink2)
+					.font(.ui(12.5)).foregroundStyle(Th.ink2)
 			}
 		}
 		.padding(.vertical, 32).padding(.horizontal, 24)
@@ -81,17 +81,16 @@ struct SignInView: View {
 	}
 }
 
-// The way in: paper with the black edge, which turns the agent's yellow under the pointer.
+// The way in, which turns the agent's yellow under the pointer.
 private struct ProviderStyle: ButtonStyle {
 	func makeBody(configuration: Configuration) -> some View {
 		ControlStyle { label, state in
 			label
-				.font(.jost(14.5, 600))
+				.font(.ui(13, .semibold))
 				.foregroundStyle(state.lit || state.down ? Th.black : Th.ink)
 				.frame(height: 44)
-				.background(state.down ? Th.yellow.mix(with: Th.black, by: 0.12) : state.lit ? Th.yellow : Th.surface)
-				.edge()
-				.offset(y: state.down ? 1 : 0)
+				.card(state.down ? Th.yellow.mix(with: Th.black, by: 0.12) : state.lit ? Th.yellow : Th.surface, corner: Th.card, line: state.lit || state.down ? .clear : Th.fillStrong)
+				.focusShape(RoundedRectangle(cornerRadius: Th.card, style: .continuous))
 		}
 		.makeBody(configuration: configuration)
 	}

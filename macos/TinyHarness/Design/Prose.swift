@@ -45,12 +45,26 @@ struct ProseText: NSViewRepresentable {
 	}
 }
 
+// Rounds the block of color behind code in a line, which the text system draws as a bare rectangle as tall as the line.
+private final class ProseLayout: NSLayoutManager {
+	override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count: Int, forCharacterRange charRange: NSRange, color: NSColor) {
+		guard textStorage?.attribute(.backgroundColor, at: charRange.location, effectiveRange: nil) as? NSColor === Th.Native.fill, color != Th.Native.selection else {
+			return super.fillBackgroundRectArray(rectArray, count: count, forCharacterRange: charRange, color: color)
+		}
+		color.setFill()
+		for index in 0 ..< count {
+			let box = rectArray[index].insetBy(dx: -2, dy: 2)
+			NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4).fill()
+		}
+	}
+}
+
 final class ProseTextView: NSTextView {
 	weak var app: AppModel?
 	static func make() -> ProseTextView {
 		// TextKit 1, whose layout manager says exactly how much room the text used.
 		let storage = NSTextStorage()
-		let layout = NSLayoutManager()
+		let layout = ProseLayout()
 		let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
 		container.lineFragmentPadding = 0
 		layout.addTextContainer(container)
@@ -65,8 +79,8 @@ final class ProseTextView: NSTextView {
 		view.isAutomaticLinkDetectionEnabled = false
 		view.displaysLinkToolTips = true
 		// Yellow is the agent's color, and what is selected is its words.
-		view.selectedTextAttributes = [.backgroundColor: Th.Native.yellow, .foregroundColor: Th.Native.black]
-		view.linkTextAttributes = [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: Th.Native.red, .cursor: NSCursor.pointingHand]
+		view.selectedTextAttributes = [.backgroundColor: Th.Native.selection]
+		view.linkTextAttributes = [.foregroundColor: Th.Native.blueMark, .cursor: NSCursor.pointingHand]
 		view.setContentHuggingPriority(.defaultLow, for: .horizontal)
 		return view
 	}
@@ -75,7 +89,7 @@ final class ProseTextView: NSTextView {
 		guard let container = textContainer, let layout = layoutManager else { return .zero }
 		if container.size.width != width { container.size = CGSize(width: width, height: .greatestFiniteMagnitude) }
 		layout.ensureLayout(for: container)
-		return layout.usedRect(for: container).size
+		return layout.size(of: container)
 	}
 
 	// The text container follows the width SwiftUI settles on.
@@ -156,7 +170,7 @@ final class ProseTextView: UITextView, UITextViewDelegate {
 		view.dataDetectorTypes = []
 		view.adjustsFontForContentSizeCategory = false
 		view.delegate = view
-		view.linkTextAttributes = [.foregroundColor: Th.Native.ink, .underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: Th.Native.red]
+		view.linkTextAttributes = [.foregroundColor: Th.Native.blueMark]
 		view.setContentHuggingPriority(.defaultLow, for: .horizontal)
 		view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 		return view
@@ -165,11 +179,28 @@ final class ProseTextView: UITextView, UITextViewDelegate {
 	func used(in width: CGFloat) -> CGSize {
 		if textContainer.size.width != width { textContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude) }
 		layoutManager.ensureLayout(for: textContainer)
-		return layoutManager.usedRect(for: textContainer).size
+		return layoutManager.size(of: textContainer)
 	}
 }
 
 #endif
+
+private extension NSLayoutManager {
+	// The room the text takes. A line's break counts as reaching the container's far edge, and usedRect(for:) can answer
+	// with the whole container too, so a two-word message was as wide as a long one and a block of code had a canvas
+	// without end to scroll across. The widest line is asked for instead, without its break.
+	func size(of container: NSTextContainer) -> CGSize {
+		guard let text = textStorage?.string as NSString? else { return .zero }
+		var width: CGFloat = 0
+		enumerateLineFragments(forGlyphRange: glyphRange(for: container)) { _, _, _, glyphs, _ in
+			var letters = self.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+			while letters.length > 0, [10, 13, 0x2028, 0x2029].contains(text.character(at: NSMaxRange(letters) - 1)) { letters.length -= 1 }
+			guard letters.length > 0 else { return }
+			width = max(width, self.boundingRect(forGlyphRange: self.glyphRange(forCharacterRange: letters, actualCharacterRange: nil), in: container).maxX)
+		}
+		return CGSize(width: width, height: usedRect(for: container).height)
+	}
+}
 
 // ---- Markdown as attributed text ----
 
@@ -236,17 +267,17 @@ enum Prose {
 		return NSAttributedString(string: text, attributes: attributes)
 	}
 
-	static func inline(_ nodes: [Inline], size: CGFloat, weight: CGFloat = 400, color: NativeColor, slanted: Bool = false, struck: Bool = false, into out: NSMutableAttributedString) {
+	static func inline(_ nodes: [Inline], size: CGFloat, weight: NativeFont.Weight = .regular, color: NativeColor, slanted: Bool = false, struck: Bool = false, into out: NSMutableAttributedString) {
 		for node in nodes {
 			switch node {
 			case .text(let text):
-				var attributes: [NSAttributedString.Key: Any] = [.font: Fonts.native("Geist", size, weight, slanted: slanted), .foregroundColor: color]
+				var attributes: [NSAttributedString.Key: Any] = [.font: Fonts.text(size, weight, slanted: slanted), .foregroundColor: color]
 				if struck { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
 				out.append(NSAttributedString(string: text, attributes: attributes))
 			case .code(let text):
 				// Code in a line is a point smaller than the words around it, as a step's command is beside its name.
-				out.append(NSAttributedString(string: text, attributes: [.font: Fonts.native("Geist Mono", size - 1, 400), .foregroundColor: color, .backgroundColor: Th.Native.fill]))
-			case .strong(let children): inline(children, size: size, weight: 650, color: color, slanted: slanted, struck: struck, into: out)
+				out.append(NSAttributedString(string: text, attributes: [.font: Fonts.mono(size - 1.5), .foregroundColor: color, .backgroundColor: Th.Native.fill]))
+			case .strong(let children): inline(children, size: size, weight: .semibold, color: color, slanted: slanted, struck: struck, into: out)
 			case .em(let children): inline(children, size: size, weight: weight, color: color, slanted: true, struck: struck, into: out)
 			case .strike(let children): inline(children, size: size, weight: weight, color: color, slanted: slanted, struck: true, into: out)
 			case .link(let children, let href):
@@ -257,18 +288,33 @@ enum Prose {
 		}
 	}
 
+	// Code in its colors. Blue, red, and the rest say what kind of word it is, and the code itself stays ink.
+	static func code(_ text: String, lang: String) -> NSAttributedString {
+		let out = NSMutableAttributedString(attributedString: plain(text, font: Fonts.mono(Th.code), color: Th.Native.ink, height: Th.codeLine))
+		for (range, kind) in CodeColors.marks(text, lang: lang) {
+			let color = switch kind {
+			case .comment: Th.Native.ink3
+			case .string, .removed: Th.Native.danger
+			case .number: Th.Native.amber
+			case .keyword, .added: Th.Native.blueMark
+			}
+			out.addAttribute(.foregroundColor, value: color, range: range)
+		}
+		return out
+	}
+
 	// One paragraph of the running text. `gap` is the space above it, which the first paragraph of a piece drops.
-	private static func paragraph(_ nodes: [Inline], size: CGFloat, weight: CGFloat = 400, tone: Tone, height: CGFloat, gap: CGFloat, indent: CGFloat = 0, marker: String? = nil, into out: NSMutableAttributedString) {
+	private static func paragraph(_ nodes: [Inline], size: CGFloat, weight: NativeFont.Weight = .regular, tone: Tone, height: CGFloat, gap: CGFloat, indent: CGFloat = 0, marker: String? = nil, into out: NSMutableAttributedString) {
 		let start = out.length
 		if start > 0 { out.append(NSAttributedString(string: "\n")) }
 		let body = NSMutableAttributedString()
 		if let marker {
-			body.append(NSAttributedString(string: marker + "\t", attributes: [.font: Fonts.native("Geist", size, marker == "▪" ? 400 : 600), .foregroundColor: tone.ink]))
+			body.append(NSAttributedString(string: marker + "\t", attributes: [.font: marker == "▪" ? Fonts.text(size) : .monospacedDigitSystemFont(ofSize: size, weight: .medium), .foregroundColor: marker == "▪" ? tone.ink : Th.Native.ink3]))
 		}
 		inline(nodes, size: size, weight: weight, color: tone.ink, into: body)
 		// A line break inside a paragraph stays in the paragraph, so its spacing applies once.
 		body.mutableString.replaceOccurrences(of: "\n", with: "\u{2028}", range: NSRange(location: 0, length: body.length))
-		let font = Fonts.native("Geist", size, weight)
+		let font = Fonts.text(size, weight)
 		body.addAttributes(style(font, height: height, before: start > 0 ? gap : 0, indent: indent, hang: marker == nil ? 0 : 22), range: NSRange(location: 0, length: body.length))
 		out.append(body)
 	}
@@ -287,7 +333,7 @@ enum Prose {
 				paragraph(nodes, size: size, tone: tone, height: Th.textLine, gap: 10, into: running)
 			case .heading(let level, let nodes):
 				let big: CGFloat = level == 1 ? size + 5 : level == 2 ? size + 2 : size
-				paragraph(nodes, size: big, weight: 650, tone: tone, height: (big * 1.3).rounded(), gap: 20, into: running)
+				paragraph(nodes, size: big, weight: .semibold, tone: tone, height: (big * 1.3).rounded(), gap: 20, into: running)
 			case .list(let ordered, let items):
 				var counts: [Int: Int] = [:]
 				for (index, item) in items.enumerated() {
@@ -333,7 +379,7 @@ private struct PartsView: View {
 	let parts: [Prose.Part]
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 12) {
+		VStack(alignment: .leading, spacing: 14) {
 			ForEach(parts.indices, id: \.self) { index in
 				switch parts[index] {
 				case .text(let text): ProseText(text: text, maxWidth: Th.measure)
@@ -342,7 +388,7 @@ private struct PartsView: View {
 				case .quote(let inner):
 					PartsView(parts: inner)
 						.padding(.leading, 16).padding(.vertical, 2)
-						.overlay(alignment: .leading) { Rectangle().fill(Th.blueMark).frame(width: 4) }
+						.overlay(alignment: .leading) { Capsule().fill(Th.yellow).frame(width: 3) }
 				case .rule: Rectangle().fill(Th.line).frame(height: 1).padding(.vertical, 10)
 				}
 			}
@@ -358,17 +404,20 @@ private struct CodeBlock: View {
 	var body: some View {
 		VStack(alignment: .leading, spacing: 0) {
 			HStack(spacing: 8) {
-				Text(lang.isEmpty ? "text" : lang.lowercased()).font(.jost(12.5, 600)).foregroundStyle(Th.ink2)
+				Text(lang.isEmpty ? "text" : lang.lowercased()).font(.ui(11.5, .medium)).foregroundStyle(Th.ink3)
 				Spacer()
 				CopyButton(text: text)
 			}
-			.padding(.leading, 14).padding(.trailing, 4).frame(height: 32)
+			.padding(.leading, 14).padding(.trailing, 5).frame(height: 34)
 			ScrollView(.horizontal) {
-				ProseText(text: Prose.plain(text, font: Fonts.native("Geist Mono", Th.code, 400), color: Th.Native.ink, height: Th.codeLine))
-					.padding(.horizontal, 14).padding(.top, 2).padding(.bottom, 12)
+				ProseText(text: Prose.code(text, lang: lang))
+					.padding(.horizontal, 14).padding(.bottom, 13)
 			}
+			.scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+			.scrollIndicators(.automatic)
 		}
 		.background(Th.codeBg)
+		.framed(corner: Th.card)
 	}
 }
 
@@ -380,21 +429,22 @@ private struct TableBlock: View {
 	var body: some View {
 		ScrollView(.horizontal) {
 			Grid(alignment: .topLeading, horizontalSpacing: 24, verticalSpacing: 0) {
-				GridRow { ForEach(head.indices, id: \.self) { cell(head[$0], weight: 650) } }
+				GridRow { ForEach(head.indices, id: \.self) { cell(head[$0], weight: .semibold) } }
 				ForEach(rows.indices, id: \.self) { r in
 					Rectangle().fill(Th.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
-					GridRow { ForEach(head.indices, id: \.self) { c in cell(c < rows[r].count ? rows[r][c] : [], weight: 400) } }
+					GridRow { ForEach(head.indices, id: \.self) { c in cell(c < rows[r].count ? rows[r][c] : [], weight: .regular) } }
 				}
 			}
 			.fixedSize()
 		}
+		.scrollBounceBehavior(.basedOnSize, axes: .horizontal)
 	}
 
 	// A cell wraps past 320 points, so one long cell does not stretch its column across the whole table.
-	private func cell(_ nodes: [Inline], weight: CGFloat) -> some View {
+	private func cell(_ nodes: [Inline], weight: NativeFont.Weight) -> some View {
 		let text = NSMutableAttributedString()
 		Prose.inline(nodes, size: Th.text, weight: weight, color: Th.Native.ink, into: text)
-		text.addAttributes(Prose.style(Fonts.native("Geist", Th.text, weight), height: Th.messageLine), range: NSRange(location: 0, length: text.length))
+		text.addAttributes(Prose.style(Fonts.text(Th.text, weight), height: Th.messageLine), range: NSRange(location: 0, length: text.length))
 		return ProseText(text: text, maxWidth: 320, hugs: true).padding(.vertical, 6)
 	}
 }

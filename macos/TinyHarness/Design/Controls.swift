@@ -64,18 +64,20 @@ struct PaperButtonStyle: ButtonStyle {
 				label
 				if busy { Spinner(size: 9) }
 			}
-			.font(.jost(height < 32 ? 13 : 14, 600))
+			.font(.ui(height < 32 ? 12 : 13, .medium))
 			.lineLimit(1)
 			.foregroundStyle(foreground(state))
 			.padding(.horizontal, height < 32 ? 10 : 14)
 			.frame(height: height)
-			.background(background(state))
-			.overlay { if kind == .plain { Rectangle().strokeBorder(Th.ink, lineWidth: 2) } }
+			.background(background(state), in: corner)
+			.overlay { if kind == .plain { corner.strokeBorder(Th.fillStrong, lineWidth: 1) } }
 			.opacity(state.enabled ? 1 : 0.45)
-			.offset(y: state.down ? 1 : 0)
+			.focusShape(corner)
 		}
 		.makeBody(configuration: configuration)
 	}
+
+	private var corner: RoundedRectangle { RoundedRectangle(cornerRadius: Th.control, style: .continuous) }
 
 	private func foreground(_ state: ControlState) -> Color {
 		switch kind {
@@ -113,8 +115,9 @@ struct MarkButtonStyle: ButtonStyle {
 			label
 				.foregroundStyle(state.lit || state.down ? Th.ink : Th.ink2)
 				.frame(width: size, height: size)
-				.background(state.down ? Th.fillStrong : state.lit ? Th.fill : .clear)
+				.background(state.down ? Th.fillStrong : state.lit ? Th.fill : .clear, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
 				.opacity(state.enabled ? 1 : 0.4)
+				.focusShape(RoundedRectangle(cornerRadius: Th.control, style: .continuous))
 		}
 		.makeBody(configuration: configuration)
 	}
@@ -134,13 +137,14 @@ struct ChipStyle: ButtonStyle {
 	func makeBody(configuration: Configuration) -> some View {
 		ControlStyle(active: active) { label, state in
 			label
-				.font(.jost(13.5, 500))
+				.font(.ui(12.5, .medium))
 				.lineLimit(1)
 				.foregroundStyle(tone)
 				.padding(.horizontal, 8)
 				.frame(height: Th.chip)
-				.background(state.down ? Th.fillStrong : state.lit ? Th.fill : .clear)
+				.background(state.down ? Th.fillStrong : state.lit ? Th.fill : .clear, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
 				.opacity(state.enabled ? 1 : 0.45)
+				.focusShape(RoundedRectangle(cornerRadius: Th.control, style: .continuous))
 		}
 		.makeBody(configuration: configuration)
 	}
@@ -186,11 +190,11 @@ struct MenuRowStyle: ButtonStyle {
 	func makeBody(configuration: Configuration) -> some View {
 		ControlStyle { label, state in
 			label
-				.font(.jost(14))
+				.font(.ui(13))
 				.foregroundStyle(state.enabled ? (danger ? Th.danger : Th.ink) : Th.ink3)
 				.padding(.horizontal, 10).padding(.vertical, 6)
 				.frame(maxWidth: .infinity, minHeight: Th.row, alignment: .leading)
-				.background(state.down ? (danger ? Th.danger.opacity(0.2) : Th.fillStrong) : state.lit ? (danger ? Th.dangerSoft : Th.fill) : .clear)
+				.background(state.down ? (danger ? Th.danger.opacity(0.2) : Th.fillStrong) : state.lit ? (danger ? Th.dangerSoft : Th.fill) : .clear, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
 		}
 		.makeBody(configuration: configuration)
 	}
@@ -204,13 +208,13 @@ extension ButtonStyle where Self == MenuRowStyle {
 // ---- A link in the harness's own words ----
 
 struct LinkStyle: ButtonStyle {
-	var tone = Th.ink
+	var tone = Th.blueMark
 
 	func makeBody(configuration: Configuration) -> some View {
 		ControlStyle { label, state in
 			label
 				.foregroundStyle(state.enabled ? tone : Th.ink3)
-				.underline(true, color: state.lit || state.down ? Th.ink : Th.red)
+				.underline(state.lit || state.down)
 				.opacity(state.down ? 0.6 : 1)
 		}
 		.makeBody(configuration: configuration)
@@ -223,23 +227,7 @@ extension ButtonStyle where Self == LinkStyle {
 	static var paperLink: LinkStyle { LinkStyle() }
 }
 
-// ---- A card that lifts: a hard black block appears behind it under the pointer ----
-
-struct LiftStyle: ButtonStyle {
-	func makeBody(configuration: Configuration) -> some View {
-		ControlStyle { label, state in
-			let lift: CGFloat = state.down ? 0 : state.lit ? 2 : 0
-			label
-				.background(Th.ink.offset(x: lift * 2, y: lift * 2))
-				.offset(x: -lift, y: -lift)
-		}
-		.makeBody(configuration: configuration)
-	}
-}
-
-extension ButtonStyle where Self == LiftStyle {
-	static var lift: LiftStyle { LiftStyle() }
-}
+// ---- A picture that opens ----
 
 struct ImagePreviewStyle: ButtonStyle {
 	func makeBody(configuration: Configuration) -> some View {
@@ -250,23 +238,33 @@ struct ImagePreviewStyle: ButtonStyle {
 	}
 }
 
-// ---- A round button that floats over the content, such as the one that scrolls to the newest output ----
+// ---- A round button that floats over the content ----
 
+// `solid` is the small dark one on a picture, which has to show on anything. The other, which goes to the newest
+// output, is the paper's own, lifted by a soft shadow.
 struct FloatingStyle: ButtonStyle {
 	var diameter: CGFloat = 32
 	var target: CGFloat? = nil
 	var visible = true
+	var solid = false
 
 	func makeBody(configuration: Configuration) -> some View {
 		ControlStyle { label, state in
 			label
-				.foregroundStyle(Th.bg)
+				.foregroundStyle(solid ? Th.bg : Th.ink)
 				.frame(width: diameter, height: diameter)
-				.background(Circle().fill(state.down ? Th.ink2 : Th.ink))
-				.offset(y: state.down ? 0 : state.lit ? -1 : 0)
+				.background {
+					if solid { Circle().fill(state.down ? Th.ink2 : Th.ink) }
+					else {
+						Circle().fill(state.down ? Th.fillStrong : state.lit ? Th.fill : Th.surface)
+							.overlay(Circle().strokeBorder(Th.line, lineWidth: 1))
+							.shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+					}
+				}
 				.opacity(visible ? 1 : 0)
 				.frame(minWidth: target, minHeight: target)
 				.contentShape(Circle())
+				.focusShape(Circle())
 		}
 		.makeBody(configuration: configuration)
 	}
@@ -278,13 +276,13 @@ extension ButtonStyle where Self == FloatingStyle {
 
 // ---- A switch on paper ----
 
-// A circle that slides along a square track, which is the person's blue when it is on.
+// A circle that slides along a track, which is the person's blue when it is on.
 struct SwitchMark: View {
 	let on: Bool
 	var body: some View {
 		ZStack(alignment: on ? .trailing : .leading) {
-			Rectangle().fill(on ? Th.blueMark : Th.fillStrong)
-			Circle().fill(Th.white).frame(width: 12, height: 12).padding(3)
+			Capsule().fill(on ? Th.blueMark : Th.fillStrong)
+			Circle().fill(Th.white).frame(width: 14, height: 14).padding(2)
 		}
 		.frame(width: 30, height: 18)
 		.animation(Th.spring(0.25), value: on)
@@ -310,9 +308,9 @@ struct PaperSwitchStyle: ToggleStyle {
 		}
 		.buttonStyle(ControlStyle { label, state in
 			label
-				.font(.jost(row ? 14 : 13.5, 500))
+				.font(.ui(row ? 13 : 12.5))
 				.padding(.horizontal, row ? 10 : 8).frame(maxWidth: row ? .infinity : nil, minHeight: row ? Th.row : Th.chip)
-				.background(state.down ? Th.fillStrong : state.lit ? Th.fill : .clear)
+				.background(state.down ? Th.fillStrong : state.lit ? Th.fill : .clear, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
 				.opacity(state.enabled ? 1 : 0.5)
 		})
 		.accessibilityAddTraits(.isToggle)
@@ -327,26 +325,25 @@ extension ToggleStyle where Self == PaperSwitchStyle {
 
 // ---- Small pieces on paper ----
 
-// A heading the harness writes itself: lowercase, as Bayer set them.
+// A heading over a list.
 struct SectionLabel: View {
 	let text: String
 	var body: some View {
-		Text(text.lowercased()).font(.jost(12.5, 600)).foregroundStyle(Th.ink3).accessibilityAddTraits(.isHeader)
+		Text(text.sentence).font(.ui(11.5, .semibold)).foregroundStyle(Th.ink3).accessibilityAddTraits(.isHeader)
 	}
 }
 
-// What went wrong, where it went wrong: a red rule and the words.
+// What went wrong, where it went wrong: a red square and the words.
 struct Problem: View {
 	let text: String
 	var body: some View {
 		HStack(alignment: .top, spacing: 10) {
-			Icon(name: "alert").foregroundStyle(Th.danger).padding(.top, 2)
-			Text(text).font(.jost(14)).foregroundStyle(Th.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+			Mark(.failed, size: 16).padding(.top, 1)
+			Text(text).font(.ui(13)).foregroundStyle(Th.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
 			Spacer(minLength: 0)
 		}
 		.padding(.vertical, 12).padding(.horizontal, 14)
-		.background(Th.dangerSoft)
-		.overlay(alignment: .leading) { Rectangle().fill(Th.danger).frame(width: 4) }
+		.background(Th.dangerSoft, in: RoundedRectangle(cornerRadius: Th.card, style: .continuous))
 	}
 }
 
@@ -513,4 +510,9 @@ extension View {
 	func paperMenu(width: CGFloat = 288) -> some View {
 		padding(8).frame(width: width).foregroundStyle(Th.ink).presentationBackground(Th.surface).presentationCompactAdaptation(.popover)
 	}
+}
+
+extension String {
+	// The first letter as a capital, and the rest as it was written.
+	var sentence: String { prefix(1).uppercased() + dropFirst() }
 }

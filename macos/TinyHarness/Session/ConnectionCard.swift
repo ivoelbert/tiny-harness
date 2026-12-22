@@ -26,16 +26,16 @@ struct ConnectionCard: View {
 	var body: some View {
 		VStack(alignment: .leading, spacing: 12) {
 			VStack(alignment: .leading, spacing: 4) {
-				Text(verbatim: heading).font(.jost(13.5, 600)).foregroundStyle(Th.ink2)
-				Text(verbatim: card.title).font(.geist(16, 600))
-				Text(detail).font(.geist(Th.text)).lineSpacing(4).foregroundStyle(Th.ink2)
+				Text(verbatim: heading).font(.ui(12.5, .semibold)).foregroundStyle(Th.ink2)
+				Text(verbatim: card.title).font(.ui(15, .semibold))
+				Text(detail).font(.text(Th.text)).lineSpacing(4).foregroundStyle(Th.ink2)
 			}
 			.fixedSize(horizontal: false, vertical: true)
 			.frame(maxWidth: .infinity, alignment: .leading)
-			foot.font(.jost(13.5)).foregroundStyle(Th.ink3).frame(minHeight: Th.row)
+			foot.font(.ui(12.5)).foregroundStyle(Th.ink3).frame(minHeight: Th.row)
 		}
 		.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
-		.background(Th.surface).edge()
+		.card()
 		.sheet(isPresented: $showing) {
 			SheetStack {
 				if card.kind == .provider, let plan = Plan(rawValue: card.name) {
