@@ -2,7 +2,7 @@ import AVKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-private struct ExportedFile: FileDocument {
+struct ExportedFile: FileDocument {
 	static var readableContentTypes: [UTType] { [.data] }
 	let data: Data
 	init(_ data: Data) { self.data = data }
@@ -11,7 +11,7 @@ private struct ExportedFile: FileDocument {
 }
 
 // Only previews load while reading. The authenticated original is fetched for Save,
-// Quick Look or playback, so no session credential has to be passed to a player.
+// the picture viewer or playback, so no session credential has to be passed to a player.
 struct ReplyFileView: View {
 	@Environment(AppModel.self) private var app
 	let file: ReplyFile
