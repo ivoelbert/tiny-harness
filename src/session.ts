@@ -716,6 +716,7 @@ export class Session extends DurableObject<Env> {
 			id: this.kv.get<string>("name") ?? this.turn?.id,
 			active: this.turn && !this.turn.stopping && !this.turn.waiting ? this.turn.n : undefined,
 			agent: this.turn?.agent,
+			scheduled: this.turn?.n === 1 && this.kv.get<boolean>("scheduled") === true,
 			thread: this.kv.get<boolean>("thread") === true,
 			setup: this.kv.get<Setup>("setup"),
 			connections: this.connections(),

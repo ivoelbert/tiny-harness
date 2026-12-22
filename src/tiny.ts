@@ -19,7 +19,7 @@ groups = {
     'threads': 'Delegate work and collect replies or files',
     'sessions': 'Search project history, ask questions and coordinate',
     'secrets': 'List variable names and request changes on a secure card',
-    'schedules': 'Inspect schedules and propose changes for approval',
+    'schedules': 'Inspect or run schedules and propose changes for approval',
     'connect': 'List or request AI providers, GitHub and MCP servers',
     'mcp': 'Discover and call connected tools',
     'slack': 'Keep a Slack session or report back to its thread',
@@ -81,15 +81,18 @@ Use --ephemeral for one-off access until this workspace sleeps. Never send a
 value. Only propose removal on explicit request. End the turn. Saving can resume work.""",
     'schedules': """tiny schedules list                       Check timezone and model choices
 tiny schedules get ID                     Inspect prompt and latest runs
+tiny schedules run ID                     Start an approved schedule now
 tiny schedules propose '{"name":"Review","prompt":"Review open issues in owner/repo.","repeat":{"days":["mon"],"at":"09:00"}}'
 tiny schedules propose ID '{"name":"Weekly review"}'
 
+Only run on explicit user request. A run uses the saved prompt and model in a
+fresh session and leaves the schedule's times alone. Check get before retrying.
 Read a run with tiny sessions get SESSION_ID --turn 1.
 Send only changed fields for edits. Each run starts a fresh session. Include
 all instructions in prompt. Use a local 24-hour time and one of days (sun–sat),
 hours (1,2,3,4,6,8,12), monthDay or date (YYYY-MM-DD for a future one-off run).
 Optional fields are timezone (IANA), model and effort. Only the user can apply
-a proposal on its card, pause, run or delete a schedule.""",
+a proposal on its card, pause or delete a schedule.""",
     'connect': """tiny connect list
 tiny connect request provider codex
 tiny connect request github
@@ -180,6 +183,8 @@ def service_command(args):
             return api('schedules')
         case ['schedules', 'get', name]:
             return api('schedules', '/' + segment(name))
+        case ['schedules', 'run', name]:
+            return api('schedules', '/' + segment(name) + '/run', 'POST')
         case ['schedules', 'propose', *ids, data] if len(ids) <= 1:
             path = '/' + (segment(ids[0]) if ids else '')
             return api('schedules', path, 'POST', payload(data))
