@@ -2,7 +2,7 @@
 FROM mirror.gcr.io/library/node:24-trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl jq tini procps util-linux \
 	&& rm -rf /var/lib/apt/lists/* \
-	&& npm install -g @anthropic-ai/claude-code@2.1.337 && claude --version && rm -rf /root/.npm
+	&& npm install -g @anthropic-ai/claude-code@2.1.355 && claude --version && rm -rf /root/.npm
 # The browser opens ttyd's stock terminal directly. No login transcript or code parser.
 RUN set -e; case "$(uname -m)" in \
 	x86_64) sum=8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55 ;; \
