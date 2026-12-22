@@ -474,7 +474,6 @@ private struct StepsCard: View {
 		VStack(alignment: .leading, spacing: 0) {
 			Button { withAnimation(Th.ease(0.2)) { session.fold(item.id) } } label: {
 				HStack(spacing: 8) {
-					Score(steps: item.steps)
 					Text(activity.label).font(.ui(12.5)).lineLimit(1)
 					Icon(name: "chevron-right", size: 12).rotationEffect(.degrees(open ? 90 : 0))
 				}
@@ -494,19 +493,6 @@ private struct StepsCard: View {
 				.padding(.top, 2).padding(.bottom, 6)
 				.transition(.opacity)
 			}
-		}
-	}
-}
-
-// A turn's steps as shapes in a row, in the order they were taken. One still going is an outline, and fills when done.
-private struct Score: View {
-	let steps: [Step]
-	// Enough to show how a turn went. The words beside it have the count.
-	private static let most = 12
-
-	var body: some View {
-		HStack(spacing: 3) {
-			ForEach(steps.suffix(Self.most)) { step in Mark(step.mark, size: 8, open: step.running).animation(Th.ease(0.3), value: step.running) }
 		}
 	}
 }

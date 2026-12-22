@@ -28,7 +28,7 @@ Each place in the window's main column is paper (`.onPaper()`): the session with
 - **The ground is the window's white**, or its near-black at night. Cards and controls have the system's rounded corners and a hairline (`.card()`, `.framed()`), never a black edge.
 - **The type is the system's.** Jost sets only the few large words that are ours: the welcome, a project's name, the month.
 - **The person's message is their blue**, round but for the one square corner it is spoken from, and as wide as its words.
-- **What the agent did is a row of shapes** (`Mark`): a black square is a command, a blue circle a call to a service the person connected, a yellow triangle a thread it set to work. One still going is an outline that fills when it is done. Open the row, and each shape heads its step. A red square is a step that failed.
+- **What the agent did is one quiet line of words**, such as “4 commands”. Open it, and a shape heads each step (`Mark`): a black square is a command, a blue circle a call to a service the person connected, a yellow triangle a thread it set to work, and a red square a step that failed. A row of small shapes once stood before the words too, and only said the count a second time.
 - **The working shape, the round blue Send, and the red square Stop** are as they are on the page.
 - **Code is colored** in the same blue and red (`Core/CodeColors.swift`), and a quotation has a yellow rule.
 - **One column, one pair of edges.** Replies, code, tables, steps, and the words in the composer all begin at one line, 660 points wide at most.
@@ -100,6 +100,8 @@ Nothing on show moves unless the person moves it. The Mac's transcript is AppKit
 | Opening every step, then scrolling | went blank at 18,445 of 23,001 points and stayed so | none |
 
 The list holds one row, the one across the top of the view, and lays out the others around it (`Core/RowLayout.swift`), so a wrong guess moves only the scroll bar. While the app is idle it measures the rows it has not drawn. At the end of a session it holds the end instead, until the person scrolls up or opens something. Sending a message returns to the end. Pulled past an end by a trackpad, the list is left to AppKit until it springs back.
+
+Tables, code, and opened outputs scroll too, inside the rows. SwiftUI's scroll views keep every wheel event that reaches them, even those they have no use for, so the transcript used to stop dead when one came under the pointer. `TranscriptScroll` therefore takes the events first and gives each movement to one view from start to finish. Up and down is the transcript's, except over a tall output that has more to show that way. Sideways is the wide block's under the pointer.
 
 The iPhone keeps its `LazyVStack`. The jumps were reported and measured on the Mac only.
 

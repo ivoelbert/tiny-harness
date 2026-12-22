@@ -315,13 +315,10 @@ struct Mark: View {
 	enum Kind { case command, service, thread, failed }
 	let kind: Kind
 	var size: CGFloat = 8
-	// Not done yet: the outline, which fills when it is.
-	var open = false
 
-	init(_ kind: Kind, size: CGFloat = 8, open: Bool = false) {
+	init(_ kind: Kind, size: CGFloat = 8) {
 		self.kind = kind
 		self.size = size
-		self.open = open
 	}
 
 	private var color: Color {
@@ -342,8 +339,7 @@ struct Mark: View {
 	}
 
 	var body: some View {
-		shape.fill(color.opacity(open ? 0 : 1))
-			.overlay { if open { shape.stroke(color, lineWidth: 1.25).padding(0.6) } }
+		shape.fill(color)
 			.overlay {
 				if size >= 14 {
 					switch kind {

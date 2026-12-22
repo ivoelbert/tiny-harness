@@ -75,17 +75,14 @@ enum ScrollProbe {
 		}
 	}
 
-	// One movement of two fingers: down, a drag, and off, with the push that follows when there is one.
+	// One movement of two fingers: down, a drag, and off, with the push that follows when there is one. Posted to the
+	// system, because AppKit works out the push by itself from what came before, and is confused by events of our own.
 	private static func swipe(_ name: String, _ distances: [Int32], momentum: [Int32] = [], each: (NSScrollView, CGFloat) -> Void = { _, _ in }) async {
 		func send(_ distance: Int32, phase: Int64, momentum: Int64) async {
-			guard let scroll, let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: distance, wheel2: 0, wheel3: 0) else { return }
-			event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-			event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
-			event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
-			guard let event = NSEvent(cgEvent: event) else { return }
+			guard let scroll else { return }
 			let before = scroll.contentView.bounds.minY
-			scroll.scrollWheel(with: event)
-			await rest(16)
+			let view = scroll.convert(scroll.bounds, to: nil)
+			await post(NSPoint(x: view.midX, y: view.midY), distance, phase: phase, momentum: momentum)
 			frames += 1
 			if places(scroll).isEmpty { blanks += 1; say("\(name): BLANK") }
 			// Once the fingers are off, or past the top, the list springs back by itself, as it should.
@@ -97,6 +94,80 @@ enum ScrollProbe {
 		await send(0, phase: 4, momentum: 0)
 		for (index, distance) in momentum.enumerated() { await send(distance, phase: 0, momentum: index == 0 ? 1 : 2) }
 		if !momentum.isEmpty { await send(0, phase: 0, momentum: 3) }
+	}
+
+	// Real events, posted to the system with the pointer at a place in the window, so they reach whatever is under it.
+	// The app needs leave to post them, which it has when it is started from the shell macos/setup.sh gave it to.
+	private static func post(_ point: NSPoint, _ down: Int32, _ across: Int32 = 0, phase: Int64? = nil, momentum: Int64 = 0) async {
+		guard let window, let screen = NSScreen.screens.first, let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: down, wheel2: across, wheel3: 0) else { return }
+		let place = window.convertPoint(toScreen: point)
+		event.location = CGPoint(x: place.x, y: screen.frame.maxY - place.y)
+		if let phase {
+			event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+			event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+			event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+		}
+		CGWarpMouseCursorPosition(event.location)
+		event.post(tap: .cghidEventTap)
+		await rest(20)
+	}
+
+	private static func drag(_ point: NSPoint, _ down: Int32, _ across: Int32 = 0) async {
+		await post(point, 0, 0, phase: 1)
+		// A finger starts unsteadily: the first movement is a hair to the side.
+		await post(point, 0, down == 0 ? 0 : 1, phase: 2)
+		for _ in 0 ..< 8 { await post(point, down, across, phase: 2) }
+		await post(point, 0, 0, phase: 4)
+		for push in [Int32(4), 2, 1] { await post(point, down / 8 * push, across / 8 * push, phase: 0, momentum: push == 4 ? 1 : 2) }
+		await post(point, 0, 0, phase: 0, momentum: 3)
+		await rest(350)
+	}
+
+	// With the pointer over a table, a block of code or an output, the transcript still scrolls, and a wide one still
+	// scrolls sideways. A tall output scrolls inside, until its end.
+	private static func over(_ name: String, most: Int) async {
+		var seen: Set<String> = []
+		for _ in 0 ..< 80 where seen.count < most {
+			await wheel("place", 260, times: 1)
+			await rest(350)
+			guard let scroll, let document = scroll.documentView else { return }
+			let view = scroll.convert(scroll.bounds, to: nil)
+			func middle(_ block: NSScrollView) -> NSPoint { let box = block.convert(block.bounds, to: nil); return NSPoint(x: box.midX, y: box.midY) }
+			for block in all(NSScrollView.self, in: document).flatMap({ [$0] + ($0.documentView.map { all(NSScrollView.self, in: $0) } ?? []) }) {
+				let words = all(ProseTextView.self, in: block).first?.string.prefix(24) ?? "pictures"
+				let key = "\(Int(block.frame.width))x\(Int(block.frame.height)) \(words.replacingOccurrences(of: "\n", with: " "))"
+				let start = middle(block)
+				guard seen.count < most, !seen.contains(key), block.bounds.height > 0, start.y > view.minY + 220, start.y < view.maxY - 60 else { continue }
+				seen.insert(key)
+				let inside = block.documentView?.frame.size ?? .zero
+				let tall = inside.height - block.contentView.bounds.height > 1, wide = inside.width - block.contentView.bounds.width > 1
+				var told: [String] = []
+				func expect(_ what: String, _ fine: Bool, _ moved: CGFloat) { frames += 1; told.append("\(what) \(Int(moved))"); if !fine { jumps += 1; told.append("STUCK") } }
+				// Up and back again, so the block stays under the pointer.
+				for (what, sign, wheel) in [("wheel up", Int32(1), true), ("wheel down", -1, true), ("drag up", 1, false), ("drag down", -1, false)] {
+					let (before, within) = (scroll.contentView.bounds.minY, block.contentView.bounds.minY)
+					if wheel { for _ in 0 ..< 4 { await post(middle(block), 30 * sign) }; await rest(350) } else { await drag(middle(block), 16 * sign) }
+					let moved = scroll.contentView.bounds.minY - before + block.contentView.bounds.minY - within
+					expect(what, moved * CGFloat(sign) < -60, moved)
+				}
+				if wide {
+					let (before, within) = (scroll.contentView.bounds.minY, block.contentView.bounds.minX)
+					await drag(middle(block), 0, -16)
+					let moved = block.contentView.bounds.minX - within
+					expect("across", moved > 1 && abs(scroll.contentView.bounds.minY - before) < 1, moved)
+				}
+				if tall {
+					// A long way down the inside ends in the transcript moving.
+					let before = scroll.contentView.bounds.minY
+					block.documentView?.scroll(NSPoint(x: 0, y: inside.height))
+					await rest(350)
+					await drag(middle(block), -16)
+					expect("past its end", scroll.contentView.bounds.minY - before > 60 || below(scroll) < 2, scroll.contentView.bounds.minY - before)
+				}
+				say("\(name): \(key) \(wide ? "wide " : "")\(tall ? "tall " : "")| \(told.joined(separator: ", "))")
+			}
+		}
+		if seen.isEmpty { jumps += 1; say("\(name): found nothing to point at") }
 	}
 
 	private static func still(_ name: String, seconds: Double) async {
@@ -125,7 +196,21 @@ enum ScrollProbe {
 			}
 			await phase("up") { await wheel("up", 240, times: 90) }
 			await phase("down") { await wheel("down", -240, times: 90) }
-			await phase("fling") { for _ in 0 ..< 3 { await wheel("fling", 1800, times: 8); await wheel("fling", -1300, times: 8) } }
+			if !CGPreflightPostEventAccess() { say("NOT ALLOWED to post events: the next three phases say nothing") }
+			NSApp.activate()
+			await phase("pointer over blocks") {
+				await over("over", most: 8)
+				await wheel("place", -4000, times: 25)
+			}
+			await phase("pointer over outputs") {
+				let ids = app.current.items.filter { $0.kind == .steps }.suffix(4).flatMap { [$0.id] + $0.steps.map(\.id) }
+				app.current.unfolded = Set(ids)
+				await rest(500)
+				await over("outputs", most: 8)
+				app.current.unfolded = []
+				await rest(300)
+				await wheel("place", -4000, times: 25)
+			}
 			await phase("trackpad") {
 				await wheel("place", -4000, times: 25)
 				// Pulled past the end, it stretches and never snaps back under the fingers, then rests at the end.
@@ -143,6 +228,7 @@ enum ScrollProbe {
 				await rest(1200)
 				if let scroll { say("flick: rests \(Int(below(scroll))) from the end"); if abs(below(scroll)) > 1 { jumps += 1 } }
 			}
+			await phase("fling") { for _ in 0 ..< 3 { await wheel("fling", 1800, times: 8); await wheel("fling", -1300, times: 8) } }
 			await phase("reading while a reply arrives") {
 				app.current.draft = "long reply"
 				Task { await app.current.send() }
