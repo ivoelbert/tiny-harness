@@ -236,19 +236,23 @@ export class Media {
 			if (start > end) return new Response(null, { status: 416, headers: { "Content-Range": "bytes */" + size } });
 			headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
 		}
-		headers.set("Content-Length", String(end - start + 1));
+		// workerd can pull the first chunk during ReadableStream construction. Keep
+		// the range fixed so the response length always includes that first chunk.
+		const length = end - start + 1;
+		headers.set("Content-Length", String(length));
+		let cursor = start;
 		const read = (part: number) => this.part(id, part);
 		const stream = new ReadableStream<Uint8Array>({
 			pull(controller) {
-				if (start > end) return controller.close();
-				const part = Math.floor(start / chunkSize), offset = start % chunkSize;
-				const data = new Uint8Array(read(part)).subarray(offset, offset + end - start + 1);
+				if (cursor > end) return controller.close();
+				const part = Math.floor(cursor / chunkSize), offset = cursor % chunkSize;
+				const data = new Uint8Array(read(part)).subarray(offset, offset + end - cursor + 1);
 				controller.enqueue(data);
-				start += data.length;
+				cursor += data.length;
 			},
 		});
 		// Workers derives Content-Length from the stream, ignoring a hand-written header.
-		const body = typeof FixedLengthStream === "undefined" ? stream : stream.pipeThrough(new FixedLengthStream(end - start + 1));
+		const body = typeof FixedLengthStream === "undefined" ? stream : stream.pipeThrough(new FixedLengthStream(length));
 		return new Response(body, { status: range ? 206 : 200, headers });
 	}
 
