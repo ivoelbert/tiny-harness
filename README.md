@@ -14,6 +14,8 @@ Use **Copy Session Link** to share the same HTTPS address across devices. On the
 
 With any AI provider connected, tap the microphone in the composer, speak, then tap the checkmark. On Mac, ⇧⌘D starts and finishes dictation. The recording ends automatically after two minutes. Choose × to discard it while recording. Leaving the session or putting the app or tab in the background cancels an active recording. The transcript goes at the end of your draft, so you can dictate another part, edit or send. Send stays disabled until dictation finishes.
 
+While you record, the composer names the microphone in use if more than one is connected. Choose the name to switch without losing what you said. Each device remembers its own choice. If that microphone is not connected, the system default records until it’s back.
+
 The web app needs HTTPS or localhost and microphone permission. All three clients send audio to [Whisper Large v3 Turbo](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/) through the deployment’s Cloudflare Workers AI binding. The harness stores no audio on the server. Your coding plan handles the message when you send it. Dictation uses no plan credentials or separate API key.
 
 The deployment shares 180 minutes of dictation per UTC day. Each attempt counts up to the next whole second. At [Cloudflare’s listed rate](https://developers.cloudflare.com/workers-ai/platform/pricing/) of 46.63 neurons per minute, that is about 8,400 of the 10,000 free neurons per day. The allowance is shared with other Workers AI usage on the account. Cloudflare can charge the deployment owner for overages.

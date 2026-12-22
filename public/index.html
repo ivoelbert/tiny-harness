@@ -280,6 +280,10 @@
 						<button id="discard" type="button" class="icon-btn" aria-label="Cancel dictation" title="Cancel dictation"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
 						<span role="status" id="voice-status"></span>
 						<svg id="voice-wave" aria-hidden="true" hidden><path/></svg>
+						<button id="microphone-button" type="button" class="chip" popovertarget="microphone-menu" aria-haspopup="menu" hidden>
+							<span id="microphone-label" class="cut"></span>
+							<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+						</button>
 					</div>
 					<button id="dictate" type="button" class="icon-btn" aria-label="Dictate" title="Dictate with Whisper" hidden>
 						<svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg>
@@ -627,6 +631,12 @@
 		<p id="disconnect-error" class="field-error" role="alert"></p>
 	</div>
 </dialog>
+
+<div id="microphone-menu" class="menu menu-wide" popover>
+	<p class="menu-label">Microphone</p>
+	<div id="microphone-options" role="radiogroup" aria-label="Microphone"></div>
+	<p id="microphone-hint" class="menu-hint"></p>
+</div>
 
 <div id="mcp-menu" class="menu menu-wide" popover>
 	<p class="menu-label">Connections in this session</p>
