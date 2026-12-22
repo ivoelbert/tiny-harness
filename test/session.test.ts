@@ -3102,19 +3102,29 @@ test("a schedule run from chat cannot use a connection its session lacks", async
 	assert.equal((await registry.scheduleRun(loose.id, { off: [] })).state, "running");
 });
 
-test("project sessions read turns without exposing tools, archived sessions or Slack conversations", async () => {
-	const { registry, get, api, finish, root, start } = projectFamily();
+test("a session reads any other session in its account, but messages only reach its own project outside Slack", async () => {
+	const { registry, get, api, finish, root, start, machine } = projectFamily();
 	const caller = await start(), peer = await start(), slack = await start({ slackThread: "shared", title: "Slack" });
 	const path = `sessions/${peer}`;
-	assert.deepEqual((await (await api(caller, "sessions")).json()).sessions.map(s => s.id), [peer]);
-	assert.equal((await api(slack, path)).status, 404);
-	assert.equal((await api(caller, `sessions/${slack}`)).status, 404);
-	assert.equal((await api(caller, `sessions/${root}`)).status, 404);
-	for (const action of ["history", "ask", "message"]) {
-		const body = action === "history" ? undefined : "What's new?";
-		assert.equal((await api(slack, `${path}/${action}`, body)).status, 404);
-		assert.equal((await api(caller, `sessions/${slack}/${action}`, body)).status, 404);
+	await get(root).send(message("Outside any project"), root);
+	const all = [root, caller, peer, slack];
+	for (const from of all) {
+		const { sessions } = await (await api(from, "sessions")).json();
+		assert.deepEqual(sessions.map(s => s.id).sort(), all.filter(id => id !== from).sort());
+		for (const to of all.filter(id => id !== from)) {
+			assert.equal((await api(from, `sessions/${to}`)).status, 200);
+			assert.ok((await (await api(from, `sessions/${to}/history`)).json()).messages.length);
+		}
 	}
+	for (const [from, to] of [[slack, peer], [caller, slack], [caller, root], [root, caller]]) {
+		const reader = await api(from, `sessions/${to}/ask`, "What's new?");
+		assert.equal(reader.status, 201);
+		assert.equal((await api((await reader.json()).id, `sessions/${to}/history`)).status, 200);
+		const { launches } = machine(to).cli, before = launches.length;
+		assert.equal((await api(from, `sessions/${to}/message`, "What's new?")).status, 409);
+		assert.equal(launches.length, before);
+	}
+	assert.equal((await api(caller, `sessions/${crypto.randomUUID()}`)).status, 404);
 	assert.equal((await api(caller, path, { prompt: "Change it" })).status, 404);
 	assert.equal((await (await api(caller, path)).json()).state, "running");
 	await finish(peer, result("Found two"));
@@ -3130,10 +3140,34 @@ test("project sessions read turns without exposing tools, archived sessions or S
 	assert.equal(first.reply, "Found two");
 	assert.equal((await api(caller, `${path}?turn=3`)).status, 404);
 	await registry.archive(peer, true);
-	assert.equal((await api(caller, path)).status, 404);
+	const archived = await (await api(caller, path)).json();
+	assert.equal(archived.archived, true);
+	assert.equal(archived.project, registry.projects()[0].name);
+	assert.equal((await api(caller, `${path}/message`, "Wake up")).status, 409);
 });
 
-test("moving a session cannot grant its old project access to new conversations or vice versa", async () => {
+test("a session from Slack reads the schedule run it started", async () => {
+	const { registry, machine, api, finish, start, projectId } = projectFamily();
+	const { id } = await registry.scheduleSave("owner", null, { ...daily, projectId, model: "opus", effort: "high", on: true, timezone: "UTC" });
+	const slack = await start({ slackThread: "shared", title: "Slack" });
+	const { session } = await (await machine(slack).schedules.fetch(new Request(`http://schedules.internal/${id}/run`, { method: "POST" }))).json();
+	const read = async () => (await api(slack, `sessions/${session}?turn=1`)).json();
+	assert.equal((await read()).state, "running");
+	await finish(session, result("Two issues remain"));
+	assert.equal((await read()).reply, "Two issues remain");
+});
+
+test("a conversation answers only to the account that owns it", async () => {
+	const { get, start } = projectFamily();
+	const session = get(await start());
+	assert.equal(session.conversationPreview("owner").turns, 1);
+	assert.equal(session.conversationPreview("stranger"), undefined);
+	assert.equal(session.conversationHistory("stranger", 0, 0), undefined);
+	assert.equal(session.conversation("stranger"), undefined);
+	assert.equal(session.peerReply("stranger", "receipt"), undefined);
+});
+
+test("sessions read across projects, and moving one never lets it message another project", async () => {
 	const { start, registry, get, api, projectId } = projectFamily();
 	const caller = await start();
 	const other = registry.saveProject(null, { name: "Other", repo: "", branch: "main", archived: false, accountCheckout: false });
@@ -3142,19 +3176,20 @@ test("moving a session cannot grant its old project access to new conversations 
 	await get(id).send(message("Unrelated task"), id);
 	for (const moved of [false, true]) {
 		if (moved) registry.move(id, projectId);
-		assert.deepEqual((await (await api(caller, "sessions?q=unrelated")).json()).sessions, []);
+		const { sessions } = await (await api(caller, "sessions?q=unrelated")).json();
+		assert.deepEqual(sessions.map(s => [s.id, s.project]), [[id, registry.projects().find(p => p.id === (moved ? projectId : other.id)).name]]);
 		for (const [from, to] of [[caller, id], [id, caller]]) {
 			const path = `sessions/${to}`;
-			assert.equal((await api(from, `${path}/history`)).status, 404);
-			assert.equal((await api(from, `${path}/ask`, "What happened?")).status, 404);
-			assert.equal((await api(from, `${path}/message`, "What happened?")).ok, false);
+			assert.equal((await api(from, `${path}/history`)).status, 200);
+			assert.equal((await api(from, `${path}/message`, "What happened?")).status, 409);
 		}
 	}
 });
 
 test("search finds earlier evidence across tied pages and keeps tools and thinking out of history", async t => {
 	t.mock.method(Date, "now", () => 1800000000000);
-	const { start, registry, api, get, read, finish, restart } = projectFamily();
+	const { start, registry, api, get, read, finish, restart, root } = projectFamily();
+	await registry.erase(root);
 	const caller = await start();
 	const ids = await Promise.all(Array.from({ length: 21 }, () => start()));
 	const peer = ids.sort()[0];
@@ -3206,7 +3241,7 @@ test("a reader can follow the whole saved conversation but cannot act for either
 	assert.equal((await read(caller, reader.id)).reply, "Turn 1: two issues remain.");
 	assert.deepEqual(machine(peer).cli.launches, ["Check issues"]);
 	await registry.archive(peer, true);
-	assert.equal((await api(reader.id, `${path}/history`)).status, 404);
+	assert.equal((await api(reader.id, `${path}/history`)).status, 200);
 });
 
 test("peer messages survive retries, queue behind work and track the exact reply through later turns", async () => {
