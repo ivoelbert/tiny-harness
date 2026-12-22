@@ -429,9 +429,10 @@ export class Registry extends DurableObject<Env> {
 	macAccess(project: string, session: string) {
 		const row = this.sessionRow(session);
 		if (!row || row.project_id !== project || row.delete_at) return;
-		// Threads inherit Mac permission from an eligible parent. Only the parent can ask for approval.
-		const active = this.interactiveProject(project, row.parent_id ? this.sessionRow(row.parent_id) : row);
-		if (!active || (row.parent_id && active.mac !== true)) return;
+		// Threads and scheduled runs use the project's Mac permission. Neither can ask for it, since nobody may be there to answer.
+		const root = row.parent_id ? this.sessionRow(row.parent_id) : row;
+		const active = this.interactiveProject(project, root && { ...root, schedule_id: null });
+		if (!active || ((row.parent_id || row.schedule_id) && active.mac !== true)) return;
 		return { projectId: project, projectName: active.name, enabled: active.mac === true };
 	}
 

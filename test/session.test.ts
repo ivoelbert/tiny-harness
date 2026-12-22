@@ -453,15 +453,45 @@ test("only the parent can request Mac access, and moving the family removes it",
 	assert.deepEqual(f.methods, []);
 });
 
-test("scheduled and Slack sessions cannot start Macs through their threads", async t => {
+async function sourcedSession(f, source) {
+	const { session: { id }, setup } = f.registry.create({ projectId: f.project.id }, source);
+	f.get(id).setOwner(f.user, { provider: "claude", setup, origin: source.schedule && "schedule" });
+	await f.get(id).send(message("Check"), id);
+	return id;
+}
+
+test("Slack sessions and their threads cannot start Macs", async t => {
 	const f = await macSession(t);
-	for (const source of [{ schedule: "daily", title: "Run" }, { slackThread: "channel", title: "Slack" }]) {
-		const { session: { id }, setup } = f.registry.create({ projectId: f.project.id }, source);
-		f.get(id).setOwner(f.user, { provider: "claude", setup });
-		await f.get(id).send(message("Check"), id);
-		const child = await f.thread(id);
-		assert.equal((await f.run(child)).status, 403);
+	const id = await sourcedSession(f, { slackThread: "channel", title: "Slack" });
+	assert.equal((await f.run(id)).status, 403);
+	assert.equal((await f.run(await f.thread(id))).status, 403);
+	assert.deepEqual(f.methods, []);
+});
+
+test("a scheduled run and its threads use the project's Mac until access is revoked", async t => {
+	const f = await macSession(t);
+	const id = await sourcedSession(f, { schedule: "daily", title: "Run" });
+	assert.match(f.machine(id).cli.launches[0], /tiny mac run/);
+	assert.ok(f.registry.secretAccess(f.project.id, id).error);
+	const child = await f.thread(id);
+	assert.equal((await f.run(id)).status, 200);
+	assert.equal((await f.run(child)).status, 200);
+	f.revoke();
+	for (const session of [id, child]) {
+		assert.equal((await f.run(session)).status, 403);
+		await f.get(session).alarm();
+		assert.equal(f.store(session).get("mac"), undefined);
 	}
+});
+
+test("a scheduled run cannot ask for Mac access or turn it on", async t => {
+	const f = await macSession(t, { mac: false });
+	const id = await sourcedSession(f, { schedule: "daily", title: "Run" });
+	assert.doesNotMatch(f.machine(id).cli.launches[0], /mac request|mac run/);
+	assert.equal((await f.request(id)).status, 403);
+	assert.equal((await f.run(id)).status, 403);
+	assert.equal(f.registry.enableMac(f.project.id, id, f.project.name), false);
+	assert.ok(!f.events(id).some(event => event.type === "harness.mac_request"));
 	assert.deepEqual(f.methods, []);
 });
 

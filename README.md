@@ -154,7 +154,7 @@ The harness installs `tiny` at the start of every turn, including after a worksp
 
 The agent runs arbitrary commands with open internet access. The Worker keeps plan and connection credentials outside the session container. Project secrets are the explicit exception.
 
-- **Cloud Mac**: an interactive session and its threads can each start a separately billed Mac in their original, opted-in project. Namespace receives the synced files. The Worker verifies the guest's restricted permissions before syncing and keeps the Namespace token out of both machines and the desktop viewer. Don't put secrets in synced files or sign in on the remote desktop.
+- **Cloud Mac**: interactive sessions, scheduled runs and their threads can each start a separately billed Mac in their original, opted-in project. Slack sessions cannot. Namespace receives the synced files. The Worker verifies the guest's restricted permissions before syncing and keeps the Namespace token out of both machines and the desktop viewer. Don't put secrets in synced files or sign in on the remote desktop.
 
 - **Project secrets** (`src/secrets.ts`): the Worker derives a key per account and project from `MCP_KEY` with HKDF-SHA-256 and encrypts each value with AES-256-GCM, authenticating its name and version. The registry stores project ciphertext and metadata. Temporary values are also bound to the session ID and stored encrypted in the Session until sleep. The settings API never returns a value. The Session checks the project and version for each command and passes values as environment variables only to that command.
 
