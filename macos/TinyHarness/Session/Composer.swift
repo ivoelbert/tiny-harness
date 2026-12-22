@@ -76,6 +76,7 @@ struct Composer: View {
 						.help("Cancel dictation")
 					if voice.phase == .recording || voice.phase == .transcribing {
 						VoiceWave(voice: voice).frame(maxWidth: .infinity, alignment: .leading)
+						if voice.choosable { MicrophoneChip(voice: voice) }
 					} else {
 						Text(voice.label).font(.ui(13, .medium)).lineLimit(1)
 						Spacer(minLength: 0)

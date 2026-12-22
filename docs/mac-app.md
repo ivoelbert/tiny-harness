@@ -47,7 +47,7 @@ These are decisions, not gaps. Do not "fix" them toward the page.
 - **A picture opens in a sheet**, whole and as large as the window allows (`Sheets/PictureSheet.swift`). A click or a pinch zooms, a drag moves it, and Done, Esc, or a click beside the sheet closes it. It is not Quick Look, whose panel is a window of its own and reads as another app. The iPhone keeps Quick Look, which opens inside the app there.
 - **There are no toasts.** A failure is an alert, or a line in the sheet that is open. A success shows in the interface itself: the row appears, the switch moves.
 - **Find is the field at the top of the sidebar**, not a dialog. ⌘K puts the keyboard there, the list shows the matches as you type, Return opens the first, and the down arrow walks into them.
-- **The composer's two menus are paper inside the system's popover.** Their rows answer the pointer with the quiet fill, not by turning black as the page's do, and a hairline divides them: a black block or a black rule inside a rounded popover fights its shape. A menu hangs from the start of its chip, so it stays still while a choice in it changes the chip's words.
+- **The composer's menus are paper inside the system's popover.** Their rows answer the pointer with the quiet fill, not by turning black as the page's do, and a hairline divides them: a black block or a black rule inside a rounded popover fights its shape. A menu hangs from the start of its chip, so it stays still while a choice in it changes the chip's words.
 - **The working shape has no edge.** In the sidebar it is its color alone, as everywhere else.
 - **Moving a session and choosing a project are menus**, as are a session's other actions, offered in the toolbar, on a right click, and in the Session menu.
 - **The calendar's view, its project filter, and New Schedule are in the toolbar**, as in Calendar. The month's name and its arrows stay on the paper.
@@ -116,7 +116,7 @@ The iPhone app draws the line in the same place, with the same files: every plac
 | Places | Screens pushed on a `NavigationStack` | A session, the calendar, the projects, and one project. The bar's back button and the swipe from the edge are the system's. The bar's title is the name of what the screen shows, and the subtitle is where that is. |
 | Sheets | The system's sheet over a grouped `Form` | The bar holds Cancel and the confirming button, and a third button such as Delete is in the bar at the foot. The heading opens the form, where a long name wraps whole. |
 | Alerts | The system's alert | Every question and every failure, as on the Mac. Renaming a session asks for the name in one. |
-| Menus | Context menus and bar menus | The account's menu hangs from the person's avatar in the list's bar. The composer's two menus are paper inside the system's popover, as on the Mac. |
+| Menus | Context menus and bar menus | The account's menu hangs from the person's avatar in the list's bar. The composer's menus are paper inside the system's popover, as on the Mac. |
 
 The marks of ours in that chrome are the Mac's: the morphing shape on a session at work, and the person's blue avatar.
 

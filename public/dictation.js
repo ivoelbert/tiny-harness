@@ -1,17 +1,52 @@
 import { api } from "./api.js";
+import { findMicrophone, microphones, trackName } from "./microphones.js";
 import { state } from "./state.js";
-import { $, toast, confirmAction } from "./ui.js";
+import { $, anchorPopover, confirmAction, el, toast } from "./ui.js";
 
 const rate = 16000;
 const limit = 120;
 
 // MediaRecorder uses the browser's own codec. Decode locally so Safari and
 // Chromium send exactly the same mono PCM, regardless of input sample rate.
-async function samples(chunks) {
+// Each change of microphone starts another take. One too short to hold any sound can't be decoded.
+async function samples(takes) {
 	const context = new OfflineAudioContext(1, 1, rate);
-	const audio = await context.decodeAudioData(await new Blob(chunks).arrayBuffer());
-	const mono = audio.getChannelData(0).subarray(0, rate * limit);
-	return Int16Array.from(mono, value => Math.round(Math.max(-1, Math.min(1, value)) * 32767));
+	const decoded = await Promise.allSettled(takes.map(async take => {
+		await take.stopped;
+		const audio = await context.decodeAudioData(await new Blob(take.chunks).arrayBuffer());
+		return audio.getChannelData(0);
+	}));
+	const parts = decoded.filter(({ status }) => status === "fulfilled").map(({ value }) => value);
+	if (!parts.length) throw decoded[0].reason;
+	const pcm = new Int16Array(Math.min(rate * limit, parts.reduce((length, part) => length + part.length, 0)));
+	let at = 0;
+	for (const part of parts) {
+		for (let i = 0; i < part.length && at < pcm.length; i++) pcm[at++] = Math.round(Math.max(-1, Math.min(1, part[i])) * 32767);
+	}
+	return pcm;
+}
+
+// The choice belongs to this device. Nothing saved means the system's default.
+const saved = () => JSON.parse(localStorage.getItem("microphone"));
+function save(microphone) {
+	if (microphone) localStorage.setItem("microphone", JSON.stringify({ id: microphone.id, name: microphone.name }));
+	else localStorage.removeItem("microphone");
+}
+const listInputs = async () => microphones(await navigator.mediaDevices.enumerateDevices());
+const open = (deviceId) => navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, ...(deviceId && { deviceId }) } });
+const close = (stream) => stream?.getTracks().forEach(track => track.stop());
+
+// Opens the saved microphone, or the system's default while that one is not connected.
+async function openSaved() {
+	const microphone = saved();
+	const stream = await open(microphone && { ideal: microphone.id });
+	const inputs = await listInputs();
+	const found = findMicrophone(inputs, microphone);
+	if (!found || found.id === microphone.id) return { stream, inputs };
+	// The browser gave it a new id. Names are only readable once a microphone is open.
+	save(found);
+	close(stream);
+	return { stream: await open({ exact: found.id }).catch(() => open()), inputs };
 }
 
 export function dictation(input, updateAct) {
@@ -19,6 +54,8 @@ export function dictation(input, updateAct) {
 	const status = $("voice-status");
 	const wave = $("voice-wave");
 	const bars = wave.querySelector("path");
+	const picker = $("microphone-button");
+	const menu = $("microphone-menu");
 	let active;
 
 	function show(label, action, icon) {
@@ -32,12 +69,115 @@ export function dictation(input, updateAct) {
 		if (!working) button.querySelector("use").setAttribute("href", "#i-" + (icon ?? "mic"));
 		$("dictation").hidden = !label;
 		wave.toggleAttribute("hidden", !bars.hasAttribute("d") || icon === "retry");
+		renderMicrophones();
 		updateAct();
 	}
 
+	// The recording row names the microphone in use when there is another to choose, or when the saved one is away.
+	function renderMicrophones() {
+		const choice = saved();
+		const inputs = active?.inputs ?? [];
+		const found = findMicrophone(inputs, choice);
+		picker.hidden = active?.recorder?.state !== "recording" || (inputs.length < 2 && (!choice || !!found));
+		if (picker.hidden) return menu.hidePopover();
+		$("microphone-label").textContent = active.microphone;
+		picker.setAttribute("aria-label", `Microphone: ${active.microphone}`);
+		picker.title = active.microphone;
+		const row = (name, chosen, microphone, hint) => {
+			const item = el("button", "menu-item");
+			item.type = "button";
+			item.setAttribute("role", "radio");
+			item.setAttribute("aria-checked", String(chosen));
+			const text = el("span", "option-text");
+			text.append(el("span", "", name));
+			if (hint) text.append(el("small", "", hint));
+			item.append(text, el("span", "option-check"));
+			item.disabled = !!hint;
+			item.onclick = () => {
+				menu.hidePopover();
+				if (!chosen) void change(microphone);
+			};
+			return item;
+		};
+		$("microphone-options").replaceChildren(
+			row("System default", !choice, null),
+			...inputs.map(input => row(input.name, input === found, input)),
+			...(choice && !found ? [row(choice.name, true, choice, "Not connected")] : []),
+		);
+		$("microphone-hint").textContent = choice && !found ? "The system default records until it’s back." : "Remembered on this device.";
+	}
+
+	// Records the rest with another microphone. The first keeps recording until the second is open.
+	async function change(microphone) {
+		const clip = active;
+		if (clip?.recorder?.state !== "recording") return;
+		const request = clip.changing = {};
+		const current = () => active === clip && clip.changing === request && !clip.finishing;
+		save(microphone);
+		if (microphone) clip.microphone = microphone.name;
+		renderMicrophones();
+		let stream;
+		try {
+			stream = await open(microphone && { exact: microphone.id });
+			const inputs = await listInputs();
+			if (!current()) return close(stream);
+			const { recorder, stream: old } = clip;
+			record(clip, stream);
+			if (recorder.state === "recording") recorder.stop();
+			close(old);
+			Object.assign(clip, { inputs, choice: microphone });
+			listen(clip);
+		} catch {
+			close(stream);
+			if (!current()) return;
+			save(clip.choice);
+			toast(`Couldn’t switch to ${microphone?.name ?? "the system default"}.`, "alert");
+		}
+		clip.changing = null;
+		clip.microphone = trackName(clip.stream.getAudioTracks()[0], clip.inputs);
+		// Some phones end the first microphone when a second opens. Keep what it heard.
+		if (clip.recorder.state === "recording") renderMicrophones();
+		else finish(clip);
+	}
+
+	function record(clip, stream) {
+		const recorder = new MediaRecorder(stream);
+		const take = { chunks: [] };
+		recorder.ondataavailable = event => take.chunks.push(event.data);
+		recorder.onerror = () => {
+			if (active !== clip || clip.recorder !== recorder) return;
+			cancel();
+			toast("Recording stopped. Check your microphone and try again.", "alert");
+		};
+		take.stopped = new Promise(resolve => {
+			recorder.onstop = () => {
+				resolve();
+				if (active === clip && clip.recorder === recorder && (!clip.changing || clip.finishing)) finish(clip);
+			};
+		});
+		recorder.start();
+		clip.takes.push(take);
+		Object.assign(clip, { recorder, stream });
+	}
+
+	function finish(clip) {
+		release(clip);
+		void transcribe(clip);
+	}
+
+	function listen(clip) {
+		if (!clip.analyser || !clip.context) return;
+		clip.source?.disconnect();
+		// Firefox can't meter a microphone whose sample rate differs. The recording goes on without the wave moving.
+		try {
+			clip.source = clip.context.createMediaStreamSource(clip.stream);
+			clip.source.connect(clip.analyser);
+		} catch { /* MediaRecorder owns the recording. */ }
+	}
+
 	function meter(clip) {
-		const analyser = clip.context.createAnalyser();
-		clip.context.createMediaStreamSource(clip.stream).connect(analyser);
+		const analyser = clip.analyser = clip.context.createAnalyser();
+		listen(clip);
 		analyser.fftSize = 1024;
 		const buffer = new Float32Array(analyser.fftSize);
 		const width = parseFloat(getComputedStyle(wave).getPropertyValue("--column"));
@@ -58,12 +198,13 @@ export function dictation(input, updateAct) {
 	}
 
 	function release(clip) {
+		clip.finishing = true;
 		clearTimeout(clip.timer);
 		clearInterval(clip.meter);
 		clip.context?.close();
 		clip.context = null;
 		if (clip.recorder?.state === "recording") clip.recorder.stop();
-		clip.stream?.getTracks().forEach(track => track.stop());
+		close(clip.stream);
 	}
 
 	function cancel() {
@@ -80,7 +221,7 @@ export function dictation(input, updateAct) {
 	async function transcribe(clip) {
 		show("Transcribing", "Transcribing", "morph");
 		try {
-			clip.pcm ??= await samples(clip.chunks);
+			clip.pcm ??= await samples(clip.takes);
 			if (active !== clip) return;
 			const signal = AbortSignal.any([clip.abort.signal, AbortSignal.timeout(60000)]);
 			const { text } = await api("POST", "/dictation", clip.pcm, signal);
@@ -110,7 +251,7 @@ export function dictation(input, updateAct) {
 			if (draft !== state.current.draft || button.hidden) return;
 			localStorage.setItem("whisper", "1");
 		}
-		const clip = active = { draft, chunks: [], abort: new AbortController() };
+		const clip = active = { draft, takes: [], abort: new AbortController() };
 		draft.dictating = true;
 		show("Microphone access…", "Waiting for microphone");
 		// Open on the user gesture. Metering is optional; MediaRecorder owns the recording.
@@ -118,22 +259,12 @@ export function dictation(input, updateAct) {
 			try { clip.context = new AudioContext(); } catch { /* Keep the accessible status. */ }
 		}
 		try {
-			clip.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+			Object.assign(clip, await openSaved());
 			if (active !== clip) return release(clip);
 			if (document.hidden) return cancel();
-			const recorder = clip.recorder = new MediaRecorder(clip.stream);
-			recorder.ondataavailable = event => clip.chunks.push(event.data);
-			recorder.onerror = () => {
-				if (active !== clip) return;
-				cancel();
-				toast("Recording stopped. Check your microphone and try again.", "alert");
-			};
-			recorder.onstop = () => {
-				if (active !== clip) return;
-				release(clip);
-				void transcribe(clip);
-			};
-			recorder.start();
+			clip.choice = saved();
+			clip.microphone = trackName(clip.stream.getAudioTracks()[0], clip.inputs);
+			record(clip, clip.stream);
 			clip.timer = setTimeout(() => release(clip), limit * 1000);
 			if (clip.context) meter(clip);
 			show("Recording", "Finish dictation", "check");
@@ -150,6 +281,15 @@ export function dictation(input, updateAct) {
 		else release(active);
 	};
 	$("discard").onclick = cancel;
+	anchorPopover(menu, picker, "end");
+	navigator.mediaDevices?.addEventListener?.("devicechange", async () => {
+		const clip = active;
+		if (clip?.recorder?.state !== "recording") return;
+		const inputs = await listInputs();
+		if (active !== clip) return;
+		clip.inputs = inputs;
+		renderMicrophones();
+	});
 	window.addEventListener("pagehide", cancel);
 	document.addEventListener("visibilitychange", () => {
 		if (document.hidden && active && (!active.recorder || active.recorder.state === "recording")) cancel();

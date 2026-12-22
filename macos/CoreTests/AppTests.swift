@@ -363,6 +363,20 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(request.httpBody, pcm)
 	}
 
+	func testTheChosenMicrophoneIsRememberedAndNeverSwappedForAnother() async {
+		let app = await TestApp.make()
+		XCTAssertNil(app.microphone)
+		let desk = Microphone(id: "b", name: "Desk Mic")
+		app.microphone = desk
+		let later = AppModel(transport: app.api.transport, web: Demo.web, defaults: app.defaults, token: .some("demo"))
+		XCTAssertEqual(later.microphone, desk)
+		let inputs = [Microphone(id: "a", name: "MacBook Pro Microphone"), Microphone(id: "new", name: "Desk Mic")]
+		XCTAssertEqual(Microphone.find(desk, in: inputs)?.id, "new")
+		XCTAssertNil(Microphone.find(desk, in: [inputs[0]]))
+		later.microphone = nil
+		XCTAssertNil(app.microphone)
+	}
+
 	func testReplyAttachmentsStayBetweenParagraphsAndOutsideFoldedCommands() async {
 		let app = await TestApp.make()
 		let session = SessionModel(id: "s-hello", projectId: nil, model: "opus", effort: "low", app: app)
