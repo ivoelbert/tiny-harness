@@ -2998,6 +2998,7 @@ test("tiny preserves quoted text, approval cards and reader restrictions through
 	assert.match(proposal.state, /waiting for the user/);
 	assert.equal(registry.schedules()[0].settings, null);
 	assert.equal(events(caller).at(-1).type, "harness.schedule");
+	assert.match(await cli(["schedules", "run", proposal.id], 1), /has not started this schedule/);
 	assert.deepEqual((await cli(["mcp", "list"])).servers, []);
 	assert.match(await cli(["mcp", "call", "missing", "test", "{}"], 1), /No MCP server/);
 	assert.match(await cli(["threads", "send", "archive", "{}"], 1), /thread ID/);
@@ -3021,6 +3022,84 @@ test("tiny preserves quoted text, approval cards and reader restrictions through
 	for (const args of [["threads", "list"], ["sessions", "history", caller], ["schedules", "list"]]) {
 		assert.match(await cli(args, 1), /only read its assigned conversation/);
 	}
+});
+
+test("the user can have the agent run an approved schedule now, and nothing else in the workspace can", async () => {
+	const { registry, get, machine, events, finish, start, projectId } = projectFamily();
+	const settings = { ...daily, projectId, model: "opus", effort: "high", on: false, timezone: "UTC" };
+	const saved = await registry.scheduleSave("owner", null, settings);
+	const elsewhere = await registry.scheduleSave("owner", null, { ...settings, projectId: null });
+	const call = (from, path, body?) => machine(from).schedules.fetch(new Request(`http://schedules.internal/${path}`, { method: "POST", body: body && JSON.stringify(body) }));
+	const run = async (from, id = saved.id) => {
+		const response = await call(from, `${id}/run`);
+		return { status: response.status, ...await response.json() };
+	};
+	const runs = () => registry.runsOf(saved.id, Infinity, 10);
+	const caller = await start();
+
+	// A new proposal still needs the person, and a proposed change does not reach the run.
+	const waiting = await (await call(caller, "", daily)).json();
+	assert.equal((await run(caller, waiting.id)).status, 409);
+	assert.equal((await call(caller, saved.id, { prompt: "Something else" })).status, 200);
+	const first = await run(caller);
+	assert.equal(first.status, 202);
+	assert.equal(first.state, "running");
+	assert.match(first.note, /approved settings/);
+	assert.equal(events(first.session)[0].text, daily.prompt);
+	assert.equal(events(first.session)[0].scheduled, true);
+	const after = registry.schedules().find(s => s.id === saved.id);
+	assert.equal(after.settings.on, false);
+	assert.equal(after.next, null);
+	assert.ok(after.proposal);
+
+	// One at a time, in this project only.
+	assert.match((await run(caller)).error, /still going/);
+	assert.equal((await run(caller, elsewhere.id)).status, 404);
+	assert.equal((await machine(caller).schedules.fetch(new Request(`http://schedules.internal/${saved.id}/run`))).status, 404);
+
+	// A run cannot start runs, even once its own schedule is free, until the person writes in it.
+	const other = await registry.scheduleSave("owner", null, settings);
+	assert.match((await run(first.session, other.id)).error, /turn the user started/);
+	await finish(first.session, result("Reviewed"));
+	assert.equal(runs()[0].state, "done");
+	assert.match((await run(first.session, other.id)).error, /turn the user started/);
+	await get(first.session).send(message("Run the other one"), first.session);
+	assert.equal((await run(first.session, other.id)).status, 202);
+
+	// Neither can a thread or a turn an agent started.
+	const thread = await registry.threadStart("owner", caller, { name: "Part", prompt: "Look", model: "opus", effort: "high" }, get(caller).threadBase().setup, get(caller).connections());
+	assert.match((await run(thread.thread.id)).error, /turn the user started/);
+	await finish(caller, result("Started it"));
+	assert.match((await run(caller)).error, /turn the user started/);
+	await get(caller).send({ ...message("Continue"), agent: true }, caller);
+	assert.match((await run(caller)).error, /turn the user started/);
+	assert.equal(runs().length, 1);
+
+	// Someone in a linked Slack thread directs Tiny with the project's connections, so they can ask as well.
+	const slack = await start({ slackThread: "shared", title: "Slack" });
+	assert.equal((await run(slack)).status, 202);
+	assert.equal(runs().length, 2);
+});
+
+test("a schedule run from chat cannot use a connection its session lacks", async t => {
+	const { registry, get, machine, start, projectId } = projectFamily();
+	t.mock.method(Registry.prototype, "mcpUsable", async () => ["github", "tracker"]);
+	const settings = { ...daily, model: "opus", effort: "high", on: true, timezone: "UTC" };
+	const { id, next } = await registry.scheduleSave("owner", null, { ...settings, projectId });
+	const caller = await start();
+	const run = async () => (await machine(caller).schedules.fetch(new Request(`http://schedules.internal/${id}/run`, { method: "POST" }))).json();
+	get(caller).setConnections({ on: ["github"] });
+	assert.match((await run()).error, /connections that are off/);
+	assert.deepEqual(registry.runsOf(id, Infinity, 10), []);
+	get(caller).setConnections({ on: ["github", "tracker"] });
+	const { session } = await run();
+	assert.deepEqual(get(session).connections(), { on: ["github", "tracker"] });
+	assert.equal(registry.schedules()[0].next, next);
+
+	// Without a project a run has every account connection, so the session must too.
+	const loose = await registry.scheduleSave("owner", null, { ...settings, projectId: null });
+	assert.match((await registry.scheduleRun(loose.id, { off: ["github"] })).error, /connections that are off/);
+	assert.equal((await registry.scheduleRun(loose.id, { off: [] })).state, "running");
 });
 
 test("project sessions read turns without exposing tools, archived sessions or Slack conversations", async () => {

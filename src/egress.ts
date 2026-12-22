@@ -231,16 +231,17 @@ const SCHEDULE_FIELDS = ["name", "prompt", "repeat", "timezone", "model", "effor
 // schedules and proposes new ones. A proposal changes nothing by itself. It shows the person a card in the
 // conversation, and the schedule starts when they say so, because anything running in the container can reach
 // this handler, including a command steered by a page the agent read, and a schedule keeps using the person's
-// plan and connections long after that session.
+// plan and connections long after that session. An approved schedule can run now without another card, because
+// it sends only the message the person approved, one run at a time, with no connection this session lacks.
 export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; user?: string }> {
 	async fetch(request: Request): Promise<Response> {
 		const url = new URL(request.url);
 		const { session: sessionId, user } = this.ctx.props ?? {};
 		if (!sessionId || !user) return reply(503, { error: "The schedules gateway lost track of this session. It works again after the container restarts." });
 		if (!await canWork(this.env, user)) return new Response(null, { status: 403 });
-		const [id, extra] = url.pathname.split("/").filter(Boolean);
+		const [id, action, extra] = url.pathname.split("/").filter(Boolean);
 		const method = request.method;
-		if (url.hostname !== SCHEDULES_HOST || extra || (method !== "GET" && method !== "POST")) return reply(404, { error: "See tiny schedules --help." });
+		if (url.hostname !== SCHEDULES_HOST || extra || (action && (action !== "run" || method !== "POST")) || (method !== "GET" && method !== "POST")) return reply(404, { error: "See tiny schedules --help." });
 
 		const session = this.env.SESSION.get(this.env.SESSION.idFromString(sessionId));
 		const registry = this.env.REGISTRY.getByName(user);
@@ -253,6 +254,20 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 		const mine = all.filter((schedule) => (schedule.settings ?? schedule.proposal?.settings)?.projectId === projectId);
 		const existing = id ? mine.find((schedule) => schedule.id === id) : undefined;
 		if (id && !existing) return reply(404, { error: `No schedule ${JSON.stringify(id)} in this project. Run tiny schedules list.` });
+
+		if (existing && action === "run") {
+			if (!existing.settings) return reply(409, { error: "The user has not started this schedule yet. They can do that on its card." });
+			const { id: caller } = await session.threadBase();
+			if (!caller) return reply(503, { error: "The schedules gateway does not know this session yet. It works from the session's next message." });
+			const run = await registry.scheduleRunFrom(caller, existing.id);
+			if ("error" in run) return reply(409, run);
+			return reply(202, {
+				id: existing.id, name: existing.settings.name, state: run.state,
+				...(run.session && projectId ? { session: run.session } : {}),
+				...(run.reason ? { reason: run.reason } : {}),
+				...(existing.proposal ? { note: "This run uses the approved settings. The proposed change still waits for the user." } : {}),
+			});
+		}
 
 		if (method === "GET" && existing) {
 			const current = (existing.settings ?? existing.proposal?.settings)!;

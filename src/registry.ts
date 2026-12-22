@@ -869,14 +869,23 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	// Starts a run now, whether or not the schedule is on.
-	async scheduleRun(id: string): Promise<RunInfo | { error: string }> {
+	// `within` holds the connections of the session whose agent asks, which the run may not exceed.
+	async scheduleRun(id: string, within?: Connections): Promise<RunInfo | { error: string }> {
 		const row = this.scheduleRow(id);
 		if (!row?.settings) return { error: "No such schedule." };
 		if (this.running(id)) return { error: "The previous run is still going." };
-		const run = await this.start(id, JSON.parse(row.settings));
+		const run = await this.start(id, JSON.parse(row.settings), undefined, within);
 		if (typeof run !== "number") return run;
 		await this.arm();
 		return this.runRows("r.id = ?", run)[0];
+	}
+
+	// The agent of `caller` runs a schedule the person already approved. The person must have started the turn:
+	// a run that could start runs would let schedules keep each other going with nobody watching.
+	async scheduleRunFrom(caller: string, id: string): Promise<RunInfo | { error: string }> {
+		const source = await this.env.SESSION.getByName(caller).threadBase();
+		if (!source.active || source.agent || source.thread || source.scheduled) return { error: "Only a turn the user started can run a schedule. They can choose Run now in Schedules." };
+		return this.scheduleRun(id, source.connections);
 	}
 
 	// What the calendar shows from `from` up to `to`: the runs that happened, and the times of the runs to come,
@@ -946,7 +955,7 @@ export class Registry extends DurableObject<Env> {
 
 	// Reserve the run before asking a private runner about its connection. Otherwise Run now and the
 	// alarm could both see an idle schedule. Only an automatic run has a due time and can be skipped.
-	private async start(id: string, settings: ScheduleSettings, at?: number): Promise<number | { error: string }> {
+	private async start(id: string, settings: ScheduleSettings, at?: number, within?: Connections): Promise<number | { error: string }> {
 		const epoch = this.ctx.storage.kv.get("accessEpoch");
 		const run = this.sql.exec<{ id: number }>("INSERT INTO runs (schedule_id, at, state, started_at) VALUES (?, ?, 'running', ?) RETURNING id", id, at ?? Date.now(), Date.now()).one().id;
 		const failed = (reason: string | null, session: string | null) =>
@@ -970,6 +979,10 @@ export class Registry extends DurableObject<Env> {
 			if (epoch !== this.ctx.storage.kv.get("accessEpoch")) {
 				failed("This account lost access.", null);
 				return run;
+			}
+			if (within && !("on" in within ? connections?.every((name) => within.on.includes(name)) : !connections && !within.off.length)) {
+				this.sql.exec("DELETE FROM runs WHERE id = ?", run);
+				return { error: "This schedule can use connections that are off in this session. The user can choose Run now in Schedules." };
 			}
 			if (!this.scheduleRow(id)) return { error: "No such schedule." };
 			const created = this.create({ projectId, model, effort, connections }, { schedule: id, title: settings.name });
