@@ -1,6 +1,6 @@
 # The Mac app's design
 
-The Mac app is a Mac app first and a Bauhaus page second. **macOS draws the window and everything that frames it; we draw only what is on the paper inside.** This document says where that line runs and why, so every change keeps it. `docs/design.md` records the Bauhaus system itself, and `macos/AGENTS.md` says how to work on the code.
+The Mac app is a Mac app first, with Bauhaus in the details. **macOS draws the window and everything that frames it; what we draw inside looks at home there, and is ours in its color, its shapes, and a few large words.** This document says where that line runs and why, so every change keeps it. `docs/design.md` records the page's Bauhaus system, which the web app still follows in full, and `macos/AGENTS.md` says how to work on the code.
 
 The first Mac app drew everything itself: its own title bar, sidebar, dialogs, menus, and buttons, each a copy of the page's CSS. Every one of those copies lacked something the Mac gives for free, such as a press state, arrow keys, a focus ring, a pointer that changes, or Esc. Fixing them one at a time never ended, and the app felt like a port. The rebuild gave those parts back to the system and kept our hand for the content, where it means something.
 
@@ -23,7 +23,16 @@ The app's accent color is the person's blue, so the system's own selection, swit
 
 ## What we draw
 
-Each place in the window's main column is paper (`.onPaper()`): the session with its transcript and composer, the welcome, the projects directory, a project's page, and the calendar. On paper, `docs/design.md` applies in full: black on unbleached paper, Jost for the harness and Geist for what people and the agent wrote, square corners, the two-point black edge on what can be acted on, and the three shapes with their three meanings.
+Each place in the window's main column is paper (`.onPaper()`): the session with its transcript and composer, the welcome, the projects directory, a project's page, and the calendar. It was once the page's cream paper with black rules, and beside the system's white sidebar it read as two apps in one window. What is on it now follows the system, and Bauhaus is in the details:
+
+- **The ground is the window's white**, or its near-black at night. Cards and controls have the system's rounded corners and a hairline (`.card()`, `.framed()`), never a black edge.
+- **The type is the system's.** Jost sets only the few large words that are ours: the welcome, a project's name, the month.
+- **The person's message is their blue**, round but for the one square corner it is spoken from, and as wide as its words.
+- **What the agent did is a row of shapes** (`Mark`): a black square is a command, a blue circle a call to a service the person connected, a yellow triangle a thread it set to work. One still going is an outline that fills when it is done. Open the row, and each shape heads its step. A red square is a step that failed.
+- **The working shape, the round blue Send, and the red square Stop** are as they are on the page.
+- **Code is colored** in the same blue and red (`Core/CodeColors.swift`), and a quotation has a yellow rule.
+- **One column, one pair of edges.** Replies, code, tables, steps, and the words in the composer all begin at one line, 660 points wide at most.
+- **Say a thing once.** A message names its model and effort only when they differ from the message before.
 
 Controls on paper are ours, and they are real buttons. Each takes a style from `macos/TinyHarness/Design/Controls.swift`, which gives it hover, a press that shows at once, and a disabled look. The system draws the keyboard's focus ring around them and offers them to VoiceOver, because they are `Button`s and `Toggle`s underneath.
 
@@ -41,16 +50,14 @@ These are decisions, not gaps. Do not "fix" them toward the page.
 - **The working shape has no edge.** In the sidebar it is its color alone, as everywhere else.
 - **Moving a session and choosing a project are menus**, as are a session's other actions, offered in the toolbar, on a right click, and in the Session menu.
 - **The calendar's view, its project filter, and New Schedule are in the toolbar**, as in Calendar. The month's name and its arrows stay on the paper.
-- **Text passing under the toolbar is cut at a hard edge**, not faded, so half-faded words never sit behind the session's name.
-- **What people read is 13 points, not the page's 15.** "Text" below has the measurements.
+- **The transcript begins under the toolbar** and its words go out over 14 points there, so none stand behind the session's name.
+- **What people read is 14 points, not the page's 15.** "Text" below says why.
 
 ## Text
 
-What people and the agent wrote is set in Geist at 13 points, the Mac's own body size: replies, messages, thoughts, a step's name, table cells, and the composer. The size and its line heights are `Th.text`, `Th.textLine`, and `Th.messageLine` in `Design/Theme.swift`, and no view writes a size of its own for this text. Code is 12 points, in a block, in a line, and in a step's command.
+What people and the agent wrote is set in the system font at 14 points: replies, messages, thoughts, table cells, and the composer. That is a point over the sidebar and the rest of the window, because a reply is read and a list is scanned. The size and its line heights are `Th.text`, `Th.textLine`, and `Th.messageLine` in `Design/Theme.swift`, and no view writes a size of its own for this text. Code is 12 points.
 
-The page sets this text at 15 pixels beside a sidebar of 14. The Mac's sidebar is the system's, at 13, and beside it a reply at 15 read as a larger and heavier text than the window around it: the same sentence put down 28% more ink at Geist 15 than in the system font at 13. At Geist 13 the two are within 4%. Prose stops at 560 points, which keeps the page's 80 letters to a line at the smaller size.
-
-Font smoothing is not the difference, and turning it off is not a fix. The text view (`ProseText`) and SwiftUI's `Text` draw the same font at the same size to identical pixels, both with the system's smoothing. The page turns smoothing off for everything it draws. Turned off for the transcript alone, the transcript would be thinner than the chrome around it, and turned off for the app, the chrome would be thinner than every other window on the screen.
+A text view must say how wide its words are, or a message is never narrower than the widest one allowed. `usedRect(for:)` does not say: it can answer with the whole container. `size(of:)` in `Design/Prose.swift` measures the lines.
 
 The composer's placeholder stands on the line the typed text takes: both center their letters in a line of `Th.messageLine`, so the first letter typed does not move the line.
 
@@ -67,23 +74,34 @@ Clicking a session puts the keyboard in the composer. Walking the list with the 
 
 ## Widths
 
-The window is designed at 1180 points wide and must hold together down to 760, with the sidebar open. The conversation's column is at most 760 points and prose stops at 560. Below 644 points of column, the calendar is the list, because a month cannot hold names there. Long names truncate at their end with the whole name in a tooltip.
+The window is designed at 1180 points wide and must hold together down to 760, with the sidebar open. The conversation's column is at most 660 points. Below 644 points of column, the calendar is the list, because a month cannot hold names there. Long names truncate at their end with the whole name in a tooltip.
 
 ## Performance
 
 A session stays open for hours while others work beside it. The app must cost nothing while nothing on screen changes, and must not miss frames while the person scrolls or a reply is written. The first build of this app did neither, and nobody had measured it. Three decisions fixed it. Each number below is from a session of 150 events with 45 commands, and from the same session four times over, on a 60 Hz Mac.
 
 - **Nothing redraws on a clock while a session works.** The working shape is a Core Animation layer whose animation is handed to the system once (`MorphView` in `Design/Marks.swift`). As a SwiftUI `TimelineView(.animation)`, every mark was drawn again on the main thread at each screen refresh for as long as any session ran: three marks took 6 to 7% of a core with the app idle, and macOS listed the app as using significant energy. They now take nothing that `top` can measure.
-- **The transcript draws only the rows near the screen** (a `LazyVStack` in `Session/Transcript.swift`). Nothing animates the list itself: an animation set on the scroll view animates rows as the stack places them, and the layout then never comes to rest. With every row alive, a frame of scrolling cost time in proportion to the whole session: 33% of a core for the session and 64% for the long one, which missed one frame in twenty. Both now take about 26% and miss one or two frames in a hundred. Two things follow. What a row remembers, such as a step the person opened, lives in the session's model, because a row far off screen is discarded and comes back new. And the place a reader left is an item and where its top edge stood, not a distance, because the heights of rows that are not drawn are estimates.
+- **The transcript draws only the rows near the screen.** With every row alive, a frame of scrolling cost time in proportion to the whole session: 33% of a core for the session and 64% for the long one, which missed one frame in twenty. A row far off screen is discarded and comes back new, so what it remembers, such as a step the person opened, lives in the session's model. "Scrolling" below says how the Mac does this.
 - **A reply being written costs what its new words cost.** The model shows the transcript new words 30 times a second however fast they arrive, the text view replaces only the end of its text, and the Markdown reader takes time in proportion to the reply's length. Before, each word set the whole reply again: a 600-word reply took a whole core while it streamed and missed 37% of frames, or 80% in the long session. It now takes 14% and misses about 5%, in either session.
 
 When investigating a performance problem, `macos/check.sh perf` starts both apps with `TH_DEMO_FRAMES` set. `TinyHarness/FrameProbe.swift` writes, once a second, the frames shown, the frames missed, the longest gap between two frames, and the longest the main thread worked without rest. The check fails when either app misses more than a quarter of its frames while a reply is written or `s-long` scrolls. On a cloud Mac it can show a mistake of the size the three decisions above fixed and nothing smaller: the same build missed 8% of a streamed reply's frames in one run and 14% in the next.
 
-One freeze is known and open on the Mac: turning the wheel just after a reply was written to a session the app opened into (`TH_DEMO_OPEN`) sometimes leaves the main thread at a whole core, placing the lazy stack's rows without end, and the app stops answering. `macos/check.sh perf mac` does exactly that and met it in 3 runs of 10, where it prints "not measured, because the app stopped answering". Its cause is not known.
-
 One stall is known and open: about a second into a streamed reply, the main thread waits 60 to 100 ms for the GPU to take a layer's contents. It was measured on a virtual Mac, whose GPU is slow, and has not been measured on a real one. It comes in some runs and not in others, so one run says little: over nine runs of a 300-word reply, the same build missed between 7 and 26 frames of 600.
 
-The iPhone app takes the same three decisions from the same files, each with its UIKit half: the working shape is the same layer in a `UIView`, the transcript is the same lazy stack, and its text view replaces only the end of its text (`Prose.set`). In `s-long` on a simulated iPhone 17 Pro, on the same virtual Mac, it missed no frame of 480 while idle, none of 600 with a turn at work and its shape on screen, none of 231 while a 300-word reply streamed, and 31 of 1980 (1.6%) across twelve fast swipes through the session. It has not been measured on a real iPhone, where a simulator's numbers do not carry over.
+The iPhone app takes the same three decisions from the same files, each with its UIKit half: the working shape is the same layer in a `UIView`, the transcript is a `LazyVStack`, and its text view replaces only the end of its text (`Prose.set`). In `s-long` on a simulated iPhone 17 Pro, on the same virtual Mac, it missed no frame of 480 while idle, none of 600 with a turn at work and its shape on screen, none of 231 while a 300-word reply streamed, and 31 of 1980 (1.6%) across twelve fast swipes through the session. It has not been measured on a real iPhone, where a simulator's numbers do not carry over.
+
+## Scrolling
+
+Nothing on show moves unless the person moves it. The Mac's transcript is AppKit's own scroll view with a SwiftUI view for each row (`Session/TranscriptList.swift`), and not a `LazyVStack`. A lazy stack guesses the height of rows it has not drawn, and on macOS 26 it moves the reader when it finds out. Measured with `TH_DEMO_SCROLL`, on `s-long`:
+
+| | `LazyVStack` | `TranscriptList` |
+|---|---|---|
+| Scrolling up through the session, 90 turns of the wheel | 13 jumps, up to 470 points | none |
+| Opening every step, then scrolling | went blank at 18,445 of 23,001 points and stayed so | none |
+
+The list holds one row, the one across the top of the view, and lays out the others around it (`Core/RowLayout.swift`), so a wrong guess moves only the scroll bar. While the app is idle it measures the rows it has not drawn. At the end of a session it holds the end instead, until the person scrolls up or opens something. Sending a message returns to the end. Pulled past an end by a trackpad, the list is left to AppKit until it springs back.
+
+The iPhone keeps its `LazyVStack`. The jumps were reported and measured on the Mac only.
 
 ## The iPhone
 
@@ -103,7 +121,7 @@ On paper the iPhone follows the page's rules for narrow screens (`public/style.c
 
 Three things on paper are sized for the iPhone and not taken from the page or the Mac. Each is a token in `Design/Theme.swift`, so no place or sheet knows which device it is on.
 
-- **What people read is 16 points**, a point under the 17 of the lists and sheets the system draws around it, for the reason it is 13 on the Mac: the conversation reads as the text of the device it is on. Its lines are 24 points apart in a reply and 22 in a message and the composer. Code is 13 points.
+- **What people read is 16 points**, a point under the 17 of the lists and sheets the system draws around it. Its lines are 24 points apart in a reply and 22 in a message and the composer. Code is 13 points.
 - **What a finger acts on is 44 points tall**: a step's row, a row of a menu, and a row of a list on paper (`Th.row`, `Th.listRow`). A chip under the composer and a button that is only a mark are 36 (`Th.chip`).
 - **A server's details go under its row in Connections**, a fact to a line at the row's whole width. Beside the buttons, a phone's line broke them in the middle.
 

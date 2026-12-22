@@ -63,7 +63,9 @@ struct Sidebar: View {
 				.padding(.horizontal, 10).padding(.bottom, 6)
 		}
 		.safeAreaBar(edge: .bottom, spacing: 0) { SidebarFoot() }
-		.scrollEdgeEffectStyle(.hard, for: .vertical)
+		.scrollEdgeEffectStyle(.soft, for: .vertical)
+		// The list has no ground of its own, so it, the field, and the account are one sheet of the sidebar's material.
+		.scrollContentBackground(.hidden)
 	}
 
 	private var firstMatch: SideItem? {

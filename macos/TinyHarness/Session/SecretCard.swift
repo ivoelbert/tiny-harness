@@ -8,19 +8,19 @@ struct SecretCard: View {
 	@State private var editing = false
 	@State private var busy = false
 
-	private var heading: String { info.remove ? "secret deletion requested" : info.ephemeral ? "temporary secret requested" : "secret requested" }
+	private var heading: String { info.remove ? "Secret deletion requested" : info.ephemeral ? "Temporary secret requested" : "Secret requested" }
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 12) {
 			VStack(alignment: .leading, spacing: 4) {
 				HStack(spacing: 6) {
 					Icon(name: "padlock", size: 15)
-					Text(verbatim: "\(heading) · \(info.projectName)").font(.jost(13.5, 600))
+					Text(verbatim: "\(heading) · \(info.projectName)").font(.ui(12.5, .semibold))
 				}
 				.foregroundStyle(Th.ink2)
-				Text(verbatim: info.secret.name).font(.mono(Th.text, 600))
+				Text(verbatim: info.secret.name).font(.mono(Th.text, .semibold))
 				if !info.reason.isEmpty {
-					Text(verbatim: info.reason).font(.geist(Th.text)).lineSpacing(4).foregroundStyle(Th.ink2)
+					Text(verbatim: info.reason).font(.text(Th.text)).lineSpacing(4).foregroundStyle(Th.ink2)
 						.padding(.leading, 12).padding(.vertical, 2)
 						.overlay(alignment: .leading) { Th.line.frame(width: 2) }.padding(.top, 6)
 				}
@@ -30,10 +30,10 @@ struct SecretCard: View {
 			HStack(spacing: 8) {
 				if let answer = info.answer {
 					if answer == .dismiss {
-						Text("Dismissed").font(.jost(13.5)).foregroundStyle(Th.ink3)
+						Text("Dismissed").font(.ui(12.5)).foregroundStyle(Th.ink3)
 					} else {
 						Circle().fill(Th.blueMark).frame(width: 7, height: 7)
-						Text(answer == .delete ? "Deleted" : answer == .ephemeral ? "Shared until sleep" : "Saved").font(.jost(13.5, 500)).foregroundStyle(Th.blueMark)
+						Text(answer == .delete ? "Deleted" : answer == .ephemeral ? "Shared until sleep" : "Saved").font(.ui(12.5, .medium)).foregroundStyle(Th.blueMark)
 					}
 				} else {
 					if info.remove {
@@ -48,7 +48,7 @@ struct SecretCard: View {
 			.frame(minHeight: Th.row).disabled(busy)
 		}
 		.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
-		.background(Th.surface).edge()
+		.card()
 		.accessibilityElement(children: .contain)
 		.accessibilityIdentifier("secret-request-\(info.request)")
 		.sheet(isPresented: $editing) {

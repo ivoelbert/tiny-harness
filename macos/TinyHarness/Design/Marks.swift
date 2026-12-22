@@ -309,6 +309,55 @@ struct Triangle: Shape {
 	}
 }
 
+// What the agent did, as a shape. A square is the machine it works on, a circle a service the person connected, and a
+// triangle another agent it set to work. A row of them is how a turn went, at a glance; larger, each heads its step.
+struct Mark: View {
+	enum Kind { case command, service, thread, failed }
+	let kind: Kind
+	var size: CGFloat = 8
+	// Not done yet: the outline, which fills when it is.
+	var open = false
+
+	init(_ kind: Kind, size: CGFloat = 8, open: Bool = false) {
+		self.kind = kind
+		self.size = size
+		self.open = open
+	}
+
+	private var color: Color {
+		switch kind {
+		case .command: Th.ink
+		case .service: Th.blueMark
+		case .thread: Th.yellow
+		case .failed: Th.red
+		}
+	}
+
+	private var shape: AnyShape {
+		switch kind {
+		case .command, .failed: AnyShape(RoundedRectangle(cornerRadius: size * 0.2, style: .continuous))
+		case .service: AnyShape(Circle())
+		case .thread: AnyShape(Triangle())
+		}
+	}
+
+	var body: some View {
+		shape.fill(color.opacity(open ? 0 : 1))
+			.overlay { if open { shape.stroke(color, lineWidth: 1.25).padding(0.6) } }
+			.overlay {
+				if size >= 14 {
+					switch kind {
+					case .command: Icon(name: "terminal", size: size * 0.72, weight: 2.4).foregroundStyle(Th.bg)
+					case .failed: Icon(name: "x", size: size * 0.72, weight: 2.6).foregroundStyle(Th.white)
+					default: EmptyView()
+					}
+				}
+			}
+			.frame(width: size, height: size)
+			.accessibilityHidden(true)
+	}
+}
+
 // Waiting on the network: a small square that turns a quarter at a time.
 struct Spinner: View {
 	var size: CGFloat = 9
@@ -341,7 +390,7 @@ struct ServerMark: View {
 		}
 		.foregroundStyle(Th.black)
 		.frame(width: size, height: size)
-		.background(Th.yellow)
+		.background(Th.yellow, in: RoundedRectangle(cornerRadius: size * 0.27, style: .continuous))
 		.accessibilityHidden(true)
 	}
 }
@@ -412,6 +461,7 @@ struct ImagePreview: View {
 			.resizable().interpolation(.high).scaledToFit()
 			.frame(width: side, height: side)
 			.background(Th.fill)
+			.framed()
 			.accessibilityLabel("Image")
 	}
 }

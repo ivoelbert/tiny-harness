@@ -42,7 +42,7 @@ struct SchedulesPlace: View {
 						if let error = schedules.loadError { Problem(text: error).padding(.bottom, 16) }
 						if schedules.data[schedules.month] != nil && schedules.all.isEmpty {
 							Text("Nothing is scheduled yet. Ask the agent in any session, such as “every weekday at 9, close issues older than two months”, or make a schedule here.")
-								.font(.jost(14)).lineSpacing(3).foregroundStyle(Th.ink2)
+								.font(.ui(13)).lineSpacing(3).foregroundStyle(Th.ink2)
 								.frame(maxWidth: 520, alignment: .leading)
 								.fixedSize(horizontal: false, vertical: true)
 								.padding(.bottom, 16)
@@ -157,7 +157,7 @@ private struct MonthGrid: View {
 		VStack(alignment: .leading, spacing: 0) {
 			HStack(spacing: 0) {
 				ForEach(0 ..< 7, id: \.self) { index in
-					Text(Times.weekday(Times.add(start, days: index))).font(.jost(12.5, 600))
+					Text(Times.weekday(Times.add(start, days: index))).font(.ui(11.5, .semibold))
 						.padding(.horizontal, 8).padding(.bottom, 6)
 						.frame(width: cell, alignment: .leading)
 				}
@@ -196,7 +196,7 @@ private struct DayCell: View {
 		let room = entries.count > 3 ? 2 : 3
 		VStack(alignment: .leading, spacing: 1) {
 			Text("\(Times.calendar.component(.day, from: date))")
-				.font(.jost(12.5, out ? 400 : 600))
+				.font(.ui(11.5, out ? .regular : .semibold))
 				.foregroundStyle(today ? Th.bg : out ? Th.ink3 : Th.ink)
 				.padding(.horizontal, 4).frame(minWidth: 22, minHeight: 22)
 				.background(today ? Th.ink : .clear)
@@ -227,16 +227,16 @@ private struct EntryButton: View {
 			HStack(spacing: listed ? 10 : 6) {
 				RunMark(state: state)
 				if timed {
-					Text(Times.clock(entry.at)).font(.jost(listed ? 13 : 11.5)).foregroundStyle(Th.ink3).fixedSize()
+					Text(Times.clock(entry.at)).font(.ui(listed ? 12 : 11)).foregroundStyle(Th.ink3).fixedSize()
 						.frame(width: listed ? 38 : nil, alignment: .leading)
 				}
-				Text(entry.name).font(.jost(listed ? 14 : 12.5)).lineLimit(1).truncationMode(.tail)
+				Text(entry.name).font(.ui(listed ? 13 : 11.5)).lineLimit(1).truncationMode(.tail)
 					.foregroundStyle(state == "skipped" && !listed ? Th.ink3 : Th.ink)
-				if !count.isEmpty { Text(count).font(.jost(listed ? 13 : 11.5)).foregroundStyle(Th.ink3).fixedSize() }
+				if !count.isEmpty { Text(count).font(.ui(listed ? 12 : 11)).foregroundStyle(Th.ink3).fixedSize() }
 				Spacer(minLength: 0)
 				if listed {
 					Text([app.projectName(entry.projectId), name].compactMap { $0 }.joined(separator: " · "))
-						.font(.jost(12.5)).foregroundStyle(Th.ink3).lineLimit(1).layoutPriority(1)
+						.font(.ui(11.5)).foregroundStyle(Th.ink3).lineLimit(1).layoutPriority(1)
 				}
 			}
 			.padding(.horizontal, 4).frame(height: listed ? Th.listRow : 22)
@@ -255,7 +255,7 @@ private struct MoreStyle: ButtonStyle {
 		ControlStyle { label, state in
 			HStack(spacing: 10) {
 				if tall { Icon(name: "plus", size: 14).frame(width: 10) }
-				label.font(.jost(tall ? 14 : 12))
+				label.font(.ui(tall ? 13 : 11))
 				Spacer(minLength: 0)
 			}
 			.foregroundStyle(state.lit || state.down ? Th.ink : Th.ink2)
@@ -286,8 +286,8 @@ private struct Agenda: View {
 			}
 			ForEach(days, id: \.self) { day in
 				HStack(spacing: 10) {
-					Text(Times.day(day).lowercased()).font(.jost(12.5, 600))
-					if day == today { Text("today").font(.jost(11.5)).foregroundStyle(Th.bg).padding(.horizontal, 6).padding(.vertical, 1).background(Th.ink) }
+					Text(Times.day(day).sentence).font(.ui(11.5, .semibold))
+					if day == today { Text("today").font(.ui(11)).foregroundStyle(Th.bg).padding(.horizontal, 6).padding(.vertical, 1).background(Th.ink) }
 				}
 				.padding(.horizontal, 2).padding(.top, day == days.first && folded == 0 ? 8 : 16).padding(.bottom, 4)
 				.id(day)
@@ -295,7 +295,7 @@ private struct Agenda: View {
 			}
 			if days.isEmpty {
 				Text(schedules.data[schedules.month] == nil ? " " : folded > 0 ? "Nothing else runs this month." : "Nothing runs this month.")
-					.font(.jost(13.5)).foregroundStyle(Th.ink3).padding(.horizontal, 4).padding(.vertical, 14)
+					.font(.ui(12.5)).foregroundStyle(Th.ink3).padding(.horizontal, 4).padding(.vertical, 14)
 			}
 		}
 		.accessibilityIdentifier("agenda")
@@ -318,12 +318,12 @@ private struct ScheduleList: View {
 							Button { app.sheet = .schedule(schedule.id) } label: {
 								HStack(spacing: 16) {
 									VStack(alignment: .leading, spacing: 1) {
-										Text(settings.name).font(.jost(15, 550)).lineLimit(1).truncationMode(.tail)
+										Text(settings.name).font(.ui(14, .medium)).lineLimit(1).truncationMode(.tail)
 										Text([settings.when, app.projectName(settings.projectId)].compactMap { $0 }.joined(separator: " · "))
-											.font(.jost(12.5)).foregroundStyle(Th.ink3).lineLimit(1).truncationMode(.tail)
+											.font(.ui(11.5)).foregroundStyle(Th.ink3).lineLimit(1).truncationMode(.tail)
 									}
 									Spacer(minLength: 0)
-									Text(app.schedules.next(schedule)).font(.jost(12.5)).foregroundStyle(Th.ink3).fixedSize()
+									Text(app.schedules.next(schedule)).font(.ui(11.5)).foregroundStyle(Th.ink3).fixedSize()
 								}
 								.padding(.horizontal, 4).padding(.vertical, 6).frame(minHeight: 50)
 							}
@@ -346,7 +346,7 @@ private struct ScheduleList: View {
 
 // ---- What the agent proposed ----
 
-// One card with the black edge, because the person acts on it: what the agent asks for, the message each run would
+// One card, because the person acts on it: what the agent asks for, the message each run would
 // start with, and the person's answer. Its last row is the two answers, then the one they gave, in the same space.
 // In the calendar it lies flat, its answers beside it, so the month stays in view.
 struct ProposalCard: View {
@@ -361,10 +361,10 @@ struct ProposalCard: View {
 		let layout = flat ? AnyLayout(HStackLayout(alignment: .center, spacing: 20)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
 		layout {
 			VStack(alignment: .leading, spacing: 2) {
-				Text(info.change ? "change proposed" : "schedule proposed").font(.jost(12.5, 600)).foregroundStyle(Th.ink2)
-				Text(info.name).font(.geist(16, 600)).fixedSize(horizontal: false, vertical: true)
+				Text(info.change ? "Change proposed" : "Schedule proposed").font(.ui(11.5, .semibold)).foregroundStyle(Th.ink2)
+				Text(info.name).font(.ui(15, .semibold)).fixedSize(horizontal: false, vertical: true)
 				Text([info.when, info.meta(in: app)].filter { !$0.isEmpty }.joined(separator: " · "))
-					.font(.jost(13.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
+					.font(.ui(12.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
 				prompt
 					.padding(.leading, 12).padding(.vertical, 2)
 					.overlay(alignment: .leading) { Th.line.frame(width: 2) }
@@ -374,8 +374,7 @@ struct ProposalCard: View {
 			foot.frame(minHeight: 34)
 		}
 		.padding(.horizontal, 16).padding(.top, flat ? 12 : 14).padding(.bottom, 12)
-		.background(Th.surface)
-		.edge()
+		.card()
 		.accessibilityElement(children: .contain)
 		.accessibilityIdentifier("proposal-\(info.proposal)")
 	}
@@ -385,18 +384,18 @@ struct ProposalCard: View {
 	@ViewBuilder private var prompt: some View {
 		if place == .conversation {
 			ScrollView {
-				ProseText(text: Prose.plain(info.prompt, font: Fonts.native("Geist", Th.text, 400), color: Th.Native.ink2, height: Th.messageLine))
+				ProseText(text: Prose.plain(info.prompt, font: Fonts.text(Th.text), color: Th.Native.ink2, height: Th.messageLine))
 					.frame(maxWidth: .infinity, alignment: .leading)
 			}
 			.frame(maxHeight: 172)
 			.fixedSize(horizontal: false, vertical: true)
 		} else {
 			VStack(alignment: .leading, spacing: 4) {
-				Text(info.prompt).font(.geist(Th.text)).lineSpacing(4).foregroundStyle(Th.ink2)
+				Text(info.prompt).font(.text(Th.text)).lineSpacing(4).foregroundStyle(Th.ink2)
 					.lineLimit(whole ? nil : 2).fixedSize(horizontal: false, vertical: true)
 					.frame(maxWidth: .infinity, alignment: .leading)
 				if !whole && info.prompt.count > 140 {
-					Button("Show all") { whole = true }.buttonStyle(.paperLink).font(.jost(12.5))
+					Button("Show all") { whole = true }.buttonStyle(.paperLink).font(.ui(11.5))
 				}
 			}
 		}
@@ -420,7 +419,7 @@ struct ProposalCard: View {
 				// The person's own answer, in their blue.
 				HStack(spacing: 6) {
 					Circle().fill(Th.blueMark).frame(width: 7, height: 7)
-					Text((info.change ? "Applied" : "Started") + (next ?? "")).font(.jost(12.5, 500)).foregroundStyle(Th.blueMark)
+					Text((info.change ? "Applied" : "Started") + (next ?? "")).font(.ui(11.5, .medium)).foregroundStyle(Th.blueMark)
 				}
 				if opens {
 					Spacer(minLength: 8)
@@ -433,9 +432,9 @@ struct ProposalCard: View {
 					.buttonStyle(.chip)
 				}
 			case .dismissed:
-				Text("Dismissed").font(.jost(13.5)).foregroundStyle(Th.ink3)
+				Text("Dismissed").font(.ui(12.5)).foregroundStyle(Th.ink3)
 			case .gone:
-				Text("No longer waiting").font(.jost(13.5)).foregroundStyle(Th.ink3)
+				Text("No longer waiting").font(.ui(12.5)).foregroundStyle(Th.ink3)
 			}
 			if place != .calendar && !opens { Spacer(minLength: 0) }
 		}

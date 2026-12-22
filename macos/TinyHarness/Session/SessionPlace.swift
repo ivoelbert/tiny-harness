@@ -18,8 +18,8 @@ struct SessionPlace: View {
 				let restoring = app.filing.contains(archive.id)
 				HStack(spacing: 12) {
 					VStack(alignment: .leading, spacing: 2) {
-						Text("Archived").font(.jost(15, 600))
-						Text("Deletes \(Times.when(archive.deleteAt))").font(.jost(14)).foregroundStyle(Th.ink2)
+						Text("Archived").font(.ui(14, .semibold))
+						Text("Deletes \(Times.when(archive.deleteAt))").font(.ui(13)).foregroundStyle(Th.ink2)
 					}
 					Spacer(minLength: 0)
 					Button(archive.restoreTitle) { Task { await app.setArchived(archive.id, false) } }
@@ -35,7 +35,7 @@ struct SessionPlace: View {
 				if session.ready && !session.queued.isEmpty { QueuedMessages(session: session) }
 				if session.models.isEmpty {
 					Text(session.id == nil ? "No models are available for this account." : "\(session.modelName) is no longer available. This session is read-only.")
-						.font(.jost(14)).foregroundStyle(Th.ink2).padding(16)
+						.font(.ui(13)).foregroundStyle(Th.ink2).padding(16)
 				} else if !(session.id == nil && project?.archived == true) { Composer(session: session) }
 			}
 		}
@@ -91,7 +91,7 @@ private struct SlackContext: View {
 			HStack(spacing: 10) {
 				if let link {
 					Button { Platform.open(link) } label: {
-						Text("Slack thread").font(.jost(14, 600)).frame(height: Th.chip)
+						Text("Slack thread").font(.ui(13, .semibold)).frame(height: Th.chip)
 					}
 					.buttonStyle(.paperLink).fixedSize()
 				}
@@ -104,7 +104,7 @@ private struct SlackContext: View {
 			}
 			if root.ephemeralUntil != nil && link != nil { hint }
 		}
-		.font(.jost(14)).foregroundStyle(Th.ink2)
+		.font(.ui(13)).foregroundStyle(Th.ink2)
 		.frame(maxWidth: Th.column, alignment: .leading)
 		.padding(.vertical, 8).overlay(alignment: .top) { Th.line.frame(height: 1) }
 		.padding(.horizontal, Th.gutter)
@@ -120,14 +120,13 @@ private struct CheckoutError: View {
 	var body: some View {
 		HStack(spacing: 10) {
 			Icon(name: "alert").foregroundStyle(Th.danger)
-			Text(text).font(.jost(14)).fixedSize(horizontal: false, vertical: true)
+			Text(text).font(.ui(13)).fixedSize(horizontal: false, vertical: true)
 			Spacer(minLength: 8)
 			Button("Change branch") { app.sheet = .settings }.buttonStyle(.paper(.quiet, height: 30))
 			Button("Retry") { Task { await session.send() } }.buttonStyle(.paper(.plain, height: 30))
 		}
 		.padding(.vertical, 8).padding(.horizontal, 12)
-		.background(Th.dangerSoft)
-		.overlay(alignment: .leading) { Th.danger.frame(width: 3) }
+		.background(Th.dangerSoft, in: RoundedRectangle(cornerRadius: Th.card, style: .continuous))
 		.frame(maxWidth: Th.column)
 		.padding(.horizontal, Th.phone ? 10 : 28).padding(.vertical, 8)
 		.transition(.opacity)
@@ -176,7 +175,7 @@ struct WelcomeView: View {
 						Text(setup.repo).truncationMode(.middle)
 						if !setup.branch.isEmpty {
 							Icon(name: "branch", size: 14).foregroundStyle(Th.ink3).padding(.leading, 4)
-							Text(setup.branch).font(.jost(13.5, 600)).truncationMode(.middle)
+							Text(setup.branch).font(.ui(12.5, .semibold)).truncationMode(.middle)
 						}
 						Icon(name: "chevron-down", size: 13).foregroundStyle(Th.ink3)
 					}
@@ -187,9 +186,9 @@ struct WelcomeView: View {
 				.padding(.leading, -8).padding(.bottom, 18)
 			}
 			if project?.archived == true {
-				Text("This project is archived. Restore it to start sessions here.").font(.jost(14)).foregroundStyle(Th.ink2).padding(.top, 4)
+				Text("This project is archived. Restore it to start sessions here.").font(.ui(13)).foregroundStyle(Th.ink2).padding(.top, 4)
 			} else if session.planUnavailable && !session.models.isEmpty {
-				Text("\(session.modelName) is no longer available. Choose another model to send this draft.").font(.jost(14)).foregroundStyle(Th.ink2).padding(.top, 4)
+				Text("\(session.modelName) is no longer available. Choose another model to send this draft.").font(.ui(13)).foregroundStyle(Th.ink2).padding(.top, 4)
 			} else if let plan = session.plan, !session.connected {
 				// Offer the whole list on first use, but take a deliberate model choice straight to its own plan.
 				let choosing = session.id == nil && app.plans.count > 1 && app.connectedPlans.isEmpty && !session.hasDraft && !session.choseModel && project?.defaultModel != session.model
@@ -217,16 +216,16 @@ private struct ConnectCard: View {
 		let ended = plan.flatMap { app.me?[$0]?.state } == "ended"
 		let action = ended ? "Reconnect" : "Connect"
 		HStack(spacing: 14) {
-			Icon(name: "spark").foregroundStyle(Th.white).frame(width: 36, height: 36).background(Th.red)
+			Icon(name: "spark").foregroundStyle(Th.white).frame(width: 36, height: 36).background(Th.red, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
 			VStack(alignment: .leading, spacing: 2) {
-				Text("\(action) \(name)").font(.jost(15, 600))
+				Text("\(action) \(name)").font(.ui(14, .semibold))
 				Text(ended ? "Your connection ended. Sign in again to keep working." : "Use your own plan to run sessions on all your devices.")
-					.font(.jost(13.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
+					.font(.ui(12.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
 			}
 			Spacer(minLength: 0)
 			Button(action) { app.sheet = plan.map(Sheet.plan) ?? .plans }.buttonStyle(.paper(.act))
 		}
-		.padding(16).background(Th.surface).edge()
+		.padding(16).card()
 		.accessibilityIdentifier("connect-card")
 	}
 }

@@ -4,7 +4,7 @@ tiny-harness is set as a Bauhaus page: black rules on unbleached paper, a geomet
 
 This document records the system so every change keeps it. The tokens and rules live in `public/style.css`; its header repeats the core of what follows.
 
-The Mac app sets this system on the paper inside a window that macOS draws. `docs/mac-app.md` says where that line runs.
+This is the web page's system. The Mac and iPhone apps have moved to a more native look that keeps the colors, the shapes, and Jost for a few large words. `docs/mac-app.md` says what they draw, and it wins over this document there. The page is to follow (issue #41).
 
 ## Three shapes, three meanings
 

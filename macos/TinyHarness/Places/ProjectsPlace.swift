@@ -58,7 +58,7 @@ struct ProjectsPlace: View {
 			.padding(.bottom, 20)
 			if app.projects.isEmpty {
 				Text("Group related sessions and give them their own repository and connections.")
-					.font(.jost(15)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
+					.font(.ui(14)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
 			}
 			if !active.isEmpty { list(active) }
 			if !archived.isEmpty {
@@ -76,11 +76,11 @@ struct ProjectsPlace: View {
 				HStack(spacing: 12) {
 					Icon(name: "folder", size: 18).foregroundStyle(Th.ink2)
 					VStack(alignment: .leading, spacing: 1) {
-						Text(project.name).font(.jost(16, 550)).lineLimit(1)
+						Text(project.name).font(.ui(15, .medium)).lineLimit(1)
 						if !project.repo.isEmpty { Text(project.repo).font(.mono(11.5)).foregroundStyle(Th.ink3).lineLimit(1).truncationMode(.middle) }
 					}
 					Spacer(minLength: 12)
-					Text(Words.plural(app.sessions(in: project).count, "session")).font(.jost(13)).foregroundStyle(Th.ink3)
+					Text(Words.plural(app.sessions(in: project).count, "session")).font(.ui(12)).foregroundStyle(Th.ink3)
 					Icon(name: "chevron-right", size: 14).foregroundStyle(Th.ink3)
 				}
 				.padding(.horizontal, 10).frame(minHeight: 52)
@@ -114,7 +114,7 @@ struct ProjectPlace: View {
 						Icon(name: "branch", size: 15)
 						Text(project.branch).lineLimit(1).truncationMode(.middle)
 					}
-					.font(.jost(14.5)).foregroundStyle(Th.ink2)
+					.font(.ui(13)).foregroundStyle(Th.ink2)
 					.padding(.top, 2)
 					.help("\(project.repo) · \(project.branch)")
 				}
@@ -138,15 +138,15 @@ struct ProjectPlace: View {
 				.padding(.top, 20).padding(.bottom, 28)
 				SectionLabel(text: "Sessions").padding(.bottom, 6)
 				if rows.isEmpty {
-					Text(project.archived ? "No sessions." : "No sessions yet.").font(.jost(14)).foregroundStyle(Th.ink3).padding(.vertical, 10)
+					Text(project.archived ? "No sessions." : "No sessions yet.").font(.ui(13)).foregroundStyle(Th.ink3).padding(.vertical, 10)
 				} else {
 					PaperList(items: rows) { row in
 						Button { app.open(row.id) } label: {
 							HStack(spacing: 10) {
-								Text(Words.title(row.title)).font(.jost(15)).lineLimit(1)
+								Text(Words.title(row.title)).font(.ui(14)).lineLimit(1)
 								if row.running { Morph(size: 10) }
 								Spacer(minLength: 12)
-								Text(app.hasDraft(row.id) ? "Draft" : day(row.updatedAt)).font(.jost(13)).foregroundStyle(Th.ink3)
+								Text(app.hasDraft(row.id) ? "Draft" : day(row.updatedAt)).font(.ui(12)).foregroundStyle(Th.ink3)
 							}
 							.padding(.horizontal, 10).frame(minHeight: 42)
 						}

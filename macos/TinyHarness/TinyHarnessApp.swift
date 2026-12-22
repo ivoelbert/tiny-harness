@@ -202,6 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 		Self.shell?.apply()
 		#if DEBUG
 		if ProcessInfo.processInfo.environment["TH_DEMO_FRAMES"] != nil { FrameProbe.shared.start() }
+		if let path = ProcessInfo.processInfo.environment["TH_DEMO_SCROLL"], let model = Self.model { ScrollProbe.run(model, path) }
 		// TH_DEMO_WINDOW=900x600 gives the demo's window that size, so narrow and wide states can be looked at.
 		if let size = ProcessInfo.processInfo.environment["TH_DEMO_WINDOW"]?.split(separator: "x").compactMap({ Double($0) }), size.count == 2 {
 			DispatchQueue.main.async {

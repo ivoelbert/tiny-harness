@@ -30,15 +30,15 @@ struct ReplyFileView: View {
 	var body: some View {
 		VStack(alignment: .leading, spacing: 6) {
 			if let error = file.error {
-				Text("\(file.label) · \(error)").font(.jost(14)).foregroundStyle(Th.ink2)
+				Text("\(file.label) · \(error)").font(.ui(13)).foregroundStyle(Th.ink2)
 			} else if file.image || file.video {
 				media
 					.frame(maxWidth: .infinity, maxHeight: 360)
-					.background(Th.codeBg).edge()
+					.background(Th.codeBg).framed(corner: Th.card)
 				HStack(alignment: .firstTextBaseline, spacing: 8) {
-					Text(file.label).font(.geist(Th.text)).fixedSize(horizontal: false, vertical: true)
+					Text(file.label).font(.text(Th.text)).fixedSize(horizontal: false, vertical: true)
 					if file.video, let seconds = file.duration, seconds > 0 {
-						Text(String(format: "%d:%02d", seconds / 60, seconds % 60)).font(.jost(13)).foregroundStyle(Th.ink2)
+						Text(String(format: "%d:%02d", seconds / 60, seconds % 60)).font(.ui(12)).foregroundStyle(Th.ink2)
 					}
 					Spacer(minLength: 0)
 					save("Save")
@@ -71,13 +71,13 @@ struct ReplyFileView: View {
 					.overlay {
 						if let image { Image(native: image).resizable().scaledToFit() }
 						if busy { ProgressView() }
-						else if failed { Text("Retry").font(.jost(14)) }
+						else if failed { Text("Retry").font(.ui(13)) }
 						else if file.video {
 							Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(Th.white, Th.black)
 						}
 					}
 			}
-			.buttonStyle(.lift)
+			.buttonStyle(ImagePreviewStyle())
 			.accessibilityLabel(failed ? "Retry" : (file.video ? "Play " : "Open ") + file.label)
 		}
 	}
