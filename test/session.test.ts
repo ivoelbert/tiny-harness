@@ -241,6 +241,33 @@ test("scheduled cleanup protects both accounts and reports only aggregate result
 	assert.equal((await status()).status, "stale");
 });
 
+test("a session replaced by a deploy ends its streams and its timer so pages reconnect", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const warn = t.mock.method(console, "warn", () => {});
+	const store = storage();
+	const session = new Session({ id: "old", storage: store, container: new Machine() }, {});
+	const read = async (reader) => {
+		const { value, done } = await reader.read();
+		return done ? undefined : Buffer.from(value).toString();
+	};
+	const pages = [];
+	for (let i = 0; i < 2; i++) {
+		const page = (await session.fetch(new Request("https://h.example/stream?after=0"))).body.getReader();
+		assert.match(await read(page), /harness\.caught_up/);
+		pages.push(page);
+	}
+	t.mock.timers.tick(5_000);
+	for (const page of pages) assert.match(await read(page), /^:/);
+
+	const get = t.mock.method(store.kv, "get", () => { throw new Error("Durable Object reset because its code was updated."); });
+	t.mock.timers.tick(5_000);
+	for (const page of pages) assert.equal(await read(page), undefined);
+	const reads = get.mock.callCount();
+	t.mock.timers.tick(60_000);
+	assert.equal(get.mock.callCount(), reads);
+	assert.equal(warn.mock.callCount(), 1);
+});
+
 test("only an operator can run the offline Codex check, and a failed resume discards the machine", async () => {
 	const container = new Machine();
 	container.images.codex = "offline";
