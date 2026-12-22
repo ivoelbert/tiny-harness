@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Package the app that CI signed with Developer ID (.github/sign-mac.sh). Without an argument, build and sign ad hoc.
+# Package the app that CI signed and notarized (.github/sign-mac.sh, .github/notarize-mac.sh). Without an argument, build and sign ad hoc.
 # The build number is the count of commits on this branch, so every later build has a larger one, and the app offers
 # an update when the newest release's is larger than its own (TinyHarness/Updater.swift).
 set -e
