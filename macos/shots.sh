@@ -11,7 +11,7 @@ cd "${0:A:h}"
 typeset -A states=(
 	signin "TH_DEMO_STATE=signed-out"
 	plans "TH_DEMO_STATE=no-gemini,codex-ended TH_DEMO_SHEET=plans"
-	claude "TH_DEMO_STATE=no-claude"
+	claude "TH_DEMO_STATE=no-claude TH_DEMO_SHEET=claude"
 	gemini "TH_DEMO_STATE=no-gemini TH_DEMO_SHEET=gemini"
 	codex "TH_DEMO_STATE=no-codex,codex-pending TH_DEMO_SHEET=codex"
 	chatgpt "TH_DEMO_STATE=codex,gemini TH_DEMO_SHEET=codex"

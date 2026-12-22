@@ -255,36 +255,126 @@ function clearError() {
 	codeField.removeAttribute("aria-invalid");
 }
 
-const terminal = $("claude-open");
-const verifyClaude = $("claude-check");
-async function prepareClaude(verify) {
-	const current = ++attempt;
-	verifyClaude.disabled = $("claude-forget").disabled = true;
-	$("claude-error").textContent = "";
-	terminal.removeAttribute("href");
-	terminal.classList.add("busy");
-	terminal.textContent = verify ? "Checking connection…" : "Starting terminal…";
-	const step = await api("POST", verify ? "/claude/check" : "/claude").catch(error => ({ message: error.status === 409 ? error.message : null }));
-	if (current !== attempt || !state.me) return;
-	verifyClaude.disabled = $("claude-forget").disabled = false;
-	terminal.classList.remove("busy");
-	if (step?.step === "connected") {
+const claudeLink = $("claude-open");
+const paste = $("claude-paste");
+let claudeAttempt, claudeSocket, claudeTimer;
+function cancelClaude(id) {
+	if (id) void api("POST", "/claude/cancel", { attempt: id }).catch(() => {});
+}
+function clearClaude() {
+	clearTimeout(claudeTimer);
+	claudeSocket?.close();
+	claudeSocket = undefined;
+	cancelClaude(claudeAttempt);
+	claudeAttempt = undefined;
+	claudeLink.removeAttribute("href");
+	claudeLink.setAttribute("aria-disabled", "true");
+	paste.disabled = true;
+	paste.classList.remove("busy");
+	paste.textContent = "Paste into Claude Code";
+}
+function claudeFailed(step) {
+	clearClaude();
+	claudeLink.hidden = true;
+	$("claude-retry").hidden = false;
+	$("claude-error").textContent = step.message || (step.reason === "expired" ? "This sign-in ended. Try again for a new link."
+		: step.reason === "code" ? "Claude Code couldn’t use that code. Sign in again for a new one."
+		: step.reason === "busy" ? "Wait for your Claude turns to finish, then try again."
+		: "Couldn’t reach Claude Code. Try again in a moment.");
+}
+async function prepareClaude(current, checking = false) {
+	const step = await api("POST", checking ? "/claude/status" : "/claude/start", checking ? { attempt: claudeAttempt } : undefined)
+		.catch(error => ({ message: error.status === 409 ? error.message : null }));
+	if (current !== attempt || !dialog.open || !state.me) {
+		if (step.step === "open") cancelClaude(step.attempt);
+		return;
+	}
+	$("claude-forget").disabled = false;
+	if (step.step === "connected") {
+		claudeAttempt = undefined;
+		clearClaude();
 		state.me.claude = step.claude;
 		planHooks.changed();
 		showState(true);
 		$("plan-done").querySelector(".btn-primary").focus();
-	} else if (step?.step === "terminal" && /^\/api\/claude\/terminal\/[a-f0-9-]{36}\/$/.test(step.path)) {
-		terminal.href = step.path;
-		terminal.textContent = "Open terminal";
-		verifyClaude.textContent = "Check connection";
-		if (verify) $("claude-error").textContent = "Claude Code hasn’t confirmed your subscription yet. Finish in the terminal and check again.";
-	} else {
-		terminal.textContent = "Terminal unavailable";
-		verifyClaude.textContent = "Try again";
-		$("claude-error").textContent = step?.message || "Couldn’t reach Claude Code. Try again in a moment.";
-	}
+	} else if (checking && step.step === "pending") {
+		claudeTimer = setTimeout(() => prepareClaude(current, true), 1000);
+	} else if (!checking && step.step === "open" && /^[a-f0-9-]{36}$/.test(step.attempt)
+		&& /^https:\/\/claude\.ai\/oauth\/authorize\?\S+$/.test(step.url)) {
+		claudeAttempt = step.attempt;
+		claudeLink.href = step.url;
+		claudeLink.removeAttribute("aria-disabled");
+		claudeLink.classList.remove("busy");
+		$("claude-open-label").textContent = "Open Claude";
+		paste.disabled = false;
+	} else claudeFailed(step);
 }
-verifyClaude.addEventListener("click", () => prepareClaude(!!terminal.href));
+function startClaude() {
+	$("claude-step-open").classList.remove("done");
+	$("claude-open-label").textContent = "Preparing sign-in";
+	$("claude-forget").disabled = true;
+	$("claude-error").textContent = "";
+	$("claude-retry").hidden = true;
+	claudeLink.hidden = false;
+	claudeLink.classList.add("busy");
+	return prepareClaude(++attempt);
+}
+
+// One terminal paste, directly to the CLI. Never put clipboard text in a
+// field, an API request or application state. Wait for echo to be disabled.
+function pasteClaude(text) {
+	if (provider !== "claude" || !claudeAttempt || paste.disabled || !dialog.open) return;
+	if (text.length > 2048 || !/^[!-~]+#[!-~]+$/.test(text)) {
+		$("claude-error").textContent = "Copy the full code from Claude, including the #, then paste again.";
+		return;
+	}
+	const current = attempt;
+	paste.disabled = true;
+	paste.textContent = "Connecting…";
+	paste.classList.add("busy");
+	$("claude-error").textContent = "";
+	claudeLink.removeAttribute("href");
+	claudeLink.setAttribute("aria-disabled", "true");
+	const url = new URL(`/api/claude/terminal/${claudeAttempt}/ws`, location.origin);
+	url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+	try {
+		claudeSocket = new WebSocket(url, "tty");
+	} catch {
+		return claudeFailed({});
+	}
+	const socket = claudeSocket;
+	socket.binaryType = "arraybuffer";
+	const timeout = setTimeout(() => socket.close(), 15000);
+	socket.onopen = () => socket.send(JSON.stringify({ columns: 80, rows: 24 }));
+	socket.onmessage = event => {
+		if (current !== attempt || socket !== claudeSocket || !text) return;
+		if (!new TextDecoder().decode(event.data).startsWith("0ready")) return;
+		socket.send(new TextEncoder().encode("0" + text + "\r"));
+		text = "";
+	};
+	socket.onclose = () => {
+		clearTimeout(timeout);
+		if (current !== attempt || socket !== claudeSocket) return;
+		if (text) return claudeFailed({ reason: "expired" });
+		void prepareClaude(current, true);
+	};
+}
+claudeLink.addEventListener("click", () => $("claude-step-open").classList.add("done"));
+$("claude-retry").addEventListener("click", startClaude);
+paste.addEventListener("click", async () => {
+	const current = attempt;
+	try {
+		const text = await navigator.clipboard.readText();
+		if (current === attempt) pasteClaude(text.trim());
+	} catch {
+		if (current === attempt) $("claude-error").textContent = "Allow clipboard access or use your browser’s Paste command here.";
+	}
+});
+dialog.addEventListener("paste", event => {
+	if (provider !== "claude" || !claudeAttempt || paste.disabled) return;
+	event.preventDefault();
+	pasteClaude(event.clipboardData.getData("text/plain").trim());
+});
 $("claude-forget").addEventListener("click", disconnect);
 
 const deviceCode = $("codex-code");
@@ -364,6 +454,7 @@ export function openPlan(id, onConnected) {
 	const plan = byId(id);
 	if (!plan || state.me[id] === undefined) return;
 	const gemini = id === "gemini";
+	clearClaude();
 	afterConnect = onConnected;
 	provider = id;
 	attempt++;
@@ -383,8 +474,7 @@ export function openPlan(id, onConnected) {
 		if (id === "claude") {
 			$("claude-title").textContent = title;
 			$("claude-forget").hidden = !ended;
-			verifyClaude.textContent = "Check connection";
-			return prepareClaude(false);
+			return startClaude();
 		}
 		$("codex-title").textContent = title;
 		$("codex-forget").hidden = !ended;
@@ -415,6 +505,7 @@ dialog.addEventListener("close", () => {
 	if (dialog.open) return;
 	afterConnect = undefined;
 	attempt++;
+	clearClaude();
 	clearDevice();
 	cancelDevice(device);
 	device = undefined;

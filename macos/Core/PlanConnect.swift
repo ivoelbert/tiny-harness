@@ -1,4 +1,4 @@
-// Claude Code opens in its own terminal. Only Antigravity accepts a code here.
+// Each provider uses the sign-in flow of its own CLI.
 import Foundation
 import Observation
 
@@ -6,6 +6,7 @@ import Observation
 final class PlanConnect {
 	let plan: Plan
 	var link: URL?
+	private var claudeAttempt: String?
 	private var deviceAttempt: String?
 	var opened = false
 	private var geminiAttempt: String?
@@ -23,14 +24,15 @@ final class PlanConnect {
 	}
 
 	// The address takes a few seconds to prepare, so it is asked for as soon as the person is about to need it.
-	func prepare(reset: Double? = nil, check: Bool = false) async {
+	func prepare(reset: Double? = nil) async {
 		guard !preparing, plan != .codex, app.plans.contains(plan) else { return }
 		preparing = true
 		defer { preparing = false }
 		link = nil
 		opened = false
+		if plan == .claude { error = nil }
 		do {
-			let path = "/\(plan.rawValue)" + (check ? "/check" : "")
+			let path = plan == .claude ? "/claude/start" : "/gemini"
 			let step = try await app.api.object("POST", path, reset.map { ["reset": $0] })
 			try Task.checkCancellation()
 			if let info = step[plan.rawValue] as? [String: Any] {
@@ -38,11 +40,13 @@ final class PlanConnect {
 				app.me?[plan] = try JSONDecoder().decode(PlanInfo.self, from: JSONSerialization.data(withJSONObject: info))
 				error = nil
 			} else if plan == .claude {
-				guard step["step"] as? String == "terminal", let path = step["path"] as? String,
-					path.hasPrefix("/api/claude/terminal/"), path.hasSuffix("/"),
-					UUID(uuidString: String(path.dropFirst("/api/claude/terminal/".count).dropLast())) != nil else { return show("failed") }
-				link = URL(string: path, relativeTo: app.api.base)?.absoluteURL
-				error = check ? "Claude Code hasn’t confirmed your subscription yet. Finish in the terminal and check again." : nil
+				guard step["step"] as? String == "open", let id = step["attempt"] as? String,
+					UUID(uuidString: id) != nil, let address = step["url"] as? String,
+					address.hasPrefix("https://claude.ai/oauth/authorize?"), let url = URL(string: address) else {
+					return show(step["reason"] as? String)
+				}
+				claudeAttempt = id
+				link = url
 			} else if step["step"] as? String == "open", let attempt = step["attempt"] as? String,
 				let url = (step["url"] as? String).flatMap(URL.init(string:)),
 				url.scheme == "https", url.host == "accounts.google.com", (url.port ?? 443) == 443 {
@@ -55,6 +59,47 @@ final class PlanConnect {
 		} catch {
 			show("failed")
 		}
+	}
+
+	func pasteClaude(_ text: String) async {
+		guard plan == .claude, !sending, let id = claudeAttempt else { return }
+		let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard line.utf8.count <= 2048, line.wholeMatch(of: /[!-~]+#[!-~]+/) != nil else {
+			error = "Copy the full code from Claude, including the #, then paste again."
+			return
+		}
+		sending = true
+		error = nil
+		defer { sending = false }
+		do {
+			try await app.api.pasteIntoClaude(line, attempt: id)
+			while claudeAttempt == id {
+				let step = try await app.api.object("POST", "/claude/status", ["attempt": id])
+				guard claudeAttempt == id else { return }
+				if step["step"] as? String == "pending" {
+					try await Task.sleep(for: .seconds(1))
+					continue
+				}
+				claudeAttempt = nil
+				link = nil
+				if step["step"] as? String == "connected", let info = step["claude"] as? [String: Any] {
+					let data = try JSONSerialization.data(withJSONObject: info)
+					app.connected(.claude, info: try JSONDecoder().decode(PlanInfo.self, from: data))
+				} else { show(step["reason"] as? String) }
+				return
+			}
+		} catch {
+			if let refusal = error as? APIError, refusal.status == 409 { self.error = refusal.message }
+			else { show("failed") }
+			await cancelClaude()
+		}
+	}
+
+	func cancelClaude() async {
+		guard let id = claudeAttempt else { return }
+		claudeAttempt = nil
+		link = nil
+		_ = try? await app.api.call("POST", "/claude/cancel", ["attempt": id])
 	}
 
 	// A check only polls this login. Dismissing a stale sheet cannot disconnect
@@ -162,7 +207,12 @@ final class PlanConnect {
 			default: "Gemini couldn’t finish connecting. Try signing in again."
 			}
 		} else {
-			error = "Couldn’t reach your Claude Code terminal. Try again in a moment."
+			error = switch reason {
+			case "expired": "This sign-in ended. Try again for a new link."
+			case "code": "Claude Code couldn’t use that code. Sign in again for a new one."
+			case "busy": "Wait for your Claude turns to finish, then try again."
+			default: "Couldn’t reach Claude Code. Try again in a moment."
+			}
 		}
 	}
 }

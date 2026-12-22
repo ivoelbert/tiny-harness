@@ -290,6 +290,7 @@ struct SignedOut: Error {}
 
 // How the app reaches the Worker: over the network, or in debug builds from the demo's saved answers (Demo.swift).
 protocol Transport: Sendable {
+	func paste(_ text: String, into request: URLRequest) async throws
 	// The answer's body and HTTP status.
 	func data(for request: URLRequest) async throws -> (Data, Int)
 	// An answer read line by line as it arrives, for a session's event stream.
@@ -297,6 +298,23 @@ protocol Transport: Sendable {
 }
 
 struct NetworkTransport: Transport {
+	// ttyd's first two messages are metadata. Wait for the terminal to
+	// disable echo before sending the single line, then discard the socket.
+	func paste(_ text: String, into request: URLRequest) async throws {
+		let socket = URLSession.shared.webSocketTask(with: request)
+		socket.resume()
+		defer { socket.cancel() }
+		try await socket.send(.string(#"{"columns":80,"rows":24}"#))
+		while case .data(let data) = try await socket.receive() {
+			guard data.starts(with: "0ready".utf8) else { continue }
+			try await socket.send(.data(Data("0\(text)\r".utf8)))
+			// ttyd exits after forwarding one line.
+			_ = try? await socket.receive()
+			return
+		}
+		throw URLError(.badServerResponse)
+	}
+
 	func data(for request: URLRequest) async throws -> (Data, Int) {
 		let (data, response) = try await URLSession.shared.data(for: request)
 		return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
@@ -344,7 +362,7 @@ final class API {
 			request.timeoutInterval = 5 * 60
 		}
 		// Starting a private machine and saving its first snapshot can take a few minutes.
-		if method == "POST", ["/api/claude", "/api/claude/check", "/api/gemini", "/api/gemini/code", "/api/codex", "/api/codex/check"].contains(path) { request.timeoutInterval = 5 * 60 }
+		if method == "POST", ["/api/claude/start", "/api/claude/status", "/api/gemini", "/api/gemini/code", "/api/codex", "/api/codex/check"].contains(path) { request.timeoutInterval = 5 * 60 }
 		if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
 		if let pcm = body as? Data {
 			request.setValue("audio/pcm", forHTTPHeaderField: "content-type")
@@ -354,6 +372,19 @@ final class API {
 			request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 		}
 		return request
+	}
+
+	func pasteIntoClaude(_ text: String, attempt: String) async throws {
+		var request = request("GET", "/api/claude/terminal/\(attempt)/ws")
+		guard var parts = URLComponents(url: request.url!, resolvingAgainstBaseURL: true), parts.scheme == "https" else {
+			throw URLError(.badURL)
+		}
+		parts.scheme = "wss"
+		request.url = parts.url
+		request.setValue("tty", forHTTPHeaderField: "Sec-WebSocket-Protocol")
+		request.setValue(base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")), forHTTPHeaderField: "Origin")
+		request.timeoutInterval = 15
+		try await transport.paste(text, into: request)
 	}
 
 	@discardableResult

@@ -14,6 +14,7 @@ import { test } from "node:test";
 import { sha256 } from "../src/signin.ts";
 import { CodexTranscript } from "../src/codex.ts";
 import { CODEX_TURN, START_DEVICE } from "../src/privateCodex.ts";
+import { CLAUDE_LOGIN, CLAUDE_CHECK } from "../src/claudeTurn.ts";
 import { GEMINI_TITLE } from "../src/privateGemini.ts";
 
 // Run the actual gateway, registry and session against SQLite. Only the Worker runtime and machine are
@@ -2009,6 +2010,68 @@ for (const Agent of [Gemini, Codex]) test(`${Agent.name} setup checks the invita
 	const setup = Agent === Codex ? agent.prepareCodex(user, "start") : agent.open(user);
 	assert.equal((await setup).step, "refused");
 	assert.equal(runner.running, false);
+});
+
+test("Claude opens only the CLI link, isolates terminal pastes and saves only confirmed logins", async () => {
+	const { a, one, b, two } = invitedPair();
+	const secret = await one.registry.signedIn({ provider: "google", email: "a@example.org" }, a);
+	const other = await two.registry.signedIn({ provider: "google", email: "b@example.org" }, b);
+	const call = (path, attempt?, user = a) => worker.fetch(new Request("https://h.example/api/claude/" + path, {
+		method: "POST", headers: { authorization: "Bearer " + user + "." + (user === a ? secret : other) },
+		body: JSON.stringify({ attempt }),
+	}), one.env, {}).then(r => r.json());
+	const { home, claude, privateStore } = one;
+	await two.claude.disconnect();
+	privateStore.kv.put("home", { ended: true, disk: "previous", savedAt: Date.now(), connectedAt: 1 });
+	let link = "https://claude.ai.example/oauth/authorize?wrong";
+	let status = "pending";
+	const exec = home.exec.bind(home);
+	home.exec = async (args, options) => {
+		if (args[2] === CLAUDE_LOGIN) return { output: () => ({ exitCode: 0, stdout: Buffer.from(link) }) };
+		if (args[2] === CLAUDE_CHECK) return { output: () => ({ exitCode: status === "failed" ? 1 : 0, stdout: Buffer.from(status) }) };
+		return exec(args, options);
+	};
+	assert.equal((await call("start")).step, "refused");
+	assert.equal(home.running, false);
+	link = "https://claude.ai/oauth/authorize?demo";
+	const first = await call("start");
+	assert.equal(first.url, link);
+	assert.equal(home.options.containerSnapshot.id, "previous");
+	const next = await call("start");
+	assert.notEqual(next.attempt, first.attempt);
+	assert.equal((await call("cancel", first.attempt)).reason, "expired");
+	assert.equal((await call("status", next.attempt, b)).reason, "expired");
+	assert.equal((await call("status", first.attempt)).reason, "expired");
+	assert.equal((await call("status", next.attempt)).step, "pending");
+	assert.equal(claude.info().state, "ended");
+	const ws = (id, user = a, origin = "https://h.example") => worker.fetch(new Request(
+		"https://h.example/api/claude/terminal/" + id + "/ws", { headers: {
+			authorization: "Bearer " + user + "." + (user === a ? secret : other), origin, upgrade: "websocket",
+		} }), one.env, {});
+	home.getTcpPort = () => ({ fetch: req => {
+		assert.equal(req.headers.has("authorization"), false);
+		return Promise.resolve(new Response("ready"));
+	} });
+	assert.equal((await ws(first.attempt)).status, 404);
+	assert.equal((await ws(next.attempt, b)).status, 404);
+	assert.equal((await ws(next.attempt, a, "https://evil.example")).status, 403);
+	assert.equal((await ws(next.attempt)).status, 200);
+	status = "failed";
+	assert.equal((await call("status", next.attempt)).reason, "code");
+	assert.equal(home.running, false);
+	assert.equal((await call("cancel", (await call("start")).attempt)).step, "cancelled");
+	assert.equal(home.running, false);
+	assert.equal(claude.snapshotId(), "previous");
+	const expired = await call("start");
+	privateStore.kv.put("due", Date.now() - 1);
+	assert.equal((await call("status", expired.attempt)).reason, "expired");
+	assert.equal(claude.snapshotId(), "previous");
+	status = "";
+	const last = await call("start");
+	assert.equal((await call("status", last.attempt)).claude.state, "connected");
+	assert.equal(claude.snapshotId(), "claude-disk");
+	assert.equal((await ws(last.attempt)).status, 404);
+	assert.equal((await call("cancel", last.attempt)).step, "connected");
 });
 
 test("an open setup terminal ends when the account loses access", async () => {
