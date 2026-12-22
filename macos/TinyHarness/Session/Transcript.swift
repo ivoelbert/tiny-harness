@@ -2,7 +2,6 @@
 // steps it ran, and how each turn ended. The rules for each follow public/transcript.js and public/style.css. Every
 // piece of text here is the system's own text view (Design/Prose.swift), and every row that acts takes a style from
 // Design/Controls.swift.
-import QuickLook
 import SwiftUI
 
 #if os(macOS)
@@ -13,7 +12,7 @@ struct TranscriptView: View {
 	let session: SessionModel
 	@State private var far = false
 	@State private var toEnd = 0
-	// The picture on show in Quick Look.
+	// The picture on show in the viewer (Sheets/PictureSheet.swift).
 	@State private var preview: URL?
 
 	// Rows that are not items, which are numbered from one.
@@ -84,7 +83,7 @@ struct TranscriptView: View {
 			}
 			.animation(Th.easeOut(0.25), value: far)
 		}
-		.quickLookPreview($preview)
+		.pictureViewer($preview)
 	}
 
 	private func fade(_ edge: UnitPoint, _ height: CGFloat) -> some View {
@@ -105,7 +104,7 @@ struct TranscriptView: View {
 	@State private var far = false
 	// False for the moment it takes to put a session back where the person was reading it, so it appears in place.
 	@State private var placed: Bool
-	// The picture on show in Quick Look.
+	// The picture on show in the viewer (Sheets/PictureSheet.swift).
 	@State private var preview: URL?
 
 	private final class Reading {
@@ -236,7 +235,7 @@ struct TranscriptView: View {
 			}
 			.animation(Th.easeOut(0.25), value: far)
 		}
-		.quickLookPreview($preview)
+		.pictureViewer($preview)
 		.accessibilityIdentifier("transcript")
 	}
 }
@@ -721,7 +720,7 @@ private struct CallRow: View {
 	}
 }
 
-// A picture a command returned. A click opens it in Quick Look.
+// A picture a command returned. A click opens it in the viewer.
 private struct PictureButton: View {
 	let picture: Picture
 	let action: () -> Void
