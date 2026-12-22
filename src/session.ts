@@ -1260,7 +1260,7 @@ export class Session extends DurableObject<Env> {
 				start: (controller) => {
 					client = { controller, cursor: after, caughtUp: false, stalledTicks: 0 };
 					this.clients.add(client);
-					this.keepAlive ??= setInterval(() => this.tickClients(), KEEP_ALIVE_MS);
+					this.keepAlive ??= setInterval(() => this.keepStreamsAlive(), KEEP_ALIVE_MS);
 				},
 				// Runs whenever the page has room for more. Stored events always come from the log, in order.
 				pull: (controller) => {
@@ -1769,6 +1769,17 @@ export class Session extends DurableObject<Env> {
 		for (const client of this.clients) {
 			this.drop(client);
 			try { client.controller.close(); } catch {}
+		}
+	}
+
+	// A deploy replaces this object, but its timer can outlive it with every storage read failing. End the
+	// streams, which stops the timer too, and each page reconnects to the new object from its last event.
+	private keepStreamsAlive(): void {
+		try {
+			this.tickClients();
+		} catch (error) {
+			console.warn("Closing streams after a failed check", String(error));
+			this.closeStreams();
 		}
 	}
 
