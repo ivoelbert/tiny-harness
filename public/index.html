@@ -534,23 +534,27 @@
 		</div>
 		<div id="claude-setup" hidden>
 			<h2 id="claude-title">connect Claude</h2>
-			<p class="sheet-lede">Use your own plan in Claude Code on a private machine, separate from your projects.</p>
+			<p class="sheet-lede">Use your Pro or Max plan with Claude Code on your private machine.</p>
 			<ol class="how">
-				<li>
-					<span class="how-title">Open Claude Code in your browser</span>
-					<a id="claude-open" class="btn btn-secondary plan-open" target="_blank" rel="noopener noreferrer">Open terminal</a>
+				<li id="claude-step-open">
+					<span class="how-title">Sign in with Claude</span>
+					<a id="claude-open" class="btn btn-secondary plan-open" target="_blank" rel="noopener noreferrer">
+						<span id="claude-open-label">Preparing sign-in</span>
+						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-external"/></svg>
+					</a>
+					<button type="button" id="claude-retry" class="btn btn-secondary plan-open" hidden>Try again</button>
 				</li>
 				<li>
-					<span class="how-title">Sign in from the terminal</span>
-					<p class="sheet-lede">Press Return and follow Claude Code’s instructions. Then come back here and check the connection.</p>
+					<span class="how-title">Copy the code from Claude</span>
+					<button type="button" id="claude-paste" class="btn btn-primary plan-open" disabled>Paste into Claude Code</button>
 				</li>
 			</ol>
 			<p id="claude-error" class="field-error" role="alert"></p>
+			<p class="assurance"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-lock"/></svg>Return here within 10 minutes. Paste only the one-time code from claude.ai.</p>
 			<div class="sheet-actions">
 				<button type="button" id="claude-forget" class="btn btn-ghost btn-ghost-danger" hidden>Disconnect</button>
 				<span class="grow"></span>
-				<button type="button" class="btn btn-ghost" data-close>Not now</button>
-				<button type="button" id="claude-check" class="btn btn-primary">Check connection</button>
+				<button type="button" class="btn btn-ghost" data-close>Cancel</button>
 			</div>
 		</div>
 		<div id="codex-setup" hidden>

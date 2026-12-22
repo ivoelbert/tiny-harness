@@ -129,30 +129,42 @@ private struct ClaudeSteps: View {
 
 	var body: some View {
 		let ended = app.me?[.claude]?.state == "ended"
-		SheetPage(title: ended ? "Reconnect Claude" : "Connect Claude", lede: "Use your own plan in Claude Code on a private machine, separate from your projects.") {
-			Section {
-				if connect.link == nil && !connect.preparing {
+		SheetPage(title: ended ? "Reconnect Claude" : "Connect Claude",
+			lede: "Use your Pro or Max plan with Claude Code on your private machine.") {
+			Section("1. Sign in with Claude") {
+				if connect.link == nil && !connect.preparing && connect.error != nil {
 					Button("Try Again") { Task { await connect.prepare() } }
 				} else {
-					Button(connect.link == nil ? "Starting Terminal…" : "Open Terminal in Browser") { connect.open() }
+					Button(connect.link == nil ? "Preparing sign-in…" : "Open Claude") { connect.open() }
+						.disabled(connect.link == nil || connect.sending)
+				}
+			}
+			Section {
+				if connect.sending {
+					Text("Connecting…")
+				} else {
+					LabeledContent("Paste into Claude Code") {
+						PasteButton(payloadType: String.self) { items in
+							if let text = items.first { Task { await connect.pasteClaude(text) } }
+						}
 						.disabled(connect.link == nil)
+					}
 				}
 				SheetError(text: connect.error)
+			} header: {
+				Text("2. Copy the code from Claude")
 			} footer: {
-				SheetNote(text: "Use this same tiny-harness account in your browser. Press Return in the terminal and follow Claude Code’s instructions. Then come back here and check the connection.", symbol: "lock")
+				SheetNote(text: "Return here within 10 minutes. Paste only the one-time code from claude.ai.", symbol: "lock")
 			}
 		}
 		.toolbar {
 			if ended {
-				ToolbarItem(placement: .sheetAside) { DisconnectPlan(plan: .claude).disabled(connect.preparing) }
+				ToolbarItem(placement: .sheetAside) { DisconnectPlan(plan: .claude).disabled(connect.preparing || connect.sending) }
 			}
-			ToolbarItem(placement: .cancellationAction) { Button("Not Now") { dismiss() } }
-			ToolbarItem(placement: .confirmationAction) {
-				Button("Check Connection") { Task { await connect.prepare(check: true) } }
-					.disabled(connect.preparing || connect.link == nil)
-			}
+			ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
 		}
 		.task { await connect.prepare() }
+		.onDisappear { Task { await connect.cancelClaude() } }
 	}
 }
 

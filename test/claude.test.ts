@@ -1,16 +1,46 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CLAUDE_HISTORY, CLAUDE_TITLE, claudeCommand, claudeInput } from "../src/claudeTurn.ts";
+import { CLAUDE_CHECK, CLAUDE_HISTORY, CLAUDE_LOGIN, CLAUDE_TITLE, claudeCommand, claudeInput } from "../src/claudeTurn.ts";
 
 function home(t) {
 	const dir = mkdtempSync(join(tmpdir(), "claude-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	return dir;
 }
+
+test("only the Claude Code link leaves setup and a successful first-party login leaves no input or output behind", t => {
+	const dir = home(t);
+	const tool = (name, script) => writeFileSync(join(dir, name), "#!/bin/bash\n" + script, { mode: 0o700 });
+	tool("curl", "exit 0");
+	tool("ttyd", "exit 0");
+	tool("claude", `
+case "$*" in
+  "auth login")
+    echo "private diagnostic"
+    echo "https://claude.ai/oauth/authorize?test"
+    read -r line
+    echo "private $line"
+    test "$line" = "demo#test" ;;
+  "auth status") echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}' ;;
+  *) exit 1 ;;
+esac`);
+	const run = (script: string) => execFileSync("bash", ["-c", script, "login", "/test"], {
+		cwd: dir, env: { HOME: dir, XDG_RUNTIME_DIR: dir, PATH: dir + ":" + process.env.PATH }, encoding: "utf8", timeout: 5000,
+	});
+	assert.equal(run(CLAUDE_LOGIN).trim(), "https://claude.ai/oauth/authorize?test");
+	assert.equal(existsSync(join(dir, "link")), false);
+	assert.ok(lstatSync(join(dir, "input")).isFIFO());
+	assert.equal(run(CLAUDE_CHECK).trim(), "pending");
+	assert.equal(run(`echo "demo#test" > input
+until test -f signed-in; do sleep 0.01; done
+${CLAUDE_CHECK}`), "");
+	assert.equal(existsSync(join(dir, "input")), false);
+	assert.equal(run(CLAUDE_CHECK).trim(), "pending");
+});
 
 test("Claude forks only the pinned native prefix and refuses rewritten history", t => {
 	const dir = home(t);

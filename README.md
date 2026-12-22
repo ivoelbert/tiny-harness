@@ -288,9 +288,11 @@ Cleanup runs every 30 minutes. [Check recent runs and recover from a missed or f
 
 ### Personal Claude sessions
 
-1. Open **AI Providers** on the web, Mac or iPhone and select **Connect** beside Claude. Open the browser terminal and use the same tiny-harness account there if prompted. No Cloudflare account is needed.
-2. Press Return for `claude auth login`. Follow the link from Claude Code and enter any one-time code in its terminal. You can also type `claude` at the first prompt to open the full CLI and access its built-in sign-in options. Exit the CLI when finished.
-3. Return to **Check connection** within nine minutes. Only a personal Claude account subscription login can power these sessions. The CLI uses your plan directly, including for titles, threads and schedules. Review usage and extra spending settings with Anthropic.
+1. In **AI Providers** on the web, Mac or iPhone, select **Connect** beside Claude.
+2. Choose **Open Claude** and sign in on claude.ai. Copy the full one-time code.
+3. Within ten minutes, return to the sheet and paste into Claude Code. The connection updates automatically.
+
+Only a personal Claude account subscription login can power these sessions. The CLI uses your plan directly, including for titles, threads and schedules. Review usage and extra spending settings with Anthropic.
 
 One connection covers all devices. If it ends, reconnect to keep private history while its disk still exists. Disconnect stops active turns, removes the private login and discards native conversation history and fork points. Messages and workspace files stay. [Upgrading from the old connection](docs/claude.md) requires a new sign-in.
 
@@ -350,7 +352,11 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `GET /api/billing/namespace` | Owner only. Read Mac usage for the current month. |
 | `GET /api/billing/cloudflare` | Owner only. Returns the Cloudflare cycle, reported charges, shared limit and pause reason. |
 | `PUT /api/billing/cloudflare` | Administrator only. Send `{"limitCents":0}` to pause, a positive integer in USD cents to set the shared limit, or `{"limitCents":null}` to remove it. Returns the updated billing view. |
-| `POST /api/claude` | Prepare a private terminal. Returns a same-origin path or connected state |
+| `POST /api/claude/start` | Start Claude Code and return its sign-in link and attempt ID, or the connected plan |
+| `GET /api/claude/terminal/<id>/ws` | Upgrade to the owner’s temporary ttyd connection for one paste. Requires a matching origin |
+| `POST /api/claude/status` | Check this attempt and save the home after successful CLI sign-in |
+| `POST /api/claude/cancel` | Stop this attempt without discarding the previous home |
+| `POST /api/claude` | Prepare the full browser terminal for older clients |
 | `GET /api/claude/terminal/<id>/` | Open the temporary terminal as its signed-in owner. Its WebSocket also requires a matching origin |
 | `POST /api/claude/check` | Check local CLI sign-in and save the home, or return the terminal path |
 | `DELETE /api/claude` | Disconnect the plan |

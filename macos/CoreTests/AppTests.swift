@@ -868,21 +868,27 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(app.connectedPlans, [.gemini])
 	}
 
-	func testClaudeRequiresConfirmationFromThePrivateTerminal() async {
-		let app = await TestApp.make(["no-claude", "claude-pending"])
+	func testClaudePastesDirectlyIntoTheCLIAndWaitsForConfirmation() async {
+		let app = await TestApp.make(["no-claude", "claude-refused"])
 		let connect = PlanConnect(app: app, plan: .claude)
 		await connect.prepare()
-		XCTAssertEqual(connect.link?.host, app.api.base.host)
-		XCTAssertTrue(connect.link?.path.hasPrefix("/api/claude/terminal/") == true)
-		await connect.prepare(check: true)
+		XCTAssertEqual(connect.link?.host, "claude.ai")
+		await connect.pasteClaude("incomplete")
+		XCTAssertNotNil(connect.link)
 		XCTAssertNotNil(connect.error)
+		await connect.pasteClaude("demo#test")
+		XCTAssertNil(connect.link)
+		XCTAssertTrue(connect.error?.contains("new one") == true)
 		XCTAssertNil(app.me?[.claude])
 
 		let other = await TestApp.make(["claude-ended"])
 		let reconnect = PlanConnect(app: other, plan: .claude)
 		await reconnect.prepare()
+		await reconnect.cancelClaude()
+		await reconnect.pasteClaude("demo#cancelled")
 		XCTAssertEqual(other.me?[.claude]?.state, "ended")
-		await reconnect.prepare(check: true)
+		await reconnect.prepare()
+		await reconnect.pasteClaude("demo#test")
 		XCTAssertEqual(other.me?[.claude]?.state, "connected")
 		XCTAssertNil(other.me?[.claude]?.expiresAt)
 	}

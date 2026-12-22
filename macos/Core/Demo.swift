@@ -11,6 +11,7 @@ actor Demo: Transport {
 	// A failed billing request succeeds the next time, so Try Again works in the demo.
 	private var state: Set<String>
 	private var me: [String: Any]
+	private var claudeAttempt: String?
 	private var geminiAttempt: String?
 	private let catalog: [ModelProvider]
 	private var codexAttempt: String?
@@ -136,6 +137,13 @@ actor Demo: Transport {
 	// ---- Answers ----
 
 	private struct Refusal: Error { let message: String; var code: String?; var status = 400 }
+
+	func paste(_ text: String, into request: URLRequest) async throws {
+		guard let claudeAttempt, request.url?.path == "/api/claude/terminal/\(claudeAttempt)/ws",
+		      request.url?.scheme == "wss", request.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") == "tty" else {
+			throw URLError(.badURL)
+		}
+	}
 
 	func data(for request: URLRequest) async throws -> (Data, Int) {
 		// Give views time to show a flash in the interactive demo. Model tests need no fake latency.
@@ -364,13 +372,19 @@ actor Demo: Transport {
 				if let id = row["id"] as? String { turns[id]?.cancel() }
 			}
 			return [:] as [String: Any]
-		case ("POST", "claude", _) where me["claude"] != nil:
-			if at(1) == "check" && !state.contains("claude-pending") {
-				let info: [String: Any] = ["state": "connected", "connectedAt": now()]
-				me["claude"] = info
-				return ["step": "connected", "claude": info]
+		case ("POST", "claude", 2) where me["claude"] != nil:
+			if at(1) == "start" {
+				let id = UUID().uuidString.lowercased()
+				claudeAttempt = id
+				return ["step": "open", "attempt": id, "url": "https://claude.ai/oauth/authorize?demo"]
 			}
-			return ["step": "terminal", "path": "/api/claude/terminal/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/"]
+			guard let id = body["attempt"] as? String, id == claudeAttempt else { return ["step": "refused", "reason": "expired"] }
+			claudeAttempt = nil
+			if at(1) == "cancel" { return ["step": "cancelled"] }
+			if state.contains("claude-refused") { return ["step": "refused", "reason": "code"] }
+			let info: [String: Any] = ["state": "connected", "connectedAt": now()]
+			me["claude"] = info
+			return ["step": "connected", "claude": info]
 
 		case ("GET", "schedules", 1): return schedules.map(listed)
 		case ("POST", "schedules", 1): return try save(schedule: nil, body)

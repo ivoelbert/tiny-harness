@@ -11,9 +11,50 @@ export const CLAUDE_TITLE = ["claude", "-p", "--model", "haiku", "--output-forma
 export const CLAUDE_STATUS = `set -o pipefail
 claude auth status | jq -e '.loggedIn == true and .authMethod == "claude.ai" and .apiProvider == "firstParty"' >/dev/null`;
 
-// The browser talks to ttyd, including any manual code entry. The Worker receives
-// neither a transcript nor a credential. Leave the full CLI available for its other
-// built-in sign-in methods. Only a subscription login can power a harness turn.
+// Run the stock login before the browser opens. Only its sign-in link
+// leaves stdout. A one-shot ttyd connection pastes a line straight to stdin,
+// even if the phone suspended the app while the person was at claude.ai.
+export const CLAUDE_LOGIN = `
+set -e
+cd "$XDG_RUNTIME_DIR"
+rm -f input link signed-in failed submitted
+mkfifo -m 600 input
+setsid bash -c '
+    exec 3<>input
+    timeout 10m claude auth login <&3 | {
+        grep -m1 -o "^https://claude[.]ai/oauth/authorize?[^[:space:]]*" > link
+        cat >/dev/null
+    }
+    if [ "\${PIPESTATUS[0]}" = 0 ]; then touch signed-in; else touch failed; fi
+' </dev/null >/dev/null 2>&1 &
+setsid timeout 10m ttyd -W -o -m 1 -b "$1" bash -c '
+    stty -echo && echo ready && head -n 1 > input && touch submitted
+' </dev/null >/dev/null 2>&1 &
+for _ in $(seq 200); do
+    if [ -s link ] && curl -fsS "http://localhost:7681$1/token" >/dev/null; then
+        cat link
+        rm link
+        exit 0
+    fi
+    test ! -f failed || exit 1
+    sleep 0.1
+done
+exit 1`;
+
+export const CLAUDE_CHECK = `
+cd "$XDG_RUNTIME_DIR" || exit 1
+if [ -f failed ]; then exit 1; fi
+if [ ! -f signed-in ]; then
+    # A truncated paste may leave the CLI waiting for a second line.
+    if [ -f submitted ] && [ "$(( $(date +%s) - $(stat -c %Y submitted) ))" -ge 45 ]; then exit 1; fi
+    echo pending
+    exit 0
+fi
+rm -f signed-in input submitted
+${CLAUDE_STATUS}`;
+
+// The full terminal remains available for older clients and the CLI's other
+// built-in authentication choices.
 export const TERMINAL = `
 set -e
 rm -f /run/agent/signed-in

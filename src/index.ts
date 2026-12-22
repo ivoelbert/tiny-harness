@@ -439,6 +439,12 @@ export default {
 
 		if (collection === "claude") {
 			const claude = env.CLAUDE.getByName(user);
+			if (!action && method === "POST" && id === "start") return paid(async () => json(await claude.prepareClaude(user, "start")));
+			if (!action && method === "POST" && (id === "status" || id === "cancel")) {
+				const { attempt } = (await request.json<{ attempt?: unknown }>().catch(() => null)) ?? {};
+				if (typeof attempt !== "string") return json({ step: "refused", reason: "expired" });
+				return paid(async () => json(await claude.prepareClaude(user, id, attempt)));
+			}
 			if (!action && method === "POST" && (!id || id === "check")) return paid(async () => json(await claude.prepareClaude(user)));
 			if (!id && method === "DELETE") {
 				await claude.disconnect();

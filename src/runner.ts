@@ -1,5 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { CLAUDE_HISTORY, CLAUDE_STATUS, CLAUDE_TITLE, TERMINAL, claudeCommand, claudeInput, type ClaudeContext } from "./claudeTurn";
+import { CLAUDE_CHECK, CLAUDE_HISTORY, CLAUDE_LOGIN, CLAUDE_STATUS, CLAUDE_TITLE, TERMINAL, claudeCommand, claudeInput, type ClaudeContext } from "./claudeTurn";
 import { turnOutput } from "./events";
 import { CODEX_DEVICE, CODEX_ENDPOINT, CODEX_SERVER, CODEX_TURN, START_CODEX, START_DEVICE } from "./privateCodex";
 import { PRIVATE_FORK } from "./privateFork";
@@ -139,35 +139,65 @@ abstract class PrivateRunner extends DurableObject<Env> {
 		return { state: home.ended || expired ? "ended" : "connected", connectedAt: home.connectedAt };
 	}
 
-	// The browser terminal exists only during explicit setup. Connecting requires both
-	// a successful CLI exit in this attempt and local confirmation of a subscription.
-	prepareClaude(user: string) {
+	// Only the CLI can confirm a login. Never save a failed attempt over the
+	// previous home, or let a stale sheet check or cancel another device's login.
+	prepareClaude(user: string, action: "start" | "status" | "cancel" | "terminal" = "terminal", attempt?: string) {
 		return this.exclusive(async () => {
 			if (this.provider !== "claude" || !await this.eligible(user)) return REFUSED;
 			const claude = this.info();
 			if (claude?.state === "connected") return { step: "connected", claude };
-			if (this.machine.running && this.active().length) return REFUSED;
+			if (this.machine.running && this.active().length) return { step: "refused", reason: "busy" };
 			const terminal = this.kv.get<string>("terminal");
-			if (terminal && this.machine.running && Date.now() < this.kv.get<number>("due")!) {
-				await this.requireSpendingAccess();
-				if (!(await this.run(`test -f /run/agent/signed-in || exit 1\n${CLAUDE_STATUS}`)).exitCode) {
-					await this.save(Date.now());
-					await this.endWarmPeriod();
-					return { step: "connected", claude: this.info() };
+			const login = this.kv.get<string>("login");
+			const valid = () => this.machine.running && Date.now() < this.kv.get<number>("due")!;
+			const expired = { step: "refused", reason: "expired" };
+			const stop = async (result = REFUSED) => {
+				await this.endWarmPeriod();
+				return result;
+			};
+			const finish = async () => {
+				const savedAt = Date.now();
+				const disk = await this.machine.snapshotContainer({ name: `tiny-harness-agent-${savedAt}` });
+				if (!valid() || !await this.eligible(user)) return stop(expired);
+				this.kv.put<Home>("home", { connectedAt: savedAt, savedAt, disk: disk.id });
+				await this.endWarmPeriod();
+				return { step: "connected", claude: this.info() };
+			};
+			try {
+				if (action === "status" || action === "cancel") {
+					if (!login || login !== attempt) return expired;
+					if (action === "cancel") return stop({ step: "cancelled", reason: "cancelled" });
+					if (!valid()) return stop(expired);
+					await this.requireSpendingAccess();
+					const status = await this.run(CLAUDE_CHECK);
+					if (status.exitCode) return stop({ step: "refused", reason: "code" });
+					if (status.text === "pending") return { step: "pending" };
+					return await finish();
 				}
-				if (!(await this.run('pgrep -x ttyd >/dev/null')).exitCode) {
-					return { step: "terminal", path: terminal + "/" };
+				if (action === "terminal" && terminal && valid()) {
+					if (login) return { step: "refused", reason: "busy" };
+					await this.requireSpendingAccess();
+					if (!(await this.run(`test -f /run/agent/signed-in || exit 1\n${CLAUDE_STATUS}`)).exitCode) return await finish();
+					if (!(await this.run("pgrep -x ttyd >/dev/null")).exitCode) return { step: "terminal", path: terminal + "/" };
 				}
+				await this.endWarmPeriod();
+				const home = this.kv.get<Home>("home");
+				if (home && Date.now() - home.savedAt >= 30 * 86_400_000) await this.clear();
+				await this.start(this.snapshotId());
+				const id = crypto.randomUUID();
+				const path = "/api/claude/terminal/" + id;
+				const result = await this.run(action === "start" ? CLAUDE_LOGIN : TERMINAL, [path]);
+				if (result.exitCode || !valid() || !await this.eligible(user)) return stop();
+				if (action === "start" && !/^https:\/\/claude\.ai\/oauth\/authorize\?\S+$/.test(result.text)) return stop();
+				this.kv.put("terminal", path);
+				if (action === "start") this.kv.put("login", id);
+				await this.watchSetup(user);
+				return action === "start" ? { step: "open", url: result.text, attempt: id } : { step: "terminal", path: path + "/" };
+			} catch (error) {
+				await this.endWarmPeriod();
+				if (spendingRefusal(error)) throw error;
+				return REFUSED;
 			}
-			if (this.machine.running) await this.machine.destroy();
-			const home = this.kv.get<Home>("home");
-			if (home && Date.now() - home.savedAt >= 30 * 86_400_000) await this.clear();
-			await this.start(this.snapshotId());
-			const path = "/api/claude/terminal/" + crypto.randomUUID();
-			if ((await this.run(TERMINAL, [path])).exitCode) return REFUSED;
-			this.kv.put("terminal", path);
-			await this.watchSetup(user);
-			return { step: "terminal", path: path + "/" };
 		});
 	}
 
@@ -176,6 +206,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 		const user = this.kv.get<string>("terminalOwner");
 		const url = new URL(request.url);
 		if (this.provider !== "claude" || !path || !user || !await this.eligible(user) || !this.machine.running || this.info()?.state === "connected"
+			|| (this.kv.get("login") && url.pathname !== path + "/ws")
 			|| Date.now() >= this.kv.get<number>("due")! || ![path + "/", path + "/ws", path + "/token"].includes(url.pathname)) {
 			return new Response("This terminal expired or belongs to another account. Return to tiny-harness and try again.", { status: 404 });
 		}
