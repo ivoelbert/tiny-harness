@@ -75,6 +75,8 @@ test("Claude turns and titles restrict local file access and omit login diagnost
 		assert.ok(!args.includes("bypassPermissions"));
 	}
 	assert.ok(!CLAUDE_TITLE.includes("--mcp-config"));
+	assert.equal(command[command.indexOf("--model") + 1], "claude-opus-5-6");
+	assert.equal(CLAUDE_TITLE[CLAUDE_TITLE.indexOf("--model") + 1], "claude-haiku-5-5");
 	assert.match(command[command.indexOf("--system-prompt") + 1], /scheduled run/);
 	writeFileSync(join(dir, "input"), claudeInput("hi"));
 	writeFileSync(join(dir, "claude"), `#!/usr/bin/env node

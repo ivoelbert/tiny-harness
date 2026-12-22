@@ -7,10 +7,12 @@ export const PROVIDERS = [
 		// Claude Code can add plan-specific windows before the harness has labels for them.
 		showOtherUsageWindows: true,
 		usageWindows: { five_hour: "5-hour limit", seven_day: "Weekly limit", seven_day_opus: "Weekly, Opus", seven_day_sonnet: "Weekly, Sonnet" },
+		// Sessions, schedules and projects store the stable value. Claude Code receives the exact model,
+		// so the label always names what runs. Move a value to a new model here and in Dockerfile.claude.
 		models: [
-			{ value: "opus", label: "Opus", hint: "Strong all-rounder for long tasks" },
-			{ value: "fable", label: "Fable", hint: "Deepest reasoning, slower" },
-			{ value: "sonnet", label: "Sonnet", hint: "Faster, for everyday work" },
+			{ value: "opus", model: "claude-opus-5-6", label: "Opus 5.6", hint: "Strong all-rounder for long tasks" },
+			{ value: "fable", model: "claude-fable-5-2", label: "Fable 5.2", hint: "Deepest reasoning, slower" },
+			{ value: "sonnet", model: "claude-sonnet-5-6", label: "Sonnet 5.6", hint: "Faster, for everyday work" },
 		],
 	},
 	{
@@ -29,6 +31,15 @@ export const PROVIDERS = [
 ] as const;
 
 export type Plan = typeof PROVIDERS[number];
+
+// Titles are short and run on the small model.
+export const CLAUDE_TITLE_MODEL = "claude-haiku-5-5";
+
+// The exact Claude model a stored value runs. Turns accept only listed values, so the fallback is a guard.
+export function claudeModel(value: string): string {
+	const claude = PROVIDERS.find(plan => plan.id === "claude")!;
+	return claude.models.find(option => option.value === value)?.model ?? value;
+}
 export type Provider = Plan["id"];
 export type Plans = readonly Plan[];
 export type Preferences = { model: Plan["models"][number]["value"]; effort: typeof efforts[number] };

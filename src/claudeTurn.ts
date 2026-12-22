@@ -1,11 +1,11 @@
 import { originPrompt, SYSTEM_PROMPT } from "./prompt.ts";
-import type { Preferences } from "./providers.ts";
+import { CLAUDE_TITLE_MODEL, claudeModel, type Preferences } from "./providers.ts";
 import { TITLE_PROMPT } from "./title.ts";
 
 // Restricted mode also confines @file references. Disabling built-in tools alone
 // still lets a prompt attach files from the private home, even on a title request.
 const ISOLATE = ["--restricted", "--tools", "", "--disable-slash-commands", "--strict-mcp-config", "--permission-prompts", "none"];
-export const CLAUDE_TITLE = ["claude", "-p", "--model", "haiku", "--output-format", "json", "--no-session-persistence",
+export const CLAUDE_TITLE = ["claude", "-p", "--model", CLAUDE_TITLE_MODEL, "--output-format", "json", "--no-session-persistence",
 	...ISOLATE, "--system-prompt", TITLE_PROMPT];
 
 export const CLAUDE_STATUS = `set -o pipefail
@@ -157,6 +157,6 @@ export function claudeCommand(session: string | undefined, dir: string, { model,
 		"--allowedTools", "mcp__tiny__bash",
 		"--mcp-config", JSON.stringify({ mcpServers: { tiny: { type: "http", url: shell } } }),
 		"--system-prompt", machine.instructions ? `${prompt}\n# Project instructions\n\n${machine.instructions}` : prompt,
-		"--model", model, "--effort", effort, ...(session ? ["--resume", session] : []),
+		"--model", claudeModel(model), "--effort", effort, ...(session ? ["--resume", session] : []),
 	];
 }
