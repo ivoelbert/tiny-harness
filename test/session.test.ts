@@ -4793,3 +4793,37 @@ test("only a signed-in owner can download reply files, with browser or native au
 	assert.equal(await reply.text(), "bc");
 	assert.equal(reply.headers.get("x-content-type-options"), "nosniff");
 });
+
+test("a preview or range keeps its full length when Workers pulls the first chunk synchronously", async t => {
+	const { get, root } = family();
+	const session = get(root);
+	const id = crypto.randomUUID();
+	const bytes = Buffer.from("89504e470d0a1a0a", "hex");
+	session.importFile({ id, seq: 1, info: JSON.stringify({ name: "picker.png", mime: "image/png", size: bytes.length }) });
+	session.importPart({ id, part: 0, data: Uint8Array.from(bytes).buffer });
+
+	// Node defers the first pull and has no FixedLengthStream. Reproduce workerd's
+	// eager read and enforce the byte count it puts on the wire.
+	const Stream = globalThis.ReadableStream;
+	t.after(() => {
+		globalThis.ReadableStream = Stream;
+		delete globalThis.FixedLengthStream;
+	});
+	globalThis.ReadableStream = class extends Stream {
+		constructor(source) { super({ ...source, start: source.pull }); }
+	};
+	globalThis.FixedLengthStream = class extends TransformStream {
+		constructor(length) {
+			let sent = 0;
+			super({
+				transform(chunk, controller) { sent += chunk.byteLength; controller.enqueue(chunk); },
+				flush() { assert.equal(sent, length); },
+			});
+		}
+	};
+
+	const preview = session.attachment(id, null, true, false);
+	assert.deepEqual(Buffer.from(await preview.arrayBuffer()), bytes);
+	const range = session.attachment(id, "bytes=2-5", false, true);
+	assert.deepEqual(Buffer.from(await range.arrayBuffer()), bytes.subarray(2, 6));
+});
