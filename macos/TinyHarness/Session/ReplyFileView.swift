@@ -67,7 +67,7 @@ struct ReplyFileView: View {
 			Button {
 				if failed { Task { await loadPreview() } } else { open(save: false) }
 			} label: {
-				Color.clear.aspectRatio(ratio, contentMode: .fit)
+				Th.codeBg.aspectRatio(ratio, contentMode: .fit)
 					.overlay {
 						if let image { Image(native: image).resizable().scaledToFit() }
 						if busy { ProgressView() }
