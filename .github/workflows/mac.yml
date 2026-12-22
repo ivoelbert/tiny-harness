@@ -12,6 +12,8 @@ on:
         required: true
       ASC_PRIVATE_KEY:
         required: true
+      MAC_SIGNING_KEY:
+        required: true
   workflow_dispatch:
 
 # Serialize publication. A delayed run must not replace a newer release.
@@ -34,41 +36,24 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Choose signing before building. Once enabled, a failed Developer ID export stops publication.
-      - name: Package with ad hoc signing
-        if: vars.MAC_DEVELOPER_ID != 'true'
-        run: macos/package.sh
       - name: Archive for Apple silicon
-        if: vars.MAC_DEVELOPER_ID == 'true'
         run: |
           xcodebuild -project macos/TinyHarness.xcodeproj -scheme TinyHarness -destination 'generic/platform=macOS' \
             -archivePath "$RUNNER_TEMP/Mac.xcarchive" ARCHS=arm64 CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)" \
             CODE_SIGNING_ALLOWED=NO -quiet archive
-          # An unsigned archive has no entitlements for automatic export to provision.
-          codesign --force --sign - --options runtime --entitlements macos/Mac.entitlements \
-            "$RUNNER_TEMP/Mac.xcarchive/Products/Applications/tiny-harness.app"
-      - name: Export with Developer ID
-        if: vars.MAC_DEVELOPER_ID == 'true'
+      - name: Get the Developer ID certificate and profile
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
-        run: |
-          key="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
-          trap 'rm -f "$key"' EXIT
-          (umask 077 && printf '%s' "$ASC_PRIVATE_KEY" > "$key")
-          unset ASC_PRIVATE_KEY
-          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Mac.xcarchive" -exportPath "$RUNNER_TEMP/export" \
-            -exportOptionsPlist .github/MacExportOptions.plist -allowProvisioningUpdates \
-            -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
-      - name: Verify session links and package the signed app
-        if: vars.MAC_DEVELOPER_ID == 'true'
-        run: |
-          app="$RUNNER_TEMP/export/tiny-harness.app"
-          codesign --verify --strict "$app"
-          codesign -dv "$app" 2>&1 | grep -Fx 'TeamIdentifier=MHPUSV6BZN'
-          codesign -d --entitlements - "$app" | grep -F 'applinks:tiny-harness.ivo-elbert1.workers.dev'
-          macos/package.sh "$app"
+          MAC_SIGNING_KEY: ${{ secrets.MAC_SIGNING_KEY }}
+        run: node .github/mac-signing.mjs
+      - name: Sign and check that the app opens
+        env:
+          MAC_SIGNING_KEY: ${{ secrets.MAC_SIGNING_KEY }}
+        run: .github/sign-mac.sh "$RUNNER_TEMP/Mac.xcarchive/Products/Applications/tiny-harness.app"
+      - name: Package
+        run: macos/package.sh "$RUNNER_TEMP/Mac.xcarchive/Products/Applications/tiny-harness.app"
       - name: Publish
         run: |
           build=$(git rev-list --count HEAD)
