@@ -480,7 +480,7 @@ enum Pictures {
 		return image
 	}
 
-	// The picture as a file, for Quick Look.
+	// The picture as a file, for the viewer (Sheets/PictureSheet.swift).
 	static func file(_ picture: Picture) -> URL? {
 		let directory = FileManager.default.temporaryDirectory.appending(path: "tiny-harness-pictures")
 		let url = directory.appending(path: "Picture \(picture.id.uuidString.prefix(8)).png")

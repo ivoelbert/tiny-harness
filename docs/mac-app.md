@@ -44,6 +44,7 @@ These are decisions, not gaps. Do not "fix" them toward the page.
 
 - **Dialogs are sheets.** They have no red bar and no black block, and their headings are in the system font in title case. Lowercase Jost headings belong to paper.
 - **A sheet's confirming button is the system's default button**, in the person's blue. Red stays on paper, for the one action of a place, such as New session on a project's page or Start schedule on a proposal.
+- **A picture opens in a sheet**, whole and as large as the window allows (`Sheets/PictureSheet.swift`). A click or a pinch zooms, a drag moves it, and Done, Esc, or a click beside the sheet closes it. It is not Quick Look, whose panel is a window of its own and reads as another app. The iPhone keeps Quick Look, which opens inside the app there.
 - **There are no toasts.** A failure is an alert, or a line in the sheet that is open. A success shows in the interface itself: the row appears, the switch moves.
 - **Find is the field at the top of the sidebar**, not a dialog. ⌘K puts the keyboard there, the list shows the matches as you type, Return opens the first, and the down arrow walks into them.
 - **The composer's menus are paper inside the system's popover.** Their rows answer the pointer with the quiet fill, not by turning black as the page's do, and a hairline divides them: a black block or a black rule inside a rounded popover fights its shape. A menu hangs from the start of its chip, so it stays still while a choice in it changes the chip's words.
