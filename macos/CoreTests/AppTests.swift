@@ -238,7 +238,7 @@ final class AppTests: XCTestCase {
 
 	func testScheduleProposalsShowTheProposedModelWhenRecorded() async {
 		let app = await TestApp.make(["gemini"])
-		XCTAssertEqual(app.schedules.byId("sch-proposed")?.info?.meta(in: app), "Opus · High effort")
+		XCTAssertEqual(app.schedules.byId("sch-proposed")?.info?.meta(in: app), "Opus 5.6 · High effort")
 		let session = SessionModel(id: "replay", projectId: nil, model: "opus", effort: "low", app: app)
 		var event = ["type": "harness.schedule", "schedule": "daily", "proposal": "first"]
 		session.apply(event)
@@ -484,7 +484,7 @@ final class AppTests: XCTestCase {
 		let added = session.items.dropFirst(before)
 		let messages = added.filter { $0.kind == .user }
 		XCTAssertEqual(messages.map(\.text), ["Finish background work", "Count them", "Now explain"])
-		XCTAssertEqual(messages.map(\.meta), ["Opus · Low effort", "Sonnet · Medium effort", "Opus · Max effort"])
+		XCTAssertEqual(messages.map(\.meta), ["Opus 5.6 · Low effort", "Sonnet 5.6 · Medium effort", "Opus 5.6 · Max effort"])
 		// Two results before the first exit still give just one end, with the last result's duration.
 		XCTAssertEqual(added.filter { $0.kind == .end }.map(\.text), ["4s · 3 steps", "1s · 2 steps", "1s · 2 steps"])
 		XCTAssertTrue(reported.isEmpty)
