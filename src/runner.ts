@@ -41,7 +41,7 @@ gnome-keyring-daemon --unlock --components=secrets >/dev/null`;
 abstract class PrivateRunner extends DurableObject<Env> {
 	protected abstract get provider(): Provider;
 	private get reconnect() {
-		return `Reconnect ${this.provider === "codex" ? "ChatGPT" : this.provider === "claude" ? "Claude" : "Gemini"} in the account menu, then send your message again.`;
+		return `Reconnect ${this.provider === "codex" ? "ChatGPT" : this.provider === "claude" ? "Claude" : "Gemini"} under AI providers in Settings, then send your message again.`;
 	}
 	private readonly kv: SyncKvStorage;
 	private readonly machine: Container;

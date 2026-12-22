@@ -86,7 +86,7 @@ These environment variables put the demo in any state without clicking to it:
 - `TH_DEMO_STATE`: `signed-out`, `no-claude`, `claude-ended`, or `empty` (an account with nothing in it), separated by commas.
 - `TH_DEMO_OPEN`: a session id from `Fixtures/sessions.json`, such as `s-flaky` (every kind of item, with threads), `s-long` (349 events, for scrolling and performance), or `s-long-title`.
 - `TH_DEMO_PLACE`: `schedules`, `projects`, or `project`.
-- `TH_DEMO_SHEET`: `claude`, `settings`, `connections`, `project-connections`, `project`, `new-project`, `schedule`, or `new-schedule`.
+- `TH_DEMO_SHEET`: `claude`, `preferences` (the iPhone's Settings), `settings`, `connections`, `project-connections`, `project`, `new-project`, `schedule`, or `new-schedule`.
 - `TH_DEMO_UNFOLD=1` opens each run of steps, and `TH_DEMO_SAY` sends a message, such as `slow`.
 - `TH_DEMO_APPEARANCE`: `light` or `dark`. On the Mac, `TH_DEMO_WINDOW` is a size such as `760x620`, and `TH_DEMO_UPDATE=1` offers an update. On the iPhone, `TH_DEMO_NEW` starts in a new session, in the project whose id it holds; started this way with the simulator set to dark, the bar over it stays light, which a new session reached by a tap does not do.
 - `TH_DEMO_FRAMES=1` prints a line a second to stderr such as `frames 1797425000 shown 58 missed 2 worst 34ms busiest 21ms`: the frames shown and missed, the longest gap between two frames, and the longest the main thread worked without rest. A path, such as `TH_DEMO_FRAMES=/tmp/frames.log`, writes the lines to that file, which is how to read them from the iPhone app in a simulator.

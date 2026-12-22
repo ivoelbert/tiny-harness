@@ -58,7 +58,6 @@
 	<symbol id="i-google" viewBox="0 0 24 24"><path stroke="none" fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path stroke="none" fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/><path stroke="none" fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/><path stroke="none" fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></symbol>
 	<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></symbol>
 	<symbol id="i-selector" viewBox="0 0 24 24"><path d="m8 9.5 4-4 4 4M8 14.5l4 4 4-4"/></symbol>
-	<symbol id="i-appearance" viewBox="0 0 24 24"><path d="M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"/></symbol>
 	<symbol id="i-calendar" viewBox="0 0 24 24"><path d="M3.5 5.5h17v15h-17zM3.5 10.5h17M8 3v5M16 3v5"/></symbol>
 	<symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m14 7-5 5 5 5"/></symbol>
 	<symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></symbol>
@@ -280,10 +279,6 @@
 						<button id="discard" type="button" class="icon-btn" aria-label="Cancel dictation" title="Cancel dictation"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
 						<span role="status" id="voice-status"></span>
 						<svg id="voice-wave" aria-hidden="true" hidden><path/></svg>
-						<button id="microphone-button" type="button" class="chip" popovertarget="microphone-menu" aria-haspopup="menu" hidden>
-							<span id="microphone-label" class="cut"></span>
-							<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
-						</button>
 					</div>
 					<button id="dictate" type="button" class="icon-btn" aria-label="Dictate" title="Dictate with Whisper" hidden>
 						<svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg>
@@ -469,37 +464,57 @@
 		<span id="menu-email"></span>
 	</div>
 	<div class="menu-sep"></div>
-	<button type="button" class="menu-item" data-action="plans" aria-haspopup="dialog">
-		<svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>
-		<span class="option-text">AI providers</span>
-	</button>
-	<button type="button" class="menu-item" data-action="connections">
-		<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>
-		<span class="option-text">Connections</span>
-	</button>
-	<button type="button" id="menu-spending" class="menu-item" data-action="spending" aria-haspopup="dialog" hidden>
-		<svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>
-		<span class="option-text">Spending</span>
-	</button>
-	<button type="button" id="menu-invitations" class="menu-item" data-action="invitations" aria-haspopup="dialog" hidden>
-		<svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>
-		<span class="option-text">Invitations</span>
+	<button type="button" class="menu-item" data-action="settings" aria-haspopup="dialog">
+		<svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
+		<span class="option-text">Settings</span>
 	</button>
 	<a class="menu-item" href="https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness-arm64.dmg" data-action="mac" data-mac hidden>
 		<svg class="icon" aria-hidden="true"><use href="#i-arrow-down"/></svg>
 		<span class="option-text">Mac app</span>
 	</a>
-	<div class="menu-row">
-		<svg class="icon" aria-hidden="true"><use href="#i-appearance"/></svg>
-		<span id="appearance-label" class="option-text">Appearance</span>
-		<div id="appearance-options" class="segmented" role="radiogroup" aria-labelledby="appearance-label"></div>
-	</div>
 	<div class="menu-sep"></div>
 	<button type="button" class="menu-item" data-action="signout">
 		<svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>
 		<span class="option-text">Sign out</span>
 	</button>
 </div>
+
+<dialog id="settings" class="sheet sheet-small" aria-labelledby="settings-title">
+	<header class="sheet-head">
+		<div><h2 id="settings-title">Settings</h2></div>
+		<button class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+	</header>
+	<div class="sheet-body" tabindex="-1" autofocus>
+		<h3>This device</h3>
+		<div class="setting">
+			<span id="appearance-label" class="setting-name">Appearance</span>
+			<div id="appearance-options" class="segmented" role="radiogroup" aria-labelledby="appearance-label"></div>
+		</div>
+		<div id="microphone-setting" class="setting">
+			<label class="setting-name" for="microphone">Microphone</label>
+			<select id="microphone" aria-describedby="microphone-help"></select>
+			<small id="microphone-help" role="status"></small>
+		</div>
+		<h3>Account</h3>
+		<button type="button" class="setting" data-action="plans" aria-haspopup="dialog">
+			<span class="setting-name">AI providers</span>
+			<span id="settings-plans" class="setting-value cut"></span>
+			<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+		</button>
+		<button type="button" class="setting" data-action="connections" aria-haspopup="dialog">
+			<span class="setting-name">Connections</span>
+			<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+		</button>
+		<button type="button" id="settings-spending" class="setting" data-action="spending" aria-haspopup="dialog" hidden>
+			<span class="setting-name">Spending</span>
+			<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+		</button>
+		<button type="button" id="settings-invitations" class="setting" data-action="invitations" aria-haspopup="dialog" hidden>
+			<span class="setting-name">Invitations</span>
+			<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+		</button>
+	</div>
+</dialog>
 
 <dialog id="invitations" class="sheet" aria-labelledby="invitations-title">
 	<header class="sheet-head">
@@ -631,12 +646,6 @@
 		<p id="disconnect-error" class="field-error" role="alert"></p>
 	</div>
 </dialog>
-
-<div id="microphone-menu" class="menu menu-wide" popover>
-	<p class="menu-label">Microphone</p>
-	<div id="microphone-options" role="radiogroup" aria-label="Microphone"></div>
-	<p id="microphone-hint" class="menu-hint"></p>
-</div>
 
 <div id="mcp-menu" class="menu menu-wide" popover>
 	<p class="menu-label">Connections in this session</p>

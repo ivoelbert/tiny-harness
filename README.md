@@ -14,7 +14,7 @@ Use **Copy Session Link** to share the same HTTPS address across devices. On the
 
 With any AI provider connected, tap the microphone in the composer, speak, then tap the checkmark. On Mac, ⇧⌘D starts and finishes dictation. The recording ends automatically after two minutes. Choose × to discard it while recording. Leaving the session or putting the app or tab in the background cancels an active recording. The transcript goes at the end of your draft, so you can dictate another part, edit or send. Send stays disabled until dictation finishes.
 
-While you record, the composer names the microphone in use if more than one is connected. Choose the name to switch without losing what you said. Each device remembers its own choice. If that microphone is not connected, the system default records until it’s back.
+Choose the microphone in **Settings**, which is in the account menu on the web and iPhone and under ⌘, on Mac. Each device remembers its own choice. If that microphone is not connected, dictation uses the system default until it’s back.
 
 The web app needs HTTPS or localhost and microphone permission. All three clients send audio to [Whisper Large v3 Turbo](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/) through the deployment’s Cloudflare Workers AI binding. The harness stores no audio on the server. Your coding plan handles the message when you send it. Dictation uses no plan credentials or separate API key.
 
@@ -304,7 +304,7 @@ One connection covers all devices. If it ends, reconnect to keep private history
 
 Every invited account can use its own Google AI Pro or Ultra plan on the web, Mac and iPhone. No Google API key, extra OAuth app or deployment credential is needed. Existing connections, sessions and model choices carry over. The Worker ignores the old `GEMINI_USER_ID` setting. Use an updated app or reload the page before starting a new sign-in. See Google’s [Antigravity terms](https://antigravity.google/terms/).
 
-1. Open **AI Providers** in your account menu and choose **Connect** beside Gemini. Your private machine downloads the pinned Antigravity CLI from Google and runs `agy login --no-browser`.
+1. Open **AI Providers** in Settings and choose **Connect** beside Gemini. Your private machine downloads the pinned Antigravity CLI from Google and runs `agy login --no-browser`.
 2. Choose **Open Google** and sign in with the account that has your plan. Paste the code into that same dialog within ten minutes. Starting another sign-in on your tiny-harness account replaces the pending one. This is separate from signing in to tiny-harness. Once connected, you can use the plan across your devices.
 3. Choose **Gemini 4 Neon** as a project default or for a new session or schedule. Choose low, medium, high or extra high effort. Sessions, forks and threads have separate conversations and workspaces and share your plan quota. [Extra credits](https://antigravity.google/docs/cli/credits/) are disabled, including for titles.
 
@@ -316,7 +316,7 @@ The private machine sleeps after ten idle minutes. Its saved disk expires after 
 
 Each invited account can use its own ChatGPT plan through [Codex device sign-in](https://developers.openai.com/codex/auth). You don’t need Claude, an API key, a local CLI or Cloudflare access.
 
-1. On the web, Mac or iPhone, open **AI Providers** in the account menu and choose **Connect** beside ChatGPT.
+1. On the web, Mac or iPhone, open **AI Providers** in Settings and choose **Connect** beside ChatGPT.
 2. Copy the one-time code and choose **Open OpenAI**. Enter only the code you requested, only at `auth.openai.com`. Never share it or paste it into a conversation. Enable device code login in ChatGPT’s security settings if prompted.
 3. Return to the app within ten minutes. It checks for approval automatically. Your devices share one pending sign-in. **Cancel** ends it for all of them. If setup expires, try again for a new code.
 4. Choose a GPT model for a project, session or schedule. One connection covers all your devices. Sessions, forks, threads and scheduled runs use your allowance. Availability and limits depend on your ChatGPT plan.

@@ -354,15 +354,7 @@ private struct SidebarFoot: View {
 			update
 			Menu {
 				Section("\(profile?.name ?? "") · \(profile?.email ?? "")") {
-					Button("AI Providers…") { app.sheet = .plans }
-					Button("Connections…") { app.sheet = .connections(nil) }
-					if app.me?.billing == true { Button("Spending…") { app.sheet = .billing } }
-					if app.me?.admin == true { Button("Invitations…") { app.sheet = .invitations } }
-					Picker("Appearance", selection: $shell.appearance) {
-						Text("Auto").tag("auto")
-						Text("Light").tag("light")
-						Text("Dark").tag("dark")
-					}
+					SettingsLink { Text("Settings…") }
 					Button("Open in Browser") { Platform.open(app.api.base) }
 				}
 				Divider()

@@ -1,7 +1,7 @@
 // The microphone dictation listens to, chosen on this device. Nothing saved means the system's default.
 import Foundation
 
-struct Microphone: Codable, Equatable, Identifiable {
+struct Microphone: Codable, Hashable, Identifiable {
 	let id: String
 	let name: String
 

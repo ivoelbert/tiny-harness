@@ -6,7 +6,8 @@ import { dictation } from "./dictation.js";
 import { api, onSignedOut, startup, SESSIONS } from "./api.js";
 import { state, listed, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey } from "./state.js";
 import { openInvitations } from "./invitations.js";
-import { $, el, icon, toast, confirmAction, anchorPopover, crossfade, titleText, plural } from "./ui.js";
+import { $, el, icon, toast, confirmAction, anchorPopover, titleText, plural } from "./ui.js";
+import { openSettings } from "./settings.js";
 import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { openChannels } from "./channels.js";
@@ -254,9 +255,9 @@ function renderAccount() {
 	$("menu-name").textContent = profile.name;
 	$("menu-email").textContent = profile.email;
 	$("menu-email").hidden = !profile.email;
-	$("menu-spending").hidden = !me.billing;
+	$("settings-spending").hidden = !me.billing;
 	if (!me.billing && $("spending").open) $("spending").close();
-	$("menu-invitations").hidden = me.admin !== true;
+	$("settings-invitations").hidden = me.admin !== true;
 	if (!me.admin && $("invitations").open) $("invitations").close();
 	$("avatar-letter").textContent = profile.name.slice(0, 1).toUpperCase();
 	const img = $("avatar-img");
@@ -268,6 +269,7 @@ function renderAccount() {
 		img.src = "/auth/avatar";
 	}
 	renderPlans();
+	$("settings-plans").textContent = providers().filter(connected).map(({ name }) => name).join(", ") || "None connected";
 }
 
 // A turn can fail because the plan ended. Another device may also have changed it while this tab was away.
@@ -301,42 +303,22 @@ document.addEventListener("visibilitychange", () => {
 	refreshPlans();
 });
 
-// Light and dark, from the account menu: Auto follows the device. The menu stays open, so the person sees the change.
-const APPEARANCES = [
-	{ value: "auto", label: "Auto" },
-	{ value: "light", label: "Light" },
-	{ value: "dark", label: "Dark" },
-];
-function renderAppearance(appearance) {
-	$("appearance-options").replaceChildren(
-		...APPEARANCES.map((option) => {
-			const button = el("button", "", option.label);
-			button.type = "button";
-			button.setAttribute("role", "radio");
-			button.setAttribute("aria-checked", String(option.value === appearance));
-			button.addEventListener("click", () => {
-				if (option.value === "auto") localStorage.removeItem("appearance");
-				else localStorage.setItem("appearance", option.value);
-				renderAppearance(option.value);
-				crossfade(() => applyAppearance(option.value));
-			});
-			return button;
-		}),
-	);
-}
-renderAppearance(document.documentElement.dataset.appearance ?? "auto");
-
 anchorPopover($("account-menu"), $("account-button"));
 $("account-menu").addEventListener("click", (event) => {
 	const item = event.target.closest("[data-action]");
 	if (!item) return;
 	$("account-menu").hidePopover();
 	$("app").classList.remove("menu-open");
-	if (item.dataset.action === "plans") $("plans").showModal();
-	else if (item.dataset.action === "connections") openConnections();
-	else if (item.dataset.action === "spending") void openSpending();
-	else if (item.dataset.action === "invitations") openInvitations();
+	if (item.dataset.action === "settings") openSettings();
 	else if (item.dataset.action === "signout") void signOut();
+});
+// Each opens over Settings, and closing it returns there.
+$("settings").addEventListener("click", (event) => {
+	const action = event.target.closest("[data-action]")?.dataset.action;
+	if (action === "plans") $("plans").showModal();
+	else if (action === "connections") openConnections();
+	else if (action === "spending") void openSpending();
+	else if (action === "invitations") openInvitations();
 });
 
 function showBill(bill) {

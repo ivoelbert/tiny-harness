@@ -15,6 +15,8 @@ enum Sheet: Hashable, Identifiable {
 	// All available providers, or one plan opened directly from a session.
 	case plans
 	case plan(Plan)
+	// The app's own settings, which the Mac shows in its Settings window instead.
+	case preferences
 	// The open session's starting point, or its settings once it ran.
 	case settings
 	case mac
