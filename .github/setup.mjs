@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 
 const repo = "repos/ivoelbert/tiny-harness";
-const environments = { production: ["CLOUDFLARE_API_TOKEN"], testflight: ["ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_PRIVATE_KEY"] };
+const environments = { production: ["CLOUDFLARE_API_TOKEN"], testflight: ["ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_PRIVATE_KEY", "MAC_SIGNING_KEY"] };
 
 function api(path, method = "GET", body) {
 	const args = ["api", repo + path, "-X", method];

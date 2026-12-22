@@ -8,7 +8,7 @@ New sessions and schedules use the project’s default model if it has one. Othe
 
 On a Mac with Apple silicon, **[download tiny-harness for Mac](https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness-arm64.dmg)**, open it, and drag tiny-harness to Applications. See [Mac app](#mac-app).
 
-Use **Copy Session Link** to share the same HTTPS address across devices. On the hosted service, a link from Slack or another app can open that session in the installed iPhone app. The current Mac build opens external links in the browser first. Links in agent replies inside either app open there directly. The web page works without the app. If a browser keeps the link on the web, choose **Open in app** on the sign-in page or in the session menu. To stay on the web, choose **Open in Browser** in the app. A link only opens a session your account can access.
+Use **Copy Session Link** to share the same HTTPS address across devices. On the hosted service, a link from Slack or another app can open that session in the installed Mac or iPhone app. Links in agent replies inside either app open there directly. The web page works without the app. If a browser keeps the link on the web, choose **Open in app** on the sign-in page or in the session menu. To stay on the web, choose **Open in Browser** in the app. A link only opens a session your account can access.
 
 ## Dictation
 
