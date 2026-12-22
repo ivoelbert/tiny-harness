@@ -52,6 +52,12 @@ jobs:
         env:
           MAC_SIGNING_KEY: ${{ secrets.MAC_SIGNING_KEY }}
         run: .github/sign-mac.sh "$RUNNER_TEMP/Mac.xcarchive/Products/Applications/tiny-harness.app"
+      - name: Notarize
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: .github/notarize-mac.sh "$RUNNER_TEMP/Mac.xcarchive/Products/Applications/tiny-harness.app"
       - name: Package
         run: macos/package.sh "$RUNNER_TEMP/Mac.xcarchive/Products/Applications/tiny-harness.app"
       - name: Publish
@@ -64,6 +70,6 @@ jobs:
           fi
           gh release create "mac-$build" macos/tiny-harness-arm64.dmg --target "$GITHUB_SHA" --latest \
             --title "tiny-harness for Mac, build $build" \
-            --notes "Requires Apple silicon and macOS 26 or later. Open tiny-harness-arm64.dmg and drag tiny-harness to Applications. The app is not notarized yet, so the first time you open it, macOS stops it: choose Open Anyway in System Settings, Privacy & Security. After that, the app updates itself. Built from $GITHUB_SHA."
+            --notes "Requires Apple silicon and macOS 26 or later. Open tiny-harness-arm64.dmg and drag tiny-harness to Applications. The app updates itself. Built from $GITHUB_SHA."
         env:
           GH_TOKEN: ${{ github.token }}

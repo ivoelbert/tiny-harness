@@ -396,7 +396,7 @@ Whoever runs the harness reads any session under `/ops`, with `Authorization: Be
 
 ## Mac app
 
-**[Download tiny-harness for Mac](https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness-arm64.dmg)** (Apple silicon, macOS 26 or later). Open the disk image and drag tiny-harness to Applications. The app is not notarized yet, so the first time you open it, macOS stops it: choose **Open Anyway** in System Settings, Privacy & Security. After that, when a newer build is out, **Update tiny-harness** appears above your account in the sidebar, and choosing it installs the new build and reopens the app.
+**[Download tiny-harness for Mac](https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness-arm64.dmg)** (Apple silicon, macOS 26 or later). Open the disk image and drag tiny-harness to Applications. When a newer build is out, **Update tiny-harness** appears above your account in the sidebar, and choosing it installs the new build and reopens the app.
 
 If you installed a universal build, download the Apple silicon version manually once. The disk image has a new name so older copies on Intel Macs won't offer an incompatible update.
 

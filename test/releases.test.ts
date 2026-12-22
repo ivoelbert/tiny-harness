@@ -35,7 +35,7 @@ test("tests, fixtures and release automation exercise checks without deploying",
 	assert.deepEqual(selected(".github/workflows/deploy.yml"), ["verifyCloudflare", "checkWeb"]);
 	assert.deepEqual(selected(".github/workflows/mac.yml"), ["checkWeb", "checkMac"]);
 	// These sign the app, so a change to one is a change to the release.
-	for (const file of [".github/mac-signing.mjs", ".github/sign-mac.sh"]) {
+	for (const file of [".github/mac-signing.mjs", ".github/sign-mac.sh", ".github/notarize-mac.sh"]) {
 		assert.deepEqual(selected(file), ["mac", "checkWeb", "checkMac"]);
 	}
 	for (const file of [".github/workflows/phone.yml", ".github/testflight.mjs", ".github/appstore.mjs"]) {

@@ -16,7 +16,7 @@ export function changes(paths) {
 		"package*.json", "wrangler.jsonc");
 	const shared = has("macos/Core/", "macos/SessionLinks.plist", "macos/TinyHarness.xcodeproj/project.pbxproj");
 	const macScheme = has("macos/**/TinyHarness.xcscheme");
-	const mac = shared || macScheme || has("macos/TinyHarness/", "macos/package.sh", "macos/Microphone.entitlements", "macos/Mac.entitlements", ".github/mac-signing.mjs", ".github/sign-mac.sh");
+	const mac = shared || macScheme || has("macos/TinyHarness/", "macos/package.sh", "macos/Microphone.entitlements", "macos/Mac.entitlements", ".github/mac-signing.mjs", ".github/sign-mac.sh", ".github/notarize-mac.sh");
 	const phone = shared || has("macos/Phone/", "macos/Phone.entitlements", "macos/**/Phone.xcscheme") ||
 		paths.some(path => path.startsWith("macos/TinyHarness/") && !macOnly.has(path));
 	const ci = has(".github/changes.mjs", ".github/workflows/ci.yml");
