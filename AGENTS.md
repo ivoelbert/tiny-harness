@@ -49,7 +49,7 @@ The Mac and iPhone apps share views in `macos/`. See `macos/AGENTS.md` for the n
 
 # Inspecting sessions
 
-A link to a session, `https://tiny-harness.ivo-elbert1.workers.dev/s/<id>`, is enough to find out what happened in it. Read it through the operator API with the key in `$TINY_HARNESS_OPERATOR_KEY`, sent as `Authorization: Bearer`:
+A link to a session, `https://tiny-harness.ivo-elbert1.workers.dev/s/<id>`, is enough to find out what happened in it. For one of the user's own sessions, start with `tiny sessions history <id>`, which has the messages without tool logs. For tool logs, machine state or another account's session, use the operator API with the key in `$TINY_HARNESS_OPERATOR_KEY`, sent as `Authorization: Bearer`:
 
 - `GET /ops/sessions`: every account's sessions, the most recently used first.
 - `GET /ops/sessions/<id>`: its account, title, turn, machine, saved snapshot, and the problems its Durable Object hit since it last started.

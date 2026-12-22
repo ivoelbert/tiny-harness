@@ -20,7 +20,7 @@ If a channel has several projects, name one or choose from Tiny’s private menu
 
 Only the member who connected Slack can start or restart a session. Once it’s linked, **anyone who replies in that thread and mentions @Tiny can ask questions or request changes**. Their requests use the owner’s plan and the same project connections, including write permissions. A reply without a mention doesn’t start work.
 
-Everyone who can see the thread can read Tiny’s answers, including information from private repositories and connected services. Only connect channels where that is appropriate. Opening a session link still requires the owner’s tiny-harness sign-in.
+Everyone who can see the thread can read Tiny’s answers, including information from private repositories and connected services. Tiny can also read the owner’s other tiny-harness sessions, in every project, so anyone who can ask it questions can ask about those. It is told to share only what the request needs, but nothing enforces that. Only connect channels where that is appropriate. Opening a session link still requires the owner’s tiny-harness sign-in.
 
 Tiny reads the thread when asked, including other people's messages. It sends thread context to the selected model, including the linked session's model when you continue work there. It doesn't listen to ordinary channel conversations. Describe screenshots in words because Tiny doesn't download Slack attachments. Very long threads may be incomplete, and Slack can delay access to history for apps installed outside their home organization.
 

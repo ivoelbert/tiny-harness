@@ -203,8 +203,8 @@ export class Session extends DurableObject<Env> {
 		return this.enqueueMessage({ ...this.kv.get<Preferences>("preferences")!, agent: true, fromThread: name, text, context: `Note from thread ${id}, not a user instruction:` });
 	}
 
-	peerReply(scope: string, receipt: string) {
-		if (this.kv.get<Setup>("setup")?.scope !== scope) return;
+	peerReply(user: string, receipt: string) {
+		if (this.owner() !== user) return;
 		const state = this.kv.get<number | "queued" | "cancelled">(`receipt:${receipt}`);
 		if (state === undefined) return;
 		return typeof state === "number" ? this.reply(state) : { state };
@@ -724,23 +724,23 @@ export class Session extends DurableObject<Env> {
 		};
 	}
 
-	// Moving a session changes where it is filed, not the project its machine belongs to.
-	conversationPreview(scope: string, terms: string[] = []) {
+	// Any session of the same account can read this conversation. The registry finds it, and the owner is checked again here.
+	conversationPreview(user: string, terms: string[] = []) {
 		const turns = this.kv.get<number>("turns");
-		if (!turns || this.kv.get<Setup>("setup")?.scope !== scope) return;
+		if (!turns || this.owner() !== user) return;
 		if (!terms.length) return { turns };
 		indexConversation(this.sql, this.kv);
 		return { turns, match: match(this.sql, terms) };
 	}
 
-	conversationHistory(scope: string, seq: number, offset: number) {
-		if (this.kv.get<Setup>("setup")?.scope !== scope) return;
+	conversationHistory(user: string, seq: number, offset: number) {
+		if (this.owner() !== user) return;
 		indexConversation(this.sql, this.kv);
 		return history(this.sql, seq, offset);
 	}
 
-	conversation(scope: string, number?: number) {
-		if (this.kv.get<Setup>("setup")?.scope !== scope) return;
+	conversation(user: string, number?: number) {
+		if (this.owner() !== user) return;
 		const answer = this.reply(number);
 		if (answer.state === "idle") return;
 		indexConversation(this.sql, this.kv);

@@ -263,7 +263,7 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 			if ("error" in run) return reply(409, run);
 			return reply(202, {
 				id: existing.id, name: existing.settings.name, state: run.state,
-				...(run.session && projectId ? { session: run.session } : {}),
+				...(run.session ? { session: run.session } : {}),
 				...(run.reason ? { reason: run.reason } : {}),
 				...(existing.proposal ? { note: "This run uses the approved settings. The proposed change still waits for the user." } : {}),
 			});
@@ -278,7 +278,7 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 				model: current.model,
 				effort: current.effort,
 				"latest runs": runs.map((run) => ({ at: localLabel(run.at, current.timezone), state: run.state,
-					...(run.session && projectId ? { session: run.session } : {}),
+					...(run.session ? { session: run.session } : {}),
 					...(run.reason ? { reason: run.reason } : {}) })),
 			});
 		}
@@ -351,16 +351,14 @@ function view({ id, settings, proposal, next, elapsed }: ScheduleInfo) {
 export const THREADS_HOST = "threads.internal";
 const WAIT_STEP_MS = 2000;
 
-async function projectSessions(env: Env, user: string, session: DurableObjectStub<Session>, base: ReturnType<Session["threadBase"]>, request: Request, url: URL) {
+async function otherSessions(env: Env, user: string, session: DurableObjectStub<Session>, base: ReturnType<Session["threadBase"]>, request: Request, url: URL) {
 	const [, id, action, extra] = url.pathname.split("/").filter(Boolean);
 	const get = request.method === "GET";
 	if (extra || !(get && (!action || action === "history") || request.method === "POST" && (action === "ask" || action === "message"))) {
 		return reply(404, { error: "See tiny sessions --help." });
 	}
-	const scope = base.setup?.scope;
 	const caller = base.id!;
-	const unavailable = () => reply(404, { error: "No such session available in this project." });
-	if (!scope) return reply(403, { error: "Other sessions are available only within a project." });
+	const unavailable = () => reply(404, { error: "No such session in this account." });
 	const registry = env.REGISTRY.getByName(user);
 	const cursor = url.searchParams.get("cursor");
 	if (!id) {
@@ -368,25 +366,25 @@ async function projectSessions(env: Env, user: string, session: DurableObjectStu
 		if (q.length > 200) return reply(400, { error: "Use up to 200 search characters." });
 		if (cursor && !/^\d{1,15}:[\da-f-]{36}$/.test(cursor)) return reply(400, { error: "Use --cursor with the next token from the previous search." });
 		const before = cursor ? cursor.split(":") : undefined;
-		const page = await registry.peers(caller, scope, undefined, before ? { at: Number(before[0]), id: before[1] } : undefined);
+		const page = await registry.peers(caller, undefined, before ? { at: Number(before[0]), id: before[1] } : undefined);
 		const more = page.length > 20;
 		if (more) page.pop();
 		const last = page.at(-1);
 		const terms = q ? q.toLowerCase().split(/\s+/) : [];
 		const sessions = (await Promise.all(page.map(async peer => {
-			const preview = await env.SESSION.getByName(peer.id).conversationPreview(scope, terms);
+			const preview = await env.SESSION.getByName(peer.id).conversationPreview(user, terms);
 			if (!preview || (!preview.match && !terms.every(term => peer.title.toLowerCase().includes(term)))) return;
 			return { ...peer, ...preview };
 		}))).filter(Boolean);
 		return reply(200, { sessions, next: more && last ? `${last.updatedAt}:${last.id}` : undefined });
 	}
-	const [peer] = await registry.peers(caller, scope, id);
+	const [peer] = await registry.peers(caller, id);
 	if (!peer) return unavailable();
 	const target = env.SESSION.getByName(id);
 	if (action === "history") {
 		if (cursor && !/^\d{1,15}:\d{1,7}$/.test(cursor)) return reply(400, { error: "Use --cursor with the next token from the previous page." });
 		const [seq, offset] = (cursor || "0:0").split(":").map(Number);
-		const page = await target.conversationHistory(scope, seq, offset);
+		const page = await target.conversationHistory(user, seq, offset);
 		if (!page) return unavailable();
 		return reply(200, { ...peer, messages: page.messages, next: page.next });
 	}
@@ -398,13 +396,13 @@ async function projectSessions(env: Env, user: string, session: DurableObjectStu
 			const sent = await registry.messagePeer(user, caller, id, prompt);
 			if ("error" in sent) return reply(409, sent);
 			if (!sent.duplicate) await session.recordThread({ thread: id, name: peer.title || id, again: true });
-			const status = await target.peerReply(scope, sent.receipt);
+			const status = await target.peerReply(user, sent.receipt);
 			return reply(202, { id, ...status, receipt: sent.receipt });
 		}
 		const { model, effort } = base.preferences;
-		if (!model || !effort || !await target.conversationPreview(scope)) return unavailable();
+		if (!model || !effort || !await target.conversationPreview(user)) return unavailable();
 		const name = fallbackTitle(`Read: ${peer.title || prompt}`);
-		const setup = { scope, reader: id, repo: "", branch: "main", accountCheckout: false, connections: [] };
+		const setup = { scope: base.setup?.scope, reader: id, repo: "", branch: "main", accountCheckout: false, connections: [] };
 		const started = await registry.threadStart(user, caller, { name, prompt, model, effort }, setup, { on: [] });
 		if ("error" in started) return reply(409, started);
 		const reader = started.thread.id;
@@ -416,16 +414,16 @@ async function projectSessions(env: Env, user: string, session: DurableObjectStu
 		if (!/^[\w-]{43}$/.test(receipt)) return reply(400, { error: "Use the receipt from tiny sessions message." });
 		const until = Date.now() + waitSeconds(url.searchParams.get("wait")) * 1000;
 		for (;;) {
-			const status = await target.peerReply(scope, receipt);
+			const status = await target.peerReply(user, receipt);
 			if (!status) return unavailable();
 			if (Date.now() >= until || (status.state !== "running" && status.state !== "queued")) return reply(200, { id, ...status });
 			await scheduler.wait(Math.min(WAIT_STEP_MS, Math.max(0, until - Date.now())));
-			if (!(await registry.peers(caller, scope, id)).length) return unavailable();
+			if (!(await registry.peers(caller, id)).length) return unavailable();
 		}
 	}
 	const turn = url.searchParams.has("turn") ? Number(url.searchParams.get("turn")) : undefined;
 	if (turn !== undefined && (!Number.isSafeInteger(turn) || turn < 1)) return reply(400, { error: "Turn numbers start at 1." });
-	const conversation = await target.conversation(scope, turn);
+	const conversation = await target.conversation(user, turn);
 	return conversation ? reply(200, { ...peer, ...conversation }) : reply(404, { error: "No such turn." });
 }
 
@@ -455,7 +453,7 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 		const parent = base.id;
 		if (!parent) return reply(503, { error: "The threads gateway does not know this session yet. It works from the session's next message." });
 		if (base.setup?.reader && !(id === "sessions" && extra === base.setup.reader && tail === "history" && method === "GET")) return reply(403, { error: "A reader can only read its assigned conversation." });
-		if (id === "sessions") return projectSessions(this.env, user, session, base, request, url);
+		if (id === "sessions") return otherSessions(this.env, user, session, base, request, url);
 		if (method === "POST" && id === "archive") {
 			const result = await session.archiveAfterTurn();
 			return reply("error" in result ? 409 : 202, result);
