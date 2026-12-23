@@ -75,6 +75,8 @@ test("Claude turns and titles restrict local file access and omit login diagnost
 		assert.ok(!args.includes("bypassPermissions"));
 	}
 	assert.ok(!CLAUDE_TITLE.includes("--mcp-config"));
+	// The CLI must outlast the shell's own 110-second limit, or it drops a call that is still running.
+	assert.ok(JSON.parse(command[command.indexOf("--mcp-config") + 1]).mcpServers.tiny.timeout > 125_000);
 	assert.equal(command[command.indexOf("--model") + 1], "claude-opus-5-6");
 	assert.equal(CLAUDE_TITLE[CLAUDE_TITLE.indexOf("--model") + 1], "claude-haiku-5-5");
 	assert.match(command[command.indexOf("--system-prompt") + 1], /scheduled run/);

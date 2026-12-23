@@ -155,7 +155,8 @@ export function claudeCommand(session: string | undefined, dir: string, { model,
 		"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--input-format", "stream-json", "--replay-user-messages", ...ISOLATE,
 		"--allowedTools", "mcp__tiny__bash",
-		"--mcp-config", JSON.stringify({ mcpServers: { tiny: { type: "http", url: shell } } }),
+		// Claude Code drops an HTTP tool call after 60 seconds by default. Let the 110-second shell limit end it instead.
+		"--mcp-config", JSON.stringify({ mcpServers: { tiny: { type: "http", url: shell, timeout: 130_000 } } }),
 		"--system-prompt", machine.instructions ? `${prompt}\n# Project instructions\n\n${machine.instructions}` : prompt,
 		"--model", claudeModel(model), "--effort", effort, ...(session ? ["--resume", session] : []),
 	];
