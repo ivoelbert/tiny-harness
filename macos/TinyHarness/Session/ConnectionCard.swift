@@ -56,7 +56,9 @@ struct ConnectionCard: View {
 		case .dismiss: Text("Dismissed")
 		case .expired: Text("No longer waiting")
 		case nil:
-			if session.canAnswer(card) {
+			if let host = session.host {
+				Text("\(host.name) can answer this")
+			} else if session.canAnswer(card) {
 				HStack(spacing: 8) {
 					Button("Connect and continue") { respond(use: true) }.buttonStyle(.paper(.act, height: Th.row))
 					Button("Dismiss") { respond(use: false) }.buttonStyle(.paper(.quiet, height: Th.row))

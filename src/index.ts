@@ -15,6 +15,7 @@ import { connectionRegistry, parseProject, parseSession, serverNames, validBranc
 import { PROVIDERS as MODEL_PROVIDERS, LEGACY_MODEL, enabled, modelChoices, planFor, plansFor, preferences, sessionPreferences, type Preferences } from "./providers";
 import { parseSchedule, validTimezone } from "./schedules";
 import { secretChange } from "./secrets";
+import { accessTo, sharedCalendar, sharedRuns, sharedSchedules, sharedSessions, type Access } from "./sharing";
 import { projectBase, type Message } from "./session";
 import { slackApi, slackNative, slackWebhook } from "./slack";
 import {
@@ -284,6 +285,61 @@ async function handleOps(request: Request, env: Env, url: URL, collection?: stri
 	return json({ error: "Not found" }, 404);
 }
 
+// What someone else in the project can do with a shared session. It runs on its owner's plan and connections,
+// so they read, write, stop and fork, and nothing else.
+async function sharedSession(request: Request, env: Env, ctx: ExecutionContext, user: string, id: string, access: Extract<Access, { role: "member" }>, action?: string, extra?: string): Promise<Response> {
+	const url = new URL(request.url), { method } = request, { owner } = access;
+	const session = env.SESSION.getByName(id);
+	const [mine, theirs] = [env.REGISTRY.getByName(user), env.REGISTRY.getByName(owner.id)];
+	if (!action && method === "GET") return json(await session.view());
+	if (action === "stream" && method === "GET") {
+		const headers = new Headers(request.headers);
+		headers.set("x-guest", JSON.stringify({ user, session: id }));
+		return session.fetch(new Request(request, { headers }));
+	}
+	if (action === "files" && extra && method === "GET") {
+		return session.attachment(extra, request.headers.get("Range"), url.searchParams.has("preview"), url.searchParams.has("download"));
+	}
+	if (action === "stop" && method === "POST") return json(await session.stop());
+	if (action === "queue" && extra && method === "DELETE") return json({ removed: await session.unqueue(extra, user) });
+	if (action === "fork" && method === "POST") {
+		const { turn, model, effort } = (await request.json().catch(() => null) ?? {}) as { turn?: number; model?: string; effort?: string };
+		if (!turn || !Number.isSafeInteger(turn) || turn < 1) return json({ error: "Choose a completed reply." }, 400);
+		const choice = { model: model ?? await mine.defaultModel(user, access.projectId), effort: effort ?? "high" };
+		if (!preferences(choice, plansFor(env, user))) return json({ error: "Choose an available model." }, 400);
+		const [source] = await sharedSessions(env, user, { id });
+		if (!source) return json({ error: "No such session" }, 404);
+		return paid(async () => {
+			const fork = await mine.forkShared(user, source, turn, choice);
+			if (!fork) return json({ error: "Couldn’t restore the conversation and files for this reply." }, 409);
+			return json(fork, "error" in fork ? 409 : 201);
+		});
+	}
+	if (action === "messages" && method === "POST") {
+		const defaults = await theirs.preferencesFor(id);
+		const plan = planFor(defaults?.model ?? LEGACY_MODEL, plansFor(env, owner.id));
+		if (!defaults || defaults.archived || !plan) return json({ error: `${owner.name} needs to choose an available model. Fork a reply to continue on your own plan.` }, 409);
+		// The owner's choice of model stands, whatever this person's app shows.
+		const body = await request.json().catch(() => null) as object | null;
+		const message = parseMessage({ ...body, model: defaults.model ?? LEGACY_MODEL, effort: defaults.effort ?? "high" }, defaults);
+		if (!message || (message.images && !plan.images)) return json({ error: "Send text or images." }, 400);
+		if ((await theirs.requirePlan(owner.id, message.model)).error) {
+			return json({ error: `${owner.name}’s ${plan.name} plan is disconnected. Fork a reply to continue on your own plan.`, code: "owner-plan" }, 409);
+		}
+		const name = (await mine.profile())?.name ?? "A project member";
+		const { timezone: _timezone, branch: _branch, ...sent } = message;
+		const result = await session.send({ ...sent, by: { id: user, name } }, id);
+		if (result.accepted && await theirs.touch(id)) {
+			ctx.waitUntil((async () => {
+				const title = await nameFor(session, message.model, message.text);
+				if (await theirs.setTitle(id, title)) await session.announceTitle(title);
+			})());
+		}
+		return json(result, 202);
+	}
+	return json({ error: `Only ${owner.name} can do that. Fork the session to work on your own copy.` }, 403);
+}
+
 // Spend refusals from private runner setup and forks can cross a Durable Object boundary.
 async function paid(action: () => Promise<Response>) {
 	try {
@@ -371,7 +427,7 @@ export default {
 			try { admin = await env.ACCOUNTS.getByName("main").isAdmin(user); }
 			catch { return accessUnavailable(); }
 			return json({
-				profile: profile ?? null, providers: plans, ...states, mac: macToken(env) ? true : undefined,
+				id: user, profile: profile ?? null, providers: plans, ...states, mac: macToken(env) ? true : undefined,
 				admin, billing: admin && !!billingConfig(env),
 			});
 		}
@@ -506,25 +562,38 @@ export default {
 		}
 		if (collection === "projects" && id && action === "secrets" && !extra) {
 			if (!(await registry.projects()).some(project => project.id === id)) return json({ error: "No such project." }, 404);
-			if (method === "GET") return json({ secrets: await registry.secretList(id) });
+			if (method === "GET") return json({ secrets: await registry.secretList(id, user) });
 			if (method !== "POST") return json({ error: "Method not allowed" }, 405);
 			if (!/^application\/json(?:;|$)/i.test(request.headers.get("content-type") ?? "")) return json({ error: "Send JSON." }, 415);
 			if (Number(request.headers.get("content-length")) > 32_768) return json({ error: "Secret too large." }, 413);
 			const body = await request.json<Record<string, unknown>>().catch(() => null);
-			const change = await secretChange(env.MCP_KEY, user, id, body);
+			const ephemeral = body?.action === "ephemeral";
+			const change = await secretChange(env.MCP_KEY, ephemeral ? user : await registry.secretVault(user, id), id, body);
 			if ("error" in change) return json(change, 400);
 			const result = change.action === "ephemeral"
 				? await env.SESSION.getByName(change.session).shareSecret(user, id, change)
-				: await registry.changeSecret(id, change);
+				: await registry.changeSecret(id, change, user);
 			if ("error" in result) return json(result, 409);
 			if (change.session && change.request) {
 				await env.SESSION.getByName(change.session).recordSecretAnswer(change.request, change.action, body?.resume === true);
 			}
 			return json(result);
 		}
+		if (collection === "projects" && id && action === "members") {
+			if (!extra && method === "POST") {
+				const { email } = (await request.json().catch(() => null) ?? {}) as { email?: unknown };
+				const result = await registry.addMember(user, id, typeof email === "string" ? email : "");
+				return json(result, "error" in result ? 409 : 201);
+			}
+			if (extra && method === "DELETE") {
+				const result = await registry.removeMember(user, id, extra);
+				return json(result, "error" in result ? 409 : 200);
+			}
+			return json({ error: "Method not allowed" }, 405);
+		}
 		if (collection === "projects" && !action) {
 			if (!id && method === "GET") {
-				const projects = await registry.projects();
+				const projects = await registry.refreshShared(user);
 				ctx.waitUntil(prepareProjects(env, user, projects));
 				return json(projects);
 			}
@@ -532,7 +601,7 @@ export default {
 				const data = parseProject(await request.json().catch(() => null), plans);
 				if ("error" in data) return json(data, 400);
 				if (data.mac && !macToken(env)) return json({ error: "Mac access is unavailable." }, 403);
-				const project = await registry.saveProject(id ?? null, data);
+				const project = id ? await registry.editProject(user, id, data) : await registry.saveProject(null, data);
 				if (!("error" in project)) ctx.waitUntil(prepareProjects(env, user, [project]));
 				return json(project, "error" in project ? 409 : id ? 200 : 201);
 			}
@@ -541,12 +610,14 @@ export default {
 		// its gateway (SchedulesEgress) waits here for "start" or "dismiss".
 		if (collection === "schedules" && !extra) {
 			const body = method === "GET" || method === "DELETE" ? null : await request.json().catch(() => null);
-			if (!id && method === "GET") return json(await registry.schedules());
+			// Other people's shared schedules are a separate list: only their owner can change or run them.
+			const others = url.searchParams.has("shared");
+			if (!id && method === "GET") return json(others ? await sharedSchedules(env, user) : await registry.schedules());
 			if (id === "calendar" && !action && method === "GET") {
 				const from = Number(url.searchParams.get("from"));
 				const to = Number(url.searchParams.get("to"));
 				if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to <= from) return json({ error: "Send from and to as times in milliseconds." }, 400);
-				return json(await registry.calendar(from, to));
+				return json(others ? await sharedCalendar(env, user, from, to) : await registry.calendar(from, to));
 			}
 			if ((!id && method === "POST") || (id && !action && method === "PUT")) {
 				const data = body as Partial<Preferences> & { projectId?: string } | null;
@@ -556,21 +627,27 @@ export default {
 				const saved = await registry.scheduleSave(user, id ?? null, settings);
 				return json(saved, "error" in saved ? 409 : id ? 200 : 201);
 			}
+			if (id && !action && method === "PATCH") {
+				const { shared } = (body ?? {}) as { shared?: unknown };
+				if (typeof shared !== "boolean") return json({ error: "Choose private or shared." }, 400);
+				const saved = await registry.scheduleShare(id, shared);
+				return json(saved, "error" in saved ? 409 : 200);
+			}
 			if (id && !action && method === "DELETE") {
 				await registry.scheduleRemove(id);
 				return json({ deleted: id });
 			}
 			if (id && action === "runs" && method === "GET") {
 				const before = Number(url.searchParams.get("before")) || Number.MAX_SAFE_INTEGER;
-				return json(await registry.runsOf(id, before, 30));
+				return json(others ? await sharedRuns(env, user, id, before, 30) : await registry.runsOf(id, before, 30));
 			}
 			if (id && action === "run" && method === "POST") {
 				const run = await registry.scheduleRun(id);
 				return json(run, "error" in run ? 409 : 202);
 			}
 			if (id && (action === "start" || action === "dismiss") && method === "POST") {
-				const { proposal } = (body ?? {}) as { proposal?: unknown };
-				const answered = await registry.scheduleAnswer(user, id, typeof proposal === "string" ? proposal : "", action === "start");
+				const { proposal, shared } = (body ?? {}) as { proposal?: unknown; shared?: unknown };
+				const answered = await registry.scheduleAnswer(user, id, typeof proposal === "string" ? proposal : "", action === "start", typeof shared === "boolean" ? shared : undefined);
 				if ("error" in answered) return json(answered, 409);
 				// The session that proposed it shows the answer on its card. That session may be gone by now.
 				const told = Promise.resolve().then(() => env.SESSION.get(env.SESSION.idFromString(answered.session)).recordScheduleAnswer(proposal as string, action === "start"));
@@ -583,6 +660,8 @@ export default {
 		if (!id) {
 			// The list leaves out a schedule's runs and their threads unless asked, as clients from before runs were listed expect.
 			if (method === "GET") {
+				// A separate list, because older clients take every session they see to be the person's own.
+				if (url.searchParams.has("shared")) return json(await sharedSessions(env, user));
 				const sessions = await registry.list();
 				if (url.searchParams.has("runs")) return json(sessions);
 				const runs = new Set(sessions.filter((session) => session.run).map((session) => session.id));
@@ -608,8 +687,10 @@ export default {
 			return json({ error: "Method not allowed" }, 405);
 		}
 
-		// Only sessions this account's registry created exist for it, so another account's ID, or a made-up one,
-		// never reaches a Durable Object.
+		// A session exists for its owner and, once shared, for its project. A made-up ID never reaches a Durable Object.
+		const access: Access | undefined = await accessTo(env, user, id);
+		if (!access) return json({ error: "No such session" }, 404);
+		if (access.role === "member") return sharedSession(request, env, ctx, user, id, access, action, extra);
 		const defaults = await registry.preferencesFor(id);
 		if (!defaults) return json({ error: "No such session" }, 404);
 		const session = env.SESSION.getByName(id);
@@ -659,6 +740,11 @@ export default {
 			const data = (await request.json().catch(() => null)) ?? {};
 			if ((data as { keep?: unknown }).keep === true) {
 				return await registry.keep(id) ? json({ kept: true }) : json({ error: "This session can’t be kept." }, 409);
+			}
+			const { shared } = data as { shared?: unknown };
+			if (typeof shared === "boolean") {
+				const result = await registry.share(id, shared);
+				return json(result, "error" in result ? 409 : 200);
 			}
 			const { archived } = data as { archived?: unknown };
 			if (typeof archived === "boolean") {

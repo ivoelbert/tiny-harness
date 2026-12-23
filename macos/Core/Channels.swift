@@ -1,4 +1,4 @@
-// Tiny is installed once per Slack workspace. The channels that answer for a project belong to that project alone.
+// Each person connects their own Slack member once per workspace. A project's channels belong to everyone in it.
 import Foundation
 import Observation
 
@@ -85,7 +85,7 @@ final class ProjectChannels {
 
 	func forget(_ workspace: SlackWorkspace) async throws -> Bool {
 		guard saving.isEmpty, await Platform.confirm(Question(
-			title: "Forget \(workspace.name)?", message: "This disconnects every channel in this Slack workspace across all your projects.", confirm: "Forget Workspace"
+			title: "Forget \(workspace.name)?", message: "This disconnects your DMs with Tiny and the channels of projects only you are in. Shared projects keep theirs.", confirm: "Forget Workspace"
 		)) else { return false }
 		try await app.api.call("DELETE", "/slack/install", ["team": workspace.id])
 		workspaces.removeAll { $0.id == workspace.id }

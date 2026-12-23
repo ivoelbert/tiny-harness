@@ -3,8 +3,8 @@
 // The parts live in their own modules: ui.js (small shared pieces), api.js, state.js, plans.js, connections.js, and
 // transcript.js (drawing one session). This one ties them together.
 import { dictation } from "./dictation.js";
-import { api, onSignedOut, startup, SESSIONS } from "./api.js";
-import { state, listed, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey } from "./state.js";
+import { api, onSignedOut, startup, loadSessions } from "./api.js";
+import { state, listed, hostOf, isTeam, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey, startingModel } from "./state.js";
 import { openInvitations } from "./invitations.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, titleText, plural } from "./ui.js";
 import { openSettings } from "./settings.js";
@@ -12,7 +12,8 @@ import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
-import { scheduleHooks, setSchedules, openCalendar, calendarPath, originMark, originText, runTime, timezone, refreshScheduleModels } from "./schedules.js";
+import { peopleHooks } from "./people.js";
+import { scheduleHooks, setSchedules, openCalendar, calendarPath, originMark, personMark, originText, runTime, timezone, refreshScheduleModels } from "./schedules.js";
 import { hooks, blankSession, show, mount, readingPosition, loader, pictureButton, showUserMessage, setRunning, paintRunning, setLive, setStatus, updateAct, stopTimer } from "./transcript.js";
 
 state.current = blankSession(null);
@@ -46,7 +47,11 @@ async function follow(session) {
 			const response = await fetch(`/api/sessions/${session.id}/stream?after=${session.lastSeq}`, { signal: abort.signal });
 			if (session.stream !== abort || state.current !== session) return;
 			if (response.status === 401) return showSignIn(state.me ? "expired" : "");
-			if (response.status === 404) return forgetFamily(session.id);
+			if (response.status === 404) {
+				const host = hostOf(session);
+				if (host) toast(`${host.name} stopped sharing this session`, "info");
+				return forgetFamily(session.id);
+			}
 			if (!response.ok) throw new Error(String(response.status));
 			delay = 500;
 			const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -460,6 +465,8 @@ const stopMac = $("stop-mac");
 let stoppingMac;
 
 function setMac(status) {
+	// Only the owner of a shared session can open its Mac.
+	if (hostOf()) status = undefined;
 	openMac.hidden = status !== "ready" && status !== "starting";
 	if (openMac.hidden) {
 		stoppingMac = null;
@@ -550,7 +557,7 @@ projectHooks.schedules = (project) => showCalendar(project.id);
 // A run the calendar knows may have started after the page last listed sessions.
 scheduleHooks.openSession = async (id) => {
 	try {
-		if (!listed(id)) for (const row of await api("GET", SESSIONS)) if (!listed(row.id)) state.sessions.push(row);
+		if (!listed(id)) for (const row of await loadSessions()) if (!listed(row.id)) state.sessions.push(row);
 		if (!listed(id)) return toast("That run's session is gone.", "alert");
 		state.sessions.sort((a, b) => b.updatedAt - a.updatedAt);
 		openSession(id, { history: "push" });
@@ -572,16 +579,16 @@ function sessionLink(session, open, busy = session.running) {
 	const link = el("a", "session");
 	link.href = pathOf(session.id);
 	const name = titleText(session.title);
-	link.title = [name, originText(session)].filter(Boolean).join("\n");
+	link.title = [name, session.owner && `${session.owner.name}’s session`, originText(session)].filter(Boolean).join("\n");
 	if (session.id === open) link.setAttribute("aria-current", "page");
 	const title = el("span", `session-title${session.id === renamed ? " renamed" : ""}`, name);
 	link.append(title);
 	if (session.scheduleId) link.append(el("span", "run-time", runTime(session.createdAt)));
 	if (busy) link.append(el("span", "morph small"));
 	else if (hasDraft(session)) link.append(el("span", "draft", "Draft"));
-	// The mark comes last, so it stays in its column while the running shape comes and goes.
-	const mark = originMark(session);
-	if (mark) link.append(mark);
+	// The marks come last, so they stay in their column while the running shape comes and goes. A thread's
+	// session already says whose it is.
+	for (const mark of [originMark(session), !session.parentId && personMark(session)]) if (mark) link.append(mark);
 	link.addEventListener("contextmenu", (event) => openContextMenu(event, link, session.id));
 	link.addEventListener("click", (event) => {
 		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -730,7 +737,8 @@ function renderWorkspace() {
 	$("slack-thread").hidden = !slack;
 	if (slack) $("slack-thread").href = slack;
 	$("slack-help").hidden = !slack || !!archived;
-	$("ephemeral-expiry").hidden = $("keep-session").hidden = !expires;
+	$("ephemeral-expiry").hidden = !expires;
+	$("keep-session").hidden = !expires || !!row.owner;
 	if (expires) {
 		$("ephemeral-expiry").textContent = root.run ? "Scheduled run · Deleted after 20 newer runs" : "Expires after 7 idle days";
 		$("ephemeral-expiry").title = originText(root);
@@ -738,12 +746,69 @@ function renderWorkspace() {
 		$("keep-session").onclick = () => updateRetention(root, { keep: true });
 	}
 	$("archive-expiry").hidden = $("restore-session").hidden = !archived;
+	renderShare();
 	if (archived) {
 		$("archive-date").textContent = new Date(row.deleteAt ?? archived.deleteAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 		$("restore-session").textContent = restoreLabel(row, archived);
 		$("restore-session").disabled = !!archived.filing;
 		$("restore-session").onclick = () => updateRetention(archived, { archived: false });
 		$("checkout-error").hidden = true;
+	}
+}
+
+// ---- Sharing ----
+
+// The button shows where sharing means something: on one's own session in a project with other people, and on a
+// coworker's session, where it names them.
+function renderShare() {
+	const row = listed(state.current.id);
+	const project = projectOf(row?.projectId);
+	const button = $("share-button");
+	button.hidden = !row || (!row.owner && (!!row.parentId || !!row.deleteAt || !isTeam(project)));
+	if (button.hidden) return $("share-menu").hidePopover();
+	const name = row.owner?.name;
+	button.lastElementChild.textContent = name ?? (row.shared ? "Shared" : "Share");
+	button.title = name ? `${name}’s session` : row.shared ? `Shared with ${project.name}` : "Only you can see this session";
+	button.setAttribute("aria-label", button.title);
+	const toggle = $("share-switch");
+	toggle.hidden = !!name;
+	toggle.setAttribute("aria-checked", String(!!row.shared));
+	$("share-label").textContent = `Share with ${project?.name}`;
+	$("share-hint").textContent = name
+		? `Messages here run on ${name}’s plan and connections. Fork a reply to continue in your own session.`
+		: "Members can read this whole conversation and its files, send messages, stop it and fork it. It runs on your plan and connections.";
+}
+anchorPopover($("share-menu"), $("share-button"), "end");
+$("share-switch").onclick = async () => {
+	const row = listed(state.current.id);
+	if (!row || row.sharing) return;
+	const shared = !row.shared;
+	const set = (value) => {
+		row.shared = value || undefined;
+		renderWorkspace();
+	};
+	row.sharing = true;
+	set(shared);
+	try {
+		await api("PATCH", `/sessions/${row.id}`, { shared });
+		refreshes++;
+	} catch (error) {
+		set(!shared);
+		toast(error.message, "alert");
+	} finally {
+		row.sharing = false;
+	}
+};
+$("share-link").onclick = () => {
+	$("share-menu").hidePopover();
+	void copyLink(state.current.id);
+};
+async function copyLink(id) {
+	try {
+		await navigator.clipboard.writeText(location.origin + pathOf(id));
+		toast("Session link copied");
+	} catch {
+		toast("Couldn’t copy the session link.", "alert");
 	}
 }
 
@@ -835,10 +900,11 @@ async function loadSetup(session) {
 let refreshes = 0;
 async function refreshSessions() {
 	const asked = ++refreshes;
-	const fresh = await api("GET", SESSIONS);
+	const fresh = await loadSessions();
 	if (asked !== refreshes) return;
+	if (fresh.some((item) => item.projectId && !projectOf(item.projectId))) await refreshProjects();
 	const ids = new Set(fresh.map((item) => item.id));
-	const gone = new Set(state.sessions.filter((session) => (session.parentId || session.run || session.deleteAt || session.ephemeralUntil) && !ids.has(session.id)).map((session) => session.id));
+	const gone = new Set(state.sessions.filter((session) => (session.owner || session.parentId || session.run || session.deleteAt || session.ephemeralUntil) && !ids.has(session.id)).map((session) => session.id));
 	if (gone.size) forget(gone);
 	let changed = false;
 	for (const item of fresh) {
@@ -853,11 +919,15 @@ async function refreshSessions() {
 			row.updatedAt = item.updatedAt;
 			changed = true;
 		}
-		for (const key of ["deleteAt", "ephemeralUntil", "slackThread"]) {
-			if (row[key] === item[key]) continue;
+		for (const key of ["deleteAt", "ephemeralUntil", "slackThread", "shared", "projectId", ...(item.owner ? ["model", "effort"] : [])]) {
+			if (row[key] === item[key] || row.sharing) continue;
 			row[key] = item[key];
 			row.updatedAt = item.updatedAt;
 			changed = true;
+			const open = opened.get(row.id);
+			if (!open || !["projectId", "model", "effort"].includes(key)) continue;
+			open[key] = item[key];
+			if (open === state.current) state.project = projectOf(row.projectId);
 		}
 		if (item.id !== state.current.id && !opened.get(item.id)?.sending && (row.running !== item.running || row.title !== item.title)) {
 			row.running = item.running;
@@ -883,13 +953,54 @@ function refreshSoon() {
 	if (state.me && !document.hidden) refreshTimer = setTimeout(() => void refreshSessions().catch(() => {}), 300);
 }
 document.addEventListener("visibilitychange", refreshSoon);
+
+// Someone may have added this person to a project, or changed one they share. Known projects keep their
+// identity, because open sheets and drafts point at them.
+async function refreshProjects() {
+	const fresh = await api("GET", "/projects");
+	if ($("project-editor").open || JSON.stringify(fresh) === JSON.stringify(state.projects)) return;
+	state.projects = fresh.map((item) => {
+		const known = projectOf(item.id);
+		return known ? replaceProject(known, item) : item;
+	});
+	if (state.project && !projectOf(state.project.id)) forgetProject(state.project);
+	renderWorkspace();
+}
+function replaceProject(known, item) {
+	for (const key of Object.keys(known)) delete known[key];
+	return Object.assign(known, item);
+}
+function forgetProject(project) {
+	state.projects = state.projects.filter((other) => other.id !== project.id);
+	blanks.delete(project.id);
+	if (state.project?.id !== project.id) return;
+	state.project = null;
+	if (!state.current.id) openSession(null);
+}
+document.addEventListener("visibilitychange", () => {
+	if (state.me && !document.hidden) void refreshProjects().catch(() => {});
+});
+peopleHooks.changed = (project, saved) => {
+	replaceProject(project, saved);
+	renderWorkspace();
+};
+peopleHooks.left = (project) => {
+	$("library").close();
+	forgetProject(project);
+	renderWorkspace();
+	refreshSoon();
+	toast(`You left ${project.name}`);
+};
 window.addEventListener("focus", refreshSoon);
 hooks.threads = refreshSoon;
 scheduleHooks.refreshSessions = refreshSoon;
 hooks.fork = async (source, turn) => {
 	if (!planFor(source.model)?.forks) return;
 	try {
-		const fork = await api("POST", `/sessions/${source.id}/fork`, { turn });
+		// A copy of a coworker's session runs on this person's plan: the same model when they have it, or their own.
+		const model = hostOf(source) && (connected(planFor(source.model)) ? source.model : startingModel(projectOf(source.projectId), localStorage.getItem("model")));
+		const effort = model && chosenEffort(effortsFor(model), source.effort).value;
+		const fork = await api("POST", `/sessions/${source.id}/fork`, { turn, ...(model && { model, effort }) });
 		if (!listed(fork.id)) state.sessions.unshift(fork);
 		if (state.current === source && state.view === "session") openSession(fork.id, { history: "push" });
 		else renderWorkspace();
@@ -922,7 +1033,10 @@ projectHooks.updated = (project, modelChanged) => {
 projectHooks.move = async (row, projectId) => {
 	try {
 		await api("PATCH", `/sessions/${row.id}`, { projectId });
+		refreshes++;
 		row.projectId = projectId;
+		// Another project has other people, so the session starts there private.
+		row.shared = undefined;
 		// A session's threads are filed with it.
 		for (const thread of state.sessions) if (thread.parentId === row.id) thread.projectId = projectId;
 		if (state.current.id === row.id) {
@@ -952,7 +1066,6 @@ document.addEventListener("keydown", (event) => {
 // The session menu acts on the open session from the header's button, and on any session from a right-click on
 // its entry in the list. Both show the same items.
 // Some browsers keep even Universal Links on the web. Only request the app on an explicit click.
-$("session-menu").querySelector('[data-action="open-app"]').hidden = !canOpenApp;
 const contextMenu = $("session-menu").cloneNode(true);
 contextMenu.querySelector('[data-action="setup"]').remove();
 contextMenu.id = "session-context";
@@ -964,6 +1077,8 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		if (event.newState !== "open") return;
 		const row = listed(target());
 		const thread = !!row.parentId;
+		for (const item of menu.children) item.hidden = item.dataset.action === "open-app" ? !canOpenApp : !!row.owner && item.dataset.action !== "copy-link";
+		if (row.owner) return;
 		const root = familyRoot(row);
 		const restoreTarget = archivedBy(row);
 		const archived = !!restoreTarget;
@@ -991,12 +1106,7 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		if (item.dataset.action === "open-app") {
 			location.href = appLink(pathOf(id));
 		} else if (item.dataset.action === "copy-link") {
-			try {
-				await navigator.clipboard.writeText(location.origin + pathOf(id));
-				toast("Session link copied");
-			} catch {
-				toast("Couldn’t copy the session link.", "alert");
-			}
+			void copyLink(id);
 		} else if (item.dataset.action === "rename") renameSession(id, inList);
 		else if (item.dataset.action === "move") find("projects", row);
 		else if (item.dataset.action === "setup") showSetup();
@@ -1284,17 +1394,20 @@ function renderModelMenu() {
 	if (effort) current.effort = effort.value;
 	renderPlan();
 	current.log.classList.toggle("no-forks", !planFor(model)?.forks);
-	const hidden = current.id ? !selected || !!archivedBy(listed(current.id)) : !!project?.archived || (!models.length && !hasDraft(current));
+	const host = hostOf();
+	const hidden = current.id ? (!selected && !host) || !!archivedBy(listed(current.id)) : !!project?.archived || (!models.length && !hasDraft(current));
 	refreshMacRequests();
 	voice.available(!hidden && providers().some(connected));
 	if ($("composer").hidden !== hidden) {
 		$("composer").hidden = hidden;
 		if (!hidden) resizeInput();
 	}
-	if (hidden || !models.length) $("model-menu").hidePopover();
-	$("model-button").disabled = !models.length || (current.sending && !current.id);
+	if (hidden || host || !models.length) $("model-menu").hidePopover();
+	$("model-button").disabled = !!host || !models.length || (current.sending && !current.id);
+	$("model-button").classList.toggle("fixed", !!host);
+	$("model-button").title = host ? `${host.name} chooses the model of this session` : "";
 	$("model-button").classList.toggle("long-model", selected?.label.length > 8);
-	$("model-label").textContent = selected?.label ?? "Unavailable";
+	$("model-label").textContent = selected?.label ?? (host ? model : "Unavailable");
 	$("effort-label").textContent = effort?.value === "medium" ? effort.name : effort?.label ?? "";
 	// A draft may need to switch even when just one model remains.
 	$("model-choices").hidden = models.length === 1 && !!selected;
@@ -1344,9 +1457,10 @@ $("composer").addEventListener("submit", async (event) => {
 	if (!readyToSend(current.draft) || !current.ready || current.stopping || current.sending || $("composer").hidden) return;
 	const { images } = current.draft;
 	const plan = planFor(current.model);
-	if (!plan) return toast("This model is no longer available. Choose another model to send this draft.", "alert");
-	if (images?.length && !plan.images) return toast("Choose a model that accepts images or remove the pictures.", "alert");
-	if (!connected(plan)) return openPlan(plan.id);
+	const host = hostOf();
+	if (!plan && !host) return toast("This model is no longer available. Choose another model to send this draft.", "alert");
+	if (images?.length && !plan?.images) return toast("Choose a model that accepts images or remove the pictures.", "alert");
+	if (!host && !connected(plan)) return openPlan(plan.id);
 	const followupId = current.running ? crypto.randomUUID() : undefined;
 	const { projectId, model, effort, connections } = current;
 	const branch = !current.started && current.setup?.repo ? current.setup.branch : undefined;
@@ -1362,7 +1476,7 @@ $("composer").addEventListener("submit", async (event) => {
 	renderImages();
 	input.value = "";
 	input.dispatchEvent(new Event("input"));
-	const sent = { text, model, effort, previews: images?.map(image => image.preview) };
+	const sent = { text, model, effort, previews: images?.map(image => image.preview), ...(host && { by: { id: state.me.id } }) };
 	sent.node = showUserMessage(sent);
 	if (followupId) {
 		current.followups.set(followupId, sent);
@@ -1435,7 +1549,7 @@ $("composer").addEventListener("submit", async (event) => {
 			}
 		}
 		renderSessions();
-		const provider = plan.id;
+		const provider = plan?.id;
 		if (error.code === `${provider}-missing` && state.current === current && state.me[provider] !== undefined) {
 			state.me[provider] = state.me[provider] && { ...state.me[provider], state: "ended" };
 			planHooks.changed();

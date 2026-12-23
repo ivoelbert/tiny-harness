@@ -30,7 +30,7 @@ final class ChannelTests: XCTestCase {
 		let confirm = Platform.confirm
 		defer { Platform.confirm = confirm }
 		Platform.confirm = { question in
-			XCTAssertTrue(question.message.contains("all your projects"))
+			XCTAssertTrue(question.message.contains("projects only you are in"))
 			return false
 		}
 		let cancelled = try await harness.forget(workspace)

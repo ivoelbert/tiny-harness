@@ -340,7 +340,7 @@ private struct ItemView: View, Equatable {
 			Problem(text: item.text).padding(.bottom, 16).enter(item, session)
 		case .proposal:
 			if let proposal = item.proposal {
-				ProposalCard(info: proposal).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)
+				ProposalCard(info: proposal, host: session.host).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)
 			}
 		case .secret:
 			if let info = item.secret {

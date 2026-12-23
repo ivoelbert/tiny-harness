@@ -298,6 +298,8 @@ input:read-only { color: var(--ink-2); }
 /* What started a session when the person did not, in grey: a calendar for a schedule's run, and Slack's own mark. */
 .origin-mark { display: grid; flex: none; color: var(--ink-3); }
 .origin-mark .icon { width: 13px; height: 13px; }
+/* Whose a coworker's session or schedule is: their initial, in the grey of the other marks. */
+.person-mark { display: grid; place-items: center; width: 16px; height: 16px; margin-right: -1px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 11%, transparent); font: 600 9.5px/1 var(--sans); color: var(--ink-2); }
 .run-time { flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--ink-3); }
 .session .morph { margin-right: 2px; }
 /* A session's threads sit under it, set in. The button at the end of its row counts and folds them. */
@@ -350,6 +352,7 @@ input:read-only { color: var(--ink-2); }
 #parent { order: 1; max-width: 100%; font-size: 11.5px; color: var(--ink-3); }
 #parent:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 #choose-project, #open-mac { flex: none; }
+#share-button { flex: none; max-width: 150px; }
 #open-mac .spinner { margin-inline: 3.5px; }
 #open-mac.starting .icon, #open-mac:not(.starting) .spinner { display: none; }
 #poster { overflow-wrap: anywhere; }
@@ -606,6 +609,9 @@ button.file-error { text-decoration: underline; }
 .chip .icon-sm { color: var(--ink-3); }
 .chip-dim { font-weight: 400; color: var(--ink-2); }
 .chip.none { color: var(--ink-3); }
+/* The model of a coworker's session is a fact, not a choice. */
+#model-button.fixed { background: none; }
+#model-button.fixed .icon { display: none; }
 #mcp-button, #add-connection { min-width: 0; }
 #model-button { flex: none; max-width: calc(100% - 114px); }
 #model-button:has(~ #stop:not([hidden])) { max-width: calc(100% - 148px); }
@@ -750,7 +756,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 #library-repo { margin: 8px 0 0; font-size: 13px; color: var(--ink-2); }
 #library-repo span:last-child { max-width: 35%; }
 .library-actions { padding: 0 24px 16px; gap: 4px; flex-wrap: wrap; }
-.library-actions .chip { gap: 4px; padding-inline: 5px; }
+.library-actions .chip { padding-inline: 6px; }
+.library-actions .chip .icon { display: none; }
 #project-start { margin-right: auto; }
 #library-list .menu-item { min-height: 38px; }
 #library-list .menu-item:has(> .icon) { font-weight: 500; }
@@ -760,8 +767,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 #project-editor h2 { margin-bottom: 0; }
 #project-form { display: grid; gap: 10px; padding-bottom: 16px; }
 #project-form .field { min-width: 0; gap: 4px; }
-#project-mac { display: flex; align-items: center; gap: 16px; padding-block: 4px; }
-#project-mac:hover .field-help { color: var(--ink-2); }
+#project-mac, .share-row { display: flex; align-items: center; gap: 16px; padding-block: 4px; }
+#project-mac:hover .field-help, .share-row:hover .field-help { color: var(--ink-2); }
 #schedule-message summary { min-height: 30px; font-weight: 500; }
 #schedule-message summary:hover { color: var(--ink); }
 #repo-help { overflow-wrap: anywhere; }
@@ -795,6 +802,12 @@ dialog:not([open])::backdrop { opacity: 0; }
 .secret-row { display: flex; align-items: center; gap: 6px; padding-block: 4px; border-top: var(--hair); }
 .secret-row code { font-size: 12.5px; }
 .secret-row .icon-btn:hover { color: var(--danger); background: var(--danger-soft); }
+#mcp-suggested { margin-bottom: 14px; }
+.person-row { display: flex; align-items: center; gap: 10px; min-height: 48px; }
+.person-row + .person-row { border-top: var(--hair); }
+.person-row .person-mark { width: 26px; height: 26px; margin: 0; font-size: 12px; }
+#people-form { display: flex; align-items: end; gap: 8px; margin-top: 14px; }
+#people-help:not(:empty), #people-error:not(:empty) { margin-top: 10px; }
 #add-secret, #secrets-list .secret-row + p, #secret-form .field, #secret-key { margin-top: 14px; }
 #secret-temporary { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; margin-top: 14px; padding-block: 4px; }
 #secret-key { display: block; font-size: 13px; font-weight: 600; }
@@ -921,10 +934,10 @@ button.setting:active { background: var(--fill-strong); }
 .banner-error { background: var(--danger-soft); }
 .banner-error .icon { color: var(--danger); }
 #mcp-title { overflow-wrap: anywhere; }
-#mcp-list { margin: 0 0 14px; padding: 0; list-style: none; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line); }
-#mcp-list:empty { display: none; }
-#mcp-list li { display: flex; align-items: center; gap: 14px; padding: 12px 10px 12px 14px; }
-#mcp-list li + li { box-shadow: inset 0 1px 0 var(--line); }
+:is(#mcp-list, #mcp-suggestions) { margin: 0 0 14px; padding: 0; list-style: none; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line); }
+:is(#mcp-list, #mcp-suggestions):empty { display: none; }
+:is(#mcp-list, #mcp-suggestions) li { display: flex; align-items: center; gap: 14px; padding: 12px 10px 12px 14px; }
+:is(#mcp-list, #mcp-suggestions) li + li { box-shadow: inset 0 1px 0 var(--line); }
 .server-mark { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 9px; background: var(--yellow); color: var(--black); font: 700 15px/1 var(--display); }
 .server-mark .icon { width: 18px; height: 18px; }
 .server-text { display: grid; flex: 1; min-width: 0; gap: 2px; }
@@ -1067,6 +1080,8 @@ a.side-link { text-decoration: none; }
 #schedule-title { margin-bottom: 4px; overflow-wrap: anywhere; }
 .schedule-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 0 16px 12px; }
 #schedule-switch { gap: 10px; }
+#schedule-switch:disabled { background: none; }
+#schedule-switch:disabled .switch, .schedule-actions .chip-danger .icon { display: none; }
 .chip-danger { color: var(--danger); }
 .chip-danger:hover { background: var(--danger-soft); }
 #schedule-prompt { margin: 0; }
@@ -1122,6 +1137,7 @@ select {
 	#parent { font-size: 12.5px; }
 	#live-mark { margin-left: 4px; }
 	#bar .icon-btn { width: 40px; height: 40px; justify-content: center; }
+	#share-button { height: 40px; max-width: 110px; }
 	.composer-row .chip { height: 36px; padding: 0 6px; gap: 4px; font-size: 13.5px; }
 	.act, #dictate, #discard { width: 34px; height: 34px; }
 	#billing input, #invitation-list input, #project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #plan-code, #microphone { font-size: 16px; }
@@ -1130,12 +1146,12 @@ select {
 	.sheet #library-title { font-size: 26px; line-height: 34px; }
 	.library-actions .btn { padding-inline: 6px; gap: 4px; }
 	.channel-list { height: min(252px, 32dvh); }
-	#mcp-list li { gap: 8px; padding: 10px; }
-	#mcp-list .custom-server { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
+	:is(#mcp-list, #mcp-suggestions) li { gap: 8px; padding: 10px; }
+	:is(#mcp-list, #mcp-suggestions) .custom-server { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
 	.custom-server .server-text { display: contents; }
 	.custom-server .server-actions { grid-area: 1 / 3; }
 	.custom-server .server-sub { grid-column: 1 / -1; }
-	#mcp-list .btn { padding-inline: 8px; }
+	:is(#mcp-list, #mcp-suggestions) .btn { padding-inline: 8px; }
 	.project-actions .btn, #setup-form .btn { padding-inline: 9px; }
 	#column { padding: 20px 16px 16px; }
 	#dock { padding: 0 10px max(10px, env(safe-area-inset-bottom)); }
@@ -1184,9 +1200,6 @@ select {
 	#library:not(.directory) .library-actions::before { content: ""; flex-basis: 100%; order: 1; }
 	.library-actions .chip:not(#edit-project) { order: 2; height: 38px; }
 }
-@media (max-width: 440px) {
-	.library-actions .chip:not(#edit-project) .icon { display: none; }
-}
 
 /* Leave room for Stop beside longer model names. The plug still opens the full list. */
 @media (max-width: 460px) {
@@ -1196,8 +1209,10 @@ select {
 @media (max-width: 400px) {
 	#model-button:has(~ #stop:not([hidden])) #effort-label { position: absolute; clip-path: inset(50%); }
 }
+@media (max-width: 380px) {
+	.library-actions .chip:not(#edit-project) { padding-inline: 2px; }
+}
 @media (max-width: 360px) {
-	.library-actions .chip:not(#edit-project) { padding-inline: 0; }
 	#model-button #effort-label { position: absolute; clip-path: inset(50%); }
 	#plans .sheet-head, #plan .sheet-pad { padding-inline: 14px; }
 	#plan-list { padding-inline: 6px; }

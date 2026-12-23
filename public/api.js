@@ -22,8 +22,18 @@ export async function api(method, path, body, signal) {
 	return data;
 }
 
+// Other people's shared sessions and schedules come as separate lists, whose rows name their owner.
 // The page includes scheduled runs so their sessions open like any other.
-export const SESSIONS = "/sessions?runs=1";
+async function both(mine, shared, signal, optional) {
+	const get = (path) => api("GET", path, undefined, signal);
+	const lists = await Promise.all([get(mine), get(shared).catch((error) => {
+		if (!optional || error.status === 401) throw error;
+		return [];
+	})]);
+	return lists.every(Array.isArray) ? lists.flat() : null;
+}
+export const loadSessions = async (signal, optional) => (await both("/sessions?runs=1", "/sessions?shared=1", signal, optional))?.sort((a, b) => b.updatedAt - a.updatedAt);
+export const loadSchedules = (signal, optional) => both("/schedules", "/schedules?shared=1", signal, optional);
 
 // Finish the whole batch before allowing another attempt. Even an optional request can end
 // the sign-in. A missing list stays distinct from a successful, empty one.
@@ -31,8 +41,8 @@ export async function startup({ me, sessions, projects, servers, schedules } = {
 	const signal = AbortSignal.timeout(15_000);
 	const get = (path) => api("GET", path, undefined, signal);
 	const results = await Promise.allSettled([
-		me ?? get("/me"), sessions ?? get(SESSIONS), projects ?? get("/projects"),
-		servers ?? get("/mcp"), schedules ?? get("/schedules"),
+		me ?? get("/me"), sessions ?? loadSessions(signal, true), projects ?? get("/projects"),
+		servers ?? get("/mcp"), schedules ?? loadSchedules(signal, true),
 	]);
 	if (results.some(result => result.reason?.status === 401)) return null;
 	const [account, index, directory, connections, calendar] = results.map(result => result.value);

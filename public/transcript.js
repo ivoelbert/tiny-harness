@@ -2,7 +2,7 @@
 // Stop, scrolling with the newest output, and the plan's usage the events report.
 import { render } from "./markdown.js";
 import { colorCode } from "./code.js";
-import { state, modelText, readyToSend, beginTurn } from "./state.js";
+import { state, hostOf, modelText, readyToSend, beginTurn } from "./state.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { recordUsage } from "./plans.js";
 import { connectionCard, settleConnection, sessionServers, titleOf, MARKS } from "./connections.js";
@@ -260,7 +260,8 @@ function showQueued(message) {
 	const preview = el("span", "cut grow", caption);
 	preview.title = caption;
 	row.append(el("span", "", agent ? "Agent queued" : "Queued"), preview);
-	if (id) {
+	// In someone else's session, only one's own message can be taken back.
+	if (id && (!hostOf() || message.by?.id === state.me?.id)) {
 		const cancel = el("button", "icon-btn");
 		cancel.type = "button";
 		cancel.dataset.id = id;
@@ -288,7 +289,7 @@ function showFollowup(event) {
 }
 
 // A schedule sends the person's saved words. Messages between agents aren't the person's, in either direction.
-export function showUserMessage({ text, previews, model, effort, scheduled, agent, fromThread, fromJob, queuedId }) {
+export function showUserMessage({ text, previews, model, effort, by, scheduled, agent, fromThread, fromJob, queuedId }) {
 	$("welcome").hidden = true;
 	const turn = el("div", "turn-start");
 	if (previews?.length) {
@@ -299,7 +300,9 @@ export function showUserMessage({ text, previews, model, effort, scheduled, agen
 		turn.append(strip);
 	}
 	if (text) turn.append(el("div", agent ? "user from-agent" : "user", text));
-	let sender = scheduled ? "Sent by its schedule" : "";
+	// A message without a name is from the session's owner.
+	let sender = scheduled ? "Sent by its schedule" : (by ? by.id !== state.me?.id && by.name : hostOf()?.name) || "";
+	const person = !!sender && !scheduled && !agent;
 	if (fromJob) sender = "Resumed after a background job";
 	else if (fromThread) sender = `From thread “${fromThread}”`;
 	else if (agent) {
@@ -309,9 +312,10 @@ export function showUserMessage({ text, previews, model, effort, scheduled, agen
 	// The model and effort go without saying when the message went out as the person's last one did.
 	const choice = modelText({ model, effort });
 	const before = [...state.current.log.querySelectorAll(":scope > .turn-start[data-choice]")].at(-1);
-	const said = !sender && before?.dataset.choice === choice;
+	const said = (!sender || person) && before?.dataset.choice === choice;
 	if (!agent) turn.dataset.choice = choice;
-	if (!said && (sender || choice)) turn.append(el("div", "turn-meta", [sender, choice].filter(Boolean).join(" · ")));
+	const meta = [sender, !said && choice].filter(Boolean).join(" · ");
+	if (meta) turn.append(el("div", "turn-meta", meta));
 	append(state.current.log, turn);
 	if (state.current.ready && !agent && !queuedId) toBottom();
 	return turn;
@@ -619,6 +623,13 @@ function settlePending() {
 	state.current.pending.clear();
 }
 
+// What an agent asks for in a shared session is its owner's to answer. The answer replaces these words.
+function forOwner(card) {
+	const host = hostOf();
+	if (host) card.querySelector(".proposal-foot").replaceChildren(`${host.name} can answer this`);
+	return card;
+}
+
 // ---- One stored event ----
 
 export function show(event, live) {
@@ -700,20 +711,20 @@ export function show(event, live) {
 			showThread(event);
 			break;
 		case "harness.schedule":
-			append(current.log, showProposal(event, current.ready));
+			append(current.log, showProposal(event, current.ready, hostOf()?.name));
 			break;
 		case "harness.schedule_answer":
 			settleProposal(event.proposal, event.started, current.ready);
 			break;
 		case "harness.secret":
-			append(current.log, secretCard(event, current.id));
+			append(current.log, forOwner(secretCard(event, current.id)));
 			break;
 		case "harness.secret_answer":
 			settleSecret(current.log, event);
 			break;
 		case "harness.connection": {
 			const card = connectionCard(current, event);
-			if (card) append(current.log, card);
+			if (card) append(current.log, forOwner(card));
 			break;
 		}
 		case "harness.connection_answer":

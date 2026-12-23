@@ -98,8 +98,9 @@ Read a run with tiny sessions get SESSION_ID --turn 1.
 Send only changed fields for edits. Each run starts a fresh session. Include
 all instructions in prompt. Use a local 24-hour time and one of days (sun–sat),
 hours (1,2,3,4,6,8,12), monthDay or date (YYYY-MM-DD for a future one-off run).
-Optional fields are timezone (IANA), model and effort. Only the user can apply
-a proposal on its card, pause or delete a schedule.""",
+Optional fields are timezone (IANA), model, effort and shared (true shows the
+schedule and its runs to the project's members, private otherwise). Only the
+user can apply a proposal on its card, share, pause or delete a schedule.""",
     'connect': """tiny connect list
 tiny connect request provider codex
 tiny connect request github

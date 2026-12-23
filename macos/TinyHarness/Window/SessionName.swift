@@ -10,7 +10,7 @@ struct SessionName: View {
 		VStack(alignment: .leading, spacing: 1) {
 			Text(Words.title(row.title)).lineLimit(1)
 			if showProject {
-				let detail = [row.scheduleId == nil ? nil : Times.when(row.createdAt), app.projectName(row.projectId)].compactMap { $0 }
+				let detail = [row.scheduleId == nil ? nil : Times.when(row.createdAt), app.projectName(row.projectId), row.owner?.name].compactMap { $0 }
 				if !detail.isEmpty {
 					Text(detail.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
 				}
@@ -33,8 +33,26 @@ struct OriginMark: View {
 	}
 }
 
-// The end of a session's row in the list: when a run started, whether the session is at work or holds a draft, and its
-// origin. The origin comes last, so it stays in its column while the running shape comes and goes.
+// Whose session or schedule it is, when a coworker shared it: their initial in a grey circle. The person's own have no
+// mark, and a thread is under the session that has one.
+struct PersonMark: View {
+	let person: Person?
+	var size: CGFloat = 14
+
+	var body: some View {
+		if let person {
+			Text(person.name.prefix(1).uppercased())
+				.font(.system(size: size * 0.6, weight: .semibold)).foregroundStyle(.secondary)
+				.frame(width: size, height: size)
+				.background(.quaternary, in: Circle())
+				.help(person.name)
+				.accessibilityLabel("\(person.name)’s")
+		}
+	}
+}
+
+// The end of a session's row in the list: when a run started, whether the session is at work or holds a draft, its
+// origin, and whose it is. Those two come last, so they stay in place while the running shape comes and goes.
 struct SessionState: View {
 	@Environment(AppModel.self) private var app
 	let row: SessionRow
@@ -48,15 +66,16 @@ struct SessionState: View {
 			Text("Draft").font(.caption).foregroundStyle(.secondary)
 		}
 		OriginMark(row: row)
+		if row.parentId == nil { PersonMark(person: row.owner) }
 	}
 }
 
 extension SessionRow {
-	// Its whole name, where it came from, and when it goes by itself.
+	// Its whole name, whose it is, where it came from, and when it goes by itself.
 	@MainActor var help: String {
 		let goes = deleteAt != nil ? nil : run ? "Deleted after 20 newer runs" : ephemeralUntil.map { "Expires \(Times.when($0)) without further activity" }
 		let from = origin.map { $0 == .slack ? "Slack" : "Scheduled run, \(Times.when(createdAt))" }
-		let detail = [from, goes].compactMap { $0 }.joined(separator: " · ")
+		let detail = [owner.map { "\($0.name)’s session" }, from, owner == nil ? goes : nil].compactMap { $0 }.joined(separator: " · ")
 		return detail.isEmpty ? Words.title(title) : "\(Words.title(title))\n\(detail)"
 	}
 }

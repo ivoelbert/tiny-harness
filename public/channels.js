@@ -1,4 +1,4 @@
-// Tiny is added once to a Slack workspace. Only the channel choices belong to this project.
+// Each person connects their own Slack member once per workspace. Only the channel choices belong to this project.
 import { state } from "./state.js";
 import { api } from "./api.js";
 import { $, el, icon, confirmAction } from "./ui.js";
@@ -50,7 +50,7 @@ export async function openChannels(project, result, team) {
 	const connected = data.workspaces.find((workspace) => workspace.id === team);
 	if (result === "connected" && connected) return pick(project, connected, data.workspaces);
 	list(project, data.workspaces);
-	if (result === "taken") error.textContent = "That Slack workspace is already linked to another account.";
+	if (result === "taken") error.textContent = "Your Slack or Tiny account is already linked to another one in this workspace. Choose Forget workspace there first.";
 	else if (result === "cancelled") content.prepend(el("p", "sheet-lede", "Slack authorization was cancelled."));
 	else if (result) error.textContent = "Slack didn’t connect. Please try again.";
 }
@@ -60,7 +60,7 @@ function list(project, workspaces) {
 	content.replaceChildren();
 	content.parentElement.scrollTop = 0;
 	if (project.archived) content.append(el("p", "sheet-lede", "Restore this project to connect new channels."));
-	else if (!workspaces.length) content.append(el("p", "sheet-lede", "Add Tiny to Slack once per workspace, then choose channels for this project."));
+	else if (!workspaces.length) content.append(el("p", "sheet-lede", "Connect your Slack account once per workspace, then choose channels for this project."));
 	for (const workspace of workspaces) {
 		const button = el("button", "menu-item workspace");
 		const label = el("span", "option-text");
@@ -189,7 +189,7 @@ function pick(project, workspace, workspaces) {
 	forget.onclick = async () => {
 		const ok = await confirmAction({
 			title: "Forget this workspace?",
-			text: `This disconnects every channel in ${workspace.name} across all your projects.`,
+			text: `This disconnects your DMs with Tiny and the ${workspace.name} channels of projects only you are in. Shared projects keep theirs.`,
 			ok: "Forget workspace",
 		});
 		if (!ok) return;

@@ -1,5 +1,6 @@
-import { validName } from "./mcp.ts";
+import { toKey, validName } from "./mcp.ts";
 import { PUBLIC_PLANS, planFor, preferences, type Plans, type Preferences } from "./providers.ts";
+import type { Member, Person } from "./sharing.ts";
 
 export const MACHINES = {
 	"standard-1": { cpu: 0.5, memory: 4 },
@@ -7,7 +8,10 @@ export const MACHINES = {
 	"standard-3": { cpu: 2, memory: 8 },
 	"standard-4": { cpu: 4, memory: 12 },
 };
-export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; defaultModel?: Preferences["model"] | null; machine?: keyof typeof MACHINES; mac?: boolean };
+export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; defaultModel?: Preferences["model"] | null; machine?: keyof typeof MACHINES; mac?: boolean;
+	suggested?: Suggestion[]; members?: Member[]; owner?: Person };
+// An MCP server the project's members are likely to need. Everyone connects their own account to it.
+export type Suggestion = { name: string; title: string; url: string };
 // Sessions created before project connections have no scope and use their original account grants.
 export type Setup = Pick<Project, "repo" | "branch" | "accountCheckout" | "machine"> & { scope?: string; connections: string[]; instructions?: string; reader?: string };
 export type NewSession = Partial<Preferences> & { projectId: string | null; branch?: string; connections?: string[]; off?: string[] };
@@ -21,8 +25,24 @@ export function validBranch(branch: unknown): branch is string {
 		&& branch.split("/").every((part) => part && !part.startsWith(".") && !part.endsWith(".lock"));
 }
 
+// An address can carry a credential in its user, query or fragment. Those never reach the other members.
+export function parseSuggestions(input: unknown): Suggestion[] | undefined {
+	if (!Array.isArray(input) || input.length > 30) return;
+	const seen = new Set<string>();
+	const list: Suggestion[] = [];
+	for (const item of input) {
+		const { title, url } = (item ?? {}) as Partial<Suggestion>;
+		if (typeof title !== "string" || title.length > 64 || typeof url !== "string" || url.length > 2000 || !URL.canParse(url)) return;
+		const name = toKey(title), address = new URL(url);
+		if (!validName(name) || name === "github" || seen.has(name) || address.protocol !== "https:" || address.username || address.password || address.search || address.hash) return;
+		seen.add(name);
+		list.push({ name, title, url: address.href });
+	}
+	return list;
+}
+
 export function parseProject(input: unknown, plans: Plans = PUBLIC_PLANS): Omit<Project, "id"> | { error: string } {
-	const { name, repo = "", branch = "main", archived = false, accountCheckout = false, defaultModel, machine, mac } = (input ?? {}) as Partial<Project>;
+	const { name, repo = "", branch = "main", archived = false, accountCheckout = false, defaultModel, machine, mac, suggested } = (input ?? {}) as Partial<Project>;
 	const title = typeof name === "string" ? name.trim() : "";
 	if (!title || title.length > 64 || /\p{Cc}/u.test(title) || title.toLowerCase() === "no project") return { error: "Choose a project name of 1 to 64 characters other than “No project”." };
 	if (typeof repo !== "string" || (repo && (!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[\w.-]{1,100}$/.test(repo) || /\/\.{1,2}$/.test(repo)))) return { error: "Use a GitHub repository like owner/repo." };
@@ -30,7 +50,9 @@ export function parseProject(input: unknown, plans: Plans = PUBLIC_PLANS): Omit<
 	if (typeof archived !== "boolean" || typeof accountCheckout !== "boolean" || (mac !== undefined && typeof mac !== "boolean")) return { error: "Check the project settings and try again." };
 	if (defaultModel != null && !planFor(defaultModel, plans)) return { error: "Choose an available default model." };
 	if (machine !== undefined && (typeof machine !== "string" || !Object.hasOwn(MACHINES, machine))) return { error: "Choose a machine size." };
-	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout, ...(defaultModel !== undefined && { defaultModel }), ...(machine && { machine }), ...(mac !== undefined && { mac }) };
+	const connections = suggested === undefined ? undefined : parseSuggestions(suggested);
+	if (suggested !== undefined && !connections) return { error: "Suggest connections with an HTTPS address that contains no sign-in, query or fragment." };
+	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout, ...(defaultModel !== undefined && { defaultModel }), ...(machine && { machine }), ...(mac !== undefined && { mac }), ...(connections && { suggested: connections }) };
 }
 
 export function parseSession(input: unknown, plans: Plans = PUBLIC_PLANS): NewSession | undefined {

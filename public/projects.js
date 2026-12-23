@@ -1,10 +1,11 @@
 import { api } from "./api.js";
-import { state, listed, archivedBy, hasDraft, modelText, planFor } from "./state.js";
+import { state, listed, hostOf, isTeam, archivedBy, hasDraft, modelText, planFor } from "./state.js";
 import { $, el, icon, plural, toast, titleText, fillModels } from "./ui.js";
 import { enabledServers, openConnections, startOAuth, titleOf } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { openSecrets } from "./secrets.js";
-import { originMark, runDetail } from "./schedules.js";
+import { openPeople } from "./people.js";
+import { originMark, personMark, runDetail } from "./schedules.js";
 
 export const projectHooks = {};
 const unfiled = { id: null, name: "No project" };
@@ -56,7 +57,7 @@ export function showProjects(project = null) {
 	$("library-repo").replaceChildren(icon("github"), el("span", "cut", project?.repo), icon("branch"), el("span", "cut", project?.branch));
 	library.classList.toggle("directory", !project);
 	$("edit-project").hidden = !project || project.archived;
-	$("project-services").hidden = $("project-schedules").hidden = $("project-secrets").hidden = $("project-channels").hidden = !project;
+	$("project-services").hidden = $("project-schedules").hidden = $("project-secrets").hidden = $("project-channels").hidden = $("project-people").hidden = !project;
 	const start = $("project-start");
 	start.replaceChildren(...(project?.archived ? ["Restore project"] : [icon("plus"), project ? "New session" : "New project"]));
 	start.onclick = () => {
@@ -78,8 +79,7 @@ export function showProjects(project = null) {
 				projectHooks.open(session.id);
 			});
 			if (session.running) item.prepend(el("span", "morph small"));
-			const mark = originMark(session);
-			if (mark) item.append(mark);
+			for (const mark of [originMark(session), personMark(session)]) if (mark) item.append(mark);
 			list.append(item);
 		}
 		if (!sessions.length) list.append(el("p", "sessions-empty", "No sessions yet."));
@@ -106,6 +106,7 @@ $("parent").onclick = () => (above() ? projectHooks.open(above().id) : showProje
 $("project-services").onclick = () => openConnections(null, browsing);
 $("project-secrets").onclick = () => openSecrets(browsing);
 $("project-channels").onclick = () => openChannels(browsing);
+$("project-people").onclick = () => openPeople(browsing);
 $("project-schedules").onclick = () => {
 	library.close();
 	projectHooks.schedules(browsing);
@@ -133,7 +134,7 @@ function edit(project, name = project?.name ?? "", settings = project) {
 	$("project-heading").textContent = project ? "Project settings" : "New project";
 	$("project-submit").textContent = project ? "Save changes" : "Create project";
 	$("project-error").textContent = "";
-	$("archive").hidden = !project;
+	$("archive").hidden = !project || !!project.owner;
 	fields.name.value = name;
 	refreshProjectModels(settings?.defaultModel ?? "");
 	fields.machine.value = settings?.machine ?? defaultMachine;
@@ -221,6 +222,8 @@ export function refreshMacRequests() {
 function macRequestStatus({ session, projectId, projectName, action, replaced, stale }) {
 	if (action === "dismiss") return "Dismissed";
 	if (replaced) return "No longer waiting";
+	const host = hostOf(session);
+	if (host) return action === "enable" ? "Mac access was enabled" : `${host.name} can answer this`;
 	const project = projectOf(projectId);
 	const row = listed(session.id);
 	if (!state.me?.mac || !project || project.archived || project.name !== projectName || row?.projectId !== projectId
@@ -439,6 +442,7 @@ export function find(mode = "all", moving = null) {
 	query.placeholder = moving ? "Move to project…" : starting ? "Choose a project" : "Find projects and sessions";
 	$("finder").setAttribute("aria-label", query.placeholder);
 	$("move-help").hidden = !moving;
+	$("move-help").textContent = `The session keeps its files and original connections.${moving?.shared ? " It stops being shared." : ""}`;
 	$("create-project").hidden = !starting;
 	function choose(action) {
 		$("finder").close();
@@ -464,7 +468,7 @@ export function find(mode = "all", moving = null) {
 		if (mode === "all") {
 			let first = true;
 			for (const session of state.sessions) {
-				const name = projectOf(session.projectId)?.name ?? "";
+				const name = [projectOf(session.projectId)?.name, session.owner?.name].filter(Boolean).join(" · ");
 				const title = titleText(session.title);
 				if (archivedBy(session) || !matches(`${name} ${title}`)) continue;
 				if (first) results.append(el("p", "group-label", "Sessions"));

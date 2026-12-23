@@ -26,6 +26,8 @@ extension SessionModel {
 	func macStatus(for info: MacRequest) -> MacRequest.Status {
 		if info.answer == .dismiss { return .dismissed }
 		if info.stale { return .stale }
+		// Only the owner of a shared session answers its agent.
+		if host != nil { return info.answer == .enable ? .previouslyEnabled : .unavailable }
 		guard let app, let id, ready, app.current === self, app.me?.mac == true, !planUnavailable,
 			let row = app.sessions.first(where: { $0.id == id }), row.isActiveSession, row.scheduleId == nil, row.slackThread == nil,
 			row.projectId == info.projectId, let project = app.project, project.id == info.projectId,

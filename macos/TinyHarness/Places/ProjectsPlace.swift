@@ -77,6 +77,7 @@ struct ProjectsPlace: View {
 					Icon(name: "folder", size: 18).foregroundStyle(Th.ink2)
 					VStack(alignment: .leading, spacing: 1) {
 						Text(project.name).font(.ui(15, .medium)).lineLimit(1)
+						if let owner = project.owner { Text("\(owner.name)’s").font(.ui(11.5)).foregroundStyle(Th.ink3).lineLimit(1) }
 						if !project.repo.isEmpty { Text(project.repo).font(.mono(11.5)).foregroundStyle(Th.ink3).lineLimit(1).truncationMode(.middle) }
 					}
 					Spacer(minLength: 12)
@@ -118,13 +119,15 @@ struct ProjectPlace: View {
 					.padding(.top, 2)
 					.help("\(project.repo) · \(project.branch)")
 				}
-				// On a phone, keep Secrets and Settings beside New session so the three pages fit on the next line.
+				// On a phone, keep Secrets and Settings beside New session so the four pages fit on the next line.
 				ViewThatFits(in: .horizontal) {
-					HStack(spacing: 4) {
-						act(project)
-						Spacer(minLength: 12)
-						pages(project)
-						settings(project)
+					ForEach([true, false], id: \.self) { marked in
+						HStack(spacing: 4) {
+							act(project)
+							Spacer(minLength: 12)
+							pages(project, marked: marked)
+							settings(project, marked: marked)
+						}
 					}
 					VStack(alignment: .leading, spacing: 12) {
 						HStack(spacing: 4) {
@@ -132,7 +135,11 @@ struct ProjectPlace: View {
 							Spacer(minLength: 0)
 							settings(project)
 						}
-						HStack(spacing: 4) { pages(project) }.padding(.leading, -8)
+						ViewThatFits(in: .horizontal) {
+							HStack(spacing: 4) { pages(project) }
+							HStack(spacing: 4) { pages(project, marked: false) }
+						}
+						.padding(.leading, -8)
 					}
 				}
 				.padding(.top, 20).padding(.bottom, 28)
@@ -148,6 +155,7 @@ struct ProjectPlace: View {
 								Spacer(minLength: 12)
 								Text(app.hasDraft(row.id) ? "Draft" : day(row.updatedAt)).font(.ui(12)).foregroundStyle(Th.ink3)
 								OriginMark(row: row)
+								PersonMark(person: row.owner, size: 16)
 							}
 							.padding(.horizontal, 10).frame(minHeight: 42)
 						}
@@ -169,9 +177,11 @@ struct ProjectPlace: View {
 	// The one red action of a project's page.
 	@ViewBuilder private func act(_ project: Project) -> some View {
 		if project.archived {
-			Button("Restore project") { restore(project) }
-				.buttonStyle(.paper(.act, busy: restoring))
-				.disabled(restoring)
+			if project.owner == nil {
+				Button("Restore project") { restore(project) }
+					.buttonStyle(.paper(.act, busy: restoring))
+					.disabled(restoring)
+			}
 		} else {
 			Button { shell.newSession(app, in: project.id) } label: {
 				HStack(spacing: 8) {
@@ -184,22 +194,24 @@ struct ProjectPlace: View {
 		}
 	}
 
-	@ViewBuilder private func pages(_ project: Project) -> some View {
-		chip("Schedules", "calendar") { app.showSchedules(.project(project.id)) }
-		chip("Connections", "plug") { app.sheet = .connections(project.id) }
-		chip("Channels", "hash") { app.sheet = .channels(project.id) }
+	// Without their pictures, all of them fit on one line.
+	@ViewBuilder private func pages(_ project: Project, marked: Bool = true) -> some View {
+		chip("People", marked ? "people" : nil) { app.sheet = .people(project.id) }
+		chip("Schedules", marked ? "calendar" : nil) { app.showSchedules(.project(project.id)) }
+		chip("Connections", marked ? "plug" : nil) { app.sheet = .connections(project.id) }
+		chip("Channels", marked ? "hash" : nil) { app.sheet = .channels(project.id) }
 	}
 
-	@ViewBuilder private func settings(_ project: Project) -> some View {
-		chip("Secrets", "padlock") { app.sheet = .secrets(project.id) }
-		if !project.archived { chip("Settings", "settings") { app.sheet = .projectEditor(project.id) } }
+	@ViewBuilder private func settings(_ project: Project, marked: Bool = true) -> some View {
+		chip("Secrets", marked ? "padlock" : nil) { app.sheet = .secrets(project.id) }
+		if !project.archived { chip("Settings", marked ? "settings" : nil) { app.sheet = .projectEditor(project.id) } }
 	}
 
-	private func chip(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+	private func chip(_ title: String, _ icon: String?, action: @escaping () -> Void) -> some View {
 		Button(action: action) {
 			HStack(spacing: 6) {
-				Icon(name: icon, size: 16)
-				Text(title)
+				if let icon { Icon(name: icon, size: 16) }
+				Text(title).fixedSize()
 			}
 		}
 		.buttonStyle(.chip)

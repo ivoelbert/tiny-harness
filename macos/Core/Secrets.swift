@@ -80,7 +80,7 @@ extension AppModel {
 
 extension SessionModel {
 	func answer(_ info: SecretRequest, action: SecretAction, value: String? = nil) async throws {
-		guard let app, let id, app.current === self, info.answer == nil, items.contains(where: { $0.secret == info }) else {
+		guard let app, let id, app.current === self, host == nil, info.answer == nil, items.contains(where: { $0.secret == info }) else {
 			throw APIError(message: "This request is no longer waiting.")
 		}
 		guard action == .dismiss || (info.remove ? action == .delete : action == .ephemeral || (action == .save && !info.ephemeral)) else {

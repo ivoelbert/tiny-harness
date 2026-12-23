@@ -13,7 +13,11 @@ struct SessionActions: View {
 		let parent = app.parent(of: row.id)
 		let root = parent ?? row
 		let archive = app.archive(for: row.id)
-		if let archive {
+		// A coworker's session is theirs to rename, file and archive.
+		let mine = row.owner == nil
+		if !mine {
+			EmptyView()
+		} else if let archive {
 			Button(archive.restoreTitle) { Task { await app.setArchived(archive.id, false) } }
 				.disabled(app.filing.contains(archive.id))
 		} else {
@@ -23,10 +27,14 @@ struct SessionActions: View {
 			}
 			Button("Rename") { app.renaming = row.id }
 			if app.shown == row.id { Button("Session Settings…") { app.sheet = .settings } }
+			if !thread, let project = app.projects.first(where: { $0.id == row.projectId }), project.isTeam {
+				Toggle("Share with \(project.name)", isOn: Binding { row.shared } set: { on in Task { await app.setShared(row.id, on) } })
+					.disabled(app.filing.contains(row.id))
+			}
 		}
 		if app.shown == row.id, app.current.mac != nil { Button("Show Mac…") { app.sheet = .mac } }
 		// A thread stays with its session, so it does not move by itself.
-		if !thread && archive == nil {
+		if mine && !thread && archive == nil {
 			Menu("Move to Project") {
 				ForEach(app.projects.filter { !$0.archived && $0.id != row.projectId }) { project in
 					Button(project.name) { Task { await app.move(row.id, to: project.id) } }
@@ -44,12 +52,12 @@ struct SessionActions: View {
 		Button("Copy Session Link") { Clipboard.copy(address.absoluteString) }
 		Button("Open in Browser") { Platform.open(app.browserAddress(row.id)) }
 			.keyboardShortcut(app.shown == row.id ? KeyboardShortcut("o", modifiers: [.command, .shift]) : nil)
-		Divider()
-		if archive == nil {
+		if mine { Divider() }
+		if mine && archive == nil {
 			Button(thread ? "Archive Thread" : "Archive Session") { Task { await app.setArchived(row.id, true) } }
 				.disabled(app.filing.contains(row.id))
 		}
-		if !row.isActiveSession {
+		if mine && !row.isActiveSession {
 			Button(thread ? "Delete Thread…" : "Delete Session…", role: .destructive) { Task { await app.delete(row.id) } }
 		}
 	}

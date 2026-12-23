@@ -33,7 +33,8 @@ struct SessionSettingsSheet: View {
 			Section {
 				LabeledContent("Model and effort", value: "\(session.modelName) · \(effortOption(session.effort).name)")
 				let scope = app.projects.first { $0.id == (session.scope ?? session.projectId) }?.name ?? "Account"
-				LabeledContent("Connections · \(scope)", value: app.mcp.enabledTitles(for: session).joined(separator: ", ").nonEmpty ?? "None")
+				// A shared session uses its owner's connections, which are theirs to see.
+				if session.host == nil { LabeledContent("Connections · \(scope)", value: app.mcp.enabledTitles(for: session).joined(separator: ", ").nonEmpty ?? "None") }
 			}
 			if let instructions = session.instructions, !instructions.isEmpty {
 				Section("Instructions") {
