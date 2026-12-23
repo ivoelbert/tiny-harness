@@ -106,14 +106,14 @@ struct Composer: View {
 				}
 				Button { Task { await session.send() } } label: { Icon(name: "arrow-up", size: 16, weight: 2.4) }
 					.buttonStyle(ActStyle(stop: false))
-					.disabled(session.dictating || !session.ready || session.sending || session.stopping || !session.hasDraft || session.planUnavailable)
+					.disabled(session.dictating || !session.ready || session.sending || session.stopping || !session.hasDraft || (session.planUnavailable && session.host == nil))
 					.help("Send (Return)")
 					.accessibilityLabel("Send")
 					.accessibilityIdentifier("act")
 			}
 			.padding(.leading, -8)
 			// A project's servers load the first time one of its sessions needs them.
-			.task(id: app.mcp.scope(of: session)) { await app.mcp.ensure(app.mcp.scope(of: session)) }
+			.task(id: app.mcp.scope(of: session)) { if session.host == nil { await app.mcp.ensure(app.mcp.scope(of: session)) } }
 		}
 		.onDisappear { voice.cancel() }
 		.onChange(of: ObjectIdentifier(session)) { voice.cancel() }
@@ -160,7 +160,9 @@ struct QueuedMessages: View {
 							.help("\(message.text)\n\(message.meta)")
 						Button { Task { await session.cancelQueued(message.id) } } label: { Icon(name: "x") }
 							.buttonStyle(.mark(size: 26))
-							.disabled(message.cancelling || session.stopping)
+							.opacity(message.removable ? 1 : 0)
+							.accessibilityHidden(!message.removable)
+							.disabled(!message.removable || message.cancelling || session.stopping)
 							.help("Remove from queue")
 							.accessibilityLabel("Remove from queue: \(message.text.isEmpty ? Words.plural(message.previews.count, "image") : message.text)")
 							.accessibilityIdentifier("cancel-queued-\(message.id)")
@@ -490,15 +492,16 @@ private struct ModelChip: View {
 						Text(effort.label).font(.ui(12.5)).foregroundStyle(Th.ink2).fixedSize()
 					}
 				}
-				Icon(name: "chevron-down", size: 14).foregroundStyle(Th.ink3)
+				if session.host == nil { Icon(name: "chevron-down", size: 14).foregroundStyle(Th.ink3) }
 			}
 		}
-		.buttonStyle(.chip(active: open))
+		.buttonStyle(.chip(active: open, tone: session.host == nil ? Th.ink : Th.ink2))
 		.layoutPriority(1)
 		.accessibilityLabel("\(session.modelName), \(effort.name)")
+		.allowsHitTesting(session.host == nil)
 		.disabled(session.sending && session.id == nil)
 		.popover(isPresented: $open, attachmentAnchor: .chipStart, arrowEdge: .chipMenu) { ModelMenu(session: session).paperMenu() }
-		.help("Model and effort")
+		.help(session.host.map { "\($0.name) chooses the model of this session" } ?? "Model and effort")
 		.accessibilityIdentifier("model")
 	}
 }

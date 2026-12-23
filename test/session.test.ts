@@ -945,6 +945,7 @@ async function slackFixture(t, native = false) {
 	const posts = [], messages = [];
 	const history = { delay: 0, calls: 0, rejectStatus: false };
 	const statuses = [];
+	const oauth = { member: "U1" };
 	const sessions = () => registry.list().filter(s => s.projectId && !s.parentId);
 	t.mock.method(globalThis, "fetch", async (url, options) => {
 		if (String(url) === "https://tracker.example/mcp") {
@@ -960,14 +961,14 @@ async function slackFixture(t, native = false) {
 		if (url === "https://api.github.com/repos/acme/site/actions/runs") {
 			return Response.json({ privateRuns: options.headers.get("authorization") === "Bearer fixture-project" });
 		}
-		if (method === "oauth.v2.access") return Response.json({ ok: true, access_token: grant, team: { id: "T1", name: "Team" }, bot_user_id: "B1", authed_user: { id: "U1" } });
+		if (method === "oauth.v2.access") return Response.json({ ok: true, access_token: grant, team: { id: "T1", name: "Team" }, bot_user_id: "B1", authed_user: { id: oauth.member } });
 		assert.equal(options.headers.authorization, `Bearer ${grant}`);
 		if (method === "users.conversations") {
 			assert.equal(new URL(url).searchParams.get("user"), "U1");
 			return Response.json({ ok: true, channels: [{ id: "C1", name: "bugs", is_private: true }], response_metadata: { next_cursor: "more" } });
 		}
 		if (method === "conversations.info") return Response.json({ ok: true, channel: { name: "bugs", is_member: true, is_private: true } });
-		if (method === "conversations.members") return Response.json({ ok: true, members: ["U1", "B1"] });
+		if (method === "conversations.members") return Response.json({ ok: true, members: ["U1", "U3", "B1"] });
 		if (method === "assistant.threads.setStatus") {
 			statuses.push(JSON.parse(options.body));
 			return Response.json({ ok: !history.rejectStatus });
@@ -981,9 +982,10 @@ async function slackFixture(t, native = false) {
 		else throw new Error(method);
 		return Response.json({ ok: true, ts: `${posts.length}.123` });
 	});
-	const send = (path, body?, method = body ? "POST" : "GET", auth = true) => worker.fetch(new Request(`https://h.example/api/slack${path}`, {
+	const client = (user, secret) => (path, body?, method = body ? "POST" : "GET", auth = true) => worker.fetch(new Request(`https://h.example/api/slack${path}`, {
 		method, body: JSON.stringify(body), headers: auth ? { authorization: `Bearer ${user}.${secret}` } : {},
 	}), env, {});
+	const send = client(user, secret);
 	const { url } = await (await send("/install", { project: one.id, native })).json();
 	const state = new URL(url).searchParams.get("state");
 	const query = `code=demo&state=${state}`;
@@ -1010,10 +1012,34 @@ async function slackFixture(t, native = false) {
 	const mention = (ts, text, fields = {}) => hook({ type: "event_callback", team_id: "T1", event_id: `Ev${ts}`, event: { type: "app_mention", channel: "C1", thread_ts: "1.0", ts, user: "U1", text: `<@B1> ${text}`, ...fields } });
 	const pick = (ts, project, member = "U1") => hook({ type: "block_actions", team: { id: "T1" }, channel: { id: "C1" }, user: { id: member }, actions: [{ action_id: "tiny_project", block_id: `Ev${ts}`, selected_option: { value: project.id } }] });
 	const tick = () => { bot = new Slack(ctx, env); return bot.alarm(); };
-	return { ...f, user, one, two, link, tick, send, hook, mention, pick, posts, sessions, messages, history, statuses, alarm: () => ctx.storage.alarm };
+	// A second person with their own account, sharing only the deployment and the Slack workspace.
+	const coworker = async () => {
+		const id = crypto.randomUUID();
+		const other = family(id);
+		const people = new Map([[user, f], [id, other]]);
+		const find = session => [...people.values()].find(p => p.registry.preferencesFor(session))?.get(session);
+		const claude = name => people.get(name).claude;
+		for (const p of people.values()) Object.assign(p.env, {
+			ACCOUNTS: env.ACCOUNTS, SLACK: env.SLACK, MCP_KEY: env.MCP_KEY,
+			REGISTRY: { getByName: name => people.get(name)?.registry ?? { mcpUsable: () => [] } },
+			SESSION: { get: find, getByName: find, idFromString: String },
+			CLAUDE: { getByName: claude, get: claude, idFromString: String, idFromName: String },
+		});
+		const send = client(id, await other.registry.signedIn({ name: "Coworker", email: "person@example.org", provider: "github" }, id));
+		const project = other.registry.saveProject(null, { name: "Glide", repo: "", branch: "main", archived: false, accountCheckout: false });
+		const connect = async (member = "U3") => {
+			oauth.member = member;
+			const { url } = await (await send("/install", { project: project.id, native: true })).json();
+			return send("/finish", { query: `code=demo&state=${new URL(url).searchParams.get("state")}` });
+		};
+		linkAccount(env.ACCOUNTS.getByName("main"), id, "person@example.org");
+		const sessions = () => other.registry.list().filter(s => s.projectId && !s.parentId);
+		return { ...other, user: id, send, project, connect, sessions };
+	};
+	return { ...f, ctx, coworker, user, one, two, link, tick, send, hook, mention, pick, posts, sessions, messages, history, statuses, alarm: () => ctx.storage.alarm };
 }
 
-test("only the Slack installer can start a session; project choices are private and single-use", async t => {
+test("only a connected Slack member can start a session; project choices are private and single-use", async t => {
 	const { one, two, link, tick, hook, posts, sessions, mention, pick, send, statuses } = await slackFixture(t, true);
 	const verify = { type: "url_verification", challenge: "hello" };
 	assert.equal((await hook(verify, 301)).status, 401);
@@ -1079,6 +1105,149 @@ test("Slack teammates can request work only in the session linked when they repl
 	await tick();
 	await tick();
 	assert.equal(machine(replacement.id).cli.launches.length, 1);
+});
+
+test("Slack coworkers share a project's channels, and a thread stays one session owned by whoever started it", async t => {
+	const { one, two, user, send, link, tick, mention, sessions, machine, finish, posts, ctx, coworker, registry } = await slackFixture(t);
+	const mate = await coworker();
+	await link(one);
+	// Nobody can take over a member or an account that is already linked.
+	assert.equal((await mate.connect("U1")).status, 409);
+	assert.deepEqual(await (await mate.connect()).json(), { team: "T1" });
+	assert.equal((await mate.connect("U4")).status, 409);
+	// Another account's project is out of reach until its owner adds them.
+	const channels = async (send, project) => (await send(`?project=${project.id}`)).json();
+	assert.equal((await mate.send(`?project=${one.id}`)).status, 404);
+	for (const method of ["PUT", "DELETE"]) assert.equal((await mate.send("/channels", { project: one.id, team: "T1", channel: "C1" }, method)).status, 404);
+	await registry.addMember(user, one.id, "person@example.org");
+	assert.equal((await channels(mate.send, one)).workspaces[0].channels.length, 1);
+
+	await mention("2.0", "Check the PR");
+	await tick();
+	const [first] = sessions();
+	assert.equal(first.shared, true);
+	await finish(first.id, result("Found it"));
+	await tick();
+	await mention("2.1", "Revert it", { user: "U3" });
+	await tick();
+	assert.deepEqual(mate.sessions(), []);
+	assert.match(machine(first.id).cli.launches[1], /Slack member U3 \("Coworker"\).*Revert it$/s);
+	await finish(first.id, result("Reverted"));
+	await tick();
+
+	// In their own thread they own the session. Someone without an account can only continue it.
+	await mention("3.0", "Fix the docs", { user: "U3", thread_ts: undefined });
+	// The project's owner replies before that session has started. It still goes there.
+	await mention("3.1", "And the tests", { thread_ts: "3.0" });
+	await tick();
+	const [own] = mate.sessions();
+	assert.equal(own.projectId, one.id);
+	await mate.finish(own.id, result("Fixed"));
+	for (let i = 0; i < 3; i++) await tick();
+	assert.match(mate.machine(own.id).cli.launches[1], /Slack member U1 \("Owner"\).*And the tests$/s);
+	assert.equal(sessions().length, 1);
+	await mate.finish(own.id, result("Tested"));
+	await tick();
+	await mention("3.2", "Then ship", { user: "U2", thread_ts: "3.0" });
+	await tick();
+	assert.match(mate.machine(own.id).cli.launches[2], /Slack member U2 wrote.*Then ship$/s);
+	await mate.finish(own.id, result("Shipped"));
+	await tick();
+
+	// Once a session is gone, the next connected member starts and owns a new one. Others can't.
+	await registry.archive(first.id, true);
+	await mention("2.2", "Hello?", { user: "U2" });
+	await tick();
+	assert.equal(sessions().length + mate.sessions().length, 2);
+	await mention("2.3", "Try again", { user: "U3" });
+	await tick();
+	await tick();
+	const next = mate.sessions().find(s => s.id !== own.id);
+	assert.match(mate.machine(next.id).cli.launches[0], /The owner wrote.*Try again$/s);
+	await mate.finish(next.id, result("Done"));
+	await tick();
+
+	// Leaving Slack takes that person's threads, and the channels of projects only they are in.
+	await link(two);
+	await send("/install", { team: "T1" }, "DELETE");
+	assert.deepEqual(ctx.storage.sql.exec("SELECT project FROM links").toArray(), [{ project: one.id }]);
+	await mention("5.0", "Mine", { thread_ts: undefined });
+	await tick();
+	assert.equal(sessions().length, 1);
+	assert.equal(posts.filter(p => p.method === "chat.postEphemeral").length, 0);
+	await mate.send("/install", { team: "T1" }, "DELETE");
+	assert.equal(ctx.storage.kv.get("install"), undefined);
+	for (const table of ["members", "links", "pins", "inbox"]) assert.equal(ctx.storage.sql.exec("SELECT * FROM " + table).toArray().length, 0);
+});
+
+test("one person's failed access check or removal leaves their Slack coworkers working", async t => {
+	const { one, user, env, link, tick, mention, sessions, coworker, registry } = await slackFixture(t);
+	const mate = await coworker();
+	await mate.connect();
+	await link(one);
+	assert.equal((await mate.send("/channels", { project: mate.project.id, team: "T1", channel: "C1" }, "PUT")).status, 200);
+	const theirs = { user: "U3", thread_ts: undefined };
+	const offline = t.mock.method(mate.registry, "invited", async () => { throw new Error("offline"); });
+	await mention("2.0", "Mine");
+	await mention("2.1", "Theirs", theirs);
+	await tick();
+	assert.equal(sessions().length, 1);
+	assert.deepEqual(mate.sessions(), []);
+	offline.mock.restore();
+	await tick();
+	assert.equal(mate.sessions().length, 1);
+	await env.SLACK.getByName("T1").cancelPending(user);
+	t.mock.method(registry, "invited", async () => false);
+	await mention("3.0", "Mine", { thread_ts: undefined });
+	await mention("3.1", "Theirs", theirs);
+	await tick();
+	assert.equal(sessions().length, 1);
+	assert.equal(mate.sessions().length, 2);
+});
+
+test("a workspace connected before coworkers could join keeps its owner, channels, threads and queue", async t => {
+	const f = await slackFixture(t);
+	const { user, one, two, ctx, send, link, tick, mention, sessions, machine, finish } = f;
+	await link(one);
+	await mention("2.0", "Check the PR");
+	await tick();
+	const [{ id }] = sessions();
+	await finish(id, result("Found it"));
+	await tick();
+	await mention("2.1", "Now fix it");
+	// Put back exactly what the previous release stored.
+	const { sql, kv } = ctx.storage;
+	const rows = table => sql.exec(`SELECT * FROM ${table} ORDER BY rowid`).toArray();
+	const old = { links: rows("links"), pins: rows("pins"), inbox: rows("inbox") };
+	for (const table of ["members", "links", "pins", "inbox"]) sql.exec(`DROP TABLE ${table}`);
+	sql.exec("CREATE TABLE links (project TEXT, channel TEXT, name TEXT, locked INTEGER, PRIMARY KEY(project,channel))");
+	sql.exec("CREATE TABLE pins (thread TEXT PRIMARY KEY, project TEXT, session TEXT)");
+	sql.exec("CREATE TABLE inbox (id TEXT PRIMARY KEY, thread TEXT, data TEXT, state TEXT, created INTEGER, retry INTEGER DEFAULT 0)");
+	for (const r of old.links) sql.exec("INSERT INTO links VALUES (?,?,?,?)", r.project, r.channel, r.name, r.locked);
+	for (const r of old.pins) sql.exec("INSERT INTO pins VALUES (?,?,?)", r.thread, r.project, r.session);
+	for (const r of old.inbox) sql.exec("INSERT INTO inbox VALUES (?,?,?,?,?,?)", r.id, r.thread, r.data, r.state, r.created, r.retry);
+	kv.put("install", { ...kv.get("install"), user, member: "U1", version: "before" });
+
+	// An interrupted upgrade changes nothing and runs again.
+	const write = t.mock.method(kv, "put", () => { throw new Error("interrupted"); });
+	assert.throws(() => new Slack(ctx, f.env), /interrupted/);
+	write.mock.restore();
+	assert.equal(rows("pins")[0].user, undefined);
+	assert.equal(kv.get("install").member, "U1");
+
+	await tick();
+	assert.equal(sessions().length, 1);
+	assert.match(machine(id).cli.launches[1], /Now fix it$/);
+	assert.deepEqual({ links: rows("links"), pins: rows("pins") }, { links: old.links, pins: old.pins });
+	assert.equal(kv.get("install").user, undefined);
+	const mate = await f.coworker();
+	assert.equal((await mate.connect("U1")).status, 409);
+	assert.equal((await mate.connect()).status, 200);
+	await link(two);
+	await link(one, "DELETE");
+	await tick();
+	assert.deepEqual((await (await send(`?project=${one.id}`)).json()).workspaces[0].channels, []);
+	assert.equal((await (await send(`?project=${two.id}`)).json()).workspaces[0].channels.length, 1);
 });
 
 test("Slack invites link a project without starting work; DMs can use another project until disconnect", async t => {
@@ -1242,7 +1411,7 @@ test("Slack investigation, private follow-up and work use one live session and o
 	await get(session.id).send({ ...message("Something private in the app"), model: session.model, effort: session.effort, followupId: crypto.randomUUID() }, session.id);
 	await finish(session.id, result("PR #123 changed it."));
 	assert.deepEqual(m.cli.followups, []);
-	assert.match(m.cli.launches[1], /private in tiny-harness/);
+	assert.match(m.cli.launches[1], /sent in tiny-harness, not Slack/);
 	await finish(session.id, result("Private answer"));
 	await tick();
 	assert.equal(posts[1].markdown_text, `PR #123 changed it.\n\n[Open session](https://h.example/s/${session.id})`);
@@ -1558,8 +1727,8 @@ test("account deletion resumes after failed shutdown and partial erasure without
 	for (const [slack, user, id] of [[bot, b, "T1"], [otherBot, a, "T2"]]) {
 		await slack.install({ id, user, member: "M1" }, "fixture");
 		slack.sql.exec("INSERT INTO links VALUES ('p','c','name',0)");
-		slack.sql.exec("INSERT INTO pins VALUES ('thread','p','s')");
-		slack.sql.exec("INSERT INTO inbox VALUES ('event','thread','content','ready',0,0)");
+		slack.sql.exec("INSERT INTO pins VALUES ('thread','p','s',?)", user);
+		slack.sql.exec("INSERT INTO inbox VALUES ('event','thread','content','ready',0,0,?)", user);
 	}
 	two.registry.slackTeam("T2", true); // Stale index must never disconnect a different installation.
 	const response = await preview();
@@ -1592,7 +1761,7 @@ test("account deletion resumes after failed shutdown and partial erasure without
 		assert.equal(home.ctx.container.running, false);
 	}
 	assert.deepEqual(bot.kv.list({ prefix: "" }), []);
-	for (const table of ["links", "pins", "inbox"]) assert.equal(bot.sql.exec("SELECT * FROM " + table).toArray().length, 0);
+	for (const table of ["members", "links", "pins", "inbox"]) assert.equal(bot.sql.exec("SELECT * FROM " + table).toArray().length, 0);
 	assert.equal(otherBot.workspace(a, "p").channels.length, 1);
 	interrupted.mock.restore();
 	const restarted = new Accounts(directory.ctx, shared);
@@ -5127,4 +5296,360 @@ test("a preview or range keeps its full length when Workers pulls the first chun
 	assert.deepEqual(Buffer.from(await preview.arrayBuffer()), bytes);
 	const range = session.attachment(id, "bytes=2-5", false, true);
 	assert.deepEqual(Buffer.from(await range.arrayBuffer()), bytes.subarray(2, 6));
+});
+
+// Two accounts on one deployment, through the Worker's routes. `a` owns the project.
+async function team() {
+	const { a, b, one, two, shared, allow } = invitedPair();
+	allow("a@example.org,b@example.org");
+	const directory = shared.ACCOUNTS.getByName("main");
+	const find = id => (two.registry.preferencesFor(id) ? two : one.registry.preferencesFor(id) ? one : two).get(id);
+	const connections = new Map();
+	const REGISTRY = { getByName: id => id === a ? one.registry : id === b ? two.registry : connections.get(id) ?? connections.set(id, new Registry({ storage: storage() }, one.env)).get(id) };
+	Object.assign(shared, { REGISTRY, SESSION: { getByName: find, get: find, idFromString: String }, MCP_KEY: "ab".repeat(32) });
+	for (const f of [one, two]) Object.assign(f.env, shared);
+	const client = async (user, f, name, email) => {
+		linkAccount(directory, user, email);
+		const secret = await f.registry.signedIn({ name, email, provider: "google" }, user);
+		return async (path, data?, method = data ? "POST" : "GET") => {
+			const pending = [];
+			const response = await worker.fetch(new Request(`https://h.example/api/${path}`, {
+				method, headers: { authorization: `Bearer ${user}.${secret}`, "content-type": "application/json" }, body: data && JSON.stringify(data),
+			}), f.env, { waitUntil: p => pending.push(p) });
+			await Promise.all(pending);
+			return response;
+		};
+	};
+	const ana = await client(a, one, "Ana", "a@example.org"), ben = await client(b, two, "Ben", "b@example.org");
+	const project = await (await ana("projects", { name: "Glide" })).json();
+	const join = () => ana(`projects/${project.id}/members`, { email: "b@example.org" });
+	const start = async (as = ana) => (await (await as("sessions", { projectId: project.id, connections: [] })).json()).id;
+	const share = (id, shared = true) => ana(`sessions/${id}`, { shared }, "PATCH");
+	return { a, b, one, two, ana, ben, project, join, start, share, connections };
+}
+const body = async response => (await response).json();
+
+test("a shared project has one set of settings, personal default models, and owner-only membership", async () => {
+	const { b, one, two, ana, ben, project, join } = await team();
+	assert.deepEqual(await body(ben("projects")), []);
+	assert.equal((await ana(`projects/${project.id}/members`, { email: "nobody@example.org" })).status, 409);
+	assert.equal((await ben(`projects/${project.id}/members`, { email: "b@example.org" })).status, 409);
+	assert.equal((await join()).status, 201);
+	assert.equal((await join()).status, 201);
+	const [theirs] = await body(ben("projects"));
+	assert.equal(theirs.owner.name, "Ana");
+	assert.deepEqual(theirs.members.map(m => m.name), ["Ben"]);
+	const edit = (as, change) => as(`projects/${project.id}`, { name: "Glide", ...change }, "PUT");
+	await edit(ana, { defaultModel: "opus" });
+	const suggested = [{ title: "PostHog", url: "https://mcp.posthog.com/mcp" }];
+	const saved = await body(edit(ben, { name: "Glide app", repo: "acme/site", defaultModel: "sonnet", suggested }));
+	assert.equal(saved.defaultModel, "sonnet");
+	const [mine] = await body(ana("projects"));
+	assert.deepEqual([mine.name, mine.repo, mine.defaultModel, mine.suggested[0].name, mine.owner], ["Glide app", "acme/site", "opus", "posthog", undefined]);
+	assert.equal((await body(ben("projects")))[0].defaultModel, "sonnet");
+	// Clients from before suggestions leave them alone. An address can't carry a credential.
+	assert.equal((await body(edit(ana, { name: "Glide" }))).suggested.length, 1);
+	for (const url of ["https://x.example/mcp?key=1", "https://u:p@x.example/", "http://x.example/"]) {
+		assert.equal((await edit(ana, { suggested: [{ title: "X", url }] })).status, 400);
+	}
+	assert.equal((await edit(ben, { archived: true })).status, 409);
+	assert.equal((await ben(`projects/${project.id}/members/someone`, undefined, "DELETE")).status, 409);
+	// A member who missed the removal is still out at once, and their copy catches up.
+	const missed = two.registry.leaveProject;
+	two.registry.leaveProject = async () => { throw new Error("offline"); };
+	await assert.rejects(ana(`projects/${project.id}/members/${b}`, undefined, "DELETE"));
+	two.registry.leaveProject = missed;
+	assert.equal((await edit(ben, { name: "Mine now" })).status, 409);
+	assert.deepEqual(await body(ben("projects")), []);
+	assert.equal(one.registry.projects()[0].name, "Glide");
+});
+
+test("a session is private until its owner shares it, then members read, write, stop and fork it on the owner's plan", async () => {
+	const { a, b, one, two, ana, ben, project, join, start, share } = await team();
+	const id = await start();
+	const message = { text: "Look into it", model: "opus", effort: "high" };
+	assert.equal((await ana(`sessions/${id}/messages`, message)).status, 202);
+	await one.finish(id, result("Found it"));
+	assert.equal((await share(id)).status, 200);
+	const reach = async () => (await Promise.all(["", "/stream", "/files/x"].map(path => ben(`sessions/${id}${path}`)))).map(r => r.status);
+	assert.equal((await reach())[0], 404); // Shared, but Ben isn't in the project.
+	await share(id, false);
+	await join();
+	assert.deepEqual(await reach(), [404, 404, 404]);
+	assert.deepEqual(await body(ben("sessions?shared=1")), []);
+	await share(id);
+	const [listed] = await body(ben("sessions?shared=1"));
+	assert.deepEqual([listed.id, listed.owner], [id, { id: a, name: "Ana" }]);
+	assert.equal((await body(ben("sessions"))).some(s => s.id === id), false);
+	assert.equal((await ben(`sessions/${id}`)).status, 200);
+
+	// Ben's message runs in Ana's session. His own choice of model doesn't apply.
+	assert.equal((await ben(`sessions/${id}/messages`, { ...message, text: "Now fix it", model: "sonnet" })).status, 202);
+	const launch = one.machine(id).cli.launches[1];
+	assert.match(launch, /^"Ben" sent this message\..*Now fix it$/s);
+	const sent = one.events(id).filter(e => e.type === "harness.user");
+	assert.deepEqual(sent.map(e => [e.by?.name, e.model]), [[undefined, "opus"], ["Ben", "opus"]]);
+	assert.equal((await ben(`sessions/${id}/stop`, {})).status, 200);
+	for (const [path, data, method] of [["", { shared: false }, "PATCH"], ["", { archived: true }, "PATCH"], ["", { title: "Mine" }, "PATCH"], ["", undefined, "DELETE"], ["/mcp", { on: [] }, "PUT"], ["/mac/desktop", {}, "POST"], ["/connection", { request: "x", action: "use" }, "POST"]]) {
+		assert.equal((await ben(`sessions/${id}${path}`, data, method)).status, 403, path);
+	}
+	await one.claude.disconnect();
+	assert.equal((await body(ben(`sessions/${id}/messages`, message))).code, "owner-plan");
+
+	// Threads follow their session. Moving, unsharing or archiving ends access.
+	const thread = one.registry.insert({ title: "Part", projectId: project.id, scheduleId: null, run: false, parentId: id }).id;
+	assert.equal((await ben(`sessions/${thread}`)).status, 200);
+	const other = one.registry.saveProject(null, { name: "Other", repo: "", branch: "main", archived: false, accountCheckout: false });
+	await one.registry.move(id, other.id);
+	assert.equal(one.registry.list().find(s => s.id === id).shared, undefined);
+	await one.registry.move(id, project.id);
+	assert.equal((await ben(`sessions/${id}`)).status, 404);
+	await share(id);
+	await one.registry.archive(id, true);
+	assert.equal((await ben(`sessions/${thread}`)).status, 404);
+	assert.equal(two.registry.list().some(s => s.id === id), false);
+});
+
+test("losing access closes a member's open stream and leaves the owner's", async t => {
+	t.mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+	const { b, one, ana, ben, project, join, start, share } = await team();
+	await join();
+	const id = await start();
+	await ana(`sessions/${id}/messages`, { text: "Go", model: "opus", effort: "high" });
+	await share(id);
+	const closed = async (reader) => {
+		for (;;) {
+			const next = await Promise.race([reader.read(), new Promise(resolve => setImmediate(() => resolve("open")))]);
+			if (next === "open") return false;
+			if (next.done) return true;
+		}
+	};
+	const open = async (as) => (await as(`sessions/${id}/stream`)).body.getReader();
+	const owner = await open(ana), guest = await open(ben);
+	assert.equal(await closed(guest), false);
+	await share(id, false);
+	assert.equal(await closed(guest), true);
+	assert.equal(await closed(owner), false);
+	await share(id);
+	const again = await open(ben);
+	await ana(`projects/${project.id}/members/${b}`, undefined, "DELETE");
+	t.mock.timers.tick(15_000);
+	for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+	assert.equal(await closed(again), true);
+	assert.equal(await closed(owner), false);
+	one.get(id).closeStreams();
+});
+
+test("a shared session reads only what its project shares, and a private one never leaks through it", async () => {
+	const { one, two, ana, ben, join, start, share } = await team();
+	await join();
+	const [open, secret, visible, mine] = [await start(), await start(), await start(), await start(ben)];
+	for (const [f, as, id, text] of [[one, ana, open, "Shared question"], [one, ana, secret, "Salary review"], [one, ana, visible, "Release notes"], [two, ben, mine, "Private draft"]]) {
+		await as(`sessions/${id}/messages`, { text, model: "opus", effort: "high" });
+		if (id !== open && id !== mine) await f.finish(id, result(`${text} done`));
+	}
+	const reads = async (f, id) => (await (await f.api(id, "sessions")).json()).sessions.map(s => s.id);
+	assert.deepEqual(new Set(await reads(one, open)), new Set([secret, visible, one.root].filter(id => id !== one.root)));
+	await share(open);
+	await share(visible);
+	assert.deepEqual(await reads(one, open), [visible]);
+	assert.equal((await one.api(open, `sessions/${secret}/history`)).status, 404);
+	assert.equal((await one.api(open, `sessions/${visible}/history`)).status, 200);
+	assert.equal((await one.api(open, `sessions/${secret}/message`, "Tell me the salaries")).status, 404);
+	// Ben's own private session reads his work and what Ana shared.
+	assert.deepEqual(new Set(await reads(two, mine)), new Set([open, visible]));
+	const history = await (await two.api(mine, `sessions/${visible}/history`)).json();
+	assert.equal(history.owner, "Ana");
+	assert.match(JSON.stringify(history.messages), /Release notes done/);
+	assert.equal((await two.api(mine, `sessions/${secret}`)).status, 404);
+	assert.equal((await two.api(mine, `sessions/${visible}/message`, "Hi")).status, 409);
+	await share(visible, false);
+	assert.equal((await two.api(mine, `sessions/${visible}`)).status, 404);
+});
+
+test("a shared session can page past the first 20 sessions its project shares", async () => {
+	const { a, one, ana, start, share } = await team();
+	const [caller, ...others] = await Promise.all(Array.from({ length: 22 }, () => start()));
+	for (const id of [caller, ...others]) await share(id);
+	// The caller is the newest, so it takes a row of the first page.
+	await ana(`sessions/${caller}/messages`, { text: "What did we decide?", model: "opus", effort: "high" });
+	const { next } = await body(one.api(caller, "sessions"));
+	assert.ok(next, "21 other sessions need a second page");
+	const seen = await one.registry.peers(a, caller);
+	assert.equal(seen.length, 21);
+	assert.ok(seen.every(s => others.includes(s.id)));
+});
+
+test("members use the project's secrets, which stay sealed when the project changes owners", async () => {
+	const { a, b, one, two, ana, ben, project, join, start } = await team();
+	const put = (as, name, value, version = null) => as(`projects/${project.id}/secrets`, { action: "save", name, value, version });
+	assert.equal((await put(ana, "TOKEN", "one")).status, 200);
+	assert.equal((await ben(`projects/${project.id}/secrets`)).status, 404);
+	await join();
+	assert.equal((await put(ben, "EXTRA", "two")).status, 200);
+	const { secrets } = await body(ben(`projects/${project.id}/secrets`));
+	assert.deepEqual(secrets.map(s => s.name).sort(), ["EXTRA", "TOKEN"]);
+	assert.deepEqual(two.registryStore.kv.list({ prefix: "secret:" }), []);
+	const id = await start(ben);
+	await ben(`sessions/${id}/messages`, { text: "Go", model: "opus", effort: "high" });
+	const session = two.get(id);
+	const env = () => session.commandSecrets(b, session.turn);
+	assert.deepEqual(await env(), { TOKEN: "one", EXTRA: "two" });
+	await one.registry.handOver(a, project.id);
+	assert.deepEqual(await env(), { TOKEN: "one", EXTRA: "two" });
+	const [adopted] = two.registry.projects();
+	assert.deepEqual([adopted.owner, adopted.members], [undefined, undefined]);
+	assert.equal((await put(ben, "TOKEN", "three", secrets.find(s => s.name === "TOKEN").version)).status, 200);
+	assert.equal((await body(ben(`projects/${project.id}/secrets`))).secrets.length, 2);
+});
+
+test("leaving a project keeps a person's sessions, privately and without its secrets", async () => {
+	const { b, two, ana, ben, project, join, start } = await team();
+	await join();
+	await ana(`projects/${project.id}/secrets`, { action: "save", name: "TOKEN", value: "one", version: null });
+	const id = await start(ben);
+	await ben(`sessions/${id}/messages`, { text: "Go", model: "opus", effort: "high" });
+	await ben(`sessions/${id}`, { shared: true }, "PATCH");
+	const saved = await two.registry.scheduleSave(b, null, { ...daily, projectId: project.id, model: "opus", effort: "high", on: true, timezone: "UTC" });
+	assert.equal((await ana(`sessions/${id}`)).status, 200);
+	const session = two.get(id), turn = session.turn;
+	assert.equal((await ben(`projects/${project.id}/members/${b}`, undefined, "DELETE")).status, 200);
+	assert.deepEqual(await session.commandSecrets(b, turn), {});
+	assert.equal(turn.stopping, true);
+	const [row] = two.registry.list().filter(s => s.id === id);
+	assert.deepEqual([row.projectId, row.shared], [null, undefined]);
+	assert.equal((await ana(`sessions/${id}`)).status, 404);
+	const [schedule] = two.registry.schedules();
+	assert.deepEqual([schedule.id, schedule.settings.on, schedule.settings.projectId, schedule.next], [saved.id, false, null, null]);
+	assert.deepEqual((await body(ana("projects")))[0].members, undefined);
+});
+
+test("forking a coworker's session makes a private copy on your plan that continues from the visible conversation", async () => {
+	const { a, b, one, two, ana, ben, project, join, start, share } = await team();
+	await join();
+	const id = await start();
+	await ana(`sessions/${id}/messages`, { text: "Find the bug", model: "opus", effort: "high" });
+	await one.finish(id, result("It is in the parser"));
+	await share(id);
+	await ben(`sessions/${id}/messages`, { text: "Which line?" });
+	await one.finish(id, result("Line 7"));
+	assert.equal((await ben(`sessions/${id}/fork`, { turn: 9 })).status, 409);
+	const response = await ben(`sessions/${id}/fork`, { turn: 2, model: "sonnet", effort: "high" });
+	assert.equal(response.status, 201);
+	const fork = await response.json();
+	assert.deepEqual([fork.model, fork.projectId, fork.shared], ["sonnet", project.id, undefined]);
+	const copy = two.get(fork.id);
+	assert.equal(copy.owner(), b);
+	assert.equal(copy.snapshotId(), one.get(id).snapshotId());
+	assert.deepEqual(copy.savedDisks().map(d => typeof d === "object" ? d.id : d), one.get(id).savedDisks().map(d => typeof d === "object" ? d.id : d).slice(-1));
+	const asked = two.events(fork.id).filter(e => e.type === "harness.user");
+	assert.deepEqual(asked.map(e => e.by), [{ id: a, name: "Ana" }, undefined]);
+	assert.equal(two.events(fork.id).some(e => e.type === "harness.saved"), false);
+	assert.equal((await ana(`sessions/${fork.id}`)).status, 404);
+	assert.equal((await ben(`sessions/${fork.id}/messages`, { text: "Fix it", model: "sonnet", effort: "high" })).status, 202);
+	assert.match(JSON.stringify(two.machine(fork.id).cli), /It is in the parser/);
+	assert.equal(one.registry.list().some(s => s.id === fork.id), false);
+});
+
+test("a shared schedule and its later runs are visible to members, and only its owner can change it", async () => {
+	const { a, one, ana, ben, project, join } = await team();
+	await join();
+	const settings = { ...daily, projectId: project.id, model: "opus", effort: "high", on: true, timezone: "UTC" };
+	const { id } = await body(ana("schedules", settings));
+	const before = await body(ana(`schedules/${id}/run`, {}));
+	await one.finish(before.session, result("Private run"));
+	assert.deepEqual(await body(ben("schedules?shared=1")), []);
+	assert.equal((await body(ana(`schedules/${id}`, { shared: true }, "PATCH"))).settings.shared, true);
+	// An older client saves the schedule without the setting.
+	assert.equal((await body(ana(`schedules/${id}`, settings, "PUT"))).settings.shared, true);
+	const run = await body(ana(`schedules/${id}/run`, {}));
+	const [theirs] = await body(ben("schedules?shared=1"));
+	assert.deepEqual([theirs.id, theirs.owner], [id, { id: a, name: "Ana" }]);
+	const calendar = await body(ben(`schedules/calendar?shared=1&from=${Date.now() - 60_000}&to=${Date.now() + 86_400_000 * 2}`));
+	assert.deepEqual(calendar.runs.map(r => r.session), [null, run.session]);
+	assert.ok(calendar.planned[id].length);
+	assert.deepEqual((await body(ben(`schedules/${id}/runs?shared=1`))).map(r => r.session), [run.session, null]);
+	assert.equal((await ben(`sessions/${run.session}`)).status, 200);
+	assert.equal((await ben(`sessions/${before.session}`)).status, 404);
+	assert.equal((await ben(`schedules/${id}/run`, {})).status, 409);
+	assert.equal((await ben(`schedules/${id}`, { shared: false }, "PATCH")).status, 409);
+	// Without a project there is nobody to share with.
+	assert.equal((await body(ana(`schedules/${id}`, { ...settings, projectId: null, shared: true }, "PUT"))).settings.shared, false);
+});
+
+test("a Slack workspace connected before members had accounts keeps its installer, channels and threads", async () => {
+	const ctx = { storage: storage() }, { sql, kv } = ctx.storage;
+	sql.exec("CREATE TABLE links (project TEXT, channel TEXT, name TEXT, locked INTEGER, PRIMARY KEY(project,channel))");
+	sql.exec("CREATE TABLE pins (thread TEXT PRIMARY KEY, project TEXT, session TEXT)");
+	sql.exec("CREATE TABLE inbox (id TEXT PRIMARY KEY, thread TEXT, data TEXT, state TEXT, created INTEGER, retry INTEGER DEFAULT 0)");
+	sql.exec("INSERT INTO links VALUES ('p','C1','bugs',0)");
+	sql.exec("INSERT INTO pins VALUES ('C1:1.0','p','s')");
+	sql.exec("INSERT INTO inbox VALUES ('Ev1','C1:1.0','{}','ready',1,0)");
+	kv.put("install", { id: "T1", name: "Team", bot: "B1", origin: "https://h.example", user: "u", member: "U1", version: "v", sealed: { iv: "", data: "" } });
+	kv.put("suspended", "u");
+	const state = () => JSON.stringify([["members", "links", "pins", "inbox"].map(t => sql.exec("SELECT * FROM " + t).toArray()), kv.get("install"), kv.get("suspended")]);
+	// An upgrade that stops halfway leaves everything as it was, and the next start finishes it.
+	const before = JSON.stringify([kv.get("install"), sql.exec("SELECT * FROM pins").toArray()]);
+	const exec = sql.exec;
+	sql.exec = (query, ...values) => { if (query.startsWith("INSERT INTO members")) throw new Error("evicted"); return exec(query, ...values); };
+	assert.throws(() => new Slack(ctx, {}), /evicted/);
+	sql.exec = exec;
+	assert.equal(JSON.stringify([kv.get("install"), sql.exec("SELECT * FROM pins").toArray()]), before);
+	new Slack(ctx, {});
+	assert.deepEqual(sql.exec("SELECT * FROM members").toArray(), [{ user: "u", member: "U1", version: "v", suspended: 1 }]);
+	assert.deepEqual(sql.exec("SELECT * FROM pins").toArray(), [{ thread: "C1:1.0", project: "p", session: "s", user: "u" }]);
+	assert.equal(sql.exec("SELECT user FROM inbox").one().user, "u");
+	assert.equal(kv.get("install").user, undefined);
+	const done = state();
+	new Slack(ctx, {});
+	assert.equal(state(), done);
+});
+
+test("deleting an account passes its shared projects on and ends its members' access to its sessions", async () => {
+	const { a, b, one, two, ana, ben, project, join, start, share } = await team();
+	await join();
+	await ana(`projects/${project.id}/secrets`, { action: "save", name: "TOKEN", value: "one", version: null });
+	const id = await start();
+	await share(id);
+	assert.equal((await ben(`sessions/${id}`)).status, 200);
+	// Retried from the start after an interruption, it hands the project over once.
+	const adopt = two.registry.adoptProject;
+	two.registry.adoptProject = async () => { throw new Error("offline"); };
+	await assert.rejects(one.registry.handOver(a, project.id));
+	two.registry.adoptProject = adopt;
+	await one.registry.handOver(a, project.id);
+	await ben(`projects/${project.id}`, { name: "Ben's" }, "PUT");
+	await one.registry.handOver(a, project.id);
+	await one.registry.eraseData();
+	const [mine] = await body(ben("projects"));
+	assert.deepEqual([mine.name, mine.owner, mine.members], ["Ben's", undefined, undefined]);
+	assert.equal((await ben(`sessions/${id}`)).status, 404);
+	assert.deepEqual(await body(ben("sessions?shared=1")), []);
+	assert.equal((await body(ben(`projects/${project.id}/secrets`))).secrets[0].name, "TOKEN");
+});
+
+test("an agent in a shared session sees only shared schedules, and can propose one", async () => {
+	const { a, one, ana, project, join, start, share } = await team();
+	await join();
+	const settings = { ...daily, projectId: project.id, model: "opus", effort: "high", on: true, timezone: "UTC" };
+	const mine = await body(ana("schedules", { ...settings, name: "Payroll" }));
+	const ours = await body(ana("schedules", { ...settings, name: "Digest", shared: true }));
+	const id = await start();
+	await ana(`sessions/${id}/messages`, { text: "Go", model: "opus", effort: "high" });
+	const props = { session: id, user: a };
+	const call = (path, data?) => new SchedulesEgress({ props }, one.env).fetch(new Request(`http://schedules.internal/${path}`, { method: data ? "POST" : "GET", body: data && JSON.stringify(data) }));
+	const names = async () => (await body(call(""))).schedules.map(s => s.name);
+	assert.deepEqual((await names()).sort(), ["Digest", "Payroll"]);
+	await share(id);
+	assert.deepEqual(await names(), ["Digest"]);
+	assert.equal((await call(mine.id)).status, 404);
+	assert.equal((await call(ours.id)).status, 200);
+	const proposed = await call("", { name: "Triage", prompt: "Triage issues", repeat: { days: ["mon"], at: "09:00" }, timezone: "UTC", shared: true });
+	assert.ok(proposed.ok, await proposed.clone().text());
+	const card = one.events(id).find(e => e.type === "harness.schedule");
+	assert.equal(card.shared, true);
+	// The switch on the card decides, not the agent.
+	const { id: schedule, proposal } = one.registry.schedules().find(s => s.proposal);
+	assert.equal((await ana(`schedules/${schedule}/start`, { proposal: proposal.id, shared: false })).status, 200);
+	assert.equal(one.registry.schedules().find(s => s.id === schedule).settings.shared, false);
 });

@@ -59,7 +59,7 @@ struct ProjectEditorSheet: View {
 			}
 			Section {
 				let models = app.newSessionModels
-				Picker("Default model", selection: $defaultModel) {
+				Picker(project?.isTeam == true ? "Your default model" : "Default model", selection: $defaultModel) {
 					Text("Last used").tag(String?.none)
 					if let defaultModel, !models.contains(where: { $0.value == defaultModel }) {
 						Text("\(defaultModel) (unavailable)").tag(Optional(defaultModel)).disabled(true)
@@ -89,7 +89,7 @@ struct ProjectEditorSheet: View {
 			if let error { Section { SheetError(text: error) } }
 		}
 		.toolbar {
-			if projectId != nil {
+			if projectId != nil && project?.owner == nil {
 				ToolbarItem(placement: .sheetAside) { Button("Archive", role: .destructive, action: archive).disabled(saving) }
 			}
 			ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

@@ -15,6 +15,9 @@ struct ProposalInfo: Equatable {
 	// Older conversations recorded neither the model nor the effort.
 	let model: String?
 	let effort: String?
+	let projectId: String?
+	// Whether the agent asked for it to be shared with its project.
+	let shared: Bool
 	@MainActor func meta(in app: AppModel) -> String { app.meta(model, effort) }
 }
 
@@ -23,7 +26,8 @@ extension Schedule {
 		guard let proposal else { return nil }
 		let proposed = proposal.settings
 		return ProposalInfo(schedule: id, proposal: proposal.id, change: settings != nil, name: proposed.name,
-			when: proposed.when, prompt: proposed.prompt, model: proposed.model, effort: proposed.effort)
+			when: proposed.when, prompt: proposed.prompt, model: proposed.model, effort: proposed.effort,
+			projectId: proposed.projectId, shared: proposed.shared == true)
 	}
 }
 
@@ -133,6 +137,8 @@ final class Schedules {
 	// though the list of schedules has not heard of it yet.
 	var answers: [String: Bool] = [:]
 	var fresh: Set<String> = []
+	// Whether the person wants a proposed schedule shared, once they said so on its card.
+	private var sharing: [String: Bool] = [:]
 	// The runs of the schedule whose dialog is open, the newest first; nil while they load.
 	var runs: [Run]?
 	var runsError: String?
@@ -161,6 +167,7 @@ final class Schedules {
 		data = [:]
 		answers = [:]
 		fresh = []
+		sharing = [:]
 		runs = nil
 		filter = .all
 		month = Times.month(of: Date())
@@ -180,7 +187,7 @@ final class Schedules {
 	// The schedules of the project on show, and those of them the agent proposed that still wait for an answer.
 	var mine: [Schedule] { all.filter { ($0.settings ?? $0.proposal?.settings).map(shows) ?? false } }
 	var waiting: [Schedule] { mine.filter { $0.info.map { status(of: $0) == .waiting } ?? false } }
-	var waitingCount: Int { all.filter { $0.proposal != nil }.count }
+	var waitingCount: Int { all.filter { $0.proposal != nil && $0.owner == nil }.count }
 
 	func next(_ schedule: Schedule) -> String {
 		if schedule.elapsed == true { return "Ended" }
@@ -192,7 +199,7 @@ final class Schedules {
 
 	var due: Bool {
 		let now = Date().timeIntervalSince1970 * 1000
-		return all.contains { ($0.next ?? .infinity) <= now }
+		return all.contains { $0.owner == nil && ($0.next ?? .infinity) <= now }
 	}
 
 	func set(_ schedules: [Schedule]) {
@@ -203,10 +210,15 @@ final class Schedules {
 		if !fresh.isEmpty { fresh = [] }
 	}
 
+	// The person's own schedules and those shared with them (AppModel.listSessions).
+	func list(alone: Bool = false) async throws -> [Schedule] {
+		try await app.both("/schedules", "/schedules?shared=1", alone: alone)
+	}
+
 	func load() async {
 		listing += 1
 		let ticket = listing
-		guard let schedules = try? await app.api.get("/schedules", as: [Schedule].self), ticket == listing else { return }
+		guard let schedules = try? await list(), ticket == listing else { return }
 		set(schedules)
 	}
 
@@ -236,9 +248,12 @@ final class Schedules {
 		request += 1
 		let ticket = request
 		do {
-			async let schedules = app.api.get("/schedules", as: [Schedule].self)
-			async let span = app.api.get("/schedules/calendar?from=\(Times.ms(start))&to=\(Times.ms(Times.add(start, days: Times.gridDays)))", as: CalendarData.self)
-			let (list, answer) = try await (schedules, span)
+			let range = "from=\(Times.ms(start))&to=\(Times.ms(Times.add(start, days: Times.gridDays)))"
+			async let schedules = list()
+			async let mine = app.api.get("/schedules/calendar?\(range)", as: CalendarData.self)
+			async let shared = app.api.get("/schedules/calendar?shared=1&\(range)", as: CalendarData.self)
+			let (list, own, theirs) = try await (schedules, mine, shared)
+			let answer = CalendarData(runs: own.runs + theirs.runs, planned: own.planned.merging(theirs.planned) { mine, _ in mine })
 			guard ticket == request else { return }
 			loadError = nil
 			if data[target] != answer { data[target] = answer }
@@ -347,12 +362,18 @@ final class Schedules {
 		if live { Task { await load() } }
 	}
 
+	// A schedule is private unless the agent was asked to share it. The card says which, and one click changes it.
+	func shares(_ info: ProposalInfo) -> Bool { sharing[info.proposal] ?? info.shared }
+	func share(_ info: ProposalInfo, _ shared: Bool) { sharing[info.proposal] = shared }
+
 	// The answer shows at once, and is taken back if the Worker refuses it.
 	func answer(_ info: ProposalInfo, start: Bool) async {
 		struct Answer: Decodable { let schedule: Schedule? }
 		answers[info.proposal] = start
+		var body: [String: Any] = ["proposal": info.proposal]
+		if start, let shared = sharing[info.proposal] { body["shared"] = shared }
 		do {
-			let data = try await app.api.call("POST", "/schedules/\(info.schedule)/\(start ? "start" : "dismiss")", ["proposal": info.proposal])
+			let data = try await app.api.call("POST", "/schedules/\(info.schedule)/\(start ? "start" : "dismiss")", body)
 			put(info.schedule, try JSONDecoder().decode(Answer.self, from: data).schedule)
 		} catch is SignedOut {
 		} catch {
@@ -379,6 +400,19 @@ final class Schedules {
 		all[index].settings = settings
 		if !on { all[index].next = nil }
 		do { _ = try await save(id, settings.json) } catch is SignedOut {} catch {
+			put(id, before)
+			app.report(error)
+		}
+	}
+
+	// Shows a schedule and its later runs to the project's people, or keeps them private.
+	func setShared(_ id: String, _ shared: Bool) async {
+		guard let index = all.firstIndex(where: { $0.id == id }), all[index].settings != nil else { return }
+		let before = all[index]
+		all[index].settings?.shared = shared
+		do {
+			put(id, try JSONDecoder().decode(Schedule.self, from: try await app.api.call("PATCH", "/schedules/\(id)", ["shared": shared])))
+		} catch is SignedOut {} catch {
 			put(id, before)
 			app.report(error)
 		}
@@ -426,7 +460,8 @@ final class Schedules {
 		runsRequest += 1
 		let ticket = runsRequest
 		do {
-			let page = try await app.api.get("/schedules/\(id)/runs\(before.map { "?before=\(Int($0))" } ?? "")", as: [Run].self)
+			let query = [before.map { "before=\(Int($0))" }, byId(id)?.owner == nil ? nil : "shared=1"].compactMap { $0 }.joined(separator: "&")
+			let page = try await app.api.get("/schedules/\(id)/runs\(query.isEmpty ? "" : "?\(query)")", as: [Run].self)
 			guard ticket == runsRequest, shown == id else { return }
 			let ids = Set(page.map(\.id))
 			let kept = (runs ?? []).filter { !ids.contains($0.id) }
@@ -453,8 +488,16 @@ struct ScheduleForm {
 	}
 	// An empty id is no project.
 	var projectId: String {
-		didSet { if !prompt.isEmpty { draftModel = app.startingModel(projectId) } }
+		didSet {
+			if !prompt.isEmpty { draftModel = app.startingModel(projectId) }
+			// Sharing was chosen for one project's people, never for another's.
+			if projectId != oldValue { shared = saved?.shared == true && projectId == saved?.projectId }
+		}
 	}
+	var shared: Bool
+	// The project whose people it can be shared with, when it has any.
+	var team: Project? { app.projects.first { $0.id == projectId && $0.isTeam } }
+	private let saved: ScheduleSettings?
 	var kind: Kind
 	var days: Set<String>
 	var hours: Int
@@ -484,6 +527,8 @@ struct ScheduleForm {
 		self.app = app
 		let settings = schedule?.settings
 		let rule = settings?.repeat
+		saved = settings
+		shared = settings?.shared == true
 		name = settings?.name ?? ""
 		prompt = settings?.prompt ?? ""
 		projectId = (settings == nil ? project : settings?.projectId) ?? ""
@@ -530,6 +575,7 @@ struct ScheduleForm {
 		return [
 			"name": String(named.prefix(64)), "prompt": String(prompt.prefix(20_000)), "repeat": rule.json, "timezone": timezone,
 			"projectId": projectId.isEmpty ? NSNull() as Any : projectId as Any, "model": model, "effort": effort, "on": on,
+			"shared": shared && team != nil,
 		]
 	}
 }

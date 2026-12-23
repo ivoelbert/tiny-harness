@@ -2,7 +2,7 @@
 // the marks that show a server wherever the page names it.
 import { api } from "./api.js";
 import { openPlan, planHooks } from "./plans.js";
-import { state, providers } from "./state.js";
+import { state, hostOf, isTeam, providers } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover } from "./ui.js";
 
 export const titleOf = (server) => server.builtin?.title ?? server.title ?? server.name;
@@ -17,7 +17,7 @@ export function markOf(server, className = "mark") {
 	return mark;
 }
 
-const hostOf = (address) => {
+const domainOf = (address) => {
 	try {
 		return new URL(address).host;
 	} catch {
@@ -38,7 +38,7 @@ export function renderSessionMcp() {
 	const usable = usableServers();
 	const on = enabledServers(current.connections);
 	const button = $("mcp-button");
-	button.hidden = usable.length === 0 || current.loadingSetup;
+	button.hidden = usable.length === 0 || current.loadingSetup || !!hostOf();
 	button.disabled = current.sending;
 	const source = state.projects.find((p) => p.id === current.setup?.scope);
 	$("add-connection").hidden = !source || !byProject.has(source.id) || usable.length > 0 || !!current.id || current.sending;
@@ -165,12 +165,12 @@ function renderServers() {
 				return item;
 			}
 			const facts = [
-				signedIn ? `Signed in through ${hostOf(server.oauth.issuer)}` : server.headerNames.length ? `Token in ${server.headerNames.join(", ")}` : "Not signed in",
+				signedIn ? `Signed in through ${domainOf(server.oauth.issuer)}` : server.headerNames.length ? `Token in ${server.headerNames.join(", ")}` : "Not signed in",
 				server.tools ? `Tools: ${server.tools.join(", ")}` : "All tools",
 			];
 			item.className = "custom-server";
 			const address = el("span", "server-sub wrap");
-			address.append(el("code", "", `tiny mcp list ${server.name}`), ` · ${hostOf(server.url)}`);
+			address.append(el("code", "", `tiny mcp list ${server.name}`), ` · ${domainOf(server.url)}`);
 			text.append(address, el("span", "server-sub", facts.join(" · ")));
 			const remove = el("button", "icon-btn");
 			remove.type = "button";
@@ -193,11 +193,91 @@ function renderServers() {
 				const use = el("button", "btn btn-secondary", "Use without OAuth");
 				use.onclick = () => respond(connecting, false, true);
 				actions.append(use);
-			} else if (!connecting) actions.append(remove);
+			} else if (!connecting) {
+				if (canSuggest(server)) {
+					const suggest = el("button", "btn btn-ghost", "Suggest");
+					suggest.title = "Let others in this project connect their own account";
+					suggest.onclick = () => saveSuggestions(suggest, [...suggestionsOf(), { title: titleOf(server), url: server.url }]);
+					actions.append(suggest);
+				}
+				actions.append(remove);
+			}
 			item.append(mark, text, actions);
 			return item;
 		}),
 	);
+	renderSuggestions();
+}
+
+// ---- Connections a project suggests ----
+
+// A suggestion is a name and an address that everyone in the project sees. Each person connects their own account.
+const managed = () => state.projects.find((project) => project.id === managing);
+const suggestionsOf = () => managed()?.suggested ?? [];
+const canSuggest = (server) => managing && !managed()?.archived && !suggestionsOf().some((item) => item.name === server.name || item.url === server.url);
+
+function renderSuggestions() {
+	const items = connecting ? [] : suggestionsOf();
+	const servers = serversFor(managing);
+	$("mcp-suggested").hidden = !items.length;
+	$("mcp-suggestions").replaceChildren(...items.map((suggestion) => {
+		const item = el("li");
+		const text = el("div", "server-text");
+		text.append(el("div", "server-name", suggestion.title), el("span", "server-sub", domainOf(suggestion.url)));
+		const actions = el("div", "server-actions");
+		if (servers.some((server) => server.name === suggestion.name)) actions.append(el("span", "server-sub", "Added"));
+		else {
+			const connect = el("button", "btn btn-secondary", "Connect");
+			connect.onclick = () => connectSuggested(connect, suggestion);
+			actions.append(connect);
+		}
+		if (!managed().archived) {
+			const remove = el("button", "icon-btn");
+			remove.title = "Stop suggesting";
+			remove.setAttribute("aria-label", `Stop suggesting ${suggestion.title}`);
+			remove.append(icon("x"));
+			remove.onclick = () => saveSuggestions(remove, items.filter((other) => other !== suggestion));
+			actions.append(remove);
+		}
+		item.append(markOf({ name: suggestion.name, title: suggestion.title }, "server-mark"), text, actions);
+		return item;
+	}));
+}
+
+async function saveSuggestions(button, suggested) {
+	const project = managed();
+	clearMessages();
+	button.disabled = true;
+	try {
+		// The default model is each person's own, so leave it out of what everyone shares.
+		const { defaultModel: _model, ...settings } = project;
+		Object.assign(project, await api("PUT", `/projects/${project.id}`, { ...settings, suggested }));
+		if (managing === project.id) renderServers();
+	} catch (error) {
+		button.disabled = false;
+		say($("mcp-error"), error.message, "alert");
+	}
+}
+
+async function connectSuggested(button, { title, url, name }) {
+	const scope = managing;
+	clearMessages();
+	button.disabled = true;
+	button.replaceChildren(el("span", "spinner"), el("span", "", "Opening"));
+	try {
+		await api("PUT", `/mcp/${encodeURIComponent(title)}${pathFor(scope)}`, { url, headers: {}, tools: null });
+		await startOAuth(button, name, scope);
+	} catch (error) {
+		// A server without OAuth needs this person's own token, so open the form with the rest filled in.
+		await loadServers(scope).catch(() => {});
+		if (scope !== managing) return;
+		$("mcp-add").open = true;
+		form.elements.url.value = url;
+		nameInput.value = title;
+		nameTyped = true;
+		showAddress();
+		say($("mcp-error"), `${error.message} If ${title} uses a token, add yours below.`, "alert");
+	}
 }
 
 let managing;
@@ -215,7 +295,7 @@ async function loadServers(scope) {
 
 export function loadSessionServers() {
 	const scope = state.current.setup?.scope;
-	if (scope && !byProject.has(scope)) void loadServers(scope).catch((error) => toast(error.message, "alert"));
+	if (scope && !hostOf() && !byProject.has(scope)) void loadServers(scope).catch((error) => toast(error.message, "alert"));
 }
 
 export function openConnections(notice, project = null, card) {
@@ -234,7 +314,7 @@ export function openConnections(notice, project = null, card) {
 		showAddress();
 	}
 	$("mcp-title").textContent = project ? `${project.name} · connections` : "Account connections";
-	$("mcp-description").textContent = project ? "New sessions in this project can use these services. Connect a different account in each project." : "Sessions without a project use these services. Your GitHub account also lets you pick and clone repositories.";
+	$("mcp-description").textContent = project ? isTeam(project) ? "Sessions you start in this project can use these services. Your accounts are yours alone." : "New sessions in this project can use these services. Connect a different account in each project." : "Sessions without a project use these services. Your GitHub account also lets you pick and clone repositories.";
 	renderServers();
 	clearMessages();
 	if (notice) say($("mcp-notice"), notice, "check");
@@ -396,7 +476,7 @@ export function settleConnection(session, event, live) {
 	info.foot.replaceChildren(used ? el("span", "badge badge-ok", info.event.kind === "provider" ? "Connected" : "Enabled")
 		: event.action === "dismiss" ? "Dismissed" : "No longer waiting");
 	if (connecting === info) $("mcp").close();
-	if (!live || !used) return;
+	if (!live || !used || hostOf(session)) return;
 	if (event.connections) {
 		if (session.connections === session.saved || !session.saving) {
 			session.connections = session.saved = event.connections;

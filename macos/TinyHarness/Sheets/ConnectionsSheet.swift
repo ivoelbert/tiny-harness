@@ -29,6 +29,8 @@ struct ConnectionsSheet: View {
 			title: project.map { "\($0.name) Connections" } ?? "Account Connections",
 			lede: project == nil
 				? "Sessions without a project use these services. Your GitHub account also lets you pick and clone repositories."
+				: project?.isTeam == true
+				? "Sessions you start in this project can use these services. Your accounts are yours alone."
 				: "New sessions in this project can use these services. Connect a different account in each project.",
 			width: 560
 		) {
@@ -38,6 +40,9 @@ struct ConnectionsSheet: View {
 				if servers.isEmpty && target == nil {
 					if loading { ProgressView().controlSize(.small).frame(maxWidth: .infinity) } else { Text("No connections yet.").foregroundStyle(.secondary) }
 				}
+			}
+			if target == nil, !adding, let project, !project.suggested.isEmpty {
+				Section("Suggested in This Project") { ForEach(project.suggested) { suggestion($0, in: project) } }
 			}
 			// Adding a server is a button that turns into its form, so the whole of it can be clicked.
 			if adding {
@@ -109,6 +114,71 @@ struct ConnectionsSheet: View {
 		.accessibilityIdentifier("server-\(server.name)")
 	}
 
+	// A connection everyone in the project is offered, which each person makes with their own account.
+	private func suggestion(_ item: Suggestion, in project: Project) -> some View {
+		HStack(spacing: 12) {
+			ServerMark(name: item.name, title: item.title, size: 32)
+			VStack(alignment: .leading, spacing: 2) {
+				Text(item.title).fontWeight(.medium).lineLimit(1)
+				Text(MCP.host(item.url)).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(item.url)
+			}
+			Spacer(minLength: 8)
+			if app.mcp.servers(for: projectId).contains(where: { $0.name == item.name }) {
+				Text("Added").foregroundStyle(.secondary)
+			} else {
+				Button(opening == item.name ? "Opening…" : "Connect") { connect(item) }
+					.disabled(opening != nil || busy != nil)
+					.accessibilityLabel("Connect \(item.title)")
+			}
+			if !project.archived {
+				Button { suggest(project.suggested.filter { $0 != item }, in: project, from: item.name) } label: { Image(systemName: "xmark") }
+					.buttonStyle(.borderless)
+					.disabled(busy != nil)
+					.help("Stop suggesting \(item.title)")
+					.accessibilityLabel("Stop suggesting \(item.title)")
+			}
+		}
+		.padding(.vertical, 2)
+		.accessibilityElement(children: .contain)
+		.accessibilityIdentifier("suggested-\(item.name)")
+	}
+
+	private func suggest(_ suggested: [Suggestion], in project: Project, from name: String) {
+		error = nil
+		busy = name
+		Task {
+			do { try await app.suggest(suggested, in: project) } catch { failed(error, scope: project.id) }
+			busy = nil
+		}
+	}
+
+	// A server without OAuth needs this person's own token, so a failed sign-in opens the form with the rest filled in.
+	private func connect(_ item: Suggestion) {
+		let scope = projectId
+		error = nil
+		opening = item.name
+		Task {
+			do {
+				try await app.mcp.save(title: item.title, url: item.url, headers: [:], tools: nil, project: scope)
+				try await app.mcp.signIn(item.name, project: scope)
+			} catch is SignedOut {} catch is WebSheet.Cancelled {} catch {
+				form = ServerForm()
+				form.url = item.url
+				form.name = item.title
+				form.token = true
+				adding = true
+				self.error = "\(error.localizedDescription) If \(item.title) uses a token, add yours below."
+			}
+			opening = nil
+		}
+	}
+
+	// Whether a server of the person's own can be suggested to the project: it is the project's, and not suggested yet.
+	private func suggestable(_ server: Server) -> Project? {
+		guard target == nil, server.builtin == nil, let project, project.isTeam, !project.archived, !project.suggested.contains(where: { $0.name == server.name }) else { return nil }
+		return project
+	}
+
 	// What a server's row says under its name, a fact to a line.
 	private func facts(_ server: Server) -> [String] {
 		if server.builtin != nil { return [] }
@@ -139,6 +209,11 @@ struct ConnectionsSheet: View {
 		if !builtin && target != nil {
 			if !server.requiresOAuth { Button("Use without OAuth") { completed?() }.disabled(opening != nil) }
 		} else if !builtin {
+			if let project = suggestable(server) {
+				Button("Suggest") { suggest(project.suggested + [Suggestion(title: server.shownTitle, url: server.url, name: server.name)], in: project, from: server.name) }
+					.disabled(busy != nil)
+					.help("Suggest \(server.shownTitle) to everyone in \(project.name). Each person connects their own account.")
+			}
 			Button(role: .destructive) { remove(server) } label: { Image(systemName: "trash") }
 				.buttonStyle(.borderless)
 				.disabled(busy == server.name)

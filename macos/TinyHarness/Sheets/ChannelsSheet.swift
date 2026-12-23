@@ -1,4 +1,4 @@
-// Slack workspaces are shared. The picker over this sheet changes only the channels for the project on show.
+// A Slack workspace serves all of this account’s projects. The picker over this sheet changes only the channels for the project on show.
 import SwiftUI
 
 struct ChannelsSheet: View {
@@ -45,7 +45,7 @@ struct ChannelsSheet: View {
 			if !model.active {
 				Text("Restore this project to connect new channels.")
 			} else if model.workspaces.isEmpty {
-				Text("Authorize Tiny once per Slack workspace, then choose channels for this project.")
+				Text("Connect your Slack account once per workspace, then choose channels for this project.")
 			}
 			ForEach(model.workspaces) { workspace in
 				HStack(spacing: 12) {
@@ -70,7 +70,7 @@ struct ChannelsSheet: View {
 		} footer: {
 			VStack(alignment: .leading, spacing: 8) {
 				Text("Mention @Tiny in a connected channel, or DM Tiny to choose an active project.")
-				Text("Only the person who connected Slack can start a session. Then anyone can mention @Tiny in that thread to ask questions or make changes using the project’s model and connections. Everyone in the channel can read the replies.")
+				Text("A thread is one session, shared with this project. It belongs to whoever started it and runs on their plan and connections, including when someone else in the channel mentions @Tiny in it. DMs stay private.")
 				Text("Questions appear in this project with a Slack mark. They expire after 7 days of inactivity unless you keep the session or ask Tiny to make changes.")
 			}
 			.font(.callout).fixedSize(horizontal: false, vertical: true)

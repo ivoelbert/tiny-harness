@@ -30,6 +30,7 @@ struct SheetView: View {
 			case .billing: BillingSheet()
 			case .invitations: InvitationsSheet()
 			case .projectEditor(let id): ProjectEditorSheet(projectId: id)
+			case .people(let id): PeopleSheet(projectId: id)
 			case .schedule(let id): ScheduleSheet(id: id)
 			case .scheduleEditor: ScheduleEditorSheet()
 			}

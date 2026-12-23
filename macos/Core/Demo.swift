@@ -33,6 +33,12 @@ actor Demo: Transport {
 	// The demo's one Slack workspace, with its channel IDs by project. Nil until Tiny is installed.
 	private var slack: [String: Set<String>]?
 	private var schedules: [[String: Any]]
+	private var gathered: Bool
+	// The person's ID, and the two coworkers "team" brings along: one in a project of the person's, and one whose
+	// project they joined.
+	private static let me = "u-ada"
+	private static let weber: [String: Any] = ["id": "u-max", "name": "Max Weber", "email": "max@example.com"]
+	private static let park: [String: Any] = ["id": "u-jin", "name": "Jin Park", "email": "jin@example.com"]
 	private let repos: [[String: Any]]
 	private let dir: URL
 	private var logs: [String: [(seq: Int, event: [String: Any])]] = [:]
@@ -61,6 +67,7 @@ actor Demo: Transport {
 			}
 			if state.contains("hide-\(plan)") { me[plan] = nil }
 		}
+		me["id"] = Self.me
 		let offered = definitions.filter { me[$0["id"] as? String ?? ""] != nil }
 		me["providers"] = offered
 		catalog = (try? JSONDecoder().decode([ModelProvider].self, from: JSONSerialization.data(withJSONObject: offered))) ?? []
@@ -122,7 +129,53 @@ actor Demo: Transport {
 			return schedule
 		}
 		repos = read("repositories.json") as? [[String: Any]] ?? []
+		gathered = empty || !state.contains("team")
 	}
+
+	// Max is in the person's harness project, and Jin's Website has the person in it. Both share something.
+	private func gather() {
+		gathered = true
+		for index in projects.indices {
+			switch projects[index]["id"] as? String {
+			case "p-harness":
+				projects[index]["members"] = [Self.weber]
+				projects[index]["suggested"] = [["title": "PostHog", "url": "https://mcp.posthog.com/mcp", "name": "posthog"], ["title": "Linear", "url": "https://mcp.linear.app/mcp", "name": "linear"]]
+			case "p-site":
+				projects[index]["owner"] = ["id": "u-jin", "name": "Jin Park"]
+				projects[index]["members"] = [["id": Self.me, "name": "Ada Morgan", "email": "ada@example.com"]]
+			default: break
+			}
+		}
+		if let index = sessions.firstIndex(where: { $0["id"] as? String == "s-changelog" }) { sessions[index]["shared"] = true }
+		let owner: [String: Any] = ["id": "u-max", "name": "Max Weber"]
+		sessions.append(["id": "s-max", "title": "Speed up the test suite", "projectId": "p-harness", "createdAt": 1_797_300_000_000.0, "updatedAt": 1_797_335_000_000.0,
+			"model": "opus", "effort": "high", "shared": true, "owner": owner])
+		logs["s-max"] = [
+			["type": "harness.user", "turn": 1, "text": "Find out why the suite takes nine minutes.", "model": "opus", "effort": "high"],
+			["type": "harness.title", "title": "Speed up the test suite"],
+			["type": "assistant", "message": ["content": [["type": "text", "text": "Every test starts its own database. Sharing one for each worker takes the suite to **two minutes**."]]]],
+			["type": "result", "duration_ms": 42_000.0, "num_turns": 6],
+			["type": "harness.turn_end", "turn": 1, "exitCode": 0],
+			["type": "harness.user", "turn": 2, "text": "Do the tests still pass in any order?", "model": "opus", "effort": "high", "by": ["id": Self.me, "name": "Ada Morgan"]],
+			["type": "assistant", "message": ["content": [["type": "text", "text": "Yes. I ran them shuffled five times. Shall I run the new suite every night?"]]]],
+			["type": "result", "duration_ms": 95_000.0, "num_turns": 4],
+			["type": "harness.schedule", "schedule": "sch-shuffle", "proposal": "pr-shuffle", "name": "Shuffle the tests", "when": "Every day at 02:00",
+				"prompt": "Run the suite shuffled five times and report any test that fails.", "model": "opus", "effort": "high", "projectId": "p-harness"],
+			["type": "harness.turn_end", "turn": 2, "exitCode": 0],
+			saved(2),
+		].enumerated().map { ($0.offset + 1, $0.element) }
+		if var schedule = schedules.first(where: { $0["id"] as? String == "sch-links" }), var settings = schedule["settings"] as? [String: Any] {
+			schedule["id"] = "sch-max"
+			settings["projectId"] = "p-harness"
+			settings["name"] = "Weekly release notes"
+			settings["shared"] = true
+			schedule["settings"] = settings
+			schedule["owner"] = owner
+			schedules.append(schedule)
+		}
+	}
+
+	private static func mine(_ row: [String: Any]) -> Bool { row["owner"] == nil }
 
 	// The browser sheet's part: every sign-in ends at once, the way it does when the person finishes it.
 	@MainActor static func web(_ page: URL) async throws -> URL {
@@ -148,6 +201,7 @@ actor Demo: Transport {
 	func data(for request: URLRequest) async throws -> (Data, Int) {
 		// Give views time to show a flash in the interactive demo. Model tests need no fake latency.
 		if paced { try? await Task.sleep(for: .milliseconds(30)) }
+		if !gathered { gather() }
 		do {
 			let value = try answer(request)
 			return (try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]), 200)
@@ -214,6 +268,29 @@ actor Demo: Transport {
 		case ("GET", "projects", 1): return projects
 		case ("POST", "projects", 1): return try save(project: nil, body)
 		case ("PUT", "projects", 2): return try save(project: at(1), body)
+		case ("POST", "projects", 3) where at(2) == "members":
+			guard let index = projects.firstIndex(where: { $0["id"] as? String == at(1) && $0["owner"] == nil }) else { throw none }
+			let email = body["email"] as? String ?? ""
+			guard let person = [Self.weber, Self.park].first(where: { $0["email"] as? String == email }) else {
+				throw Refusal(message: "Nobody here signs in with \(email). Invite them first.")
+			}
+			let others = (projects[index]["members"] as? [[String: Any]] ?? []).filter { $0["email"] as? String != email }
+			projects[index]["members"] = others + [person]
+			return projects[index]
+		case ("DELETE", "projects", 4) where at(2) == "members":
+			guard let index = projects.firstIndex(where: { $0["id"] as? String == at(1) }) else { throw none }
+			if at(3) == Self.me {
+				projects.remove(at: index)
+				sessions.removeAll { $0["projectId"] as? String == at(1) && !Self.mine($0) }
+				for i in sessions.indices where sessions[i]["projectId"] as? String == at(1) {
+					sessions[i]["projectId"] = nil
+					sessions[i]["shared"] = nil
+				}
+			} else {
+				projects[index]["members"] = (projects[index]["members"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != at(3) }
+				for row in sessions where row["projectId"] as? String == at(1) && (row["owner"] as? [String: Any])?["id"] as? String == at(3) { erase(row["id"] as! String) }
+			}
+			return [:] as [String: Any]
 		case ("GET", "projects", 3) where at(2) == "secrets":
 			let versions = secretVersions[at(1)!] ?? [:]
 			return ["secrets": versions.keys.sorted().map { ["name": $0, "version": versions[$0]!] }]
@@ -224,11 +301,17 @@ actor Demo: Transport {
 			for row in sessions {
 				if let deadline = (row["deleteAt"] ?? row["ephemeralUntil"]) as? Double, deadline <= now(), let id = row["id"] as? String { erase(id) }
 			}
-			return sessions.filter { query["runs"] == "1" || $0["run"] as? Bool != true }
+			if query["shared"] == "1" { return sessions.filter { !Self.mine($0) } }
+			return sessions.filter { Self.mine($0) && (query["runs"] == "1" || $0["run"] as? Bool != true) }
 		case ("POST", "sessions", 1): return try create(body)
 		case ("GET", "sessions", 2): return try view(of: at(1)!)
 		case ("PATCH", "sessions", 2):
 			let index = try session(at(1)!)
+			guard Self.mine(sessions[index]) else { throw Refusal(message: "Only the owner of this session can do that.", status: 403) }
+			if let shared = body["shared"] as? Bool {
+				sessions[index]["shared"] = shared
+				return ["shared": shared]
+			}
 			if body["keep"] as? Bool == true {
 				sessions[index]["ephemeralUntil"] = nil
 				sessions[index]["run"] = false
@@ -250,6 +333,7 @@ actor Demo: Transport {
 				return ["deleteAt": sessions[index]["deleteAt"] ?? NSNull()]
 			}
 			for key in ["title", "projectId", "model", "effort"] where body[key] != nil { sessions[index][key] = body[key] }
+			if body["projectId"] != nil { sessions[index]["shared"] = nil }
 			if body["projectId"] != nil { for i in sessions.indices where sessions[i]["parentId"] as? String == at(1) { sessions[i]["projectId"] = body["projectId"] } }
 			return sessions[index]
 		case ("DELETE", "sessions", 2):
@@ -257,7 +341,7 @@ actor Demo: Transport {
 			erase(at(1)!)
 			return [:] as [String: Any]
 		case ("POST", "sessions", 3) where at(2) == "messages": return try message(at(1)!, body)
-		case ("POST", "sessions", 3) where at(2) == "fork": return try fork(at(1)!, turn: body["turn"] as? Int)
+		case ("POST", "sessions", 3) where at(2) == "fork": return try fork(at(1)!, body)
 		case ("POST", "sessions", 3) where at(2) == "connection":
 			guard let id = at(1), let action = body["action"] as? String, let key = body["request"] as? String,
 				let event = log(id).last(where: { $0.event["request"] as? String == key })?.event,
@@ -389,9 +473,14 @@ actor Demo: Transport {
 			me["claude"] = info
 			return ["step": "connected", "claude": info]
 
-		case ("GET", "schedules", 1): return schedules.map(listed)
+		case ("GET", "schedules", 1): return schedules.filter { Self.mine($0) == (query["shared"] != "1") }.map(listed)
+		case ("PATCH", "schedules", 2):
+			guard let index = schedules.firstIndex(where: { $0["id"] as? String == at(1) && Self.mine($0) }), var settings = schedules[index]["settings"] as? [String: Any] else { throw none }
+			settings["shared"] = body["shared"]
+			schedules[index]["settings"] = settings
+			return listed(schedules[index])
 		case ("POST", "schedules", 1): return try save(schedule: nil, body)
-		case ("GET", "schedules", 2) where at(1) == "calendar": return calendar(from: Double(query["from"] ?? "") ?? 0, to: Double(query["to"] ?? "") ?? 0)
+		case ("GET", "schedules", 2) where at(1) == "calendar": return calendar(shared: query["shared"] == "1", from: Double(query["from"] ?? "") ?? 0, to: Double(query["to"] ?? "") ?? 0)
 		case ("PUT", "schedules", 2): return try save(schedule: at(1), body)
 		case ("DELETE", "schedules", 2):
 			schedules.removeAll { $0["id"] as? String == at(1) }
@@ -405,7 +494,10 @@ actor Demo: Transport {
 			guard let index = schedules.firstIndex(where: { $0["id"] as? String == at(1) }), let proposal = schedules[index]["proposal"] as? [String: Any],
 			      proposal["id"] as? String == body["proposal"] as? String else { throw Refusal(message: "That proposal is no longer waiting.") }
 			schedules[index]["proposal"] = NSNull()
-			if at(2) == "start" { schedules[index]["settings"] = proposal["settings"] }
+			if at(2) == "start", var settings = proposal["settings"] as? [String: Any] {
+				settings["shared"] = body["shared"] ?? settings["shared"]
+				schedules[index]["settings"] = settings
+			}
 			if schedules[index]["settings"] is NSNull || schedules[index]["settings"] == nil {
 				schedules.remove(at: index)
 				return ["schedule": NSNull()]
@@ -470,8 +562,11 @@ actor Demo: Transport {
 		["type": "harness.saved", "turn": turn, "until": now() + 30 * 86_400_000]
 	}
 
-	private func fork(_ source: String, turn: Int?) throws -> [String: Any] {
+	private func fork(_ source: String, _ body: [String: Any]) throws -> [String: Any] {
+		let turn = body["turn"] as? Int
 		var row = sessions[try session(source)]
+		// A coworker's session forks onto the person's own plan.
+		if !Self.mine(row) { for key in ["model", "effort"] where body[key] != nil { row[key] = body[key] } }
 		row["model"] = row["model"] as? String ?? SessionRow.legacyModel
 		let history = log(source)
 		guard let turn, let end = history.firstIndex(where: { $0.event["type"] as? String == "harness.saved" && $0.event["turn"] as? Int == turn }) else {
@@ -548,7 +643,7 @@ actor Demo: Transport {
 		}
 		let text = body["text"] as? String ?? ""
 		guard let provider = provider(of: sessions[index]) else { throw Refusal(message: "This model is unavailable.") }
-		if (me[provider.id] as? [String: Any])?["state"] as? String != "connected" {
+		if Self.mine(sessions[index]), (me[provider.id] as? [String: Any])?["state"] as? String != "connected" {
 			return ["accepted": false, "reason": "Connect your \(provider.name) plan to send messages.", "code": "\(provider.id)-missing"]
 		}
 		if text.contains("no branch") { return ["accepted": false, "reason": "The branch “\(body["branch"] as? String ?? "main")” does not exist in this repository.", "code": "checkout"] }
@@ -560,6 +655,7 @@ actor Demo: Transport {
 		var message: [String: Any] = ["text": text, "model": body["model"] ?? sessions[index]["model"] ?? SessionRow.legacyModel, "effort": body["effort"] ?? sessions[index]["effort"] ?? "high"]
 		if let images = body["images"] as? [[String: String]] { message["previews"] = images.compactMap { $0["preview"] } }
 		message["followupId"] = body["followupId"]
+		if !Self.mine(sessions[index]) { message["by"] = ["id": Self.me, "name": "Ada Morgan"] }
 		if busy {
 			// The demo answers follow-ups in a new turn, but shows them immediately.
 			if message["followupId"] != nil {
@@ -739,6 +835,10 @@ actor Demo: Transport {
 			"defaultModel": body["defaultModel"] ?? index.flatMap { projects[$0]["defaultModel"] } ?? NSNull(),
 		]
 		saved["mac"] = body["mac"]
+		for key in ["owner", "members", "suggested"] { saved[key] = index.flatMap { projects[$0][key] } }
+		if let suggested = body["suggested"] as? [[String: String]] {
+			saved["suggested"] = suggested.map { $0.merging(["name": MCP.key($0["title"] ?? "")]) { $1 } }
+		}
 		if let index { projects[index] = saved } else { projects.append(saved) }
 		return saved
 	}
@@ -886,10 +986,10 @@ actor Demo: Transport {
 		}
 	}
 
-	private func calendar(from: Double, to: Double) -> [String: Any] {
+	private func calendar(shared: Bool, from: Double, to: Double) -> [String: Any] {
 		var planned: [String: [Double]] = [:]
 		var all: [[String: Any]] = []
-		for schedule in schedules {
+		for schedule in schedules where Self.mine(schedule) != shared {
 			guard let settings = schedule["settings"] as? [String: Any], let id = schedule["id"] as? String else { continue }
 			all += runs(of: schedule, from: from, to: to)
 			if settings["on"] as? Bool == true { planned[id] = due(settings, from: max(from, now()), to: to) }

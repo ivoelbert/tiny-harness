@@ -4,6 +4,10 @@
 // wrote in or kept, which newer runs push out.
 export const state = { me: null, projects: [], project: null, sessions: [], servers: null, schedules: null, current: null, view: "session" };
 export const listed = (id) => state.sessions.find((s) => s.id === id);
+// The person whose shared session this is, or undefined for one's own. Their row carries it from the Worker.
+export const hostOf = (session = state.current) => listed(session?.id)?.owner;
+// Whether anyone else is in a project, which is when sharing something with it means anything.
+export const isTeam = (project) => !!(project?.owner || project?.members?.length);
 export const familyRoot = (row) => row?.parentId ? listed(row.parentId) : row;
 // What started a session when the person did not: a schedule or Slack. Theirs, and an agent's threads, have no mark.
 export const originOf = (row) => row?.scheduleId ? "schedule" : row?.slackThread || row?.ephemeralUntil ? "slack" : null;
@@ -70,7 +74,8 @@ export function sessionListing(sessions, projects, open) {
 // can only change models within its own plan. Without access its history stays read-only.
 export const providers = () => state.me?.providers ?? [];
 export const planFor = (model) => providers().find(plan => plan.models.some(option => option.value === model));
-export const modelsFor = (session) => session?.id ? planFor(sessionModel(session))?.models ?? [] : providers().flatMap(plan => plan.models);
+// Only the owner of a shared session changes its model.
+export const modelsFor = (session) => session?.id ? (planFor(sessionModel(session))?.models ?? []).filter(option => !hostOf(session) || option.value === session.model) : providers().flatMap(plan => plan.models);
 export const connected = (plan) => !!plan && state.me[plan.id]?.state === "connected";
 
 export function startingModel(project, last) {

@@ -225,7 +225,7 @@ export class SecretsEgress extends WorkerEntrypoint<Env, { session: string; user
 
 export const SCHEDULES_HOST = "schedules.internal";
 // What the agent may set on a schedule. The project is the session's, and only the person switches one on or off.
-const SCHEDULE_FIELDS = ["name", "prompt", "repeat", "timezone", "model", "effort"];
+const SCHEDULE_FIELDS = ["name", "prompt", "repeat", "timezone", "model", "effort", "shared"];
 
 // Receives what a session's container sends to http://schedules.internal, where the agent reads its project's
 // schedules and proposes new ones. A proposal changes nothing by itself. It shows the person a card in the
@@ -251,7 +251,13 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 		// A session reads and proposes only its own project's schedules, or the ones without a project.
 		const projectId = defaults.scope ?? null;
 		const timezone = known ?? "UTC";
-		const mine = all.filter((schedule) => (schedule.settings ?? schedule.proposal?.settings)?.projectId === projectId);
+		// Others direct a shared session, so it sees only what the project shares.
+		const { id: self } = await session.threadBase();
+		const open = !!self && await registry.sharedScope(self) !== undefined;
+		const mine = all.filter((schedule) => {
+			const settings = schedule.settings ?? schedule.proposal?.settings;
+			return settings?.projectId === projectId && (!open || settings?.shared);
+		});
 		const existing = id ? mine.find((schedule) => schedule.id === id) : undefined;
 		if (id && !existing) return reply(404, { error: `No schedule ${JSON.stringify(id)} in this project. Run tiny schedules list.` });
 
@@ -313,7 +319,7 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 		const proposal = proposed.schedule.proposal!;
 		const change = Boolean(existing?.settings);
 		const { name, model, effort, prompt } = settings;
-		await session.recordSchedule({ schedule: proposed.schedule.id, proposal: proposal.id, change, name, when: proposal.settings.when, prompt, model, effort });
+		await session.recordSchedule({ shared: settings.shared ?? false, projectId, schedule: proposed.schedule.id, proposal: proposal.id, change, name, when: proposal.settings.when, prompt, model, effort });
 		const runs: number[] = [];
 		for (let after = proposal.at; runs.length < 3;) {
 			const next = nextAfter(settings.repeat, settings.timezone, after);
@@ -342,6 +348,7 @@ function view({ id, settings, proposal, next, elapsed }: ScheduleInfo) {
 		repeat: current.repeat,
 		when: current.when,
 		timezone: current.timezone,
+		...(current.projectId && { shared: !!current.shared }),
 		state: !settings ? "waiting for the user to start it" : elapsed ? "ended" : settings.on ? "on" : "off",
 		...(settings && next !== null ? { next: localLabel(next, settings.timezone) } : {}),
 		...(settings && proposal ? { change: "a change you proposed waits for the user" } : {}),
@@ -351,6 +358,9 @@ function view({ id, settings, proposal, next, elapsed }: ScheduleInfo) {
 export const THREADS_HOST = "threads.internal";
 const WAIT_STEP_MS = 2000;
 
+// The agent sees whose session it is by name.
+const shown = <T extends { owner?: { name: string } }>({ owner, ...peer }: T) => ({ ...peer, ...(owner && { owner: owner.name }) });
+
 async function otherSessions(env: Env, user: string, session: DurableObjectStub<Session>, base: ReturnType<Session["threadBase"]>, request: Request, url: URL) {
 	const [, id, action, extra] = url.pathname.split("/").filter(Boolean);
 	const get = request.method === "GET";
@@ -358,7 +368,7 @@ async function otherSessions(env: Env, user: string, session: DurableObjectStub<
 		return reply(404, { error: "See tiny sessions --help." });
 	}
 	const caller = base.id!;
-	const unavailable = () => reply(404, { error: "No such session in this account." });
+	const unavailable = () => reply(404, { error: "No session you can read has that ID." });
 	const registry = env.REGISTRY.getByName(user);
 	const cursor = url.searchParams.get("cursor");
 	if (!id) {
@@ -366,27 +376,28 @@ async function otherSessions(env: Env, user: string, session: DurableObjectStub<
 		if (q.length > 200) return reply(400, { error: "Use up to 200 search characters." });
 		if (cursor && !/^\d{1,15}:[\da-f-]{36}$/.test(cursor)) return reply(400, { error: "Use --cursor with the next token from the previous search." });
 		const before = cursor ? cursor.split(":") : undefined;
-		const page = await registry.peers(caller, undefined, before ? { at: Number(before[0]), id: before[1] } : undefined);
+		const page = await registry.peers(user, caller, undefined, before ? { at: Number(before[0]), id: before[1] } : undefined);
 		const more = page.length > 20;
 		if (more) page.pop();
 		const last = page.at(-1);
 		const terms = q ? q.toLowerCase().split(/\s+/) : [];
 		const sessions = (await Promise.all(page.map(async peer => {
-			const preview = await env.SESSION.getByName(peer.id).conversationPreview(user, terms);
+			const preview = await env.SESSION.getByName(peer.id).conversationPreview(peer.owner?.id ?? user, terms);
 			if (!preview || (!preview.match && !terms.every(term => peer.title.toLowerCase().includes(term)))) return;
-			return { ...peer, ...preview };
+			return { ...shown(peer), ...preview };
 		}))).filter(Boolean);
 		return reply(200, { sessions, next: more && last ? `${last.updatedAt}:${last.id}` : undefined });
 	}
-	const [peer] = await registry.peers(caller, id);
+	const [peer] = await registry.peers(user, caller, id);
 	if (!peer) return unavailable();
+	const owner = peer.owner?.id ?? user;
 	const target = env.SESSION.getByName(id);
 	if (action === "history") {
 		if (cursor && !/^\d{1,15}:\d{1,7}$/.test(cursor)) return reply(400, { error: "Use --cursor with the next token from the previous page." });
 		const [seq, offset] = (cursor || "0:0").split(":").map(Number);
-		const page = await target.conversationHistory(user, seq, offset);
+		const page = await target.conversationHistory(owner, seq, offset);
 		if (!page) return unavailable();
-		return reply(200, { ...peer, messages: page.messages, next: page.next });
+		return reply(200, { ...shown(peer), messages: page.messages, next: page.next });
 	}
 	if (!get) {
 		if (base.thread || !base.active) return reply(403, { error: "Only an active parent can start a reader or message another session. Use tiny sessions history ID to read it." });
@@ -400,7 +411,7 @@ async function otherSessions(env: Env, user: string, session: DurableObjectStub<
 			return reply(202, { id, ...status, receipt: sent.receipt });
 		}
 		const { model, effort } = base.preferences;
-		if (!model || !effort || !await target.conversationPreview(user)) return unavailable();
+		if (!model || !effort || !await target.conversationPreview(owner)) return unavailable();
 		const name = fallbackTitle(`Read: ${peer.title || prompt}`);
 		const setup = { scope: base.setup?.scope, reader: id, repo: "", branch: "main", accountCheckout: false, connections: [] };
 		const started = await registry.threadStart(user, caller, { name, prompt, model, effort }, setup, { on: [] });
@@ -418,13 +429,13 @@ async function otherSessions(env: Env, user: string, session: DurableObjectStub<
 			if (!status) return unavailable();
 			if (Date.now() >= until || (status.state !== "running" && status.state !== "queued")) return reply(200, { id, ...status });
 			await scheduler.wait(Math.min(WAIT_STEP_MS, Math.max(0, until - Date.now())));
-			if (!(await registry.peers(caller, id)).length) return unavailable();
+			if (!(await registry.peers(user, caller, id)).length) return unavailable();
 		}
 	}
 	const turn = url.searchParams.has("turn") ? Number(url.searchParams.get("turn")) : undefined;
 	if (turn !== undefined && (!Number.isSafeInteger(turn) || turn < 1)) return reply(400, { error: "Turn numbers start at 1." });
-	const conversation = await target.conversation(user, turn);
-	return conversation ? reply(200, { ...peer, ...conversation }) : reply(404, { error: "No such turn." });
+	const conversation = await target.conversation(owner, turn);
+	return conversation ? reply(200, { ...shown(peer), ...conversation }) : reply(404, { error: "No such turn." });
 }
 
 // Receives what a session's container sends to http://threads.internal, where the agent starts threads, waits

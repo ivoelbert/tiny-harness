@@ -29,6 +29,8 @@ enum Sheet: Hashable, Identifiable {
 	case invitations
 	// Creating a project (nil) or one project's settings.
 	case projectEditor(String?)
+	// Who shares one project.
+	case people(String)
 	// One schedule with its runs, and the form for a new schedule.
 	case schedule(String)
 	case scheduleEditor
@@ -90,8 +92,21 @@ final class AppModel {
 	// Counts each time the person asked to go somewhere, also to where the model already is. A platform whose own
 	// navigation follows the model reads it: the iPhone pushes a screen whenever it changes (Phone/PhoneApp.swift).
 	private(set) var moves = 0
-	// Include the sessions of scheduled runs, which the Worker leaves out unless asked.
-	private static let sessionsPath = "/sessions?runs=1"
+
+	// The person's own sessions with those of scheduled runs, which the Worker leaves out unless asked, and what
+	// coworkers share. `alone` goes on without the coworkers, so one who can't be reached never keeps anyone out.
+	private func listSessions(alone: Bool = false) async throws -> [SessionRow] {
+		try await both("/sessions?runs=1", "/sessions?shared=1", alone: alone).sorted { $0.updatedAt > $1.updatedAt }
+	}
+
+	func both<Row: Decodable & Sendable>(_ mine: String, _ shared: String, alone: Bool = false) async throws -> [Row] {
+		async let own = api.get(mine, as: [Row].self)
+		async let theirs = api.get(shared, as: [Row].self)
+		do { return try await own + theirs } catch {
+			if !alone || error is SignedOut { throw error }
+			return try await own
+		}
+	}
 
 	var catalog: [ModelProvider] { me?.providers ?? [] }
 	var plans: [Plan] { catalog.compactMap(\.plan) }
@@ -175,14 +190,19 @@ final class AppModel {
 		listingTask = Task {
 			try? await Task.sleep(for: .milliseconds(300))
 			let before = sessions
-			guard !Task.isCancelled, let listed = try? await api.get(Self.sessionsPath, as: [SessionRow].self), !Task.isCancelled else { return }
-			// Threads can be deleted and runs can expire. A session made here a moment ago may not be listed yet.
+			guard !Task.isCancelled, let listed = try? await listSessions(), !Task.isCancelled else { return }
+			// Threads can be deleted, runs can expire, and coworkers can stop sharing. A session made here a moment ago
+			// may not be listed yet.
 			let ids = Set(listed.map(\.id))
-			let gone = Set(sessions.filter { ($0.parentId != nil || $0.run) && !ids.contains($0.id) }.map(\.id))
+			let gone = Set(sessions.filter { ($0.parentId != nil || $0.run || $0.owner != nil) && !ids.contains($0.id) }.map(\.id))
 			if !gone.isEmpty { forget(gone) }
 			var changed = false
 			for item in listed {
 				if let index = sessions.firstIndex(where: { $0.id == item.id }) {
+					if item.owner != nil {
+						if mergeShared(item, at: index) { changed = true }
+						continue
+					}
 					mergeDeadlines(item, at: index, before: before)
 					if sessions[index].run && !item.run {
 						sessions[index].run = false
@@ -233,7 +253,7 @@ final class AppModel {
 		return true
 	}
 
-	private static let unavailableSession = "This session is unavailable. Check that you’re signed in to the right account."
+	private static let unavailableSession = "This session is unavailable. Check that you’re signed in to the right account, or ask its owner to share it."
 
 	// ---- Signing in ----
 
@@ -242,11 +262,11 @@ final class AppModel {
 		guard api.token != nil else { return showSignIn() }
 		do {
 			async let me = api.get("/me", as: Me.self)
-			async let sessions = api.get(Self.sessionsPath, as: [SessionRow].self)
+			async let sessions = listSessions(alone: true)
 			async let projects = api.get("/projects", as: [Project].self)
 			async let servers = api.get("/mcp", as: [Server].self)
 			// A harness that has no schedules yet still signs in.
-			async let schedules = try? api.get("/schedules", as: [Schedule].self)
+			async let schedules = try? self.schedules.list(alone: true)
 			(self.me, self.sessions, self.projects, self.servers) = try await (me, sessions, projects, servers)
 			self.schedules.set(await schedules ?? [])
 		} catch is SignedOut {
@@ -407,7 +427,8 @@ final class AppModel {
 			session.instructions = setup["instructions"] as? String
 		}
 		if view["started"] as? Bool == false { session.started = false }
-		mcp.loaded(session: session, view: view)
+		// A shared session uses its owner's connections, which are not this person's to see or switch.
+		if session.host == nil { mcp.loaded(session: session, view: view) }
 	}
 
 	func hasDraft(_ id: String) -> Bool {
@@ -443,8 +464,37 @@ final class AppModel {
 		// A session's threads are filed with it.
 		for index in sessions.indices where sessions[index].id == id || sessions[index].parentId == id {
 			sessions[index].projectId = projectId
+			sessions[index].shared = false
 			opened[sessions[index].id]?.projectId = projectId
 		}
+	}
+
+	// The person left a project, which takes their sessions out of it.
+	func unfile(_ project: String) {
+		for index in sessions.indices where sessions[index].projectId == project && sessions[index].owner == nil {
+			sessions[index].projectId = nil
+			sessions[index].shared = false
+			opened[sessions[index].id]?.projectId = nil
+		}
+	}
+
+	// Lets the project's people open one of the person's sessions, or keeps it to themselves again.
+	func setShared(_ id: String, _ shared: Bool) async {
+		guard let row = sessions.first(where: { $0.id == id }), row.shared != shared, filing.insert(id).inserted else { return }
+		defer { filing.remove(id) }
+		func set(_ value: Bool) { if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index].shared = value } }
+		set(shared)
+		do { try await api.call("PATCH", "/sessions/\(id)", ["shared": shared]) } catch {
+			set(!shared)
+			report(error)
+		}
+	}
+
+	// A session's stream says it is gone: deleted, or no longer shared with this person.
+	func lost(_ id: String) {
+		let row = sessions.first { $0.id == id }
+		forget(Set([id] + sessions.filter { $0.parentId == id }.map(\.id)))
+		if let owner = row?.owner { report("\(owner.name) stopped sharing this session.") }
 	}
 
 	// A project's starting point changed. Only the unsent session can pick it up.
@@ -508,7 +558,7 @@ final class AppModel {
 		guard !Task.isCancelled else { return }
 		if !sessions.contains(where: { $0.id == id }) {
 			do {
-				let listed = try await api.get(Self.sessionsPath, as: [SessionRow].self)
+				let listed = try await listSessions()
 				guard !Task.isCancelled, phase == .signedIn, !fromLink || before == moves else { return }
 				sessions.append(contentsOf: listed.filter { row in !sessions.contains { $0.id == row.id } })
 				sessions.sort { $0.updatedAt > $1.updatedAt }
@@ -534,7 +584,7 @@ final class AppModel {
 		async let me = try? api.get("/me", as: Me.self)
 		async let projects = try? api.get("/projects", as: [Project].self)
 		async let servers = try? api.get("/mcp", as: [Server].self)
-		async let sessions = try? api.get(Self.sessionsPath, as: [SessionRow].self)
+		async let sessions = try? listSessions()
 		// The agent may have proposed a schedule, or a run may have happened, while the app was away.
 		async let calendar: Void = showingSchedules ? schedules.refresh() : schedules.load()
 		let (newMe, newProjects, newServers, newSessions, _) = await (me, projects, servers, sessions, calendar)
@@ -542,9 +592,10 @@ final class AppModel {
 		if let newMe { self.me = newMe }
 		if let newServers, newServers != self.servers { self.servers = newServers }
 		if let newSessions {
-			// A run, archived or ephemeral family may have expired while it was open on this device.
+			// A run, archived or ephemeral family may have expired while it was open on this device, and a coworker may have
+			// stopped sharing one.
 			let listed = Set(newSessions.map(\.id))
-			let gone = Set(self.sessions.filter { ($0.run || $0.deleteAt != nil || $0.ephemeralUntil != nil) && !listed.contains($0.id) }.map(\.id))
+			let gone = Set(self.sessions.filter { ($0.owner != nil || $0.run || $0.deleteAt != nil || $0.ephemeralUntil != nil) && !listed.contains($0.id) }.map(\.id))
 			if !gone.isEmpty { forget(Set(self.sessions.filter { gone.contains($0.id) || gone.contains($0.parentId ?? $0.id) }.map(\.id))) }
 			// The open session keeps the running state its own stream reports.
 			let merged = newSessions.map { row in
@@ -553,6 +604,7 @@ final class AppModel {
 				return row
 			}
 			if merged != self.sessions { self.sessions = merged }
+			for row in merged where row.owner != nil { followModel(of: row) }
 		}
 	}
 
@@ -685,7 +737,9 @@ final class AppModel {
 		guard let id = current.id, gone.contains(id) else { return }
 		// The window stays where it is: the session may have been deleted from the list while the calendar shows.
 		let was = place
-		if let parent = shown?.parentId, sessions.contains(where: { $0.id == parent }) { open(parent, history: false) } else { open(nil, projectId: shown?.projectId, history: false) }
+		if let parent = shown?.parentId, sessions.contains(where: { $0.id == parent }) { open(parent, history: false) } else {
+			open(nil, projectId: projects.contains { $0.id == shown?.projectId } ? shown?.projectId : nil, history: false)
+		}
 		place = was
 	}
 
@@ -714,11 +768,33 @@ final class AppModel {
 		sessions[index].ephemeralUntil = item.ephemeralUntil
 	}
 
+	// Everything about a coworker's session is theirs to change, so the list's word replaces what is here. The open one
+	// keeps the running state its own stream reports.
+	private func mergeShared(_ item: SessionRow, at index: Int) -> Bool {
+		var item = item
+		if item.id == current.id { item.running = sessions[index].running }
+		guard item != sessions[index] else { return false }
+		sessions[index] = item
+		followModel(of: item)
+		return true
+	}
+
+	private func followModel(of row: SessionRow) {
+		guard let session = opened[row.id] else { return }
+		if let model = row.model, session.model != model { session.model = model }
+		if let effort = row.effort, session.effort != effort { session.effort = effort }
+	}
+
 	private func refreshActivity() async {
 		let before = sessions
-		guard let fresh = try? await api.get(Self.sessionsPath, as: [SessionRow].self) else { return }
+		guard let fresh = try? await listSessions() else { return }
 		for item in fresh {
 			guard let index = sessions.firstIndex(where: { $0.id == item.id }) else { continue }
+			// A coworker's session finishing is their news.
+			if item.owner != nil {
+				_ = mergeShared(item, at: index)
+				continue
+			}
 			mergeDeadlines(item, at: index, before: before)
 			guard item.id != current.id else { continue }
 			let was = sessions[index].running

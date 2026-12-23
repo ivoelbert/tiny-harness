@@ -91,8 +91,15 @@ Every session is listed in its project, in the order they started, whoever start
 
 - **A grey mark at the end of the row names the origin**: a calendar for a schedule's run, Slack's own mark for a Slack thread. The person's sessions have none, because theirs is the usual case. The mark is grey, since an origin is neither the person, the agent at work, nor something that acts.
 - **The mark is last, after the running shape**, so it holds its column while the shape comes and goes. It stays when the session is kept.
+- **A coworker's session ends in their initial**, in a small grey circle (`.person-mark`, `PersonMark`). It is grey because blue is the person reading. Their shared sessions stand among one's own, in the same order. In a conversation, someone else's message has their name under it.
 - **A run also shows when it started**, because the runs of one schedule share a name: the time today, the date before that.
 - **What goes by itself says so** in the row's tooltip and over the composer, beside Keep session.
+
+## Sharing
+
+- **Sharing shows only where it means something**: in a project with other people. Alone in a project, nobody sees the words.
+- **Private is the default and the switch is in plain sight.** Share sits in a session's header, with what it means under the switch. A schedule has the same switch on its card, in its sheet and in its form.
+- **What only the owner can do is left out for others**, not greyed out. A card that waits for the owner says who can answer it.
 
 ## Motion
 
@@ -109,7 +116,8 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
 - `public/app.js` ties the page together: sign-in, the account, the session list, and the composer. The other modules each own one part:
   - `transcript.js` draws a session's events, with `markdown.js` for replies and `code.js` for the colors in code.
   - `schedules.js` draws the calendar, a schedule and its runs, and the card of a proposed schedule.
-  - `connections.js` holds MCP servers.
+  - `connections.js` holds MCP servers, and those a project suggests.
+  - `people.js` holds who is in a project.
   - `plans.js` connects AI providers and shows each plan’s usage.
   - `settings.js` holds Settings, and `microphones.js` the microphone chosen there.
   - `ui.js` has the small shared pieces.

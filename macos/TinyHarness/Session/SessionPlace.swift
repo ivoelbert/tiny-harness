@@ -33,7 +33,7 @@ struct SessionPlace: View {
 				}
 				if let error = session.checkoutError { CheckoutError(session: session, text: error) }
 				if session.ready && !session.queued.isEmpty { QueuedMessages(session: session) }
-				if session.models.isEmpty {
+				if session.models.isEmpty && session.host == nil {
 					Text(session.id == nil ? "No models are available for this account." : "\(session.modelName) is no longer available. This session is read-only.")
 						.font(.ui(13)).foregroundStyle(Th.ink2).padding(16)
 				} else if !(session.id == nil && project?.archived == true) { Composer(session: session) }
@@ -51,6 +51,9 @@ struct SessionPlace: View {
 						.help(mac == .starting ? "Cloud Mac starting" : "Show Mac desktop")
 						.accessibilityIdentifier("session-mac")
 				}
+			}
+			if let row, row.owner != nil || (parent == nil && row.deleteAt == nil && project?.isTeam == true) {
+				ToolbarItem(placement: .primaryAction) { ShareButton(row: row, project: project) }
 			}
 			ToolbarItem(placement: .primaryAction) {
 				if let row {
@@ -79,6 +82,63 @@ struct SessionPlace: View {
 	}
 }
 
+// Who can open the session. It shows where sharing means something: on the person's own session in a project with
+// other people, and on a coworker's, where it names them.
+private struct ShareButton: View {
+	@Environment(AppModel.self) private var app
+	let row: SessionRow
+	let project: Project?
+	@State private var open = false
+	@State private var copied = false
+
+	var body: some View {
+		let words = row.owner?.name ?? (row.shared ? "Shared" : "Share")
+		Button { open.toggle() } label: {
+			let label = Label(words, systemImage: row.shared ? "person.2.fill" : "person.2")
+			// A phone's bar has no room for the word beside the session's name.
+			if Th.phone { label.labelStyle(.iconOnly) } else { label.labelStyle(.titleAndIcon) }
+		}
+		.help(row.owner.map { "\($0.name)’s session" } ?? (row.shared ? "Shared with \(project?.name ?? "")" : "Only you can see this session"))
+		.accessibilityLabel(row.owner.map { "\($0.name)’s session" } ?? words)
+		.accessibilityIdentifier("share")
+		.popover(isPresented: $open, arrowEdge: .bottom) {
+			VStack(alignment: .leading, spacing: 0) {
+				if let owner = row.owner {
+					hint("Messages here run on \(owner.name)’s plan and connections. Fork a reply to continue in your own session.").padding(.top, 8)
+				} else {
+					Toggle(isOn: Binding { row.shared } set: { on in Task { await app.setShared(row.id, on) } }) {
+						Text("Share with \(project?.name ?? "project")").lineLimit(1).truncationMode(.middle)
+					}
+					.toggleStyle(.paper(row: true))
+					.disabled(app.filing.contains(row.id))
+					.accessibilityIdentifier("share-switch")
+					hint("Members can read this whole conversation and its files, send messages, stop it and fork it. It runs on your plan and connections.")
+				}
+				MenuRule()
+				Button {
+					Clipboard.copy(URL(string: "/s/\(row.id)", relativeTo: app.api.base)!.absoluteString)
+					copied = true
+				} label: {
+					HStack(spacing: 8) {
+						Icon(name: copied ? "check" : "copy")
+						Text(copied ? "Copied" : "Copy session link")
+						Spacer(minLength: 0)
+					}
+				}
+				.buttonStyle(.menuRow)
+			}
+			.paperMenu()
+			.presentationCompactAdaptation(.popover)
+			.onDisappear { copied = false }
+		}
+	}
+
+	private func hint(_ text: String) -> some View {
+		Text(text).font(.ui(11.5)).foregroundStyle(Th.ink3).fixedSize(horizontal: false, vertical: true)
+			.padding(.horizontal, 10).padding(.top, 2).padding(.bottom, 8)
+	}
+}
+
 // Where the session came from, and Keep while it would go by itself. A thread can keep the family too. Only the linked
 // session can send an update back to Slack.
 private struct OriginContext: View {
@@ -87,7 +147,7 @@ private struct OriginContext: View {
 	let link: URL?
 
 	var body: some View {
-		let hint = Text("Your messages here are private. Say “report this to Slack” to share an update.")
+		let hint = Text("Messages here aren’t posted to Slack. Ask “report this to Slack” to post an update.")
 		VStack(alignment: .leading, spacing: 2) {
 			HStack(spacing: 10) {
 				if let link {
@@ -99,8 +159,10 @@ private struct OriginContext: View {
 				if root.expires {
 					Text(root.run ? "Scheduled run · Deleted after 20 newer runs" : "Expires after 7 idle days").help(root.help)
 					Spacer(minLength: 0)
-					Button("Keep session") { Task { await app.keep(root.id) } }
-						.buttonStyle(.paper(.plain, height: Th.chip)).fixedSize().disabled(app.filing.contains(root.id))
+					if root.owner == nil {
+						Button("Keep session") { Task { await app.keep(root.id) } }
+							.buttonStyle(.paper(.plain, height: Th.chip)).fixedSize().disabled(app.filing.contains(root.id))
+					}
 				} else { hint }
 			}
 			if root.expires && link != nil { hint }

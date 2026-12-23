@@ -76,7 +76,8 @@ struct Item: Identifiable, Equatable {
 	var macRequest: MacRequest?
 	// Messages between a session and a thread are not the person's, so they are not set in their blue.
 	var fromAgent = false
-	// The message went out as the one before it did, so its model and effort go without saying.
+	// The model and effort it went out with. When the message before it had the same, they go without saying.
+	var choice = ""
 	var usual = false
 	// Arrived while the person watched, so it animates in. History drawn while the session loads appears whole.
 	var fresh = false
@@ -109,6 +110,8 @@ struct QueuedMessage: Identifiable {
 	let previews: [Picture]
 	let meta: String
 	let fromAgent: Bool
+	// In a coworker's session, a person takes back only their own messages.
+	var removable = true
 	var cancelling = false
 }
 
@@ -203,6 +206,9 @@ final class SessionModel {
 
 	var showStatus: Bool { running && ready }
 	var hasDraft: Bool { !draftImages.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+	// The coworker who shared this session, or nil in the person's own. Their plan and connections run it, and only
+	// they change its settings or answer what its agent asks for.
+	var host: Person? { app?.sessions.first { $0.id == id }?.owner }
 	var provider: ModelProvider? { app?.provider(for: model) }
 	var plan: Plan? { provider?.plan }
 	var planUnavailable: Bool { plan == nil }
@@ -213,7 +219,7 @@ final class SessionModel {
 	var modelName: String { app?.modelName(model) ?? model }
 	var models: [ModelOption] {
 		if id == nil { return app?.newSessionModels ?? [] }
-		return provider?.models ?? []
+		return (provider?.models ?? []).filter { host == nil || $0.value == model }
 	}
 
 	init(id: String?, projectId: String?, model: String, effort: String, app: AppModel) {
@@ -293,11 +299,8 @@ final class SessionModel {
 				if Task.isCancelled { return }
 				if case .failure(let error) = result {
 					if error is SignedOut { return }
-					// The session was deleted, here or on another device.
-					if (error as? APIError)?.code == "404" {
-						if app.current === self { app.open(nil, projectId: self.projectId) }
-						return
-					}
+					// The session was deleted, here or on another device, or a coworker stopped sharing it.
+					if (error as? APIError)?.code == "404" { return app.lost(id) }
 				} else { delay = 0.5 }
 				try? await Task.sleep(for: .seconds(delay))
 				delay = min(delay * 2, 8)
@@ -366,7 +369,8 @@ final class SessionModel {
 			guard let id = event["id"] as? String, let text = event["text"] as? String, !queued.contains(where: { $0.id == id }) else { break }
 			let previews = Self.previews(event)
 			let meta = app?.meta(event["model"] as? String, event["effort"] as? String) ?? ""
-			queued.append(QueuedMessage(id: id, text: text, previews: previews, meta: meta, fromAgent: event["agent"] as? Bool == true))
+			queued.append(QueuedMessage(id: id, text: text, previews: previews, meta: meta, fromAgent: event["agent"] as? Bool == true,
+				removable: host == nil || (event["by"] as? [String: Any])?["id"] as? String == app?.me?.id))
 		case "harness.unqueued":
 			if let id = event["id"] as? String { queued.removeAll { $0.id == id } }
 		case "harness.followup":
@@ -399,6 +403,7 @@ final class SessionModel {
 			}
 		case "harness.usage", "rate_limit_event":
 			// Older events have no provider. Only those inherit the session's plan.
+			guard host == nil else { break }
 			let source = event["provider"] == nil ? plan : (event["provider"] as? String).flatMap(Plan.init(rawValue:))
 			if let source { app?.showUsage(event["rate_limit_info"] as? [String: Any], for: source, at: at) }
 		case "system":
@@ -440,10 +445,11 @@ final class SessionModel {
 			item.proposal = ProposalInfo(
 				schedule: schedule, proposal: proposal, change: event["change"] as? Bool ?? false,
 				name: event["name"] as? String ?? "", when: event["when"] as? String ?? "", prompt: event["prompt"] as? String ?? "",
-				model: event["model"] as? String, effort: event["effort"] as? String
+				model: event["model"] as? String, effort: event["effort"] as? String,
+				projectId: event["projectId"] as? String, shared: event["shared"] as? Bool ?? false
 			)
 			items.append(item)
-			app?.schedules.proposed(proposal, live: ready)
+			if host == nil { app?.schedules.proposed(proposal, live: ready) }
 		case "harness.schedule_answer":
 			if let proposal = event["proposal"] as? String { app?.schedules.settle(proposal, started: event["started"] as? Bool ?? false, live: ready) }
 		case "harness.secret":
@@ -502,9 +508,9 @@ final class SessionModel {
 				let index = items.lastIndex(where: { $0.turn == turn }) else { break }
 			items[index].savedUntil = Date(timeIntervalSince1970: until / 1000)
 		case "harness.mac":
-			if !replay { mac = (event["state"] as? String).flatMap(MacState.init(rawValue:)) }
+			if !replay && host == nil { mac = (event["state"] as? String).flatMap(MacState.init(rawValue:)) }
 		case "harness.caught_up":
-			mac = (event["mac"] as? String).flatMap(MacState.init(rawValue:))
+			mac = host == nil ? (event["mac"] as? String).flatMap(MacState.init(rawValue:)) : nil
 			if sent == nil { setRunning(event["running"] as? Bool ?? false) }
 			if !running { settlePending(); summary = nil }
 			else if startedAt == nil { startedAt = Date() }
@@ -677,8 +683,15 @@ final class SessionModel {
 		guard let app, let id, provider?.forks == true, forking == nil else { return }
 		forking = turn
 		defer { forking = nil }
+		var body: [String: Any] = ["turn": turn]
+		if host != nil {
+			// The copy runs on this person's own plan: the same model when they have it, or the one they start with.
+			let model = connected ? self.model : app.startingModel(projectId)
+			body["model"] = model
+			body["effort"] = app.adjustedEffort(effort, for: model)
+		}
 		do {
-			let data = try await app.api.call("POST", "/sessions/\(id)/fork", ["turn": turn])
+			let data = try await app.api.call("POST", "/sessions/\(id)/fork", body)
 			let row = try JSONDecoder().decode(SessionRow.self, from: data)
 			guard app.sessions.contains(where: { $0.id == id }) else { return }
 			if !app.sessions.contains(where: { $0.id == row.id }) { app.sessions.insert(row, at: 0) }
@@ -709,7 +722,7 @@ final class SessionModel {
 		}
 	}
 
-	private var lastMeta: String? { items.last { $0.kind == .user && !$0.fromAgent }?.meta }
+	private var lastChoice: String? { items.last { $0.kind == .user && !$0.fromAgent }?.choice }
 
 	// Returns true only when this event confirms the message that started the local timer.
 	private func showMessage(_ event: [String: Any], followupId: String?) -> Bool {
@@ -734,12 +747,20 @@ final class SessionModel {
 			sender = thread ? "Sent by its session’s agent" : "Resumed after waiting for threads"
 		}
 		else if event["scheduled"] as? Bool == true { sender = "Sent by its schedule" }
-		let meta = app?.meta(event["model"] as? String, event["effort"] as? String) ?? ""
-		var item = make(.user, text: text, meta: [sender, meta].filter { !$0.isEmpty }.joined(separator: " · "))
+		let choice = app?.meta(event["model"] as? String, event["effort"] as? String) ?? ""
+		// Someone else's message carries their name. One without a name is from the session's owner.
+		var person: String?
+		if sender.isEmpty {
+			if let by = event["by"] as? [String: Any] { person = by["id"] as? String == app?.me?.id ? nil : by["name"] as? String }
+			else { person = host?.name }
+		}
+		let said = sender.isEmpty && choice == lastChoice
+		var item = make(.user, text: text, meta: [person ?? sender, person != nil && said ? "" : choice].filter { !$0.isEmpty }.joined(separator: " · "))
+		item.choice = choice
 		item.previews = previews
 		item.followupId = followupId
 		item.fromAgent = agent
-		item.usual = sender.isEmpty && item.meta == lastMeta
+		item.usual = said && person == nil
 		items.append(item)
 		return false
 	}
@@ -754,8 +775,12 @@ final class SessionModel {
 	}
 
 	func send() async {
-		guard let app, let plan, hasDraft, !dictating, ready, !sending, !stopping, app.archive(for: id) == nil else { return }
-		guard connected else { app.sheet = .plan(plan); return }
+		guard let app, hasDraft, !dictating, ready, !sending, !stopping, app.archive(for: id) == nil else { return }
+		// A shared session runs on its owner's plan, so only one's own needs one.
+		if host == nil {
+			guard let plan else { return }
+			guard connected else { app.sheet = .plan(plan); return }
+		}
 		if !draftImages.isEmpty && provider?.images != true { return app.report("This model doesn’t accept images. Remove the images or choose another model.") }
 		let followupId = running ? UUID().uuidString : nil
 		let text = draft
@@ -774,7 +799,8 @@ final class SessionModel {
 		var shown = make(.user, text: text, meta: app.meta(model, effort))
 		shown.previews = previews
 		shown.followupId = followupId
-		shown.usual = shown.meta == lastMeta
+		shown.choice = shown.meta
+		shown.usual = shown.choice == lastChoice
 		items.append(shown)
 		if followupId == nil {
 			status = branch == nil ? "Starting" : "Preparing workspace"
@@ -831,7 +857,7 @@ final class SessionModel {
 			draftImages.insert(contentsOf: images, at: 0)
 			let code = (error as? APIError)?.code
 			if code == "checkout" { checkoutError = error.localizedDescription }
-			if code == "\(plan.rawValue)-missing", app.current === self { app.planEnded(plan) }
+			if let plan, code == "\(plan.rawValue)-missing", app.current === self { app.planEnded(plan) }
 			else if code != "checkout" || app.current !== self { app.report(error) }
 		}
 	}

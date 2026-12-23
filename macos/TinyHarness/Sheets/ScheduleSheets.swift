@@ -18,8 +18,11 @@ struct ScheduleSheet: View {
 			if let schedule, let settings = schedule.settings { page(schedule, settings) } else { Color.clear.frame(width: 520, height: 200) }
 		}
 		.toolbar {
-			ToolbarItem(placement: .sheetAside) { Button("Delete…", role: .destructive) { Task { await schedules.delete(id) } } }
-			ToolbarItem(placement: .cancellationAction) { Button("Edit…") { editing = true } }
+			// A coworker's schedule is theirs to change.
+			if schedule?.owner == nil {
+				ToolbarItem(placement: .sheetAside) { Button("Delete…", role: .destructive) { Task { await schedules.delete(id) } } }
+				ToolbarItem(placement: .cancellationAction) { Button("Edit…") { editing = true } }
+			}
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}
 		.sheet(isPresented: $editing) {
@@ -42,22 +45,33 @@ struct ScheduleSheet: View {
 		let schedules = app.schedules!
 		let meta = app.meta(settings.model, settings.effort)
 		// The timezone is named only when the schedule keeps another one than the person is in.
-		let facts = [settings.when, Times.elsewhere(settings.timezone) ? Times.zoneName(settings.timezone) : nil, app.projectName(settings.projectId), meta]
+		let mine = schedule.owner == nil
+		let team = app.projects.first { $0.id == settings.projectId && $0.isTeam }
+		let facts = [schedule.owner.map { "\($0.name)’s" }, settings.when, Times.elsewhere(settings.timezone) ? Times.zoneName(settings.timezone) : nil, app.projectName(settings.projectId), meta]
 		return SheetPage(title: settings.name, lede: facts.compactMap { $0 }.joined(separator: " · "), width: 520) {
 			Section {
-				if schedule.elapsed != true {
+				if mine, let team {
+					Toggle(isOn: Binding { settings.shared == true } set: { on in Task { await schedules.setShared(id, on) } }) {
+						Text("Share with \(team.name)")
+						Text(settings.shared == true ? "Members can see this schedule and open its runs." : "Only you can see this schedule and its runs.")
+					}
+					.accessibilityIdentifier("schedule-shared")
+				}
+				if mine && schedule.elapsed != true {
 					Toggle("Run on its schedule", isOn: Binding { settings.on } set: { on in Task { await schedules.setOn(id, on) } })
 				}
 				LabeledContent(settings.on && schedule.next != nil ? "Next run" : "Runs", value: settings.on && schedule.next != nil ? Times.when(schedule.next ?? 0) : schedules.next(schedule)) 
-				LabeledContent("Start a run now") {
-					Button("Run Now") {
-						starting = true
-						Task {
-							await schedules.run(id)
-							starting = false
+				if mine {
+					LabeledContent("Start a run now") {
+						Button("Run Now") {
+							starting = true
+							Task {
+								await schedules.run(id)
+								starting = false
+							}
 						}
+						.disabled(starting)
 					}
-					.disabled(starting)
 				}
 			}
 			// What the agent asked to change, which the person answers here too.
@@ -165,6 +179,13 @@ private struct ScheduleEditor: View {
 				Picker("Project", selection: $form.projectId) {
 					Text("No Project").tag("")
 					ForEach(projects) { Text($0.name).tag($0.id) }
+				}
+				if let team = form.team {
+					Toggle(isOn: $form.shared) {
+						Text("Share with \(team.name)")
+						Text(form.shared ? "Members can see this schedule and open its runs." : "Only you can see this schedule and its runs.")
+					}
+					.accessibilityIdentifier("schedule-share")
 				}
 			}
 			Section {

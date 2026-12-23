@@ -35,6 +35,8 @@ struct SecretCard: View {
 						Circle().fill(Th.blueMark).frame(width: 7, height: 7)
 						Text(answer == .delete ? "Deleted" : answer == .ephemeral ? "Shared until sleep" : "Saved").font(.ui(12.5, .medium)).foregroundStyle(Th.blueMark)
 					}
+				} else if let host = session.host {
+					Text("\(host.name) can answer this").font(.ui(12.5)).foregroundStyle(Th.ink3)
 				} else {
 					if info.remove {
 						Button("Delete secret…") { respond(.delete) }.buttonStyle(.paper(.danger, height: Th.row))

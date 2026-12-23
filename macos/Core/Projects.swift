@@ -59,6 +59,57 @@ extension AppModel {
 	}
 }
 
+// ---- The people in a project ----
+
+extension AppModel {
+	// Its owner adds someone who already uses this tiny-harness, by the address they sign in with.
+	func addPerson(_ email: String, to project: String) async throws {
+		let answer = try await api.call("POST", "/projects/\(project)/members", ["email": email.trimmingCharacters(in: .whitespacesAndNewlines)])
+		let saved = try JSONDecoder().decode(Project.self, from: answer)
+		if let index = projects.firstIndex(where: { $0.id == saved.id }) { projects[index] = saved }
+	}
+
+	// The owner removes someone, or a member leaves. Answers whether it happened, because it asks first.
+	func removePerson(_ person: Person, from project: Project) async throws -> Bool {
+		let leaving = project.owner != nil
+		let sure = await Platform.confirm(Question(
+			title: leaving ? "Leave \(project.name)?" : "Remove \(person.name)?",
+			message: leaving
+				? "Your sessions stay yours, private and outside the project. Work that is running stops, and your schedules in this project turn off."
+				: "\(person.name) loses this project and everything shared in it. Their own sessions stay theirs, outside the project.",
+			confirm: leaving ? "Leave Project" : "Remove"
+		))
+		guard sure else { return false }
+		try await api.call("DELETE", "/projects/\(project.id)/members/\(person.id)")
+		if leaving { await left(project.id) }
+		else if let index = projects.firstIndex(where: { $0.id == project.id }) { projects[index].members.removeAll { $0.id == person.id } }
+		return true
+	}
+
+	// The project goes with what coworkers shared in it. The person's own sessions stay, outside it.
+	private func left(_ project: String) async {
+		if current.id == nil && current.projectId == project {
+			let was = place
+			open(nil, history: false)
+			place = was
+		}
+		projects.removeAll { $0.id == project }
+		if place == .project(project) { place = .projects }
+		forget(Set(sessions.filter { $0.projectId == project && $0.owner != nil }.map(\.id)))
+		unfile(project)
+		mcp.byProject[project] = nil
+		await refresh()
+	}
+
+	// Suggests connections to everyone in a project. Each person's default model is their own, so it stays out.
+	func suggest(_ suggested: [Suggestion], in project: Project) async throws {
+		var fields = project.fields
+		fields["defaultModel"] = nil
+		fields["suggested"] = suggested.map(\.json)
+		_ = try await saveProject(project, fields)
+	}
+}
+
 // Choosing a GitHub repository for a project, as the page's picker does (public/projects.js): the person's own
 // repositories, a page at a time, filtered as they type; public repositories by name on request; and, without a
 // GitHub sign-in, a way to connect one. Each platform draws `lines` in its own list.

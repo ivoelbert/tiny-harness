@@ -10,6 +10,16 @@ import ImageIO
 let DEFAULT_SERVER = URL(string: "https://tiny-harness.ivo-elbert1.workers.dev")!
 
 struct Profile: Decodable { var name: String; var email: String; var avatar: String? }
+// Someone in a shared project (src/sharing.ts). Only a project's members come with an address.
+struct Person: Decodable, Identifiable, Hashable { let id: String; let name: String; var email: String? }
+// A connection a project suggests, which each person makes with an account of their own. `name` is the server's key.
+struct Suggestion: Decodable, Identifiable, Hashable {
+	let title: String
+	let url: String
+	let name: String
+	var id: String { name }
+	var json: [String: Any] { ["title": title, "url": url] }
+}
 
 // The sign-in flows this client knows. The Worker supplies the offers, in order, and everything about their models.
 enum Plan: String, CodingKey { case claude, gemini, codex }
@@ -36,6 +46,7 @@ struct ModelProvider: Decodable, Identifiable {
 
 struct PlanInfo: Decodable { var state: String; var connectedAt: Double?; var expiresAt: Double? }
 struct Me: Decodable {
+	let id: String?
 	var profile: Profile?
 	let providers: [ModelProvider]
 	private var connections: [Plan: PlanInfo] = [:]
@@ -43,9 +54,10 @@ struct Me: Decodable {
 	let billing: Bool?
 	let mac: Bool?
 
-	private enum CodingKeys: CodingKey { case profile, providers, billing, mac, admin }
+	private enum CodingKeys: CodingKey { case id, profile, providers, billing, mac, admin }
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)
+		id = try c.decodeIfPresent(String.self, forKey: .id)
 		profile = try c.decodeIfPresent(Profile.self, forKey: .profile)
 		admin = try c.decodeIfPresent(Bool.self, forKey: .admin)
 		billing = try c.decodeIfPresent(Bool.self, forKey: .billing)
@@ -136,6 +148,10 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 	// A Slack question expires after seven idle days. Keeping it leaves the thread linked.
 	var ephemeralUntil: Double?
 	let slackThread: URL?
+	// Whether the people in its project can open it. A thread is shared with its session.
+	var shared: Bool
+	// Whose it is, when a coworker shared it. The person's own sessions name nobody.
+	let owner: Person?
 	// What started a session when the person did not. Theirs, and an agent's threads, have no mark.
 	enum Origin { case schedule, slack }
 	var origin: Origin? { scheduleId != nil ? .schedule : slackThread != nil || ephemeralUntil != nil ? .slack : nil }
@@ -164,10 +180,12 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 			url.scheme == "https", let host = url.host, host == "slack.com" || host.hasSuffix(".slack.com") {
 			slackThread = url
 		} else { slackThread = nil }
+		shared = try c.decodeIfPresent(Bool.self, forKey: .shared) ?? false
+		owner = try c.decodeIfPresent(Person.self, forKey: .owner)
 	}
 
 	private enum CodingKeys: String, CodingKey {
-		case id, title, createdAt, updatedAt, projectId, running, model, effort, scheduleId, run, parentId, deleteAt, ephemeralUntil, slackThread
+		case id, title, createdAt, updatedAt, projectId, running, model, effort, scheduleId, run, parentId, deleteAt, ephemeralUntil, slackThread, shared, owner
 	}
 }
 // A local date or a recurrence (src/schedules.ts). `at` is a 24-hour HH:MM in the schedule's timezone.
@@ -196,9 +214,11 @@ struct ScheduleSettings: Decodable, Equatable {
 	var model: String
 	var effort: String
 	var when: String
+	// Whether the project's people see it and can open its later runs.
+	var shared: Bool?
 
 	var json: [String: Any] {
-		["projectId": projectId.map { $0 as Any } ?? NSNull(), "name": name, "prompt": prompt, "repeat": `repeat`.json, "timezone": timezone, "on": on, "model": model, "effort": effort]
+		["projectId": projectId.map { $0 as Any } ?? NSNull(), "name": name, "prompt": prompt, "repeat": `repeat`.json, "timezone": timezone, "on": on, "model": model, "effort": effort, "shared": shared == true]
 	}
 }
 // A schedule as GET /api/schedules lists it (ScheduleInfo in src/registry.ts). One the agent proposed has no settings
@@ -210,6 +230,8 @@ struct Schedule: Decodable, Identifiable, Equatable {
 	var proposal: Proposal?
 	var next: Double?
 	var elapsed: Bool?
+	// Whose it is, when a coworker shared it. Only they change it.
+	var owner: Person?
 }
 // One run: "running", "done", "failed", "stopped", or "skipped", which is a run the harness did not start. `session`
 // is nil once the run's session is gone.
@@ -237,6 +259,12 @@ struct Project: Decodable, Identifiable, Hashable {
 	// New sessions read the repository with the person's own GitHub sign-in (src/projects.ts). Archiving or restoring
 	// sends the whole project back, so it must keep this as it was. A fixture written before it existed has none.
 	var accountCheckout = false
+	// Whose project it is when it is someone else's, and the people its owner added.
+	var owner: Person?
+	var members: [Person] = []
+	var suggested: [Suggestion] = []
+	// Whether anyone else is in it, which is when sharing something with it means anything.
+	var isTeam: Bool { owner != nil || !members.isEmpty }
 
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -249,9 +277,12 @@ struct Project: Decodable, Identifiable, Hashable {
 		machine = try c.decodeIfPresent(String.self, forKey: .machine) ?? Self.defaultMachine
 		mac = try c.decodeIfPresent(Bool.self, forKey: .mac)
 		accountCheckout = try c.decodeIfPresent(Bool.self, forKey: .accountCheckout) ?? false
+		owner = try c.decodeIfPresent(Person.self, forKey: .owner)
+		members = try c.decodeIfPresent([Person].self, forKey: .members) ?? []
+		suggested = try c.decodeIfPresent([Suggestion].self, forKey: .suggested) ?? []
 	}
 
-	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, defaultModel, machine, mac, accountCheckout }
+	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, defaultModel, machine, mac, accountCheckout, owner, members, suggested }
 }
 struct ProviderInfo: Decodable, Identifiable { let id: String; let title: String }
 // An MCP server as GET /api/mcp lists it (McpServerInfo in src/mcp.ts). `name` is the key the agent calls it by.

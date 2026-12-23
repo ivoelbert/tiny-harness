@@ -12,6 +12,7 @@ import { describe, nextAfter, occurrences, PAST_DATE, validTimezone, type RunInf
 import type { SecretChange, SecretInfo, SecretProposal, StoredSecret } from "./secrets";
 import type { Connections } from "./session";
 import { SESSION_MS, randomToken, sha256, type Identity } from "./signin";
+import { sharedSessions, type Person, type SharedSession } from "./sharing";
 import type { NewThread, ThreadMessage } from "./threads";
 import { TITLE_LENGTH } from "./title";
 import { seal, unseal } from "./vault";
@@ -19,12 +20,13 @@ import { seal, unseal } from "./vault";
 // `scheduleId` names the schedule that started a session. `run` is true until the person writes in it, keeps it or
 // archives it: until then it goes when its schedule does, and only the schedule's newest runs are kept.
 // `parentId` names the session whose agent started this one as a thread. A thread is filed under that session.
+// `shared` lets the project's members read a session, write in it and fork it. Threads follow their session.
 // Slack sessions stay writable while ephemeral. Keeping one removes its deadline, not its thread link.
-export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean; parentId: string | null; deleteAt?: number; ephemeralUntil?: number; slackThread?: string };
+export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean; parentId: string | null; deleteAt?: number; ephemeralUntil?: number; slackThread?: string; shared?: true };
 export type Profile = { name: string; email: string; provider: Identity["provider"]; avatar: string | null };
 type PlanState = { state: string; connectedAt: number; expiresAt?: number } | null;
 
-type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number; parent_id: string | null; delete_at: number | null; ephemeral_until: number | null; slack_thread: string | null };
+type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number; parent_id: string | null; delete_at: number | null; ephemeral_until: number | null; slack_thread: string | null; shared: number };
 type McpRow = { requires_oauth: number; name: string; title: string | null; url: string; header_names: string; tools: string | null };
 // `app` and `scope` are set for a built-in server. Every method that may use the deployment's OAuth apps
 // takes them from its caller as `apps`; see appsOf() for why the Registry does not read them itself.
@@ -42,6 +44,7 @@ type ScheduleRow = { id: string; settings: string | null; proposal: string | nul
 // A proposal as stored. `session` is the Durable Object ID of the session whose agent made it, which is told the answer.
 type Proposal = { id: string; at: number; session: string; settings: ScheduleSettings };
 type SecretRequest = { request: string; projectId: string; projectName: string; version: string | null; remove: boolean; ephemeral?: boolean; at: number };
+type SecretAccess = { error: string; secrets?: undefined; card?: undefined } | { error?: undefined; secrets?: SecretInfo[]; card?: Omit<SecretRequest, "at"> & { name: string; reason: string } };
 type RunRow = { id: number; schedule_id: string; at: number; state: RunState; session_id: string | null; reason: string | null; started_at: number | null; ended_at: number | null; live: string | null };
 
 const HOUR_MS = 3_600_000;
@@ -65,7 +68,7 @@ const shown = (settings: ScheduleSettings): Shown => ({ ...settings, when: descr
 const info = (row: Row): SessionInfo => ({
 	id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at, projectId: row.project_id, running: Boolean(row.running),
 	deleteAt: row.delete_at ?? undefined,
-	ephemeralUntil: row.ephemeral_until ?? undefined, slackThread: row.slack_thread ?? undefined,
+	ephemeralUntil: row.ephemeral_until ?? undefined, slackThread: row.slack_thread ?? undefined, ...(row.shared && { shared: true as const }),
 	scheduleId: row.schedule_id, run: Boolean(row.run), parentId: row.parent_id, ...(row.preferences && JSON.parse(row.preferences)),
 });
 
@@ -98,6 +101,7 @@ export class Registry extends DurableObject<Env> {
 		if (!columns.includes("delete_at")) this.sql.exec("ALTER TABLE sessions ADD COLUMN delete_at INTEGER");
 		if (!columns.includes("ephemeral_until")) this.sql.exec("ALTER TABLE sessions ADD COLUMN ephemeral_until INTEGER");
 		if (!columns.includes("slack_thread")) this.sql.exec("ALTER TABLE sessions ADD COLUMN slack_thread TEXT");
+		if (!columns.includes("shared")) this.sql.exec("ALTER TABLE sessions ADD COLUMN shared INTEGER NOT NULL DEFAULT 0");
 		this.sql.exec("CREATE INDEX IF NOT EXISTS ephemeral_expiry ON sessions (ephemeral_until) WHERE ephemeral_until IS NOT NULL");
 		this.sql.exec("CREATE INDEX IF NOT EXISTS archive_expiry ON sessions (delete_at) WHERE delete_at IS NOT NULL");
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS handoffs (
@@ -275,14 +279,17 @@ export class Registry extends DurableObject<Env> {
 		const builders = new Set(projects.filter(p => p.repo).map(builderKey));
 		for (const [key] of kv.list({ prefix: "builder:" })) builders.add(key.slice("builder:".length));
 		for (const key of builders) await this.env.SESSION.getByName(builderName(user, key)).erase(user);
-		for (const team of this.slackTeams()) await this.env.SLACK.getByName(team).disconnect(user);
+		for (const team of this.slackTeams()) await this.env.SLACK.getByName(team).disconnect(user, projects.filter(p => !p.owner && !p.members?.length).map(p => p.id));
 		for (const { id } of PROVIDERS) await privateHome(this.env, id).getByName(user).disconnect();
 		// Keep each locator until its RPC succeeds. An interruption leaves a smaller inventory to retry.
 		for (const { id } of this.sql.exec<{ id: string }>("SELECT id FROM sessions ORDER BY parent_id IS NULL").toArray()) {
 			await this.env.SESSION.getByName(id).erase(user);
 			this.remove(id);
 		}
-		for (const { id } of projects) await this.env.REGISTRY.getByName(connectionRegistry(user, id)).eraseData();
+		for (const id of new Set([...projects.map(p => p.id), ...Array.from(kv.list({ prefix: "left:" }), ([key]) => key.slice(5))])) {
+			await this.env.REGISTRY.getByName(connectionRegistry(user, id)).eraseData();
+			await this.handOver(user, id);
+		}
 		await this.eraseData();
 	}
 
@@ -382,25 +389,230 @@ export class Registry extends DurableObject<Env> {
 		if (this.ctx.storage.kv.get("erased")) return [];
 		return this.sql.exec<{ settings: string }>("SELECT settings FROM projects ORDER BY rowid").toArray().map((row) => {
 			// Only projects that already opted into GitHub keep authenticated checkout on upgrade.
-			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, mac } = JSON.parse(row.settings);
-			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, mac };
+			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, mac, suggested, members, owner } = JSON.parse(row.settings);
+			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, mac, ...(suggested?.length && { suggested }), ...(members?.length && { members }), ...(owner && { owner }) };
 		});
 	}
 
 	saveProject(id: string | null, settings: Omit<Project, "id">): Project | { error: string } {
 		if (this.ctx.storage.kv.get("revoked") || this.ctx.storage.kv.get("erased")) return { error: "This account no longer has access." };
+		return this.writeProject(id, settings);
+	}
+
+	private writeProject(id: string | null, { owner: _owner, members: _members, ...settings }: Omit<Project, "id">): Project | { error: string } {
 		const projects = this.projects();
 		if (id && !projects.some((project) => project.id === id)) return { error: "No such project." };
 		const others = projects.filter((project) => project.id !== id);
-		if (others.some((project) => project.name.toLowerCase() === settings.name.toLowerCase())) return { error: "You already have a project with that name." };
+		// A shared project can arrive with a name this account already uses.
+		if (settings.name !== projects.find(p => p.id === id)?.name && others.some((project) => project.name.toLowerCase() === settings.name.toLowerCase())) return { error: "You already have a project with that name." };
 		// Older clients omit newer settings even when changing only a project's name.
 		const previous = projects.find((p) => p.id === id);
 		if (previous?.repo && (previous.repo !== settings.repo || previous.accountCheckout !== settings.accountCheckout)) {
 			this.ctx.storage.kv.put("builder:" + builderKey(previous), true);
 		}
-		const project = { defaultModel: previous?.defaultModel, machine: previous?.machine, mac: previous?.mac, ...settings, id: id ?? crypto.randomUUID() };
+		const project = { defaultModel: previous?.defaultModel, machine: previous?.machine, mac: previous?.mac, suggested: previous?.suggested, ...settings,
+			members: previous?.members, vault: id ? this.projectVault(id) : undefined, id: id ?? crypto.randomUUID() };
 		this.sql.exec("INSERT INTO projects VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings", project.id, JSON.stringify(project));
 		return project;
+	}
+
+	// ---- Sharing a project ----
+
+	// Set only when a project changed owners: the account its secrets are still sealed for.
+	private projectVault(id: string): string | undefined {
+		const [row] = this.sql.exec<{ settings: string }>("SELECT settings FROM projects WHERE id = ?", id).toArray();
+		return row && JSON.parse(row.settings).vault;
+	}
+
+	private storeProject(project: Project & { vault?: string }) {
+		this.sql.exec("INSERT INTO projects VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings", project.id, JSON.stringify(project));
+	}
+
+	// Another account's registry, when it owns this project.
+	private host(project: string) {
+		const owner = this.projects().find(p => p.id === project)?.owner;
+		return owner && this.env.REGISTRY.getByName(owner.id);
+	}
+
+	// Asked of the owner's registry. Everyone in the project, or nobody when `caller` is not one of them.
+	people(id: string, host: string, caller: string): Person[] {
+		const project = this.projects().find(p => p.id === id && !p.owner);
+		if (!project || (caller !== host && !project.members?.some(m => m.id === caller))) return [];
+		return [{ id: host, name: this.profile()?.name ?? "Owner" }, ...project.members?.map(({ id, name }) => ({ id, name })) ?? []];
+	}
+
+	// Members change what they share. The default model is each person's own.
+	async editProject(user: string, id: string, settings: Omit<Project, "id">): Promise<Project | { error: string }> {
+		if (this.ctx.storage.kv.get("revoked") || this.ctx.storage.kv.get("erased")) return { error: "This account no longer has access." };
+		const mine = this.projects().find(p => p.id === id);
+		if (!mine) return { error: "No such project." };
+		if (!mine.owner) {
+			const saved = this.saveProject(id, settings);
+			if (!("error" in saved)) await this.publishProject(user, id);
+			return "error" in saved ? saved : this.projects().find(p => p.id === id)!;
+		}
+		if (settings.archived !== mine.archived) return { error: `Only ${mine.owner.name} can archive or restore this project.` };
+		const { defaultModel, ...rest } = settings;
+		const saved = await this.env.REGISTRY.getByName(mine.owner.id).editShared(mine.owner.id, user, id, rest);
+		if ("error" in saved) return saved;
+		this.joinProject(saved);
+		if (defaultModel !== undefined) this.storeProject({ ...this.projects().find(p => p.id === id)!, defaultModel });
+		return this.projects().find(p => p.id === id)!;
+	}
+
+	async editShared(host: string, by: string, id: string, settings: Omit<Project, "id">): Promise<Project | { error: string }> {
+		if (!this.people(id, host, by).length) return { error: "You’re no longer in this project." };
+		const saved = this.writeProject(id, settings);
+		if ("error" in saved) return saved;
+		await this.publishProject(host, id);
+		return this.copyFor(host, id, by)!;
+	}
+
+	// What a member's registry holds. Leaves out the owner's default model.
+	private copyFor(host: string, id: string, member: string): Project | undefined {
+		if (!this.people(id, host, member).length) return;
+		const { defaultModel: _model, ...project } = this.projects().find(p => p.id === id)!;
+		return { ...project, owner: { id: host, name: this.profile()?.name ?? "Owner" } };
+	}
+
+	// A member who misses an update reads the current settings the next time they list their projects.
+	private async publishProject(host: string, id: string, strict = false) {
+		const members = this.projects().find(p => p.id === id)?.members ?? [];
+		const sent = await Promise.allSettled(members.map(async m => this.env.REGISTRY.getByName(m.id).joinProject(this.copyFor(host, id, m.id)!)));
+		if (strict && sent.some(result => result.status === "rejected")) throw new Error("Couldn’t reach every member.");
+	}
+
+	readShared(host: string, id: string, member: string) {
+		return this.copyFor(host, id, member) ?? null;
+	}
+
+	async refreshShared(user: string): Promise<Project[]> {
+		await Promise.allSettled(this.projects().filter(p => p.owner).map(async ({ id, owner }) => {
+			const current = await this.env.REGISTRY.getByName(owner!.id).readShared(owner!.id, id, user);
+			if (current) this.joinProject(current);
+			else await this.leaveProject(id, owner!.id);
+		}));
+		return this.projects();
+	}
+
+	joinProject(project: Project) {
+		if (this.ctx.storage.kv.get("erased")) return;
+		const previous = this.projects().find(p => p.id === project.id);
+		if (previous && !previous.owner) return;
+		if (previous?.repo && (previous.repo !== project.repo || previous.accountCheckout !== project.accountCheckout)) this.ctx.storage.kv.put("builder:" + builderKey(previous), true);
+		this.storeProject({ ...project, defaultModel: previous?.defaultModel });
+	}
+
+	// The person keeps their own sessions and schedules, outside the project and private again.
+	async leaveProject(id: string, host: string) {
+		const project = this.projects().find(p => p.id === id);
+		if (project?.owner?.id !== host) return;
+		const running = this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE project_id = ? AND running = 1", id).toArray();
+		const shared = this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE project_id = ? AND shared = 1", id).toArray();
+		// Account deletion still has to find what this person kept for the project.
+		this.ctx.storage.kv.put("left:" + id, true);
+		if (project.repo) this.ctx.storage.kv.put("builder:" + builderKey(project), true);
+		this.ctx.storage.transactionSync(() => {
+			this.sql.exec("UPDATE sessions SET project_id = NULL, shared = 0 WHERE project_id = ?", id);
+			this.sql.exec("UPDATE schedules SET next = NULL, settings = json_set(settings, '$.on', json('false'), '$.projectId', NULL, '$.shared', json('false')) WHERE json_extract(settings, '$.projectId') = ?", id);
+			this.sql.exec("DELETE FROM schedules WHERE settings IS NULL AND json_extract(proposal, '$.settings.projectId') = ?", id);
+			this.sql.exec("UPDATE schedules SET proposal = NULL WHERE json_extract(proposal, '$.settings.projectId') = ?", id);
+			this.sql.exec("DELETE FROM projects WHERE id = ?", id);
+		});
+		// A turn in progress holds the project's secrets and checkout.
+		await Promise.allSettled([...running.map(s => this.env.SESSION.getByName(s.id).stop()), ...shared.map(s => this.env.SESSION.getByName(s.id).dropGuests())]);
+	}
+
+	async addMember(user: string, id: string, email: string): Promise<Project | { error: string }> {
+		const project = this.projects().find(p => p.id === id && !p.owner && !p.archived);
+		if (!project) return { error: "Only the project’s owner can add people." };
+		const member = await this.env.ACCOUNTS.getByName("main").personOf(email);
+		if (!member) return { error: "Nobody signed in to tiny-harness with that address. Invite them first and ask them to sign in once." };
+		if (member.id === user) return { error: "You’re already in this project." };
+		const name = (await this.env.REGISTRY.getByName(member.id).profile())?.name || member.email;
+		const members = this.projects().find(p => p.id === id)?.members ?? [];
+		if (members.length >= 50) return { error: "A project can have up to 50 members." };
+		this.storeProject({ ...this.projects().find(p => p.id === id)!, vault: this.projectVault(id), members: [...members.filter(m => m.id !== member.id), { ...member, name }] });
+		await this.publishProject(user, id);
+		return this.projects().find(p => p.id === id)!;
+	}
+
+	// The owner removes someone, or a member leaves. Access ends here, before the member's copy is touched.
+	async removeMember(user: string, id: string, member: string): Promise<{ removed: true } | { error: string }> {
+		const project = this.projects().find(p => p.id === id);
+		if (project?.owner) {
+			if (member !== user) return { error: `Only ${project.owner.name} can remove people.` };
+			await this.env.REGISTRY.getByName(project.owner.id).dropMember(project.owner.id, id, user);
+			await this.leaveProject(id, project.owner.id);
+			return { removed: true };
+		}
+		if (!project?.members?.some(m => m.id === member)) return { error: "That person isn’t in this project." };
+		await this.dropMember(user, id, member);
+		await this.env.REGISTRY.getByName(member).leaveProject(id, user);
+		return { removed: true };
+	}
+
+	async dropMember(host: string, id: string, member: string) {
+		const project = this.projects().find(p => p.id === id && !p.owner);
+		if (!project) return;
+		this.storeProject({ ...project, vault: this.projectVault(id), members: project.members?.filter(m => m.id !== member) });
+		await this.publishProject(host, id);
+	}
+
+	// Deleting an account hands a shared project to its longest-standing member. Its secrets move still sealed.
+	private async handOver(user: string, id: string) {
+		const kv = this.ctx.storage.kv;
+		const project = this.projects().find(p => p.id === id);
+		if (!project || kv.get("handed:" + id)) return;
+		if (project.owner) await this.env.REGISTRY.getByName(project.owner.id).dropMember(project.owner.id, id, user);
+		else if (project.members?.length) {
+			const [next, ...members] = project.members;
+			const secrets = Array.from(kv.list<StoredSecret>({ prefix: `secret:${id}:` }), ([, secret]) => secret);
+			await this.env.REGISTRY.getByName(next.id).adoptProject(next.id, { ...project, members, vault: this.projectVault(id) ?? user }, secrets);
+		}
+		kv.put("handed:" + id, true);
+	}
+
+	async adoptProject(user: string, { defaultModel: _model, ...project }: Project & { vault: string }, secrets: StoredSecret[]) {
+		const mine = this.projects().find(p => p.id === project.id);
+		// A retry must not undo what the new owner has changed since.
+		if (!mine || mine.owner) {
+			for (const secret of secrets) this.ctx.storage.kv.put(`secret:${project.id}:${secret.name}`, secret);
+			this.storeProject({ ...project, defaultModel: mine?.defaultModel });
+		}
+		// Anyone still pointing at the old owner would lose the project.
+		await this.publishProject(user, project.id, true);
+	}
+
+	// Sessions here that `projects` share, for the other members. Threads follow their session.
+	sharedIn(projects: string[], { id, before, limit = 500 }: { id?: string; before?: { at: number; id: string }; limit?: number } = {}): SessionInfo[] {
+		if (this.ctx.storage.kv.get("erased")) return [];
+		return this.sql.exec<Row>(`SELECT s.* FROM sessions s JOIN sessions root ON root.id = COALESCE(s.parent_id, s.id)
+			WHERE root.shared = 1 AND s.project_id IN (SELECT value FROM json_each(?)) AND s.delete_at IS NULL AND root.delete_at IS NULL
+			AND (? IS NULL OR s.id = ?) AND (s.updated_at, s.id) < (?, ?) ORDER BY s.updated_at DESC, s.id DESC LIMIT ?`,
+			JSON.stringify(projects), id ?? null, id ?? null, before?.at ?? Number.MAX_SAFE_INTEGER, before?.id ?? "", limit).toArray().map(info);
+	}
+
+	async share(id: string, shared: boolean): Promise<{ shared: boolean } | { error: string }> {
+		const row = this.sessionRow(id);
+		if (!row || row.delete_at) return { error: "Restore the session before sharing it." };
+		if (row.parent_id) return { error: "A thread is shared with its session." };
+		if (shared && !(row.project_id && this.activeProject(row.project_id))) return { error: "Move the session to a project to share it." };
+		this.sql.exec("UPDATE sessions SET shared = ? WHERE id = ?", Number(shared), id);
+		if (!shared) await this.dropGuests(id);
+		return { shared };
+	}
+
+	private async dropGuests(id: string) {
+		await Promise.allSettled([id, ...this.threads(id).map(t => t.id)].map(session => this.env.SESSION.getByName(session).dropGuests()));
+	}
+
+	// The project whose shared sessions a session may read, when others can direct it. A private session reads
+	// what its owner can.
+	sharedScope(id: string): string | undefined {
+		const row = this.sessionRow(id);
+		const root = row?.parent_id ? this.sessionRow(row.parent_id) : row;
+		return root?.shared ? root.project_id ?? "" : undefined;
 	}
 
 	private activeProject(id: string): Project | undefined {
@@ -409,7 +621,17 @@ export class Registry extends DurableObject<Env> {
 
 	// Keep the ciphertext, versions and outstanding approvals in the account registry so a
 	// project move, a replacement and an answer on another device cannot race a write.
-	secretList(project: string): SecretInfo[] {
+	secretList(project: string, user = ""): SecretInfo[] | Promise<SecretInfo[]> {
+		const owner = this.projects().find(p => p.id === project)?.owner;
+		return owner ? this.env.REGISTRY.getByName(owner.id).projectSecrets(owner.id, project, user) : this.ownSecrets(project);
+	}
+
+	// Asked of the owner's registry by a member.
+	projectSecrets(host: string, project: string, user: string) {
+		return this.people(project, host, user).length ? this.ownSecrets(project) : [];
+	}
+
+	private ownSecrets(project: string): SecretInfo[] {
 		return Array.from(this.ctx.storage.kv.list<StoredSecret>({ prefix: `secret:${project}:` }),
 			([, { name, version }]) => ({ name, version }));
 	}
@@ -438,27 +660,47 @@ export class Registry extends DurableObject<Env> {
 
 	// A card approves the named project only. Read the current settings so an older
 	// conversation cannot overwrite a change made in the project editor.
-	enableMac(project: string, session: string, name: string) {
+	enableMac(project: string, session: string, name: string, user = ""): boolean | Promise<boolean> {
 		const active = this.interactiveProject(project, this.sessionRow(session));
 		if (!active || active.name !== name) return false;
+		if (active.owner || active.members?.length) return this.editProject(user, project, { ...active, mac: true }).then(saved => !("error" in saved));
 		return !("error" in this.saveProject(project, { ...active, mac: true }));
 	}
 
 	// A turn can lose a secret but never gain a new value halfway through a command sequence.
-	shellSecrets(project: string, session: string, versions: SecretInfo[]) {
-		if (!this.interactiveProject(project, this.sessionRow(session))) return;
+	shellSecrets(project: string, session: string, versions: SecretInfo[], user = "") {
+		const active = this.interactiveProject(project, this.sessionRow(session));
+		if (!active) return;
+		if (active.owner) return this.env.REGISTRY.getByName(active.owner.id).sealedSecrets(active.owner.id, project, versions, user);
+		return this.sealedSecrets(user, project, versions, user);
+	}
+
+	// `vault` is the account whose key opens the project's secrets.
+	sealedSecrets(host: string, project: string, versions: SecretInfo[], user: string) {
+		if (host !== user && !this.people(project, host, user).length) return;
 		const records: StoredSecret[] = [];
 		for (const { name, version } of versions) {
 			const record = this.ctx.storage.kv.get<StoredSecret>(`secret:${project}:${name}`);
 			if (record?.version === version && record.name === name) records.push(record);
 		}
-		return records;
+		return { vault: this.projectVault(project) ?? host, records };
 	}
 
-	secretAccess(project: string, session: string, proposal?: SecretProposal) {
+	// The account that seals the project's secrets, for the Worker, which seals a value before it is stored.
+	async secretVault(user: string, project: string): Promise<string> {
+		const owner = this.projects().find(p => p.id === project)?.owner;
+		if (owner) return await this.env.REGISTRY.getByName(owner.id).secretVault(owner.id, project);
+		return this.projectVault(project) ?? user;
+	}
+
+	secretAccess(project: string, session: string, proposal?: SecretProposal, user = ""): SecretAccess | Promise<SecretAccess> {
+		const secrets = this.secretList(project, user);
+		return "then" in secrets ? secrets.then(list => this.secretCard(project, session, list, proposal)) : this.secretCard(project, session, secrets, proposal);
+	}
+
+	private secretCard(project: string, session: string, secrets: SecretInfo[], proposal?: SecretProposal): SecretAccess {
 		const active = this.interactiveProject(project, this.sessionRow(session));
 		if (!active) return { error: "Secrets require an interactive session in its original project." };
-		const secrets = this.secretList(project);
 		if (!proposal) return { secrets };
 		const { name, remove } = proposal;
 		const version = secrets.find(s => s.name === name)?.version ?? null;
@@ -477,10 +719,9 @@ export class Registry extends DurableObject<Env> {
 		return { card: { ...card, name, reason: proposal.reason } };
 	}
 
-	changeSecret(project: string, change: SecretChange) {
+	async changeSecret(project: string, change: SecretChange, user: string): Promise<{ ok: true } | { error: string }> {
 		const kv = this.ctx.storage.kv;
 		const { action, name, version, session, request } = change;
-		const key = `secret:${project}:${name}`;
 		const pending = `secret-request:${session}:${name}`;
 		if (request && session) {
 			const card = kv.get<SecretRequest>(pending);
@@ -489,24 +730,42 @@ export class Registry extends DurableObject<Env> {
 			if (action !== "dismiss" && (card.remove !== (action === "delete") || Date.now() - card.at >= DAY_MS
 				|| this.interactiveProject(project, this.sessionRow(session))?.name !== card.projectName)) return { error: "This request is out of date. Open the project’s secrets instead." };
 		}
+		const owner = this.projects().find(p => p.id === project)?.owner;
+		const result = owner && action !== "dismiss"
+			? await this.env.REGISTRY.getByName(owner.id).writeShared(owner.id, user, project, change)
+			: this.writeSecret(project, change);
+		if (request && !("error" in result)) kv.delete(pending);
+		return result;
+	}
+
+	writeShared(host: string, user: string, project: string, change: SecretChange) {
+		return this.people(project, host, user).length ? this.writeSecret(project, change) : { error: "You’re no longer in this project." };
+	}
+
+	private writeSecret(project: string, change: SecretChange): { ok: true } | { error: string } {
+		const kv = this.ctx.storage.kv;
+		const { action, name, version } = change;
+		const key = `secret:${project}:${name}`;
 		if (action !== "dismiss") {
 			if (!this.activeProject(project)) return { error: "Restore the project to change secrets." };
 			if ((kv.get<StoredSecret>(key)?.version ?? null) !== version) return { error: "This secret changed. Reopen the project’s secrets to see the latest version." };
 			// A temporary answer only consumes the approval. The Session holds its ciphertext.
 			if (action === "save") {
-				if (!version && this.secretList(project).length >= 32) return { error: "A project can have up to 32 secrets." };
+				if (!version && this.ownSecrets(project).length >= 32) return { error: "A project can have up to 32 secrets." };
 				kv.put(key, change.secret);
 			} else if (action === "delete") kv.delete(key);
 		}
-		if (request) kv.delete(pending);
 		return { ok: true };
 	}
 
 	// A session's threads are filed with it, so they move with it, and a thread does not move by itself.
-	move(id: string, projectId: string | null): { moved: true } | { error: string } {
+	// Another project has other members, so a moved session is private until its owner shares it there.
+	async move(id: string, projectId: string | null): Promise<{ moved: true } | { error: string }> {
 		if (projectId !== null && !this.activeProject(projectId)) return { error: "This project is no longer available." };
 		if (this.sessionRow(id)?.parent_id) return { error: "A thread stays with its session. Move the session instead." };
-		this.sql.exec("UPDATE sessions SET project_id = ? WHERE id = ? OR parent_id = ?", projectId, id, id);
+		const unshare = this.sessionRow(id)?.shared && this.sessionRow(id)?.project_id !== projectId;
+		this.sql.exec("UPDATE sessions SET project_id = ?, shared = CASE WHEN ? THEN 0 ELSE shared END WHERE id = ? OR parent_id = ?", projectId, Number(!!unshare), id, id);
+		if (unshare) await this.dropGuests(id);
 		return { moved: true };
 	}
 
@@ -517,27 +776,37 @@ export class Registry extends DurableObject<Env> {
 		return this.sql.exec<Row>("SELECT * FROM sessions ORDER BY updated_at DESC").toArray().map(info);
 	}
 
-	// A session can read every other session of its account, wherever either one is filed. This registry holds
-	// a single account's sessions, so an ID from another account finds nothing here.
-	peers(caller: string, target?: string, before?: { at: number; id: string }) {
+	// What a session's agent can read. A private session reads what its owner can: every session of this account,
+	// wherever it is filed, and those shared with them. Others direct a shared session, so it reads only
+	// what its own project shares.
+	async peers(user: string, caller: string, target?: string, before?: { at: number; id: string }) {
 		if (this.ctx.storage.kv.get("erased") || !this.sessionRow(caller)) return [];
+		const scope = this.sharedScope(caller);
+		const filter = { id: target, before, limit: 22, ...(scope !== undefined && { projects: [scope] }) };
+		const own = scope !== undefined ? this.sharedIn([scope], filter) : this.sql.exec<Row>(`SELECT * FROM sessions WHERE (? IS NULL OR id = ?) AND (updated_at, id) < (?, ?)
+			ORDER BY updated_at DESC, id DESC LIMIT 22`, target ?? null, target ?? null, before?.at ?? Number.MAX_SAFE_INTEGER, before?.id ?? "").toArray().map(info);
+		const mine = own.filter(row => row.id !== caller);
+		const theirs = target && mine.length ? [] : await sharedSessions(this.env, user, filter);
+		// Access can change while the other registries answer.
+		if (this.sharedScope(caller) !== scope) return [];
 		const projects = new Map(this.projects().map(({ id, name }) => [id, name]));
-		return this.sql.exec<Row>(`SELECT * FROM sessions WHERE id != ? AND (? IS NULL OR id = ?) AND (updated_at, id) < (?, ?)
-			ORDER BY updated_at DESC, id DESC LIMIT 21`, caller, target ?? null, target ?? null, before?.at ?? Number.MAX_SAFE_INTEGER, before?.id ?? "")
-			.toArray().map(row => ({
-				id: row.id, title: row.title, project: projects.get(row.project_id ?? "") ?? null, updatedAt: row.updated_at, running: Boolean(row.running),
-				scheduleId: row.schedule_id, parentId: row.parent_id, ...(row.delete_at && { archived: true }),
+		return [...mine.map(row => ({ ...row, owner: undefined })), ...theirs]
+			.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1)).slice(0, 21).map(row => ({
+				id: row.id, title: row.title, project: projects.get(row.projectId ?? "") ?? null, updatedAt: row.updatedAt, running: row.running,
+				scheduleId: row.scheduleId, parentId: row.parentId, ...(row.deleteAt && { archived: true }), ...(row.owner && { owner: row.owner }),
 			}));
 	}
 
 	// A message makes the other session act, so it needs more than a read: both must be filed in the same active
 	// project, unarchived, and out of reach of Slack participants, who can direct a linked session and its threads.
+	// Members direct a shared session, so it never reaches a private one.
 	private canMessage(caller: string, target: string, scope: string): boolean {
 		return caller !== target && !!this.activeProject(scope) && this.sql.exec(`SELECT 1 FROM sessions s JOIN sessions root ON root.id = COALESCE(s.parent_id, s.id)
-			WHERE s.id IN (?, ?) AND s.project_id = ? AND s.delete_at IS NULL AND root.delete_at IS NULL AND root.slack_thread IS NULL`, caller, target, scope).toArray().length === 2;
+			WHERE s.id IN (?, ?) AND s.project_id = ? AND s.delete_at IS NULL AND root.delete_at IS NULL AND root.slack_thread IS NULL
+			AND (? OR root.shared = 1)`, caller, target, scope, Number(this.sharedScope(caller) === undefined)).toArray().length === 2;
 	}
 
-	create(options: NewSession, source?: { schedule: string; title: string } | { slackThread: string; title: string }) {
+	create(options: NewSession, source?: { schedule: string; title: string; shared?: boolean } | { slackThread: string; title: string; shared?: boolean }) {
 		if (this.ctx.storage.kv.get("revoked") || this.ctx.storage.kv.get("erased")) return;
 		const { projectId } = options;
 		const project = projectId ? this.activeProject(projectId) : undefined;
@@ -546,6 +815,10 @@ export class Registry extends DurableObject<Env> {
 		const effort = options.effort ?? (model && "high");
 		const scheduleId = source && "schedule" in source ? source.schedule : null;
 		const session = this.insert({ title: source?.title ?? "", projectId, scheduleId, run: !!scheduleId, parentId: null, model, effort });
+		if (source?.shared && projectId) {
+			session.shared = true;
+			this.sql.exec("UPDATE sessions SET shared = 1 WHERE id = ?", session.id);
+		}
 		if (source && "slackThread" in source) {
 			session.slackThread = source.slackThread;
 			session.ephemeralUntil = session.createdAt + RETENTION_MS;
@@ -558,6 +831,28 @@ export class Registry extends DurableObject<Env> {
 	// Lifts what would delete a session by itself: a Slack session's deadline, or a run's place among its schedule's newest.
 	keep(id: string) {
 		return this.sql.exec("UPDATE sessions SET ephemeral_until = NULL, run = 0 WHERE id = ? AND (slack_thread IS NOT NULL OR schedule_id IS NOT NULL) AND delete_at IS NULL", id).rowsWritten > 0;
+	}
+
+	// Someone else's shared session becomes a private one here, on this person's own plan and connections.
+	async forkShared(user: string, source: SharedSession, turn: number, { model, effort }: Preferences): Promise<SessionInfo | { error: string } | undefined> {
+		const project = this.activeProject(source.projectId!);
+		if (!project) return { error: "Restore the project to fork this session." };
+		const { provider, error } = await this.requirePlan(user, model);
+		if (!provider) return { error };
+		const connections = await this.env.REGISTRY.getByName(connectionRegistry(user, project.id)).mcpUsable({});
+		const id = crypto.randomUUID();
+		const name = this.profile()?.name ?? "Owner";
+		try {
+			const copied = await this.env.SESSION.getByName(source.id).copyFork(source.owner.id, turn, id,
+				{ id: user, name, owner: source.owner, provider, setup: { scope: project.id, connections } });
+			if (copied && !this.ctx.storage.kv.get("revoked") && this.activeProject(project.id)) {
+				return this.insert({ title: `Fork of ${source.title || "Untitled session"}`.slice(0, TITLE_LENGTH), projectId: project.id, model, effort, scheduleId: null, run: false, parentId: null }, id);
+			}
+		} catch (error) {
+			await this.env.SESSION.getByName(id).erase();
+			throw error;
+		}
+		await this.env.SESSION.getByName(id).erase();
 	}
 
 	async fork(user: string, source: string, turn: number) {
@@ -659,6 +954,7 @@ export class Registry extends DurableObject<Env> {
 		this.sql.exec("UPDATE sessions SET delete_at = ?, ephemeral_until = NULL, run = 0 WHERE id = ?", deleteAt, id);
 		await this.arm();
 		if (archived) {
+			if (row.shared) this.ctx.waitUntil(this.dropGuests(id));
 			for (const session of [row, ...threads]) {
 				this.ctx.waitUntil(this.env.SESSION.getByName(session.id).endIdlePeriod().catch((error: unknown) =>
 					console.error(JSON.stringify({ archive: "early stop failed", session: session.id, error: String(error) }))));
@@ -819,6 +1115,21 @@ export class Registry extends DurableObject<Env> {
 		});
 	}
 
+	// What this account's schedules look like to the other members. A proposal is between the agent and its owner.
+	schedulesIn(projects: string[]): ScheduleInfo[] {
+		return this.schedules().filter(s => s.settings?.shared && s.settings.projectId && projects.includes(s.settings.projectId)).map(s => ({ ...s, proposal: null }));
+	}
+
+	// Applies to later runs. Each session that already ran keeps its own setting.
+	scheduleShare(id: string, shared: boolean): ScheduleInfo | { error: string } {
+		const settings = this.scheduleRow(id)?.settings;
+		if (!settings) return { error: "Start the schedule before sharing it." };
+		const saved = JSON.parse(settings) as ScheduleSettings;
+		if (shared && !(saved.projectId && this.activeProject(saved.projectId))) return { error: "Choose a project to share this schedule with." };
+		this.sql.exec("UPDATE schedules SET settings = ? WHERE id = ?", JSON.stringify({ ...saved, shared }), id);
+		return this.schedules().find(s => s.id === id)!;
+	}
+
 	// The person's own schedule or change. It takes effect at once and replaces a proposal that was waiting.
 	// `user` is this account's ID, which the registry needs when it starts a run by itself.
 	async scheduleSave(user: string, id: string | null, settings: ScheduleSettings): Promise<ScheduleInfo | { error: string }> {
@@ -831,6 +1142,10 @@ export class Registry extends DurableObject<Env> {
 		const due = nextAfter(settings.repeat, settings.timezone, Date.now());
 		if (due === null) return { error: PAST_DATE };
 		const next = settings.on ? due : null;
+		// Older clients don't know this setting. A schedule without a project has nobody to share with.
+		const previous = id && this.scheduleRow(id)?.settings;
+		const shared = !!settings.projectId && (settings.shared ?? (previous ? !!(JSON.parse(previous) as ScheduleSettings).shared : false));
+		settings = { ...settings, shared };
 		this.sql.exec(
 			"INSERT INTO schedules (id, settings, next, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings, proposal = NULL, next = excluded.next",
 			key, JSON.stringify(settings), next, Date.now(),
@@ -854,12 +1169,12 @@ export class Registry extends DurableObject<Env> {
 
 	// The person's answer to a proposal. Answers the schedule, which is null when dismissing removed one that never
 	// started, and the session to tell.
-	async scheduleAnswer(user: string, id: string, proposal: string, accept: boolean): Promise<{ schedule: ScheduleInfo | null; session: string } | { error: string }> {
+	async scheduleAnswer(user: string, id: string, proposal: string, accept: boolean, shared?: boolean): Promise<{ schedule: ScheduleInfo | null; session: string } | { error: string }> {
 		const row = this.scheduleRow(id);
 		const waiting = row?.proposal ? (JSON.parse(row.proposal) as Proposal) : undefined;
 		if (!row || waiting?.id !== proposal) return { error: "This proposal is no longer waiting." };
 		if (accept) {
-			const saved = await this.scheduleSave(user, id, waiting.settings);
+			const saved = await this.scheduleSave(user, id, { ...waiting.settings, ...(shared !== undefined && { shared }) });
 			return "error" in saved ? saved : { schedule: saved, session: waiting.session };
 		}
 		if (row.settings) this.sql.exec("UPDATE schedules SET proposal = NULL WHERE id = ?", id);
@@ -898,18 +1213,30 @@ export class Registry extends DurableObject<Env> {
 
 	// What the calendar shows from `from` up to `to`: the runs that happened, and the times of the runs to come,
 	// by schedule. A run's `session` is null once its session is gone.
-	calendar(from: number, to: number): { runs: RunInfo[]; planned: Record<string, number[]> } {
+	// With `projects`, only what their other members can see: shared schedules, and links to shared sessions.
+	calendar(from: number, to: number, projects?: string[]): { runs: RunInfo[]; planned: Record<string, number[]> } {
 		const end = Math.min(to, from + CALENDAR_MS);
 		const planned: Record<string, number[]> = {};
-		for (const { id, settings, next } of this.schedules()) {
+		const schedules = projects ? this.schedulesIn(projects) : this.schedules();
+		for (const { id, settings, next } of schedules) {
 			if (settings?.on && next !== null) planned[id] = occurrences(settings.repeat, settings.timezone, Math.max(from, next), end);
 		}
-		return { runs: this.runRows("r.at >= ? AND r.at < ? ORDER BY r.at, r.id", from, end), planned };
+		const runs = this.runRows("r.at >= ? AND r.at < ? ORDER BY r.at, r.id", from, end);
+		return { runs: projects ? this.runsIn(projects, runs) : runs, planned };
+	}
+
+	// What members see of runs: a run from before the schedule was shared keeps its session to itself.
+	private runsIn(projects: string[], runs: RunInfo[]) {
+		const schedules = new Set(this.schedulesIn(projects).map(s => s.id));
+		const visible = new Set(this.sharedIn(projects).map(s => s.id));
+		return runs.filter(run => schedules.has(run.schedule))
+			.map(run => ({ ...run, reason: null, session: run.session && visible.has(run.session) ? run.session : null }));
 	}
 
 	// A schedule's runs before `before`, the newest first.
-	runsOf(id: string, before: number, limit: number): RunInfo[] {
-		return this.runRows("r.schedule_id = ? AND r.at < ? ORDER BY r.at DESC, r.id DESC LIMIT ?", id, before, limit);
+	runsOf(id: string, before: number, limit: number, projects?: string[]): RunInfo[] {
+		const runs = this.runRows("r.schedule_id = ? AND r.at < ? ORDER BY r.at DESC, r.id DESC LIMIT ?", id, before, limit);
+		return projects ? this.runsIn(projects, runs) : runs;
 	}
 
 	// Starts the runs that are due and stops the ones that ran too long. An alarm that throws is run again,
@@ -993,7 +1320,7 @@ export class Registry extends DurableObject<Env> {
 				return { error: "This schedule can use connections that are off in this session. The user can choose Run now in Schedules." };
 			}
 			if (!this.scheduleRow(id)) return { error: "No such schedule." };
-			const created = this.create({ projectId, model, effort, connections }, { schedule: id, title: settings.name });
+			const created = this.create({ projectId, model, effort, connections }, { schedule: id, title: settings.name, shared: settings.shared });
 			if (!created) throw new Error("The project is gone.");
 			sessionId = created.session.id;
 			this.sql.exec("UPDATE runs SET session_id = ? WHERE id = ?", sessionId, run);

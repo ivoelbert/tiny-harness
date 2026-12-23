@@ -71,6 +71,16 @@ struct Icon: View {
 		case "trash": line((4, 7), (20, 7)); line((10, 11), (10, 17)); line((14, 11), (14, 17)); line((5.5, 7), (6.5, 21), (17.5, 21), (18.5, 7)); line((9, 7), (9, 3.5), (15, 3.5), (15, 7))
 		case "search": ring(10, 10, 7); line((15, 15), (21, 21))
 		case "projects": for (x, y) in [(3.0, 3.0), (14, 3), (3, 14), (14, 14)] { stroke.addRect(CGRect(x: x * s, y: y * s, width: 7 * s, height: 7 * s)) }
+		case "people":
+			ring(9, 8, 3.5)
+			stroke.move(to: p(2.5, 20)); stroke.addLine(to: p(2.5, 19))
+			stroke.addArc(center: p(9, 19), radius: 6.5 * s, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
+			stroke.addLine(to: p(15.5, 20))
+			stroke.move(to: p(15.5, 4.8))
+			stroke.addArc(center: p(14.25, 8), radius: 3.45 * s, startAngle: .degrees(-68), endAngle: .degrees(68), clockwise: false)
+			stroke.move(to: p(17.5, 13))
+			stroke.addArc(center: p(15, 19), radius: 6.5 * s, startAngle: .degrees(-67), endAngle: .degrees(0), clockwise: false)
+			stroke.addLine(to: p(21.5, 20))
 		case "folder": line((2.5, 5), (9.5, 5), (12, 8), (21.5, 8), (21.5, 19), (2.5, 19)); stroke.closeSubpath()
 		case "threads": line((6, 4), (6, 20)); line((6, 9), (18, 9)); line((6, 16), (18, 16))
 		case "branch":

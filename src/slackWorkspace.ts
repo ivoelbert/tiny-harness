@@ -1,23 +1,28 @@
-// One bot installation per Slack workspace. Channel links and thread choices live beside the grant, so a
-// signed event never needs to search accounts or trust an account, project or session ID in message text.
+// One bot installation per Slack workspace, shared by every account that proved its Slack member through OAuth.
+// Channels belong to a project, so any of its connected members can start work there. A thread is one session,
+// owned by whoever started it. Links and choices live beside the grant, so a signed event never needs to search
+// accounts or trust an account, project or session ID in message text.
 import { DurableObject } from "cloudflare:workers";
 import { appsOf } from "./catalog";
 import { connectionRegistry, type Project } from "./projects";
 import { LEGACY_MODEL, type Preferences } from "./providers";
 import type { SessionInfo } from "./registry";
+import type { Person } from "./sharing";
 import { fallbackTitle } from "./title";
 import { seal, unseal } from "./vault";
 
-type Installation = { id: string; name: string; user: string; member: string; bot: string; origin: string };
-type Installed = Installation & { sealed: string; version: string };
+type Installation = { id: string; name: string; bot: string; origin: string };
+type Installed = Installation & { sealed: string };
+// A Tiny account and the Slack member it speaks for. Each is linked at most once per workspace.
+type Account = { user: string; member: string; version: string; suspended: number };
 type Channel = { id: string; name: string; is_private?: boolean; is_archived?: boolean; is_member?: boolean; is_mpim?: boolean };
 type Link = { project: string; channel: string; name: string; locked: number };
 type SlackMessage = { ts: string; thread_ts?: string; text?: string; user: string; bot_id?: string; files?: { name?: string; permalink?: string }[] };
 type Event = SlackMessage & { type: string; subtype?: string; channel: string; channel_type?: string; inviter?: string };
-type Request = { channel: string; root: string; ts: string; text: string; invite?: boolean; choice?: string; connect?: boolean; reply?: { member: string; session: string } };
-type Pin = { project: string; session?: string };
+type Request = { channel: string; root: string; ts: string; text: string; invite?: boolean; choice?: string; connect?: boolean; reply?: { member: string; session: string; user?: string } };
+type Pin = { user: string; project: string; session?: string };
 type Delivery = { project: string; session: string; progress?: string; turn?: number };
-type Job = { id: string; thread: string; data: string; state: string; created: number };
+type Job = { id: string; user: string; thread: string; data: string; state: string; created: number };
 const DAY = 86_400_000;
 const HEADS = "SELECT min(rowid) FROM inbox WHERE state NOT IN ('done','pick') GROUP BY thread";
 const direct = (channel: string) => channel.startsWith("D");
@@ -64,50 +69,80 @@ export class Slack extends DurableObject<Env> {
 		super(ctx, env);
 		this.kv = ctx.storage.kv;
 		this.sql = ctx.storage.sql;
+		ctx.storage.transactionSync(() => this.migrate());
+	}
+
+	// Before members had their own accounts, the installer owned every thread. Keep them as they were.
+	private migrate() {
+		this.sql.exec("CREATE TABLE IF NOT EXISTS members (user TEXT PRIMARY KEY, member TEXT UNIQUE, version TEXT, suspended INTEGER DEFAULT 0)");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS links (project TEXT, channel TEXT, name TEXT, locked INTEGER, PRIMARY KEY(project,channel))");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS pins (thread TEXT PRIMARY KEY, project TEXT, session TEXT)");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS inbox (id TEXT PRIMARY KEY, thread TEXT, data TEXT, state TEXT, created INTEGER, retry INTEGER DEFAULT 0)");
+		const legacy = this.kv.get<Installed & { user?: string; member?: string; version?: string }>("install");
+		for (const table of ["pins", "inbox"]) {
+			if (this.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray().some(c => c.name === "user")) continue;
+			this.sql.exec(`ALTER TABLE ${table} ADD COLUMN user TEXT`);
+			this.sql.exec(`UPDATE ${table} SET user = ?`, legacy?.user ?? "");
+		}
+		if (legacy?.user && legacy.member) {
+			const { user, member, version, ...install } = legacy;
+			this.sql.exec("INSERT INTO members VALUES (?, ?, ?, ?)", user, member, version ?? crypto.randomUUID(), Number(this.kv.get("suspended") === user));
+			this.kv.put("install", install);
+		}
+		this.kv.delete("suspended");
 	}
 
 	private installation() { return this.kv.get<Installed>("install"); }
 
+	private account(user: string) {
+		return this.sql.exec<Account>("SELECT * FROM members WHERE user = ?", user).toArray()[0];
+	}
+
+	private accountOf(member?: string) {
+		return member ? this.sql.exec<Account>("SELECT * FROM members WHERE member = ?", member).toArray()[0] : undefined;
+	}
+
 	private changes = 0;
 
-	async install(info: Installation, token: string) {
+	// Only call with a member ID from Slack's own OAuth answer. It decides whose account a message runs in.
+	async install(info: Installation & { user: string; member: string }, token: string) {
+		const { user, member, ...install } = info;
 		const sealed = await seal(this.env.MCP_KEY, `slack:${info.id}`, token);
-		const previous = this.installation();
-		if (previous && (previous.user !== info.user || previous.member !== info.member)) return false;
+		const taken = () => this.sql.exec("SELECT 1 FROM members WHERE (user = ?) <> (member = ?)", user, member).toArray().length > 0;
+		if (taken()) return false;
 		// Register before persisting a grant so a concurrent deletion can always find it.
 		const version = this.changes;
-		if (!await this.env.REGISTRY.getByName(info.user).slackTeam(info.id, true) || version !== this.changes) return false;
-		this.changes++;
-		this.kv.put("install", { ...info, sealed, version: crypto.randomUUID() });
+		if (!await this.env.REGISTRY.getByName(user).slackTeam(info.id, true) || version !== this.changes || taken()) return false;
+		this.kv.put("install", { ...install, sealed });
+		this.sql.exec("INSERT OR REPLACE INTO members VALUES (?, ?, ?, 0)", user, member, crypto.randomUUID());
 		return true;
 	}
 
 	cancelPending(user: string) {
-		if (this.installation()?.user !== user) return;
-		this.kv.put("suspended", user);
-		this.sql.exec("UPDATE inbox SET state = 'done', data = '' WHERE state <> 'done'");
+		this.sql.exec("UPDATE members SET suspended = 1 WHERE user = ?", user);
+		this.sql.exec("UPDATE inbox SET state = 'done', data = '' WHERE state <> 'done' AND user = ?", user);
 	}
 
-	async disconnect(user: string) {
-		if (this.kv.get("suspended") === user) this.kv.delete("suspended");
-		const current = this.installation();
-		if (current && current.user !== user) return;
+	// Forget one account and the channels of `projects` that nobody else is in. The rest stay for the other
+	// members, and the bot token goes with the last account that used it.
+	async disconnect(user: string, projects: string[] = []) {
 		this.changes++;
-		if (!current) return;
-		this.kv.delete("install");
-		this.sql.exec("DELETE FROM links");
-		this.sql.exec("DELETE FROM pins");
-		this.sql.exec("DELETE FROM inbox");
-		await this.ctx.storage.deleteAlarm();
+		const current = this.installation();
+		if (!current || !this.account(user)) return;
+		for (const table of ["members", "pins", "inbox"]) this.sql.exec(`DELETE FROM ${table} WHERE user = ?`, user);
+		for (const project of projects) this.sql.exec("DELETE FROM links WHERE project = ?", project);
+		if (!this.sql.exec("SELECT 1 FROM members").toArray().length) {
+			for (const table of ["links", "pins", "inbox"]) this.sql.exec(`DELETE FROM ${table}`);
+			this.kv.delete("install");
+			await this.ctx.storage.deleteAlarm();
+		}
 		await this.env.REGISTRY.getByName(user).slackTeam(current.id, false);
 	}
 
+	// The Worker checks that `user` is in `project` before asking for or changing its channels.
 	workspace(user: string, project: string) {
 		const current = this.installation();
-		if (!current || current.user !== user) return;
+		if (!current || !this.account(user)) return;
 		const links = this.sql.exec<Link>("SELECT * FROM links WHERE project = ? ORDER BY name", project).toArray();
 		return { id: current.id, name: current.name, channels: links.map(link => ({ id: link.channel, name: link.name, private: !!link.locked })) };
 	}
@@ -118,22 +153,25 @@ export class Slack extends DurableObject<Env> {
 
 	async channels(user: string, cursor: string) {
 		const current = this.installation();
-		if (!current || current.user !== user) throw new Error("No Slack connection.");
+		const account = this.account(user);
+		if (!current || !account) throw new Error("No Slack connection.");
 		const token = await this.token(current);
-		// A bot can be invited to private conversations the installer cannot see. List their intersection.
-		const page = await slack<{ channels: Channel[] }>(token, "users.conversations", { user: current.member, types: "public_channel,private_channel", exclude_archived: "true", limit: "200", cursor });
+		// A bot can be invited to private conversations this member cannot see. List their intersection.
+		const page = await slack<{ channels: Channel[] }>(token, "users.conversations", { user: account.member, types: "public_channel,private_channel", exclude_archived: "true", limit: "200", cursor });
 		return { channels: page.channels.map(show), next: page.response_metadata?.next_cursor ?? "" };
 	}
 
 	async setChannel(user: string, project: string, channel: string, add: boolean) {
 		const current = this.installation();
-		if (!current || current.user !== user) throw new Error("No Slack connection.");
+		const account = this.account(user);
+		if (!current || !account) throw new Error("No Slack connection.");
 		if (!add) {
+			const threads = `${channel}:%`;
 			this.sql.exec("DELETE FROM links WHERE channel = ? AND project = ?", channel, project);
 			// Keep event IDs for retries. A late follow-up on a disconnected thread must not switch projects.
 			this.sql.exec(`UPDATE inbox SET state = 'done', data = '' WHERE thread LIKE ? AND
-				(state = 'pick' OR thread IN (SELECT thread FROM pins WHERE project = ?))`, `${channel}:%`, project);
-			this.sql.exec("UPDATE pins SET session = NULL WHERE thread LIKE ? AND project = ?", `${channel}:%`, project);
+				(state = 'pick' OR thread IN (SELECT thread FROM pins WHERE project = ?))`, threads, project);
+			this.sql.exec("UPDATE pins SET session = NULL WHERE thread LIKE ? AND project = ?", threads, project);
 			return;
 		}
 		const token = await this.token(current);
@@ -143,13 +181,13 @@ export class Slack extends DurableObject<Env> {
 			let cursor = "";
 			for (;;) {
 				const page = await slack<{ members: string[] }>(token, "conversations.members", { channel, cursor, limit: "200" });
-				if (page.members.includes(current.member)) break;
+				if (page.members.includes(account.member)) break;
 				cursor = page.response_metadata?.next_cursor ?? "";
 				if (!cursor) throw new Error("Join the channel first.");
 			}
 		}
 		if (!info.is_member) await slack(token, "conversations.join", { channel });
-		if (current.version !== this.installation()?.version) throw new Error("Workspace changed.");
+		if (account.version !== this.account(user)?.version) throw new Error("Workspace changed.");
 		this.sql.exec("INSERT OR REPLACE INTO links VALUES (?, ?, ?, ?)", project, channel, info.name, Number(!!info.is_private));
 	}
 
@@ -157,44 +195,58 @@ export class Slack extends DurableObject<Env> {
 	async receive(id: string, event: Event) {
 		const current = this.installation();
 		if (!current) return;
-		if (event.type === "app_uninstalled") return this.disconnect(current.user);
-		const { channel, ts, user } = event;
-		if (!channel) return;
-		if (event.type === "member_left_channel" && (user === current.bot || user === current.member)) {
-			this.sql.exec("DELETE FROM links WHERE channel = ?", channel);
-			this.sql.exec("DELETE FROM pins WHERE thread LIKE ?", `${channel}:%`);
-			this.sql.exec("UPDATE inbox SET state = 'done', data = '' WHERE thread LIKE ?", `${channel}:%`);
+		if (event.type === "app_uninstalled") {
+			for (const { user } of this.sql.exec<Account>("SELECT * FROM members").toArray()) await this.disconnect(user);
 			return;
 		}
-		const invite = event.type === "member_joined_channel" && user === current.bot && event.inviter === current.member;
+		const { channel, ts, user } = event;
+		if (!channel) return;
+		if (event.type === "member_left_channel") {
+			const members = this.sql.exec<Account>("SELECT * FROM members").toArray();
+			const left = user === current.bot ? members : members.filter(m => m.member === user);
+			for (const account of left) {
+				this.sql.exec("DELETE FROM pins WHERE user = ? AND thread LIKE ?", account.user, `${channel}:%`);
+				this.sql.exec("UPDATE inbox SET state = 'done', data = '' WHERE user = ? AND thread LIKE ?", account.user, `${channel}:%`);
+			}
+			// The project keeps its channel while someone else could still use it.
+			if (left.length === members.length) this.sql.exec("DELETE FROM links WHERE channel = ?", channel);
+			return;
+		}
+		const invite = event.type === "member_joined_channel" && user === current.bot;
 		if (!invite) {
 			if (!user || user === current.bot || event.bot_id || (event.subtype && event.subtype !== "file_share") || !ts) return;
 			if (direct(channel) ? event.type !== "message" || event.channel_type !== "im" : event.type !== "app_mention") return;
 		}
-		// Don't queue a new message during revocation for delivery after a
-		// later reinvitation. A fresh sign-in resumes normal dispatch.
-		if (this.kv.get("suspended") === current.user) {
-			if (!await this.env.REGISTRY.getByName(current.user).invited() || current.version !== this.installation()?.version) return;
-			this.kv.delete("suspended");
-		}
 		const root = invite ? id : event.thread_ts ?? ts;
+		const thread = `${channel}:${root}`;
 		const text = (event.text ?? "").replaceAll(`<@${current.bot}>`, "").trim();
 		const data: Request = { channel, root, ts, text, invite };
-		if (!invite && user !== current.member) {
-			if (direct(channel) || root === ts || !text) return;
-			// A queued reply belongs only to the session that was linked when it arrived.
-			const session = this.pin(`${channel}:${root}`)?.session;
-			if (!session) return;
-			data.reply = { member: user, session };
+		const sender = this.accountOf(invite ? event.inviter : user);
+		let account = sender;
+		// A thread is one session. Whoever mentions Tiny continues it, in its owner's account. A queued reply
+		// belongs only to the session that was linked when it arrived.
+		const pin = this.pin(thread);
+		if (pin?.session && pin.user !== sender?.user && this.account(pin.user)) {
+			if (!text) return;
+			account = this.account(pin.user);
+			data.reply = { member: user, session: pin.session, user: sender?.user };
 		}
-		if (this.sql.exec("INSERT OR IGNORE INTO inbox (id, thread, data, state, created) VALUES (?, ?, ?, 'ready', ?)", id, `${channel}:${root}`, JSON.stringify(data), Date.now()).rowsWritten) {
+		if (!account) return;
+		// Don't queue a new message during revocation for delivery after a
+		// later reinvitation. A fresh sign-in resumes normal dispatch.
+		if (account.suspended) {
+			if (!await this.env.REGISTRY.getByName(account.user).invited() || account.version !== this.account(account.user)?.version) return;
+			this.sql.exec("UPDATE members SET suspended = 0 WHERE user = ?", account.user);
+		}
+		if (this.sql.exec("INSERT OR IGNORE INTO inbox (id, user, thread, data, state, created) VALUES (?, ?, ?, ?, 'ready', ?)", id, account.user, thread, JSON.stringify(data), Date.now()).rowsWritten) {
 			await this.ctx.storage.setAlarm(Date.now());
 		}
 	}
 
 	async choose(member: string, channel: string, id: string, project: string) {
-		if (this.installation()?.member !== member) return;
-		const [job] = this.sql.exec<Job>("SELECT * FROM inbox WHERE id = ? AND state = 'pick'", id).toArray();
+		const account = this.accountOf(member);
+		if (!account) return;
+		const [job] = this.sql.exec<Job>("SELECT * FROM inbox WHERE id = ? AND user = ? AND state = 'pick'", id, account.user).toArray();
 		if (!job || !job.thread.startsWith(`${channel}:`) || job.created < Date.now() - 600_000) return;
 		const request: Request = JSON.parse(job.data);
 		this.sql.exec("UPDATE inbox SET state = 'ready', data = ? WHERE id = ?", JSON.stringify({ ...request, choice: project }), id);
@@ -206,30 +258,33 @@ export class Slack extends DurableObject<Env> {
 	}
 
 	private pin(thread: string) {
-		return this.sql.exec<Pin>("SELECT project, session FROM pins WHERE thread = ?", thread).toArray()[0];
+		return this.sql.exec<Pin>("SELECT * FROM pins WHERE thread = ?", thread).toArray()[0];
 	}
 
-	// An in-app report must still belong to this installation, project and exact thread.
+	// An in-app report must still belong to this account, project and exact thread.
 	async report(user: string, thread: string, session: string, text: string) {
 		const current = this.installation();
+		const account = this.account(user);
 		const pin = this.pin(thread);
-		if (!current || current.user !== user || pin?.session !== session) return false;
+		if (!current || !account || pin?.user !== user || pin.session !== session) return false;
 		const [channel, root] = thread.split(":");
 		const row = await this.env.REGISTRY.getByName(user).projectSession(pin.project, session);
 		if (!row || row.deleteAt) return false;
 		const token = await this.token(current);
-		if (current.version !== this.installation()?.version || this.pin(thread)?.session !== session) return false;
+		if (account.version !== this.account(user)?.version || this.pin(thread)?.session !== session) return false;
 		await slack(token, "chat.postMessage", { channel, thread_ts: root, markdown_text: escape(text), unfurl_links: false, unfurl_media: false });
 		return true;
 	}
 
-	private async process(job: Job, current: Installed, token: string) {
+	private async process(job: Job, current: Installed, account: Account, token: string) {
 		const { id, thread } = job;
-		const { user, member, origin } = current;
+		const { origin } = current;
+		const { user, member } = account;
 		const registry = this.env.REGISTRY.getByName(user);
 		const [channel, root] = thread.split(":");
 		const dm = direct(channel);
-		const active = () => current.version === this.installation()?.version && this.sql.exec("SELECT 1 FROM inbox WHERE id = ? AND state <> 'done'", id).toArray().length > 0;
+		const linkedAccount = () => account.version === this.account(user)?.version;
+		const active = () => linkedAccount() && this.sql.exec("SELECT 1 FROM inbox WHERE id = ? AND state <> 'done'", id).toArray().length > 0;
 		const setStatus = (status: string) => slack(token, "assistant.threads.setStatus", { channel_id: channel, thread_ts: root, status }, 2000).catch(() => null);
 		let clearStatus = false;
 		const post = async (message: string | { markdown_text: string }, privateReply = false, blocks?: unknown[]) => {
@@ -246,6 +301,13 @@ export class Slack extends DurableObject<Env> {
 			if (!active()) return;
 			if (!progress) return post({ markdown_text });
 			await slack(token, "chat.update", { channel, ts: progress, markdown_text, unfurl_links: false, unfurl_media: false });
+		};
+		// The session is gone. A sender with their own account starts a new one, and anyone else can't.
+		const handOver = (request: Request) => {
+			if (!request.reply?.user || !this.account(request.reply.user)) return done();
+			const { reply, ...own } = request;
+			this.sql.exec("UPDATE pins SET session = NULL WHERE thread = ? AND session = ?", thread, reply.session);
+			this.sql.exec("UPDATE inbox SET user = ?, data = ? WHERE id = ?", reply.user!, JSON.stringify(own), id);
 		};
 		const done = () => this.sql.exec("UPDATE inbox SET state = 'done', data = '' WHERE id = ?", id);
 		try {
@@ -273,13 +335,23 @@ export class Slack extends DurableObject<Env> {
 				return done();
 			}
 			const request: Request = JSON.parse(job.data);
-			const projects = (await registry.projects()).filter(p => !p.archived);
+			// Another person's session started in this thread while this message waited, so it goes there.
+			const live = this.pin(thread);
+			if (!request.reply && !request.invite && live?.session && live.user !== user && this.account(live.user)) {
+				const reply = { member, session: live.session, user };
+				return void this.sql.exec("UPDATE inbox SET user = ?, data = ? WHERE id = ?", live.user, JSON.stringify({ ...request, choice: undefined, reply }), id);
+			}
+			const all = await registry.projects();
+			const projects = all.filter(p => !p.archived);
 			if (!active()) return;
-			const linked = this.projects(channel);
+			// Other people's projects can use this channel too. This person has to connect one of theirs.
+			const linked = this.projects(channel).filter(id => all.some(p => p.id === id));
 			const setup = !dm && !linked.length;
 			if (request.invite && !setup) return done();
 			const choices = dm || setup ? projects : projects.filter(p => linked.includes(p.id));
-			const pin = this.pin(thread);
+			const saved = this.pin(thread);
+			// Taking over an ended thread keeps its project only for someone who is in it.
+			const pin = saved?.user === user || choices.some(p => p.id === saved?.project) ? saved : undefined;
 			if (request.reply && (setup || pin?.session !== request.reply.session)) return done();
 			const chosen = pin?.project ?? request.choice;
 			if (pin && (setup || (request.choice && request.choice !== pin.project))) {
@@ -292,7 +364,7 @@ export class Slack extends DurableObject<Env> {
 					await post("That project isn’t available. Open Channels in an active project to connect it.", true);
 					return done();
 				}
-				const text = setup ? "Which project should I connect here? Only you can start a session. Anyone can then mention me in that thread to request changes." : "Which project should I use for this thread?";
+				const text = setup ? "Which project should I connect here? Its members can see the sessions, and anyone can mention me in a thread you start to request changes on your behalf." : "Which project should I use for this thread?";
 				this.sql.exec("UPDATE inbox SET state = 'pick', data = ? WHERE id = ?", JSON.stringify({ ...request, connect: setup }), id);
 				await post(text, true, [{ type: "section", text: plain(text) }, { type: "actions", block_id: id, elements: [{
 					type: "static_select", action_id: "tiny_project", placeholder: plain("Choose a project"),
@@ -306,10 +378,11 @@ export class Slack extends DurableObject<Env> {
 				await post(`I’m ready to help with ${escape(project.name)}. Mention @Tiny with a question or a task.`, true);
 				return done();
 			}
-			this.sql.exec("INSERT OR IGNORE INTO pins VALUES (?, ?, NULL)", thread, project.id);
-			let session: SessionInfo | undefined = pin?.session ? await registry.projectSession(project.id, pin.session) : undefined;
+			this.sql.exec(`INSERT INTO pins (thread, project, session, user) VALUES (?, ?, NULL, ?)
+				ON CONFLICT(thread) DO UPDATE SET project = excluded.project, session = NULL, user = excluded.user WHERE user <> excluded.user`, thread, project.id, user);
+			let session: SessionInfo | undefined = pin?.session && pin.user === user ? await registry.projectSession(project.id, pin.session) : undefined;
 			if (session?.deleteAt) session = undefined;
-			if (request.reply && !session) return done();
+			if (request.reply && !session) return handOver(request);
 			if (session?.running) {
 				// Wait behind a private turn without ever mistaking its answer for a Slack reply.
 				this.sql.exec("UPDATE inbox SET retry = ? WHERE id = ?", Date.now() + 5000, id);
@@ -320,19 +393,26 @@ export class Slack extends DurableObject<Env> {
 			const choice: Preferences = { model, effort: session?.effort ?? "high" };
 			const { provider, error } = await registry.requirePlan(user, model);
 			if (!provider) {
-				await post(`${error} ${session ? "Open" : "You can also change the project’s default model in"} <${origin}|tiny-harness>, then ask me again.`, true);
+				await post(`${error} ${session ? "Open" : "You can also change your default model for the project in"} <${origin}|tiny-harness>, then ask me again.`, true);
 				return done();
 			}
 			if (!active()) return;
 			clearStatus = !!await setStatus("is looking into it…");
 			if (!active()) return;
-			const history = await this.history(token, current, request);
+			const history = await this.history(token, current, member, request);
 			if (!active()) return;
+			let by: Person | undefined, sender: string | undefined;
+			if (request.reply) {
+				const name = request.reply.user && (await this.env.REGISTRY.getByName(request.reply.user).profile())?.name;
+				by = { id: request.reply.user ?? `slack:${request.reply.member}`, name: name || "Someone in Slack" };
+				sender = name ? `${request.reply.member} (${JSON.stringify(name)})` : request.reply.member;
+				if (!active()) return;
+			}
 			const slackThread = `https://app.slack.com/client/${current.id}/${channel}/thread/${channel}-${root}`;
 			if (!session) {
 				const connections = await this.env.REGISTRY.getByName(connectionRegistry(user, project.id)).mcpUsable(appsOf(this.env));
 				if (!active()) return;
-				const created = await registry.create({ projectId: project.id, connections, ...choice }, { slackThread, title: fallbackTitle(request.text) });
+				const created = await registry.create({ projectId: project.id, connections, ...choice }, { slackThread, title: fallbackTitle(request.text), shared: !dm });
 				if (!created) return done();
 				session = created.session;
 				await this.env.SESSION.getByName(session.id).setOwner(user, { setup: created.setup, provider });
@@ -344,7 +424,7 @@ export class Slack extends DurableObject<Env> {
 			const progress = await post(`I’m looking into it. <${link}|Follow along ↗>`);
 			if (!active()) return;
 			this.sql.exec("UPDATE inbox SET state = 'sent', data = ? WHERE id = ?", JSON.stringify({ project: project.id, session: session.id, progress }), id);
-			const result = await this.env.SESSION.getByName(session.id).send({ text: request.text, slack: { team: current.id, thread, event: id, history, member: request.reply?.member }, ...choice }, session.id);
+			const result = await this.env.SESSION.getByName(session.id).send({ text: request.text, by, slack: { team: current.id, thread, event: id, history, member: sender }, ...choice }, session.id);
 			if (!active()) return;
 			if (!result.accepted || !result.turn) {
 				await complete(progress, `I couldn’t start this request. [Check the session](${link}) and try again.`);
@@ -368,17 +448,17 @@ export class Slack extends DurableObject<Env> {
 			await post("I couldn’t finish this request. Mention me again in this thread to retry.", true).catch(() => {});
 			done();
 		} finally {
-			if (clearStatus && current.version === this.installation()?.version) await setStatus("");
+			if (clearStatus && linkedAccount()) await setStatus("");
 		}
 	}
 
-	private async history(token: string, current: Installed, request: Request) {
+	private async history(token: string, current: Installed, member: string, request: Request) {
 		if (request.root === request.ts) return "[]";
 		const { messages } = await slack<{ messages: SlackMessage[] }>(token, "conversations.replies", { channel: request.channel, ts: request.root, latest: request.ts, limit: "100" });
 		const prior = messages.filter(m => m.ts < request.ts);
 		const recent = prior.length > 20 ? [prior[0], ...prior.slice(-19)] : prior;
 		return JSON.stringify(recent.map(m => ({
-			author: m.user === current.member ? "owner" : m.user === current.bot ? "Tiny" : m.user,
+			author: m.user === member ? "owner" : m.user === current.bot ? "Tiny" : m.user,
 			text: m.text?.slice(0, 2000), files: m.files?.slice(0, 5).map(f => ({ name: f.name, link: f.permalink })),
 		})));
 	}
@@ -391,12 +471,18 @@ export class Slack extends DurableObject<Env> {
 		const jobs = this.sql.exec<Job>(`SELECT * FROM inbox WHERE rowid IN (${HEADS}) AND retry <= ? ORDER BY rowid`, Date.now()).toArray();
 		if (jobs.length) {
 			await this.ctx.storage.setAlarm(Date.now() + 15_000);
-			// Leave the inbox intact for the next alarm if access cannot be checked.
-			const invited = await this.env.REGISTRY.getByName(current.user).invited().catch(() => undefined);
-			if (invited === undefined) return;
-			if (!invited) return this.cancelPending(current.user);
 			const token = await this.token(current);
-			await Promise.all(jobs.map(job => this.process(job, current, token)));
+			let unknown = false;
+			await Promise.all([...new Set(jobs.map(job => job.user))].map(async user => {
+				const account = this.account(user);
+				if (!account) return;
+				const invited = await this.env.REGISTRY.getByName(user).invited().catch(() => undefined);
+				if (invited === false) return this.cancelPending(user);
+				if (invited === undefined) { unknown = true; return; }
+				await Promise.all(jobs.filter(job => job.user === user).map(job => this.process(job, current, account, token)));
+			}));
+			// Leave an inbox intact for the next alarm if its account's access cannot be checked.
+			if (unknown) return;
 		}
 		const [next] = this.sql.exec<{ due: number }>(`SELECT min(CASE state WHEN 'done' THEN created + ? WHEN 'pick' THEN created + 600000 WHEN 'sent' THEN max(retry, ?) ELSE max(retry, ?) END) AS due
 			FROM inbox WHERE state IN ('done','pick') OR rowid IN (${HEADS})`, DAY, Date.now() + 5000, Date.now()).toArray();

@@ -15,19 +15,21 @@ import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MacError, MacRefused, macToken, 
 import { INSTALL_TINY } from "./tiny";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR } from "./process";
 import { builderKey, builderName, MACHINES, type Project, type Setup } from "./projects";
-import { MAC_PROMPT, MAC_REQUEST_PROMPT, readerPrompt, slackPrompt } from "./prompt";
+import { MAC_PROMPT, MAC_REQUEST_PROMPT, memberPrompt, readerPrompt, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
 import { canWork } from "./signin";
 import { savedDisk, type SavedDisk } from "./snapshots";
 import { checkSpending, spendingRefusal } from "./spending";
 import { privateHome } from "./runner";
 import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal, type StoredSecret } from "./secrets";
+import { accessTo, type Person } from "./sharing";
 import { replyOf, type ThreadReply } from "./threads";
 
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
+// `by` is set when someone else in the project wrote it, never for the session's owner.
 // `agent` is set for a message the agent of a thread's session wrote, instead of the person.
 type SlackThread = { team: string; thread: string; event: string };
-export type Message = Preferences & { text: string; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromJob?: boolean; receipt?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
+export type Message = Preferences & { text: string; by?: Person; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromJob?: boolean; receipt?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
 type Delivery = { accepted: true; turn?: number; queued?: true; failed?: true; duplicate?: true } | { accepted: false; reason: string; code?: string };
 type ThreadWatch = { ids: string[]; mode: "next" | "all" };
 // What resumes the agent after it ends its turn: its threads, or one background job in its own workspace.
@@ -46,6 +48,8 @@ type Base = { snapshot: string; image: string; at: number; machine: keyof typeof
 type BaseRequest = { maintenance?: boolean; failed?: string };
 const DAY_MS = 86_400_000;
 type ForkPoint = { turn: number; seq: number; disk: string; until: number };
+// Someone else in the project copying this session into their own account.
+export type Guest = Person & { owner: Person; provider: Provider; setup: { scope: string; connections: string[] } };
 type HistoryRow = { seq: number; at: number; json: string };
 
 export function projectBase(env: Env, user: string, source: Source, options?: BaseRequest) {
@@ -63,7 +67,7 @@ type Turn = {
 	secrets?: { scope: string; versions: SecretInfo[] };
 };
 
-type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number };
+type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number; guest?: { user: string; session: string } };
 type TemporarySecrets = { records: StoredSecret[]; pendingUntil?: number };
 type MacLease = { tag: string; instanceId?: string; uncertainUntil?: number; ready?: Mac; used: number; stopping?: boolean };
 type MacRequest = { request: string; projectId: string; projectName: string; turn: number };
@@ -233,7 +237,7 @@ export class Session extends DurableObject<Env> {
 			this.kv.put("turn", turn);
 		}
 		const entry = message.followupId ? { type: "harness.followup", followupId: message.followupId } : { type: "harness.queued", id };
-		this.append({ ...entry, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, agent: message.agent });
+		this.append({ ...entry, by: message.by, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, agent: message.agent });
 		if (turn.waiting) this.ctx.waitUntil(this.exclusive(() => this.settle()));
 		else if (live) this.ctx.waitUntil(this.exclusive(() => this.steer(turn, id, message)).catch(error => this.problem("follow-up", error)));
 		return message.followupId ? { accepted: true } : { accepted: true, queued: true };
@@ -246,7 +250,7 @@ export class Session extends DurableObject<Env> {
 		if (this.turn !== turn || turn.stopping || turn.runnerDone || !this.container.running) return;
 		const images = message.images?.map(image => image.data);
 		if (turn.runnerKey) {
-			const input = this.runnerInput(message.text, images, id);
+			const input = this.runnerInput(message.by ? memberPrompt(message.by.name) + message.text : message.text, images, id);
 			await this.runner().steer(turn.runnerKey, id, input.text, input.images ?? []);
 		}
 	}
@@ -259,14 +263,17 @@ export class Session extends DurableObject<Env> {
 		return { text: `The user attached ${images.length} image(s). Call mcp_tiny_bash with the exact command "view-attachments${suffix}" to see them before answering.\n${text}` };
 	}
 
-	unqueue(id: string): boolean {
+	// Someone else in the project takes back only what they sent.
+	unqueue(id: string, by?: string): boolean {
+		const [row] = by ? this.sql.exec<{ by: string | null }>("SELECT json_extract(message, '$.by.id') AS by FROM pending WHERE id = ?", id).toArray() : [];
+		if (by && row?.by !== by) return false;
 		if (!this.sql.exec("DELETE FROM pending WHERE id = ?", id).rowsWritten) return false;
 		if (this.kv.get(`receipt:${id}`) === "queued") this.kv.put(`receipt:${id}`, "cancelled");
 		this.append({ type: "harness.unqueued", id });
 		return true;
 	}
 
-	private begin(id: string, n: number, message: { text: string; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; fromJob?: boolean; followupId?: string }, scheduled?: boolean, queuedId?: string): Turn {
+	private begin(id: string, n: number, message: { text: string; by?: Person; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; fromJob?: boolean; followupId?: string }, scheduled?: boolean, queuedId?: string): Turn {
 		const pending = this.kv.get<ConnectionRequest>("connection");
 		if (pending) this.closeConnection(pending, "expired");
 		this.kv.delete("secretCards");
@@ -278,7 +285,7 @@ export class Session extends DurableObject<Env> {
 		this.kv.put(`before:${n}`, this.lastSeq());
 		this.kv.put("name", id);
 		this.kv.delete("inspectOnly");
-		this.append({ type: "harness.user", turn: n, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, fromJob: message.fromJob, followupId: message.followupId, queuedId: message.followupId ? undefined : queuedId });
+		this.append({ type: "harness.user", turn: n, by: message.by, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, fromJob: message.fromJob, followupId: message.followupId, queuedId: message.followupId ? undefined : queuedId });
 		return turn;
 	}
 
@@ -319,7 +326,7 @@ export class Session extends DurableObject<Env> {
 			if (turn.stopping) return { accepted: true, turn: n };
 			// Only pin metadata. The CLI, checkout, supervisor and saved turn never get values.
 			if (setup?.scope && !setup.reader && !origin && !message.agent && !message.slack && !slack) {
-				const access = await this.env.REGISTRY.getByName(this.owner()!).secretAccess(setup.scope, id);
+				const access = await this.env.REGISTRY.getByName(this.owner()!).secretAccess(setup.scope, id, undefined, this.owner()!);
 				if (access.secrets) {
 					// Pin a single version per name. A temporary value shadows the project value until sleep.
 					const versions = new Map(access.secrets.map(s => [s.name, s]));
@@ -331,6 +338,10 @@ export class Session extends DurableObject<Env> {
 			let stdin = message.context ? `${message.context}\n${message.text}` : message.text;
 			const access = await this.macAccess();
 			if (access) stdin = (access.enabled ? MAC_PROMPT : MAC_REQUEST_PROMPT) + stdin;
+			if (message.by && !message.slack) stdin = memberPrompt(message.by.name) + stdin;
+			// Another account's private history never comes along with a fork. Its messages do.
+			const recap = this.kv.get<boolean>("recap") && this.provider() !== "claude";
+			if (recap) stdin = (this.recentText(n) ?? "") + stdin;
 			const images = message.images?.map(image => image.data);
 			const installed = await this.run(INSTALL_TINY, []);
 			if (installed.exitCode !== 0) throw new Error("Couldn’t install the session commands.");
@@ -344,6 +355,7 @@ export class Session extends DurableObject<Env> {
 				await this.finish(turn, 1, error);
 				return { accepted: true, turn: n, failed: true };
 			}
+			if (recap) this.kv.delete("recap");
 			this.follow();
 		} catch (error) {
 			this.problem("launch", error);
@@ -443,7 +455,7 @@ export class Session extends DurableObject<Env> {
 
 	// Publish the workspace and private history together. Older Claude forks
 	// predate private homes and recover context from their own event log.
-	async copyFork(user: string, turn: number, destination: string) {
+	async copyFork(user: string, turn: number, destination: string, guest?: Guest) {
 		return this.exclusive(async () => {
 			const points = this.sql.exec<ForkPoint>("SELECT * FROM forks WHERE turn <= ? AND until > ? ORDER BY turn", turn, Date.now()).toArray();
 			const point = points.at(-1);
@@ -466,11 +478,16 @@ export class Session extends DurableObject<Env> {
 					size += row.json.length;
 					if (size >= STREAM_BUFFER_BYTES) break;
 				}
-				await target.importHistory(later.size ? rows.filter(row => !later.has(JSON.parse(row.json).followupId)) : rows);
+				await target.importHistory(later.size ? rows.filter(row => !later.has(JSON.parse(row.json).followupId)) : rows, guest && { id: guest.id, name: guest.name, owner: guest.owner });
 				after = rows.at(-1)!.seq;
 			}
 			const provider = this.provider();
 			await this.media.copy(point.seq, target);
+			if (guest) {
+				const { repo = "", branch = "main", accountCheckout = false, machine } = this.kv.get<Setup>("setup") ?? {};
+				await target.restoreGuestFork(guest, { repo, branch, accountCheckout, machine, ...guest.setup }, this.machine(), destination, point);
+				return true;
+			}
 			const history = { provider, id: destination, privateFrom: this.kv.get<number>("privateFrom") };
 			await target.restoreFork(user, this.kv.get<Setup>("setup"), this.connections(), this.machine(), history, points);
 			if (provider === "claude" && (!history.privateFrom || turn < history.privateFrom)) return true;
@@ -485,12 +502,20 @@ export class Session extends DurableObject<Env> {
 		return this.media.response(id, range, preview, download);
 	}
 
-	importHistory(rows: HistoryRow[]) {
+	importHistory(rows: HistoryRow[], guest?: Person & { owner: Person }) {
 		for (const { seq, at, json } of rows) {
 			const event = JSON.parse(json);
 			// A fork owns neither the original queue nor its name or actionable proposals.
 			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.connection", "harness.connection_answer", "harness.secret", "harness.secret_answer", "harness.mac", "harness.mac_request", "harness.mac_answer"].includes(event.type)) continue;
 			if (event.type === "harness.turn_end") delete event.continuing;
+			if (guest) {
+				// Only the source can restore the state behind an earlier reply.
+				if (event.type === "harness.saved") continue;
+				// Say who wrote what from the new owner's side.
+				if ((event.type === "harness.user" || event.type === "harness.followup") && !event.agent && !event.scheduled) {
+					event.by = !event.by ? guest.owner : event.by.id === guest.id ? undefined : event.by;
+				}
+			}
 			this.sql.exec("INSERT INTO events VALUES (?, ?, ?)", seq, at, JSON.stringify(event));
 		}
 	}
@@ -505,6 +530,17 @@ export class Session extends DurableObject<Env> {
 		this.kv.put("turns", point.turn);
 		this.kv.put("snapshot", { id: point.disk });
 		for (const p of points) this.sql.exec("INSERT INTO forks VALUES (?, ?, ?, ?)", p.turn, p.seq, p.disk, p.until);
+	}
+
+	// The fork saves its own points from its first reply on. `savedAt` keeps the source's disk from being cleaned up.
+	restoreGuestFork(guest: Guest, setup: Setup, machine: keyof typeof MACHINES, name: string, point: ForkPoint) {
+		this.setOwner(guest.id, { setup, provider: guest.provider });
+		this.kv.put("defaultMachine", machine);
+		this.kv.put("name", name);
+		this.kv.put("turns", point.turn);
+		this.kv.put("snapshot", { id: point.disk });
+		this.kv.put("savedAt", point.until - 30 * DAY_MS);
+		this.kv.put("recap", true);
 	}
 
 	// A card is a shortcut for the person's next message. Only a signed-in action can
@@ -623,9 +659,9 @@ export class Session extends DurableObject<Env> {
 	private async commandSecrets(user: string, turn?: Turn): Promise<Record<string, string>> {
 		if (!turn?.secrets?.versions.length) return {};
 		const { scope, versions } = turn.secrets;
-		const records = await this.env.REGISTRY.getByName(user).shellSecrets(scope, turn.id, versions);
-		if (!records) return {}; // Project access was revoked, including access to temporary values.
-		const env = await secretEnvironment(this.env.MCP_KEY, user, scope, records);
+		const sealed = await this.env.REGISTRY.getByName(user).shellSecrets(scope, turn.id, versions, user);
+		if (!sealed) return {}; // Project access was revoked, including access to temporary values.
+		const env = await secretEnvironment(this.env.MCP_KEY, sealed.vault, scope, sealed.records);
 		const temporary = this.temporarySecrets()?.records.filter(s => versions.some(v => v.name === s.name && v.version === s.version));
 		if (temporary?.length) Object.assign(env, await secretEnvironment(this.env.MCP_KEY, user, scope, temporary, turn.id));
 		return env;
@@ -647,7 +683,7 @@ export class Session extends DurableObject<Env> {
 			}
 			const otherSecrets = () => this.temporarySecrets()?.records.filter(s => s.name !== change.name) ?? [];
 			if (otherSecrets().length >= 32) return { error: "A session can have up to 32 temporary secrets." };
-			const result = await this.env.REGISTRY.getByName(user).changeSecret(project, change);
+			const result = await this.env.REGISTRY.getByName(user).changeSecret(project, change, user);
 			if ("error" in result) return result;
 			const now = Date.now();
 			const pendingUntil = this.container.running ? undefined : now + IDLE_STOP_MS;
@@ -668,7 +704,7 @@ export class Session extends DurableObject<Env> {
 			if (scrubOutput(proposal.reason, secrets) !== proposal.reason) return { error: "Keep values out of the reason." };
 			if (this.turn !== turn || turn.stopping || turn.waiting) return { error: "This turn has ended." };
 		}
-		const result = await this.env.REGISTRY.getByName(user).secretAccess(turn.secrets.scope, turn.id, proposal);
+		const result = await this.env.REGISTRY.getByName(user).secretAccess(turn.secrets.scope, turn.id, proposal, user);
 		if (result.error) return { error: result.error };
 		if (result.card) {
 			if (this.turn === turn) {
@@ -696,7 +732,7 @@ export class Session extends DurableObject<Env> {
 
 	// Called by the schedules gateway when the agent proposes a schedule or a change to one, so the conversation
 	// shows a card where the person starts or dismisses it.
-	async recordSchedule(proposal: Preferences & { schedule: string; proposal: string; change: boolean; name: string; when: string; prompt: string }): Promise<void> {
+	async recordSchedule(proposal: Preferences & { schedule: string; proposal: string; change: boolean; name: string; when: string; prompt: string; shared: boolean; projectId: string | null }): Promise<void> {
 		this.append({ type: "harness.schedule", ...proposal });
 	}
 
@@ -1043,7 +1079,7 @@ export class Session extends DurableObject<Env> {
 			const { projectId, projectName } = card;
 			if (action === "enable") {
 				const registry = this.env.REGISTRY.getByName(this.owner()!);
-				if (!await registry.enableMac(projectId, this.kv.get<string>("name")!, projectName)) {
+				if (!await registry.enableMac(projectId, this.kv.get<string>("name")!, projectName, this.owner()!)) {
 					return { error: "This project changed. Ask the agent to request Mac access again." };
 				}
 			} else if (this.turn) this.kv.put("macDismissed", this.turn.n);
@@ -1287,11 +1323,13 @@ export class Session extends DurableObject<Env> {
 		if (url.pathname.startsWith("/mac/")) return this.desktop(request.headers.get("X-Account") ?? "", url.pathname.slice(5));
 		this.follow();
 		const after = Number(url.searchParams.get("after")) || 0;
+		// The Worker checked this person's access and checks it again while they read.
+		const guest = JSON.parse(request.headers.get("x-guest") ?? "null") ?? undefined;
 		let client: Client;
 		const stream = new ReadableStream<Uint8Array>(
 			{
 				start: (controller) => {
-					client = { controller, cursor: after, caughtUp: false, stalledTicks: 0 };
+					client = { controller, cursor: after, caughtUp: false, stalledTicks: 0, guest };
 					this.clients.add(client);
 					this.keepAlive ??= setInterval(() => this.keepStreamsAlive(), KEEP_ALIVE_MS);
 				},
@@ -1800,8 +1838,21 @@ export class Session extends DurableObject<Env> {
 		for (const client of this.clients) if (client.caughtUp && roomIn(client)) this.enqueue(client, bytes);
 	}
 
-	private closeStreams() {
+	// Ends the streams of everyone but the owner. Whoever still has access reconnects.
+	dropGuests() { this.closeStreams(client => !!client.guest); }
+
+	private checkGuests() {
+		const guests = new Map([...this.clients].flatMap(({ guest }) => guest ? [[guest.user, guest.session]] : []));
+		for (const [user, session] of guests) {
+			this.ctx.waitUntil(Promise.all([canWork(this.env, user), accessTo(this.env, user, session)]).then(([invited, access]) => {
+				if (!invited || !access) this.closeStreams(client => client.guest?.user === user);
+			}).catch(error => this.problem("checking access", error)));
+		}
+	}
+
+	private closeStreams(which = (_: Client) => true) {
 		for (const client of this.clients) {
+			if (!which(client)) continue;
 			this.drop(client);
 			try { client.controller.close(); } catch {}
 		}
@@ -1821,9 +1872,10 @@ export class Session extends DurableObject<Env> {
 	private tickClients(): void {
 		// An idle stream may have no session alarm left to check the account.
 		const user = this.owner();
-		if (user && !this.turn && Date.now() >= this.nextStreamCheck) {
+		if (user && Date.now() >= this.nextStreamCheck) {
 			this.nextStreamCheck = Date.now() + TURN_TICK_MS;
-			this.ctx.waitUntil(canWork(this.env, user).then(ok => {
+			this.checkGuests();
+			if (!this.turn) this.ctx.waitUntil(canWork(this.env, user).then(ok => {
 				if (!ok) this.closeStreams();
 			}));
 		}

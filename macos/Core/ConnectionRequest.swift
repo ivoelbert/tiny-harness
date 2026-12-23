@@ -27,7 +27,7 @@ struct ConnectionRequest: Equatable {
 
 extension SessionModel {
 	func canAnswer(_ card: ConnectionRequest) -> Bool {
-		guard let app, let id, ready, app.current === self, scope == card.projectId,
+		guard let app, let id, ready, app.current === self, host == nil, scope == card.projectId,
 			let row = app.sessions.first(where: { $0.id == id }), row.isActiveSession, row.projectId == scope,
 			card.answer == nil, items.contains(where: { $0.connection == card }) else { return false }
 		if let scope, !app.projects.contains(where: { $0.id == scope && $0.name == card.projectName && !$0.archived }) { return false }
@@ -50,7 +50,7 @@ extension SessionModel {
 			let index = items.lastIndex(where: { $0.connection?.request == request }),
 			let card = items[index].connection, card.answer == nil else { return }
 		items[index].connection?.answer = action
-		guard live, action == .use, let app else { return }
+		guard live, action == .use, host == nil, let app else { return }
 		if card.kind == .provider { app.refreshMe() }
 		else if let choices = event["connections"] {
 			app.mcp.loaded(session: self, view: ["connections": choices])

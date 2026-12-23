@@ -319,7 +319,7 @@ private struct ScheduleList: View {
 								HStack(spacing: 16) {
 									VStack(alignment: .leading, spacing: 1) {
 										Text(settings.name).font(.ui(14, .medium)).lineLimit(1).truncationMode(.tail)
-										Text([settings.when, app.projectName(settings.projectId)].compactMap { $0 }.joined(separator: " · "))
+										Text([settings.when, app.projectName(settings.projectId), schedule.owner?.name ?? (settings.shared == true ? "Shared" : nil)].compactMap { $0 }.joined(separator: " · "))
 											.font(.ui(11.5)).foregroundStyle(Th.ink3).lineLimit(1).truncationMode(.tail)
 									}
 									Spacer(minLength: 0)
@@ -330,7 +330,9 @@ private struct ScheduleList: View {
 							.buttonStyle(.row)
 							.accessibilityIdentifier("schedule-\(schedule.id)")
 							// Blue when on: the person turned it on.
-							if schedule.elapsed != true {
+							if schedule.owner != nil {
+								PersonMark(person: schedule.owner, size: 20).padding(.horizontal, 8)
+							} else if schedule.elapsed != true {
 								Toggle("Run \(settings.name) on its schedule", isOn: Binding { settings.on } set: { on in Task { await app.schedules.setOn(schedule.id, on) } })
 									.toggleStyle(.paper)
 									.labelsHidden()
@@ -354,6 +356,8 @@ struct ProposalCard: View {
 	@Environment(AppModel.self) private var app
 	let info: ProposalInfo
 	var place = Place.conversation
+	// Whose agent asks, when the conversation is a coworker's. The answer is theirs.
+	var host: Person?
 	@State private var whole = false
 
 	var body: some View {
@@ -371,13 +375,27 @@ struct ProposalCard: View {
 					.padding(.top, 8)
 			}
 			.frame(maxWidth: .infinity, alignment: .leading)
-			foot.frame(minHeight: 34)
+			VStack(alignment: .leading, spacing: 10) {
+				if let team, app.schedules.status(of: info) == .waiting {
+					// Private unless the person says otherwise, right where they answer.
+					Toggle(isOn: Binding { app.schedules.shares(info) } set: { app.schedules.share(info, $0) }) {
+						Text(app.schedules.shares(info) ? "Shared with \(team.name)" : "Private").lineLimit(1)
+					}
+					.toggleStyle(.paper).padding(.leading, -8)
+					.help(app.schedules.shares(info) ? "Members can see this schedule and open its runs" : "Only you can see this schedule and its runs")
+					.accessibilityIdentifier("share-\(info.proposal)")
+				}
+				foot.frame(minHeight: 34)
+			}
 		}
 		.padding(.horizontal, 16).padding(.top, flat ? 12 : 14).padding(.bottom, 12)
 		.card()
 		.accessibilityElement(children: .contain)
 		.accessibilityIdentifier("proposal-\(info.proposal)")
 	}
+
+	// The project whose people the schedule could be shared with.
+	private var team: Project? { host == nil ? app.projects.first { $0.id == info.projectId && $0.isTeam } : nil }
 
 	// In the calendar the message shows its first two lines, and a button under it shows the rest. In a conversation
 	// a long one scrolls.
@@ -408,6 +426,8 @@ struct ProposalCard: View {
 		let opens = status == .started && place == .conversation && schedules.byId(info.schedule)?.settings != nil
 		HStack(spacing: 8) {
 			switch status {
+			case .waiting where host != nil, .gone where host != nil:
+				Text("\(host?.name ?? "") can answer this").font(.ui(12.5)).foregroundStyle(Th.ink3)
 			case .waiting:
 				// The one red action of the calendar: it waits for an answer.
 				Button(info.change ? "Apply change" : "Start schedule") { Task { await schedules.answer(info, start: true) } }

@@ -57,7 +57,8 @@ extension AppModel {
 		folded.contains(family.id) && !family.threads.contains { $0.id == shown }
 	}
 
-	// Projects and sessions whose name holds the words typed. A session is also found by its project's name.
+	// Projects and sessions whose name holds the words typed. A session is also found by its project's name, and a
+	// coworker's by theirs.
 	func find(_ query: String) -> (projects: [Project], sessions: [SessionRow]) {
 		let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
 		guard !needle.isEmpty else { return ([], []) }
@@ -66,7 +67,7 @@ extension AppModel {
 		return (
 			projects.filter { found($0.name) },
 			sessions.filter { row in
-				row.deleteAt == nil && !archived.contains(row.parentId ?? row.id) && found("\(projectName(row.projectId) ?? "") \(Words.title(row.title))")
+				row.deleteAt == nil && !archived.contains(row.parentId ?? row.id) && found("\(projectName(row.projectId) ?? "") \(row.owner?.name ?? "") \(Words.title(row.title))")
 			}
 		)
 	}

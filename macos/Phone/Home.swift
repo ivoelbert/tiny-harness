@@ -174,7 +174,10 @@ private struct SessionLine: View {
 		}
 		.contextMenu { SessionActions(app: app, row: row) }
 		.swipeActions(edge: .trailing, allowsFullSwipe: false) {
-			if let archive = app.archive(for: row.id) {
+			// A coworker's session is theirs to file.
+			if row.owner != nil {
+				EmptyView()
+			} else if let archive = app.archive(for: row.id) {
 				Button(archive.id == row.id ? "Restore" : "Restore Session", systemImage: "arrow.uturn.backward") {
 					Task { await app.setArchived(archive.id, false) }
 				}
@@ -184,7 +187,7 @@ private struct SessionLine: View {
 					Button("Keep", systemImage: "bookmark") { Task { await app.keep(row.id) } }
 				}
 			}
-			if !row.isActiveSession {
+			if row.owner == nil && !row.isActiveSession {
 				Button { Task { await app.delete(row.id) } } label: { Label("Delete", systemImage: "trash") }.tint(.red)
 			}
 		}

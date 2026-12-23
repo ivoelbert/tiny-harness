@@ -293,6 +293,14 @@ export class Accounts extends DurableObject<Env> {
 		return this.ctx.storage.kv.get<CleanupReport>("snapshotCleanup");
 	}
 
+	// Someone with access who has signed in at least once, for adding them to a project by address.
+	personOf(value: string): { id: string; email: string } | undefined {
+		const email = addressOf(value);
+		if (!email || this.access(email) === "denied") return;
+		const [user] = this.sql.exec<{ id: string }>("SELECT id FROM users WHERE email = ?", email).toArray();
+		return user && { id: user.id, email };
+	}
+
 	// Every account, for the snapshot cleanup, which must know every session's current snapshot.
 	users(): string[] {
 		return this.sql.exec<{ id: string }>("SELECT id FROM users").toArray().map((row) => row.id);

@@ -21,20 +21,24 @@ export async function slackApi(request: Request, url: URL, env: Env, user: strin
 	const body = method === "GET" ? Object.fromEntries(url.searchParams) : await request.json<Record<string, unknown>>().catch(() => null);
 	if (!body) return json({ error: "Check the Slack settings." }, 400);
 	const { project, team, channel } = body;
+	// Channels belong to the project, so everyone in it can see and change them.
+	const known = async (active: boolean) => (await registry.projects()).some(p => p.id === project && !(active && p.archived));
 	if (!path && method === "GET") {
+		if (!await known(false)) return json({ error: "No such project." }, 404);
 		const teams = await registry.slackTeams();
 		const workspaces = await Promise.all(teams.map(id => env.SLACK.getByName(id).workspace(user, String(project))));
 		return json({ ready: !!(client && secret && signing), workspaces: workspaces.filter(Boolean) });
 	}
 	if (path === "install" && method === "DELETE" && typeof team === "string") {
-		await env.SLACK.getByName(team).disconnect(user);
+		const alone = (await registry.projects()).filter(p => !p.owner && !p.members?.length).map(p => p.id);
+		await env.SLACK.getByName(team).disconnect(user, alone);
 		return json({ ok: true });
 	}
 	if (!client || !secret || !signing) return json({ error: "Slack is unavailable. Try again later." }, 503);
 	const redirect_uri = url.origin + callback;
 	const flowHash = (state: string) => sha256(`${sessionOf(request)!.secret}:${state}`);
 	if (path === "install" && method === "POST") {
-		if (typeof project !== "string" || !(await registry.projects()).some(p => p.id === project && !p.archived)) return json({ error: "Choose an active project." }, 404);
+		if (typeof project !== "string" || !await known(true)) return json({ error: "Choose an active project." }, 404);
 		const state = (body.native === true ? "app." : "web.") + randomToken();
 		await registry.slackStart(await flowHash(state), project);
 		const params = new URLSearchParams({ client_id: client, scope: scopes.join(","), redirect_uri, state });
@@ -57,7 +61,7 @@ export async function slackApi(request: Request, url: URL, env: Env, user: strin
 		}).then(r => r.ok ? r.json<Grant>() : null).catch(() => null);
 		if (!grant?.ok || !grant.team?.id || !grant.authed_user?.id || !grant.bot_user_id || !grant.access_token) return finish("error", "Slack couldn’t connect. Try again.");
 		const installed = await env.SLACK.getByName(grant.team.id).install({ ...grant.team, user, member: grant.authed_user.id, bot: grant.bot_user_id, origin: url.origin }, grant.access_token);
-		if (!installed) return finish("taken", "Another account already connected this workspace.");
+		if (!installed) return finish("taken", "Your Slack or Tiny account is already linked to another one in this workspace. Choose Forget workspace there first.");
 		return finish("connected", "", grant.team.id);
 	}
 	if (path === "channels" && typeof team === "string" && (await registry.slackTeams()).includes(team)) {
@@ -65,7 +69,7 @@ export async function slackApi(request: Request, url: URL, env: Env, user: strin
 		try {
 			if (method === "GET") return json(await workspace.channels(user, url.searchParams.get("cursor") ?? ""));
 			if ((method === "PUT" || method === "DELETE") && typeof project === "string" && typeof channel === "string" && /^[CG][A-Z0-9]+$/.test(channel)) {
-				if (method === "PUT" && !(await registry.projects()).some(p => p.id === project && !p.archived)) return json({ error: "Choose an active project." }, 404);
+				if (!await known(method === "PUT")) return json({ error: "Choose an active project." }, 404);
 				await workspace.setChannel(user, project, channel, method === "PUT");
 				return json({ ok: true });
 			}

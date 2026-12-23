@@ -20,8 +20,9 @@ export const HOUR_STEPS = [1, 2, 3, 4, 6, 8, 12];
 type Once = { date: string; at: string };
 type Recurring = { days: Weekday[]; at: string } | { hours: number; at: string } | { monthDay: number; at: string };
 export type Repeat = Once | Recurring;
-export type ScheduleSettings = Preferences & { projectId: string | null; name: string; prompt: string; repeat: Repeat; timezone: string; on: boolean };
+export type ScheduleSettings = Preferences & { projectId: string | null; name: string; prompt: string; repeat: Repeat; timezone: string; on: boolean; shared?: boolean };
 
+// `shared` lets the project's members see a schedule and open the sessions of its later runs.
 // A run is "running" from its start to the end of its session's first turn. "skipped" is a run the harness did
 // not start, and `reason` says why.
 export type RunState = "running" | "done" | "failed" | "stopped" | "skipped";
@@ -78,7 +79,7 @@ export function validTimezone(timezone: unknown): timezone is string {
 // agent reads it too.
 export function parseSchedule(input: unknown, plans: Plans = PUBLIC_PLANS, defaultModel: Preferences["model"] = plans[0].models[0].value): ScheduleSettings | { error: string } {
 	if (typeof input !== "object" || input === null || Array.isArray(input)) return { error: `Send one JSON object with "name", "prompt", and "repeat".` };
-	const { name, prompt, repeat, timezone, projectId = null, model = defaultModel, effort = "high", on = true } = input as Record<string, unknown>;
+	const { name, prompt, repeat, timezone, projectId = null, model = defaultModel, effort = "high", on = true, shared } = input as Record<string, unknown>;
 	const title = typeof name === "string" ? name.trim().replace(/\s+/g, " ") : "";
 	if (!title || title.length > 64 || /\p{Cc}/u.test(title)) return { error: `"name" is a name of 1 to 64 characters, such as "Close stale issues".` };
 	if (typeof prompt !== "string" || prompt.trim() === "" || prompt.length > MAX_PROMPT_CHARS) return { error: `"prompt" is the message each run starts with, up to ${MAX_PROMPT_CHARS} characters.` };
@@ -90,7 +91,8 @@ export function parseSchedule(input: unknown, plans: Plans = PUBLIC_PLANS, defau
 	const choice = { model, effort };
 	if (!preferences(choice, plans)) return { error: modelChoices(plans) };
 	if (typeof on !== "boolean") return { error: `"on" is true or false.` };
-	return { projectId: projectId as string | null, name: title, prompt: prompt.trim(), repeat: rule, timezone, ...choice, on };
+	if (shared !== undefined && typeof shared !== "boolean") return { error: `"shared" is true to let the project’s members see the schedule and its runs, or false.` };
+	return { ...(shared !== undefined && { shared: shared && projectId !== null }), projectId: projectId as string | null, name: title, prompt: prompt.trim(), repeat: rule, timezone, ...choice, on };
 }
 
 // ---- In words ----

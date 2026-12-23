@@ -1,8 +1,8 @@
 // Schedules: the calendar of what ran and what will, the list of schedules under it, one schedule's sheet with its
 // runs, the form that makes or changes one, and the card that asks the person about a schedule the agent proposed.
 // The Worker works out when runs happen (src/schedules.ts), so the page only draws what it is told.
-import { api } from "./api.js";
-import { state, originOf, startingModel, effortsFor, chosenEffort, modelText, planFor, connected } from "./state.js";
+import { api, loadSchedules as fetchSchedules } from "./api.js";
+import { state, isTeam, originOf, startingModel, effortsFor, chosenEffort, modelText, planFor, connected } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, duration, fillModels } from "./ui.js";
 import { openPlan } from "./plans.js";
 
@@ -44,6 +44,15 @@ export function originMark(session) {
 	mark.append(icon(origin === "slack" ? "slack" : "calendar"));
 	return mark;
 }
+// Whose session or schedule a row is, when it is a coworker's.
+export function personMark({ owner }) {
+	if (!owner) return null;
+	const mark = el("span", "person-mark", owner.name.slice(0, 1).toUpperCase());
+	mark.setAttribute("role", "img");
+	mark.setAttribute("aria-label", `${owner.name}’s`);
+	mark.title = owner.name;
+	return mark;
+}
 // Where a session came from and when it goes by itself, in words.
 export function originText(session) {
 	const origin = originOf(session);
@@ -59,12 +68,12 @@ const bodyOf = ({ when: _when, ...settings }) => settings;
 
 let loading;
 export async function loadSchedules() {
-	const request = (loading = api("GET", "/schedules"));
+	const request = (loading = fetchSchedules());
 	const schedules = await request;
 	if (loading === request) setSchedules(schedules);
 }
 
-const due = () => state.schedules?.some((s) => s.next && s.next <= Date.now());
+const due = () => state.schedules?.some((s) => !s.owner && s.next && s.next <= Date.now());
 
 export function setSchedules(schedules) {
 	if (!Array.isArray(schedules)) throw new Error("Couldn’t load schedules.");
@@ -108,10 +117,15 @@ function changed() {
 // `fresh`: it waits, though the list of schedules has not heard of it yet.
 const cards = new Map();
 const answers = new Map();
+// Whether the person wants a proposed schedule shared, by proposal ID, so drawing its card again keeps the choice.
+const sharing = new Map();
 const fresh = new Set();
+
+const sharedOf = (info) => sharing.get(info.proposal) ?? !!info.shared;
 
 function statusOf(info) {
 	if (answers.has(info.proposal)) return answers.get(info.proposal) ? "started" : "dismissed";
+	if (info.host) return "theirs";
 	if (!state.schedules) return "unknown";
 	if (fresh.has(info.proposal) || byId(info.schedule)?.proposal?.id === info.proposal) return "waiting";
 	return "gone";
@@ -149,6 +163,25 @@ function paintCard(card) {
 		start.addEventListener("click", () => answer(info, true));
 		dismiss.addEventListener("click", () => answer(info, false));
 		foot.replaceChildren(start, dismiss);
+		// The agent may suggest sharing, and this switch decides.
+		const project = state.projects.find((other) => other.id === (info.projectId ?? byId(info.schedule)?.proposal?.settings.projectId));
+		if (isTeam(project)) {
+			const share = el("button", "chip");
+			const paint = () => {
+				const shared = sharedOf(info);
+				share.setAttribute("aria-checked", String(shared));
+				share.replaceChildren(el("span", "switch"), shared ? "Shared" : "Private");
+			};
+			share.type = "button";
+			share.setAttribute("role", "switch");
+			share.setAttribute("aria-label", `Share the schedule and its runs with ${project.name}`);
+			share.addEventListener("click", () => {
+				sharing.set(info.proposal, !sharedOf(info));
+				paint();
+			});
+			paint();
+			foot.append(el("span", "grow"), share);
+		}
 	} else if (status === "started") {
 		const schedule = byId(info.schedule);
 		const next = !info.change && schedule?.next ? ` · next run ${whenText(schedule.next)}` : "";
@@ -161,7 +194,7 @@ function paintCard(card) {
 			foot.append(el("span", "grow"), open);
 		}
 	} else if (status === "unknown") foot.replaceChildren(el("span", "", "Schedule status unavailable"));
-	else foot.replaceChildren(el("span", "", status === "dismissed" ? "Dismissed" : "No longer waiting"));
+	else foot.replaceChildren(el("span", "", status === "theirs" ? `${info.host} can answer this` : status === "dismissed" ? "Dismissed" : "No longer waiting"));
 }
 
 // The answer shows at once, and is taken back if the Worker refuses it.
@@ -169,7 +202,7 @@ async function answer(info, start) {
 	answers.set(info.proposal, start);
 	changed();
 	try {
-		const { schedule } = await api("POST", `/schedules/${info.schedule}/${start ? "start" : "dismiss"}`, { proposal: info.proposal });
+		const { schedule } = await api("POST", `/schedules/${info.schedule}/${start ? "start" : "dismiss"}`, { proposal: info.proposal, ...(start && { shared: sharedOf(info) }) });
 		putSchedule(info.schedule, schedule);
 	} catch (error) {
 		answers.delete(info.proposal);
@@ -179,12 +212,12 @@ async function answer(info, start) {
 }
 
 // The card for a proposal in a conversation's log. `live` is set for one that arrived while the person watched.
-export function showProposal(event, live) {
-	if (live) {
+export function showProposal(event, live, host) {
+	if (live && !host) {
 		fresh.add(event.proposal);
 		void loadSchedules().catch(() => {});
 	}
-	const card = proposalCard(event);
+	const card = proposalCard({ ...event, host });
 	cards.set(event.proposal, [...(cards.get(event.proposal) ?? []), card]);
 	return card;
 }
@@ -239,9 +272,10 @@ async function refreshCalendar() {
 	const start = gridStart(month);
 	const request = ++cal.request;
 	try {
-		const [schedules, data] = await Promise.all([api("GET", "/schedules"), api("GET", `/schedules/calendar?from=${+start}&to=${+addDays(start, GRID_DAYS)}`)]);
+		const range = `from=${+start}&to=${+addDays(start, GRID_DAYS)}`;
+		const [schedules, mine, shared] = await Promise.all([fetchSchedules(), api("GET", `/schedules/calendar?${range}`), api("GET", `/schedules/calendar?shared=1&${range}`)]);
 		if (request !== cal.request) return;
-		cal.data.set(+month, data);
+		cal.data.set(+month, { runs: [...mine.runs, ...shared.runs], planned: { ...mine.planned, ...shared.planned } });
 		setSchedules(schedules);
 	} catch (error) {
 		if (request === cal.request && visible()) toast(error.message, "alert");
@@ -383,9 +417,15 @@ function scheduleList(mine) {
 		const open = el("button", "sched-open");
 		open.type = "button";
 		const text = el("span", "sched-text");
-		text.append(el("span", "cut", settings.name), el("small", "cut", [settings.when, projectName(settings.projectId)].filter(Boolean).join(" · ")));
+		text.append(el("span", "cut", settings.name), el("small", "cut", [settings.when, projectName(settings.projectId), schedule.owner?.name ?? (settings.shared && "Shared")].filter(Boolean).join(" · ")));
 		open.append(text, el("small", "", nextText(schedule)));
 		open.addEventListener("click", () => openSchedule(schedule.id));
+		if (schedule.owner) {
+			const place = el("span", "sched-switch");
+			place.append(personMark(schedule));
+			row.append(open, place);
+			return row;
+		}
 		const toggle = el("button", "sched-switch");
 		toggle.type = "button";
 		toggle.hidden = !!schedule.elapsed;
@@ -512,15 +552,26 @@ function paintSchedule() {
 	const { settings } = schedule;
 	$("schedule-title").textContent = settings.name;
 	// The timezone is named only when the schedule keeps another one than the person is in.
-	const facts = [settings.when, elsewhere(settings.timezone) && zoneName(settings.timezone), projectName(settings.projectId), modelText(settings)];
+	const { owner } = schedule;
+	const facts = [owner && `${owner.name}’s`, settings.when, elsewhere(settings.timezone) && zoneName(settings.timezone), projectName(settings.projectId), modelText(settings)];
 	const plan = planFor(settings.model);
-	if (!plan) facts.push("Model unavailable");
+	if (owner) {}
+	else if (!plan) facts.push("Model unavailable");
 	else if (!connected(plan)) facts.push(`${plan.name} not connected`);
-	$("schedule-run").hidden = !plan;
+	$("schedule-run").hidden = !plan || !!owner;
+	$("schedule-edit").hidden = $("schedule-delete").hidden = !!owner;
+	$("schedule-switch").disabled = !!owner;
+	const project = state.projects.find((other) => other.id === settings.projectId);
+	const share = $("schedule-shared");
+	share.hidden = !!owner || !isTeam(project);
+	share.setAttribute("aria-checked", String(!!settings.shared));
+	share.setAttribute("aria-label", `Share this schedule and its later runs with ${project?.name}`);
+	share.title = settings.shared ? "Members can see this schedule and open its runs" : "Only you can see this schedule and its runs";
+	share.lastElementChild.textContent = settings.shared ? "Shared" : "Private";
 	$("schedule-when").textContent = facts.filter(Boolean).join(" · ");
 	$("schedule-switch").hidden = !!schedule.elapsed;
 	$("schedule-switch").setAttribute("aria-checked", String(settings.on));
-	$("schedule-state").textContent = settings.on && schedule.next ? `Next run ${whenText(schedule.next)}` : nextText(schedule);
+	$("schedule-state").textContent = settings.on && schedule.next ? `Next ${whenText(schedule.next)}` : nextText(schedule);
 	$("schedule-prompt").textContent = settings.prompt;
 	const waits = schedule.proposal && statusOf(infoOf(schedule)) === "waiting";
 	if (!waits) $("schedule-change").replaceChildren();
@@ -532,7 +583,7 @@ async function loadRuns(before) {
 	const request = ++runsRequest;
 	const list = $("schedule-runs");
 	try {
-		const runs = await api("GET", `/schedules/${id}/runs${before ? `?before=${before}` : ""}`);
+		const runs = await api("GET", `/schedules/${id}/runs?${new URLSearchParams({ ...(before && { before }), ...(byId(id)?.owner && { shared: 1 }) })}`);
 		if (request !== runsRequest || showing !== id) return;
 		const rows = runs.map(runRow);
 		if (runs.length === 30) {
@@ -582,6 +633,23 @@ async function setOn(schedule, on) {
 $("schedule-switch").addEventListener("click", () => {
 	const schedule = byId(showing);
 	if (schedule?.settings) void setOn(schedule, !schedule.settings.on);
+});
+
+// One tap, both ways. Runs that already happened stay as they were.
+$("schedule-shared").addEventListener("click", async () => {
+	const schedule = byId(showing);
+	if (!schedule?.settings || schedule.sharing) return;
+	const { settings } = schedule;
+	const shared = !settings.shared;
+	schedule.sharing = true;
+	schedule.settings = { ...settings, shared };
+	changed();
+	try {
+		putSchedule(schedule.id, await api("PATCH", `/schedules/${schedule.id}`, { shared }));
+	} catch (error) {
+		putSchedule(schedule.id, { ...schedule, settings, sharing: undefined });
+		toast(error.message, "alert");
+	}
 });
 
 $("schedule-run").addEventListener("click", async ({ currentTarget: button }) => {
@@ -655,7 +723,18 @@ function paintEffort() {
 	fields.effort.replaceChildren(...efforts.map((effort) => option(effort.value, effort.name)));
 	fields.effort.value = chosenEffort(efforts, preferredEffort).value;
 }
-fields.project.addEventListener("change", () => paintModels());
+function paintShare() {
+	const project = state.projects.find((other) => other.id === fields.project.value);
+	fields.shared.hidden = !isTeam(project);
+	fields.shared.querySelector(".field-label").textContent = `Share with ${project?.name ?? "project"}`;
+}
+fields.shared.onclick = () => { fields.shared.ariaChecked = String(fields.shared.ariaChecked !== "true"); };
+fields.project.addEventListener("change", () => {
+	// Another project has other people, so sharing starts again from private.
+	fields.shared.ariaChecked = String(fields.project.value === editing?.settings.projectId && !!editing.settings.shared);
+	paintShare();
+	paintModels();
+});
 fields.model.addEventListener("change", () => {
 	pinnedModel = fields.model.value;
 	paintEffort();
@@ -715,6 +794,8 @@ function edit(schedule) {
 	const projects = state.projects.filter((project) => !project.archived || project.id === settings?.projectId);
 	fields.project.replaceChildren(option("", "No project"), ...projects.map((project) => option(project.id, project.name)));
 	fields.project.value = (settings ? settings.projectId : cal.project) ?? "";
+	fields.shared.ariaChecked = String(!!settings?.shared);
+	paintShare();
 	const repeat = settings?.repeat ?? { days: ["mon", "tue", "wed", "thu", "fri"], at: "09:00" };
 	// Add a calendar day in the schedule's timezone, even across a clock change.
 	const today = new Date().toLocaleDateString("sv-SE", { timeZone: settings?.timezone ?? ZONE });
@@ -753,6 +834,7 @@ form.addEventListener("submit", async (event) => {
 		projectId: fields.project.value || null,
 		model: fields.model.value,
 		effort: fields.effort.value,
+		shared: !fields.shared.hidden && fields.shared.ariaChecked === "true",
 		on: schedule?.elapsed || (schedule?.settings.on ?? true),
 	};
 	$("schedule-submit").disabled = true;

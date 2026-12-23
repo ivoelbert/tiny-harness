@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { onSignedOut, startup } from "../public/api.js";
+import { loadSessions, onSignedOut, startup } from "../public/api.js";
 
 const account = {
 	"/api/me": { providers: [] },
@@ -8,6 +8,7 @@ const account = {
 	"/api/projects": [{ id: "work" }],
 	"/api/mcp": [{ name: "github" }],
 	"/api/schedules": [{ id: "daily" }],
+	"/api/sessions?shared=1": [], "/api/schedules?shared=1": [],
 };
 
 function fixture(t, responses = account) {
@@ -37,14 +38,14 @@ test("missing schedules and connections can recover separately without reopening
 	requests.length = 0;
 	failures.delete("/api/mcp");
 	const connected = await startup(partial);
-	assert.deepEqual(requests, ["/api/mcp", "/api/schedules"]);
+	assert.deepEqual(requests, ["/api/mcp", "/api/schedules", "/api/schedules?shared=1"]);
 	assert.deepEqual(connected.servers, account["/api/mcp"]);
 	assert.equal(connected.schedules, null);
 
 	requests.length = 0;
 	failures.clear();
 	const complete = await startup(connected);
-	assert.deepEqual(requests, ["/api/schedules"]);
+	assert.deepEqual(requests, ["/api/schedules", "/api/schedules?shared=1"]);
 	assert.deepEqual(complete.schedules, account["/api/schedules"]);
 	assert.equal(complete.sessions, partial.sessions);
 });
@@ -68,7 +69,7 @@ test("offline, server errors and invalid responses never stand in for an empty a
 
 test("successful empty lists need no retry", async t => {
 	const { requests } = fixture(t, {
-		"/api/me": account["/api/me"], "/api/sessions?runs=1": [], "/api/projects": [], "/api/mcp": [], "/api/schedules": [],
+		"/api/me": account["/api/me"], "/api/sessions?runs=1": [], "/api/projects": [], "/api/mcp": [], "/api/schedules": [], "/api/sessions?shared=1": [], "/api/schedules?shared=1": [],
 	});
 	const empty = await startup();
 	assert.deepEqual(empty, { me: account["/api/me"], sessions: [], projects: [], servers: [], schedules: [] });
@@ -89,4 +90,20 @@ test("a 401 from any service takes precedence over recovery, even alongside a 50
 		failures.clear();
 	}
 	assert.equal(signedOut.mock.callCount(), Object.keys(account).length);
+});
+
+test("coworkers' sessions join the list in order, and an unreachable coworker doesn't block the account", async t => {
+	const owner = { id: "ana", name: "Ana" };
+	const { failures } = fixture(t, { ...account,
+		"/api/sessions?runs=1": [{ id: "new", updatedAt: 3 }, { id: "old", updatedAt: 1 }],
+		"/api/sessions?shared=1": [{ id: "theirs", updatedAt: 2, owner }],
+	});
+	assert.deepEqual((await startup()).sessions.map(s => s.id), ["new", "theirs", "old"]);
+	failures.set("/api/sessions?shared=1", 503);
+	failures.set("/api/schedules?shared=1", 503);
+	const alone = await startup();
+	assert.deepEqual(alone.sessions.map(s => s.id), ["new", "old"]);
+	assert.deepEqual(alone.schedules, account["/api/schedules"]);
+	// A later refresh must fail instead, or it would drop the sessions already listed.
+	await assert.rejects(loadSessions());
 });

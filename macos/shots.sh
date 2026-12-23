@@ -34,6 +34,12 @@ typeset -A states=(
 	working "TH_DEMO_OPEN=s-flaky TH_DEMO_SAY=slow"
 	schedules "TH_DEMO_PLACE=schedules"
 	projects "TH_DEMO_PLACE=projects"
+	team "TH_DEMO_STATE=team TH_DEMO_OPEN=s-max"
+	team-project "TH_DEMO_STATE=team TH_DEMO_PLACE=project"
+	team-schedules "TH_DEMO_STATE=team TH_DEMO_PLACE=schedules"
+	team-schedule "TH_DEMO_STATE=team TH_DEMO_SHEET=schedule"
+	team-connections "TH_DEMO_STATE=team TH_DEMO_SHEET=project-connections"
+	people "TH_DEMO_STATE=team TH_DEMO_PLACE=project TH_DEMO_SHEET=people"
 	project "TH_DEMO_PLACE=project"
 	secrets "TH_DEMO_PLACE=project TH_DEMO_SHEET=secrets"
 	secrets-empty "TH_DEMO_PLACE=project TH_DEMO_SHEET=secrets TH_DEMO_STATE=secrets-empty"
@@ -54,7 +60,7 @@ typeset -A states=(
 	newschedule "TH_DEMO_SHEET=new-schedule"
 	newproject "TH_DEMO_SHEET=new-project"
 )
-order=(signin plans claude gemini codex chatgpt reconnect connected empty home ephemeral archived session mac mac-sheet mac-project mac-request mac-enabled mac-dismissed long steps working schedules projects project secrets secrets-empty new-secret secret-request channels picker slack-empty slack-disabled connections invitations billing namespace-failed pending failed preferences settings newschedule newproject)
+order=(signin plans claude gemini codex chatgpt reconnect connected empty home ephemeral archived session mac mac-sheet mac-project mac-request mac-enabled mac-dismissed long steps working schedules projects project team team-project team-schedules team-schedule team-connections people secrets secrets-empty new-secret secret-request channels picker slack-empty slack-disabled connections invitations billing namespace-failed pending failed preferences settings newschedule newproject)
 app=$1
 [[ $app == phone || $app == mac ]] || { echo "usage: macos/shots.sh phone|mac [state ...], where a state is one of: $order"; exit 1; }
 shift

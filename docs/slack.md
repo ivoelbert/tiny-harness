@@ -1,6 +1,6 @@
 # Connect Tiny to Slack
 
-Open **Projects → your project → Channels → Add to Slack** on the web, Mac or iPhone. Approve Tiny once, then turn on the channels where you want to use it. For a private channel, invite @Tiny in Slack first. For another project, choose the same workspace and turn on its channels. You can also invite Tiny to a channel and choose a project in Slack.
+Open **Projects → your project → Channels → Add to Slack** on the web, Mac or iPhone. Approve Tiny once, then turn on the channels where you want to use it. For a private channel, invite @Tiny in Slack first. For another project, choose the same workspace and turn on its channels. A project’s channels belong to everyone in it. Everyone who wants to start sessions from Slack connects once from their own tiny-harness account. They share one bot, and the approval only tells Tiny which Slack member they are. If your workspace restricts apps, an admin may need to approve Tiny. You can also invite Tiny to a channel and choose a project in Slack.
 
 If Channels says Slack needs setup, the person running tiny-harness must [enable Tiny](#enable-tiny-once-per-deployment) first. You do not need a Slack MCP connection.
 
@@ -9,22 +9,28 @@ Choose **Project settings → Default model** on the web, Mac or iPhone. Tiny us
 ## Try it in a thread
 
 1. Reply to a report with “@Tiny, can you check what changed?” Tiny replies in the thread with a **Follow along** link, then replaces that note with the answer. Open the link, or find the session in its project by its Slack mark on the web, Mac or iPhone, to watch the commands, stop the work or ask a follow-up.
-2. Continue in tiny-harness. The app doesn’t forward those turns to Slack. Say “report this to Slack” to have Tiny post an update to the original thread. Use **Slack thread** to go back. The same agent sees both sides of the conversation, so start a separate session for anything it should never use in Slack.
+2. Continue in tiny-harness. Messages there aren’t posted to Slack. Say “report this to Slack” to have Tiny post an update to the original thread. Use **Slack thread** to go back. The same agent sees both sides of the conversation, so start a separate session for anything it should never use in Slack.
 3. Reply “@Tiny, please revert that PR.” Tiny can keep the same session in the project and do the work there, with the same history, files and connections. To read private PR descriptions, push or open a PR, connect GitHub in the project's **Connections**. Access to clone a repository alone doesn't grant those permissions.
 
-Choose **Keep session** at any time to keep an investigation yourself. After seven days of inactivity, tiny-harness deletes an unkept session and its child threads. Reading the session doesn’t reset the timer. Mention Tiny again in the same Slack thread to continue, or to start a new session if the old one expired, was archived or was deleted.
+The session’s owner can choose **Keep session** at any time to keep an investigation. After seven days of inactivity, tiny-harness deletes an unkept session and its child threads. Reading the session doesn’t reset the timer. Mention Tiny again in the same Slack thread to continue, or to start a new session if the old one expired, was archived or was deleted.
 
 If a channel has several projects, name one or choose from Tiny’s private menu. The choice sticks to the thread. In a DM with Tiny, you can choose any active project. Start a different thread to change projects.
 
 ## Who can use it
 
-Only the member who connected Slack can start or restart a session. Once it’s linked, **anyone who replies in that thread and mentions @Tiny can ask questions or request changes**. Their requests use the owner’s plan and the same project connections, including write permissions. A reply without a mention doesn’t start work.
+**A thread is one session.** It belongs to whoever started it and runs on their plan and connections. Everyone in the project can open it in tiny-harness, unless its owner stops sharing it. When anyone else mentions @Tiny in the thread, their message goes to that same session.
 
-Everyone who can see the thread can read Tiny’s answers, including information from private repositories and connected services. Tiny can also read the owner’s other tiny-harness sessions, in every project, so anyone who can ask it questions can ask about those. It is told to share only what the request needs, but nothing enforces that. Only connect channels where that is appropriate. Opening a session link still requires the owner’s tiny-harness sign-in.
+**People who connected Slack and are in the project** can start a thread’s session. If the session expired, was archived or was deleted, the next of them to mention @Tiny in the thread starts a new one and owns it. [Add coworkers](../README.md#share-a-project-with-your-team) under **People** on the project.
+
+**Everyone else in the channel** can’t start or restart a session. In a thread that has one, they can mention @Tiny to ask questions or request changes. Their requests use the owner’s plan and connections, including write permissions. A reply without a mention doesn’t start work.
+
+**DMs stay private** to the person who writes to Tiny.
+
+Everyone who can see the thread can read Tiny’s answers, including information from private repositories and connected services. Tiny can also read the sessions shared in the same project, but not anyone’s private ones. It is told to share only what the request needs, but nothing enforces that. Only connect channels where that is appropriate. Opening a session link requires a tiny-harness sign-in and a place in the project.
 
 Tiny reads the thread when asked, including other people's messages. It sends thread context to the selected model, including the linked session's model when you continue work there. It doesn't listen to ordinary channel conversations. Describe screenshots in words because Tiny doesn't download Slack attachments. Very long threads may be incomplete, and Slack can delay access to history for apps installed outside their home organization.
 
-Turn off a channel to unlink just that project. **Forget workspace** removes the bot connection for all your projects, including DMs. Neither action deletes sessions, stops work already started, or removes Slack messages. To remove the app itself, uninstall Tiny in Slack.
+Turn off a channel to unlink just that project. **Forget workspace** removes your connection, including DMs, and the channels of projects only you are in. Shared projects keep their channels, and the bot token is deleted with the last person’s connection. Neither action deletes sessions, stops work already started, or removes Slack messages. To remove the app itself, uninstall Tiny in Slack.
 
 ## Enable Tiny once per deployment
 
@@ -34,4 +40,4 @@ Turn off a channel to unlink just that project. **Forget workspace** removes the
 4. In **Event Subscriptions**, check that the request URL is verified. Retry after saving the secrets if Slack checked too early. Events and interactivity both use `/slack/events`. The OAuth redirect is `/api/slack/callback`.
 5. To install this same bot outside its home workspace, enable distribution in Slack under **Manage Distribution**. Your workspace may require admin approval. Now use **Add to Slack** in Channels.
 
-For a smoke test, invite Tiny to a test channel and ask a question about a recent change. Check that the link opens a session with a Slack mark in the project. Ask a private follow-up in the app, then ask Tiny to report back. Only the requested update should appear in Slack. Have another member mention @Tiny in the thread to request a small edit without publishing. Check that the same session appears in the project and that their mention in a new thread gets no reply.
+For a smoke test, invite Tiny to a test channel and ask a question about a recent change. Check that the link opens a session with a Slack mark in the project. Ask a private follow-up in the app, then ask Tiny to report back. Only the requested update should appear in Slack. Have another member mention @Tiny in the thread to request a small edit without publishing. Check that the same session appears in the project and that their mention in a new thread gets no reply. Then add them to the project under **People** and have them connect Slack from their own tiny-harness account. A new mention in the same thread should continue the same session. A mention in a new thread should start a session that they own and that you can open in the project.
