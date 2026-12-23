@@ -17,7 +17,7 @@ struct SessionActions: View {
 			Button(archive.restoreTitle) { Task { await app.setArchived(archive.id, false) } }
 				.disabled(app.filing.contains(archive.id))
 		} else {
-			if root.ephemeralUntil != nil {
+			if root.expires {
 				Button("Keep Session") { Task { await app.keep(root.id) } }
 					.disabled(app.filing.contains(root.id))
 			}
@@ -45,7 +45,7 @@ struct SessionActions: View {
 		Button("Open in Browser") { Platform.open(app.browserAddress(row.id)) }
 			.keyboardShortcut(app.shown == row.id ? KeyboardShortcut("o", modifiers: [.command, .shift]) : nil)
 		Divider()
-		if archive == nil && !row.run {
+		if archive == nil {
 			Button(thread ? "Archive Thread" : "Archive Session") { Task { await app.setArchived(row.id, true) } }
 				.disabled(app.filing.contains(row.id))
 		}

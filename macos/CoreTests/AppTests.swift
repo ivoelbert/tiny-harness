@@ -80,12 +80,12 @@ final class AppTests: XCTestCase {
 		let app = await TestApp.make()
 		XCTAssertEqual(app.listing.groups.map(\.id), ["p-harness", "p-site", ""])
 		let harness = app.listing.groups[0].families
-		XCTAssertEqual(harness.map(\.id), ["s-flaky", "s-nightly", "s-changelog"])
-		XCTAssertEqual(harness[0].threads.map(\.id), ["t-audit", "t-docs"])
+		XCTAssertEqual(harness.map(\.id), ["r-nightly", "s-flaky", "s-nightly", "s-changelog"])
+		XCTAssertEqual(harness[1].threads.map(\.id), ["t-audit", "t-docs"])
 		// s-flaky itself is idle. It is at work because its thread t-docs is.
-		XCTAssertFalse(harness[0].session.running)
-		XCTAssertTrue(harness[0].busy)
-		XCTAssertFalse(harness[1].busy)
+		XCTAssertFalse(harness[1].session.running)
+		XCTAssertTrue(harness[1].busy)
+		XCTAssertFalse(harness[2].busy)
 	}
 
 	func testActivityAndRefreshKeepSessionsAndProjectsInPlace() async {
@@ -100,20 +100,31 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(app.listing.groups.map { $0.families.map(\.id) }, before)
 	}
 
-	func testScheduledRunsStayTogetherUntilAReplyMovesOneToItsProject() async {
+	func testAScheduledRunKeepsItsPlaceAndMarkWhenThePersonReplies() async {
 		let app = await TestApp.make()
-		XCTAssertFalse(app.runsExpanded)
-		XCTAssertEqual(app.listing.runs.map(\.id), ["r-nightly"])
+		let place = app.listing.groups.map { $0.families.map(\.id) }
+		XCTAssertEqual(place.first?.first, "r-nightly")
 		app.showSchedules()
 		let session = await opened("r-nightly", in: app)
-		XCTAssertTrue(app.runsExpanded)
-		XCTAssertFalse(app.listing.groups.flatMap(\.families).contains { $0.id == session.id })
 		session.draft = "Which package should I update first?"
 		await session.send()
-		XCTAssertTrue(app.listing.runs.isEmpty)
-		XCTAssertEqual(app.listing.groups.first?.families.first?.id, session.id)
+		let row = app.sessions.first { $0.id == session.id }
+		XCTAssertEqual(row?.expires, false)
+		XCTAssertEqual(row?.origin, .schedule)
+		XCTAssertEqual(app.listing.groups.map { $0.families.map(\.id) }, place)
 		app.goBack()
 		XCTAssertTrue(app.showingSchedules)
+	}
+
+	func testAScheduledRunCanBeKeptOrArchived() async {
+		let app = await TestApp.make()
+		await app.keep("r-nightly")
+		await app.refresh()
+		XCTAssertEqual(app.sessions.first { $0.id == "r-nightly" }?.expires, false)
+		await app.setArchived("r-nightly", true)
+		await app.refresh()
+		XCTAssertEqual(app.listing.archived.map(\.id), ["r-nightly"])
+		XCTAssertTrue(reported.isEmpty)
 	}
 
 	func testADueScheduleAddsItsSessionWithoutOpeningTheCalendar() async {
@@ -122,14 +133,13 @@ final class AppTests: XCTestCase {
 		app.sessions.removeAll { $0.run }
 		app.schedules.all[0].next = Date.now.timeIntervalSince1970 * 1000 - 1
 		await app.schedules.load()
-		await TestApp.wait("the new run in the list") { app.listing.runs.map(\.id) == ["r-nightly"] }
-		XCTAssertFalse(app.runsExpanded)
+		await TestApp.wait("the new run in the list") { app.listing.groups.first?.families.first?.id == "r-nightly" }
 	}
 
 	func testFoldedThreadsStillShowTheOneThatIsOpen() async {
 		let app = await TestApp.make()
 		app.fold("s-flaky", true)
-		let family = app.listing.groups[0].families[0]
+		let family = app.listing.groups[0].families[1]
 		XCTAssertTrue(app.isFolded(family))
 		app.open("t-audit")
 		XCTAssertFalse(app.isFolded(family))
@@ -1132,27 +1142,26 @@ final class AppTests: XCTestCase {
 	func testKeepingAnEphemeralFamilyPreservesTheOpenThreadAndSlackLink() async throws {
 		let app = await TestApp.make(["ephemeral", "archived"])
 		let project = try XCTUnwrap(app.projects.first { $0.id == "p-harness" })
-		XCTAssertFalse(app.ephemeralExpanded)
-		XCTAssertEqual(app.listing.ephemeral.map(\.id), ["s-flaky", "s-changelog"])
+		let place = app.listing.groups.map { $0.families.map(\.id) }
+		XCTAssertEqual(app.sessions.filter { $0.origin == .slack }.map(\.id).sorted(), ["s-changelog", "s-flaky"])
 		XCTAssertEqual(app.listing.archived.map(\.id), ["s-hello"])
-		XCTAssertEqual(app.sessions(in: project).map(\.id), ["s-nightly"])
+		XCTAssertEqual(Set(app.sessions(in: project).map(\.id)), ["r-nightly", "s-flaky", "s-nightly", "s-changelog"])
 		XCTAssertEqual(app.find("flaky").sessions.map(\.id), ["s-flaky"])
 		XCTAssertEqual(app.find("retry").sessions.map(\.id), ["t-audit", "t-docs"])
 		app.fold("s-flaky", true)
 		let thread = await opened("t-audit", in: app)
 		thread.draft = "Which call sites?"
-		let family = try XCTUnwrap(app.listing.ephemeral.first)
-		XCTAssertTrue(app.ephemeralExpanded)
+		let family = try XCTUnwrap(app.listing.groups.first?.families.first { $0.id == "s-flaky" })
 		XCTAssertFalse(app.isFolded(family))
 		XCTAssertTrue(family.busy)
-		XCTAssertFalse(app.listing.groups.flatMap(\.families).contains { $0.id == family.id })
 		let link = try XCTUnwrap(family.session.slackThread)
 		await app.keep(family.id)
-		XCTAssertEqual(app.listing.ephemeral.map(\.id), ["s-changelog"])
+		XCTAssertEqual(app.sessions.filter(\.expires).map(\.id).sorted(), ["r-nightly", "s-changelog"])
+		XCTAssertEqual(app.sessions.first { $0.id == family.id }?.origin, .slack)
 		XCTAssertEqual(app.parent(of: thread.id)?.slackThread, link)
 		await app.refresh()
-		XCTAssertEqual(app.sessions(in: project).map(\.id), ["s-flaky", "s-nightly"])
-		XCTAssertEqual(app.listing.groups.first?.families.first?.threads.map(\.id), ["t-audit", "t-docs"])
+		XCTAssertEqual(app.listing.groups.map { $0.families.map(\.id) }, place)
+		XCTAssertEqual(app.listing.groups.first?.families.first { $0.id == family.id }?.threads.map(\.id), ["t-audit", "t-docs"])
 		XCTAssertEqual(app.parent(of: thread.id)?.slackThread, link)
 		XCTAssertTrue(app.current === thread)
 		XCTAssertEqual(thread.draft, "Which call sites?")
@@ -1166,10 +1175,10 @@ final class AppTests: XCTestCase {
 		await session.send()
 		await TestApp.wait("the private reply") { !session.running }
 		XCTAssertTrue(session.items.contains { $0.kind == .user && $0.text == "What changed in 2.1?" })
-		XCTAssertTrue(app.listing.ephemeral.contains { $0.id == session.id })
+		XCTAssertEqual(app.sessions.first { $0.id == session.id }?.expires, true)
 		session.draft = "Please make changes"
 		await session.send()
-		await TestApp.wait("the agent to keep the session") { !session.running && !app.listing.ephemeral.contains { $0.id == session.id } }
+		await TestApp.wait("the agent to keep the session") { !session.running && app.sessions.first { $0.id == session.id }?.expires == false }
 		let kept = app.listing.groups.flatMap(\.families).first { $0.id == session.id }
 		XCTAssertEqual(kept?.session.slackThread, link)
 		XCTAssertTrue(app.current === session)
@@ -1184,7 +1193,7 @@ final class AppTests: XCTestCase {
 		XCTAssertNil(archived.ephemeralUntil)
 		await app.setArchived(archived.id, false)
 		await app.refresh()
-		XCTAssertEqual(app.listing.ephemeral.map(\.id), ["s-flaky"])
+		XCTAssertEqual(app.sessions.filter { $0.ephemeralUntil != nil }.map(\.id), ["s-flaky"])
 		XCTAssertEqual(app.find("changelog").sessions.map(\.id), [archived.id])
 	}
 
@@ -1208,7 +1217,7 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(app.listing.archived.map(\.id), ["s-flaky"])
 		XCTAssertEqual(app.listing.archived.first?.threads.map(\.id), ["t-audit", "t-docs"])
 		XCTAssertFalse(app.listing.groups.flatMap(\.families).contains { $0.id == "s-flaky" })
-		XCTAssertEqual(app.sessions(in: project).map(\.id), ["s-nightly", "s-changelog"])
+		XCTAssertEqual(Set(app.sessions(in: project).map(\.id)), ["r-nightly", "s-nightly", "s-changelog"])
 		XCTAssertTrue(app.find("flaky").sessions.isEmpty)
 		XCTAssertTrue(app.find("retry").sessions.isEmpty)
 		await thread.send()
@@ -1219,7 +1228,7 @@ final class AppTests: XCTestCase {
 		XCTAssertTrue(app.current === thread)
 		XCTAssertEqual(thread.draft, "Check the examples")
 		XCTAssertEqual(app.find("retry").sessions.map(\.id), ["t-audit", "t-docs"])
-		XCTAssertEqual(app.sessions(in: project).count, 3)
+		XCTAssertEqual(app.sessions(in: project).count, 4)
 	}
 
 	func testArchivedThreadKeepsItsDeadlineAndRestoresAfterItsSession() async throws {
@@ -1233,7 +1242,7 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(archive.deleteAt, before + 7 * 86_400_000, accuracy: 5000)
 		XCTAssertNil(app.archive(for: "s-flaky"))
 		XCTAssertEqual(app.listing.archived.map(\.id), ["t-audit"])
-		XCTAssertEqual(app.listing.groups.first?.families.first?.threads.map(\.id), ["t-docs"])
+		XCTAssertEqual(app.listing.groups.first?.families.first { $0.id == "s-flaky" }?.threads.map(\.id), ["t-docs"])
 		XCTAssertEqual(app.find("retry").sessions.map(\.id), ["t-docs"])
 		await thread.send()
 		XCTAssertEqual(thread.draft, "Check the examples")
@@ -1258,7 +1267,7 @@ final class AppTests: XCTestCase {
 		await app.setArchived("t-audit", false)
 		await app.refresh()
 		XCTAssertTrue(app.listing.archived.isEmpty)
-		XCTAssertEqual(app.listing.groups.first?.families.first?.threads.map(\.id), ["t-audit", "t-docs"])
+		XCTAssertEqual(app.listing.groups.first?.families.first { $0.id == "s-flaky" }?.threads.map(\.id), ["t-audit", "t-docs"])
 		XCTAssertEqual(thread.draft, "Check the examples")
 	}
 

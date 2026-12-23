@@ -1,10 +1,12 @@
 // What the page knows, shared by its modules: who is signed in (their profile and plan connections),
 // their projects, sessions, MCP servers and schedules, and the session that is open. `view` is "schedules" while the
-// calendar takes the open session's place. A session with `run` set is a schedule's run that nobody wrote in: it
-// is filed under Scheduled runs until a reply moves it into its project.
+// calendar takes the open session's place. A session with `run` set is a schedule's run that nobody
+// wrote in or kept, which newer runs push out.
 export const state = { me: null, projects: [], project: null, sessions: [], servers: null, schedules: null, current: null, view: "session" };
 export const listed = (id) => state.sessions.find((s) => s.id === id);
 export const familyRoot = (row) => row?.parentId ? listed(row.parentId) : row;
+// What started a session when the person did not: a schedule or Slack. Theirs, and an agent's threads, have no mark.
+export const originOf = (row) => row?.scheduleId ? "schedule" : row?.slackThread || row?.ephemeralUntil ? "slack" : null;
 // Restore the parent first, even when a thread has its own archive deadline.
 export function archivedBy(row) {
 	const root = familyRoot(row);
@@ -51,13 +53,9 @@ export function sessionListing(sessions, projects, open) {
 
 	const groups = new Map(projects.map(project => [project.id, { project, rows: [] }]));
 	const unfiled = { project: null, rows: [] };
-	const runs = [];
-	const ephemeral = [];
 	const archived = [];
 	for (const row of roots) {
 		if (row.deleteAt) archived.push(row);
-		else if (row.ephemeralUntil) ephemeral.push(row);
-		else if (row.run) runs.push(row);
 		else {
 			const group = groups.get(row.projectId) ?? unfiled;
 			if (group.project?.archived && row.id !== open && !threads.get(row.id)?.some(thread => thread.id === open)) continue;
@@ -65,7 +63,7 @@ export function sessionListing(sessions, projects, open) {
 		}
 	}
 	archived.sort((a, b) => b.deleteAt - a.deleteAt);
-	return { groups: [...groups.values(), unfiled].filter(group => group.rows.length), threads, runs, ephemeral, archived };
+	return { groups: [...groups.values(), unfiled].filter(group => group.rows.length), threads, archived };
 }
 
 // /me lists eligible plans in picker order, whether or not they're connected. A saved session

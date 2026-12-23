@@ -147,6 +147,7 @@ struct ProjectPlace: View {
 								if row.running { Morph(size: 10) }
 								Spacer(minLength: 12)
 								Text(app.hasDraft(row.id) ? "Draft" : day(row.updatedAt)).font(.ui(12)).foregroundStyle(Th.ink3)
+								OriginMark(row: row)
 							}
 							.padding(.horizontal, 10).frame(minHeight: 42)
 						}

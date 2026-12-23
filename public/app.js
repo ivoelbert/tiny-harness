@@ -12,7 +12,7 @@ import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
-import { scheduleHooks, setSchedules, openCalendar, calendarPath, runDetail, timezone, refreshScheduleModels } from "./schedules.js";
+import { scheduleHooks, setSchedules, openCalendar, calendarPath, originMark, originText, runTime, timezone, refreshScheduleModels } from "./schedules.js";
 import { hooks, blankSession, show, mount, readingPosition, loader, pictureButton, showUserMessage, setRunning, paintRunning, setLive, setStatus, updateAct, stopTimer } from "./transcript.js";
 
 state.current = blankSession(null);
@@ -571,16 +571,17 @@ function sessionLink(session, open, busy = session.running) {
 	// A link, so it can open in another tab. A plain click switches here.
 	const link = el("a", "session");
 	link.href = pathOf(session.id);
-	link.title = titleText(session.title);
+	const name = titleText(session.title);
+	link.title = [name, originText(session)].filter(Boolean).join("\n");
 	if (session.id === open) link.setAttribute("aria-current", "page");
-	const title = el("span", `session-title${session.id === renamed ? " renamed" : ""}`, link.title);
-	if (session.run) {
-		const text = el("span", "run-title");
-		text.append(title, el("small", "cut", runDetail(session)));
-		link.append(text);
-	} else link.append(title);
+	const title = el("span", `session-title${session.id === renamed ? " renamed" : ""}`, name);
+	link.append(title);
+	if (session.scheduleId) link.append(el("span", "run-time", runTime(session.createdAt)));
 	if (busy) link.append(el("span", "morph small"));
 	else if (hasDraft(session)) link.append(el("span", "draft", "Draft"));
+	// The mark comes last, so it stays in its column while the running shape comes and goes.
+	const mark = originMark(session);
+	if (mark) link.append(mark);
 	link.addEventListener("contextmenu", (event) => openContextMenu(event, link, session.id));
 	link.addEventListener("click", (event) => {
 		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -630,7 +631,7 @@ function renderSessions() {
 	const open = state.view === "schedules" ? null : current.id;
 	const selected = listed(open);
 	const openEntry = selected?.deleteAt ? selected : familyRoot(selected);
-	const { groups, threads, runs, ephemeral, archived } = sessionListing(state.sessions, state.projects, open);
+	const { groups, threads, archived } = sessionListing(state.sessions, state.projects, open);
 	const entry = (session) => threads.has(session.id) ? family(session, threads.get(session.id), open) : sessionLink(session, open);
 	const sections = groups.map(({ project, rows }) => {
 		const group = el("section");
@@ -642,16 +643,15 @@ function renderSessions() {
 		group.append(heading, ...rows.map(entry));
 		return group;
 	});
-	for (const [label, rows] of [["Scheduled runs", runs], ["Ephemeral", ephemeral], ["Archived", archived]]) {
-		if (!rows.length) continue;
+	if (archived.length) {
 		const group = el("details", "session-group");
-		group.id = `group-${label.toLowerCase().replaceAll(" ", "-")}`;
-		group.open = $(group.id)?.open || rows.includes(openEntry);
+		group.id = "group-archived";
+		group.open = $(group.id)?.open || archived.includes(openEntry);
 		const heading = el("summary", "group-label");
-		group.append(heading, ...rows.map(entry));
-		heading.append(label);
+		group.append(heading, ...archived.map(entry));
+		heading.append("Archived");
 		if (group.querySelector(".morph")) heading.append(el("span", "morph small"));
-		heading.append(el("span", "count", String(rows.length)), icon("chevron-right", "icon-sm"));
+		heading.append(el("span", "count", String(archived.length)), icon("chevron-right", "icon-sm"));
 		sections.push(group);
 	}
 	if (!sections.length) sections.push(el("p", "sessions-empty", "Your sessions appear here."));
@@ -723,16 +723,17 @@ function renderWorkspace() {
 	const row = listed(state.current.id);
 	const root = familyRoot(row);
 	const archived = archivedBy(row);
-	const ephemeral = !archived && root?.ephemeralUntil;
+	const expires = !archived && !!(root?.ephemeralUntil || root?.run);
 	// Keeping applies to the family. Only the linked session can report back to Slack.
 	const slack = row?.slackThread?.startsWith("https://") ? row.slackThread : null;
-	$("session-notice").hidden = !archived && !ephemeral && !slack;
+	$("session-notice").hidden = !archived && !expires && !slack;
 	$("slack-thread").hidden = !slack;
 	if (slack) $("slack-thread").href = slack;
 	$("slack-help").hidden = !slack || !!archived;
-	$("ephemeral-expiry").hidden = $("keep-session").hidden = !ephemeral;
-	if (ephemeral) {
-		$("ephemeral-expiry").title = `Expires ${new Date(root.ephemeralUntil).toLocaleString()} without further activity`;
+	$("ephemeral-expiry").hidden = $("keep-session").hidden = !expires;
+	if (expires) {
+		$("ephemeral-expiry").textContent = root.run ? "Scheduled run · Deleted after 20 newer runs" : "Expires after 7 idle days";
+		$("ephemeral-expiry").title = originText(root);
 		$("keep-session").disabled = !!root.filing;
 		$("keep-session").onclick = () => updateRetention(root, { keep: true });
 	}
@@ -969,9 +970,9 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		menu.querySelector('[data-action="rename"]').hidden = archived;
 		if (!inList) menu.querySelector('[data-action="setup"]').hidden = archived;
 		menu.querySelector('[data-action="move"]').hidden = thread || archived;
-		menu.querySelector('[data-action="keep"]').hidden = archived || !root?.ephemeralUntil;
+		menu.querySelector('[data-action="keep"]').hidden = archived || !(root?.ephemeralUntil || root?.run);
 		const archive = menu.querySelector('[data-action="archive"]');
-		archive.hidden = row.run || archived;
+		archive.hidden = archived;
 		archive.querySelector(".option-text span").textContent = thread ? "Archive thread" : "Archive session";
 		const restore = menu.querySelector('[data-action="restore"]');
 		restore.hidden = !archived;
@@ -1035,6 +1036,7 @@ async function updateRetention(row, change) {
 		const { deleteAt } = await api("PATCH", `/sessions/${row.id}`, change);
 		refreshes++;
 		delete row.ephemeralUntil;
+		row.run = false;
 		if (!change.keep) row.deleteAt = deleteAt ?? undefined;
 		if (change.keep) toast("Session kept");
 		else if (!affectsOpen() || state.view !== "session") {
@@ -1397,10 +1399,10 @@ $("composer").addEventListener("submit", async (event) => {
 		if (!answer.accepted) throw Object.assign(new Error(answer.reason), { code: answer.code });
 		current.started = true;
 		const session = listed(current.id);
-		// A run the person writes in becomes one of the project's sessions.
+		// Newer runs no longer push out a run the person writes in.
 		if (session) Object.assign(session, { updatedAt: Date.now(), run: false });
 		state.sessions.sort((a, b) => b.updatedAt - a.updatedAt);
-		renderSessions();
+		renderWorkspace();
 	} catch (error) {
 		if (!state.me) return;
 		// The stream may already have confirmed this message even if its HTTP response was lost.

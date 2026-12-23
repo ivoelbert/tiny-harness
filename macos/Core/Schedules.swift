@@ -48,6 +48,7 @@ enum Times {
 	}
 	private static let clockFormat = format("HH:mm")
 	private static let dayFormat = format("EEE d MMM")
+	private static let dateFormat = format("d MMM")
 	private static let weekdayFormat = format("EEE")
 	private static let monthFormat = format("MMMM yyyy")
 	private static let longFormat = format("EEEE d MMMM")
@@ -57,6 +58,8 @@ enum Times {
 	static func clock(_ ms: Double) -> String { clockFormat.string(from: date(ms)) }
 	static func day(_ date: Date) -> String { dayFormat.string(from: date) }
 	static func when(_ ms: Double) -> String { "\(day(date(ms))), \(clock(ms))" }
+	// Runs of one schedule share a name, so the list tells them apart by the time today and by the day before that.
+	static func brief(_ ms: Double) -> String { calendar.isDateInToday(date(ms)) ? clock(ms) : dateFormat.string(from: date(ms)) }
 	static func weekday(_ date: Date) -> String { weekdayFormat.string(from: date).lowercased() }
 	static func monthTitle(_ month: Date) -> String { monthFormat.string(from: month).lowercased() }
 	static func long(_ date: Date) -> String { longFormat.string(from: date) }

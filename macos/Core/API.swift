@@ -125,7 +125,8 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 	var running: Bool
 	var model: String?
 	var effort: String?
-	// A run moves from Scheduled Runs to its project when the person writes in it (SessionInfo in src/registry.ts).
+	// The schedule that started it. `run` is true until the person writes in it or keeps it, and until then newer runs
+	// push it out (SessionInfo in src/registry.ts).
 	var scheduleId: String?
 	var run: Bool
 	// The session whose agent started this one as a thread. A thread is filed under that session.
@@ -135,6 +136,11 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 	// A Slack question expires after seven idle days. Keeping it leaves the thread linked.
 	var ephemeralUntil: Double?
 	let slackThread: URL?
+	// What started a session when the person did not. Theirs, and an agent's threads, have no mark.
+	enum Origin { case schedule, slack }
+	var origin: Origin? { scheduleId != nil ? .schedule : slackThread != nil || ephemeralUntil != nil ? .slack : nil }
+	// Whether it goes by itself unless the person keeps it.
+	var expires: Bool { run || ephemeralUntil != nil }
 	var isActiveSession: Bool { parentId == nil && !run && deleteAt == nil }
 	// Only sessions from before the model was recorded have an implicit model.
 	static let legacyModel = "opus"

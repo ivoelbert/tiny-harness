@@ -8,7 +8,7 @@ Choose **Project settings → Default model** on the web, Mac or iPhone. Tiny us
 
 ## Try it in a thread
 
-1. Reply to a report with “@Tiny, can you check what changed?” Tiny replies in the thread with a **Follow along** link, then replaces that note with the answer. Open the link or look under **Ephemeral** on the web, Mac or iPhone to watch the commands, stop the work or ask a follow-up.
+1. Reply to a report with “@Tiny, can you check what changed?” Tiny replies in the thread with a **Follow along** link, then replaces that note with the answer. Open the link, or find the session in its project by its Slack mark on the web, Mac or iPhone, to watch the commands, stop the work or ask a follow-up.
 2. Continue in tiny-harness. The app doesn’t forward those turns to Slack. Say “report this to Slack” to have Tiny post an update to the original thread. Use **Slack thread** to go back. The same agent sees both sides of the conversation, so start a separate session for anything it should never use in Slack.
 3. Reply “@Tiny, please revert that PR.” Tiny can keep the same session in the project and do the work there, with the same history, files and connections. To read private PR descriptions, push or open a PR, connect GitHub in the project's **Connections**. Access to clone a repository alone doesn't grant those permissions.
 
@@ -34,4 +34,4 @@ Turn off a channel to unlink just that project. **Forget workspace** removes the
 4. In **Event Subscriptions**, check that the request URL is verified. Retry after saving the secrets if Slack checked too early. Events and interactivity both use `/slack/events`. The OAuth redirect is `/api/slack/callback`.
 5. To install this same bot outside its home workspace, enable distribution in Slack under **Manage Distribution**. Your workspace may require admin approval. Now use **Add to Slack** in Channels.
 
-For a smoke test, invite Tiny to a test channel and ask a question about a recent change. Check that the link opens an ephemeral session. Ask a private follow-up in the app, then ask Tiny to report back. Only the requested update should appear in Slack. Have another member mention @Tiny in the thread to request a small edit without publishing. Check that the same session appears in the project and that their mention in a new thread gets no reply.
+For a smoke test, invite Tiny to a test channel and ask a question about a recent change. Check that the link opens a session with a Slack mark in the project. Ask a private follow-up in the app, then ask Tiny to report back. Only the requested update should appear in Slack. Have another member mention @Tiny in the thread to request a small edit without publishing. Check that the same session appears in the project and that their mention in a new thread gets no reply.

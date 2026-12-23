@@ -90,7 +90,6 @@ struct Sidebar: View {
 	}
 
 	@ViewBuilder private var places: some View {
-		@Bindable var app = app
 		let waiting = app.schedules.waitingCount
 		Section {
 			Label("Projects", systemImage: "folder").tag(SideItem.projects)
@@ -100,7 +99,7 @@ struct Sidebar: View {
 				.help(waiting == 0 ? "Schedules" : waiting == 1 ? "1 proposed schedule waits for you" : "\(waiting) proposed schedules wait for you")
 				.tag(SideItem.schedules)
 		}
-		let (groups, runs, ephemeral, archived) = app.listing
+		let (groups, archived) = app.listing
 		ForEach(groups) { group in
 			Section {
 				rows(group.families)
@@ -108,15 +107,9 @@ struct Sidebar: View {
 				GroupHeader(project: group.project)
 			}
 		}
-		if !runs.isEmpty {
-			Section("Scheduled Runs (\(runs.count))", isExpanded: $app.runsExpanded) { rows(runs) }
-		}
-		if !ephemeral.isEmpty {
-			Section("Ephemeral (\(ephemeral.count))", isExpanded: $app.ephemeralExpanded) { rows(ephemeral) }
-		}
 		if !archived.isEmpty {
 			Section("Archived", isExpanded: $archiveExpanded) { rows(archived) }
-		} else if groups.isEmpty && runs.isEmpty && ephemeral.isEmpty {
+		} else if groups.isEmpty {
 			Section {
 				Text("Your sessions appear here.").foregroundStyle(.secondary).selectionDisabled()
 			}
@@ -217,15 +210,12 @@ private struct SessionLabel: View {
 				RenameField(row: row)
 			} else {
 				SessionName(row: row)
-					.help(Words.title(row.title))
+					.help(row.help)
 					.accessibilityIdentifier("session-\(row.id)")
 			}
 			Spacer(minLength: 0)
-			if busy {
-				Morph(size: 10).accessibilityLabel("Working").accessibilityHidden(false)
-			} else if app.renaming != row.id && app.hasDraft(row.id) {
-				Text("Draft").font(.caption).foregroundStyle(.secondary)
-			}
+			// The name takes the row while it is edited.
+			if app.renaming != row.id { SessionState(row: row, busy: busy) }
 		}
 	}
 }

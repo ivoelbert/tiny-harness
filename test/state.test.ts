@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PROVIDERS } from "../src/providers.ts";
-import { state, beginTurn, sessionListing, readyToSend, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows } from "../public/state.js";
+import { state, beginTurn, sessionListing, originOf, readyToSend, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows } from "../public/state.js";
 
 const claude = PROVIDERS.find(plan => plan.id === "claude")!;
 const gemini = PROVIDERS.find(plan => plan.id === "gemini")!;
@@ -46,6 +46,19 @@ test("the sidebar keeps projects and sessions in place across replies and refres
 	assert.equal(sessions[0], older);
 	sessions.push({ id: "new", projectId: "second", createdAt: 6 });
 	assert.deepEqual(rows(), [["one"], ["new", "a", "b", "old"], ["unfiled"]]);
+});
+
+test("runs and Slack sessions are listed in their project, and keep their mark and place once kept", () => {
+	const projects = [{ id: "work" }];
+	const run = { id: "run", projectId: "work", createdAt: 3, scheduleId: "nightly", run: true };
+	const slack = { id: "slack", projectId: "work", createdAt: 2, slackThread: "https://app.slack.com/client/T/C", ephemeralUntil: 9 };
+	const sessions = [{ id: "new", projectId: "work", createdAt: 4 }, run, slack, { id: "loose", createdAt: 1, scheduleId: "daily", run: true }];
+	const rows = () => sessionListing(sessions, projects, null).groups.map(group => group.rows.map(row => [row.id, originOf(row)]));
+	const expected = [[["new", null], ["run", "schedule"], ["slack", "slack"]], [["loose", "schedule"]]];
+	assert.deepEqual(rows(), expected);
+	run.run = false;
+	delete slack.ephemeralUntil;
+	assert.deepEqual(rows(), expected);
 });
 
 test("the sidebar keeps threads with their parent and archived threads separate", () => {

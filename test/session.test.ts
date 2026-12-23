@@ -2957,6 +2957,29 @@ test("archiving keeps the whole conversation until seven days after archive, eve
 	for (const session of [root, id]) assert.equal(get(session).owner(), undefined);
 });
 
+test("a run the person keeps or archives outlives its schedule, and one nobody touched goes with it", async () => {
+	const { registry, finish } = family("owner");
+	const schedule = await registry.scheduleSave("owner", null, { ...daily, projectId: null, model: "opus", effort: "high", on: true, timezone: "UTC" });
+	const ids = [];
+	for (let i = 0; i < 3; i++) {
+		const run = await registry.scheduleRun(schedule.id);
+		assert.equal(run.state, "running", run.error);
+		const { session } = run;
+		await finish(session, result("Reviewed"));
+		ids.push(session);
+	}
+	const [kept, archived, untouched] = ids;
+	assert.equal(registry.keep(kept), true);
+	assert.ok((await registry.archive(archived, true)).deleteAt);
+	const row = id => registry.list().find(s => s.id === id);
+	assert.deepEqual(ids.map(id => row(id).run), [false, false, true]);
+	assert.equal(row(kept).scheduleId, schedule.id);
+	await registry.scheduleRemove(schedule.id);
+	assert.ok(row(kept));
+	assert.ok(row(archived).deleteAt);
+	assert.equal(row(untouched), undefined);
+});
+
 test("restoring cancels expiry and an archived session can be deleted immediately", async t => {
 	const { root, request, registry, registryStore } = await personalRunner();
 	const path = `sessions/${root}`;

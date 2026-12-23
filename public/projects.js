@@ -4,7 +4,7 @@ import { $, el, icon, plural, toast, titleText, fillModels } from "./ui.js";
 import { enabledServers, openConnections, startOAuth, titleOf } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { openSecrets } from "./secrets.js";
-import { runDetail } from "./schedules.js";
+import { originMark, runDetail } from "./schedules.js";
 
 export const projectHooks = {};
 const unfiled = { id: null, name: "No project" };
@@ -67,7 +67,7 @@ export function showProjects(project = null) {
 	};
 	const list = $("library-list");
 	list.replaceChildren();
-	const inProject = (id) => state.sessions.filter((s) => s.projectId === id && !s.run && !s.parentId && !s.deleteAt && !s.ephemeralUntil);
+	const inProject = (id) => state.sessions.filter((s) => s.projectId === id && !s.parentId && !s.deleteAt);
 	if (project) {
 		const sessions = inProject(project.id);
 		list.append(el("p", "group-label", "Sessions"));
@@ -78,6 +78,8 @@ export function showProjects(project = null) {
 				projectHooks.open(session.id);
 			});
 			if (session.running) item.prepend(el("span", "morph small"));
+			const mark = originMark(session);
+			if (mark) item.append(mark);
 			list.append(item);
 		}
 		if (!sessions.length) list.append(el("p", "sessions-empty", "No sessions yet."));
@@ -464,10 +466,10 @@ export function find(mode = "all", moving = null) {
 			for (const session of state.sessions) {
 				const name = projectOf(session.projectId)?.name ?? "";
 				const title = titleText(session.title);
-				if ((!needle && session.run) || archivedBy(session) || !matches(`${name} ${title}`)) continue;
+				if (archivedBy(session) || !matches(`${name} ${title}`)) continue;
 				if (first) results.append(el("p", "group-label", "Sessions"));
 				first = false;
-				results.append(row(title, session.run ? runDetail(session) : name, () => choose(() => projectHooks.open(session.id))));
+				results.append(row(title, session.scheduleId ? runDetail(session) : name, () => choose(() => projectHooks.open(session.id))));
 			}
 		}
 		if (!results.children.length) results.append(el("p", "sessions-empty", "No matches. Try another name."));

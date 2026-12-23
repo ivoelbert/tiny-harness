@@ -2,7 +2,7 @@
 // runs, the form that makes or changes one, and the card that asks the person about a schedule the agent proposed.
 // The Worker works out when runs happen (src/schedules.ts), so the page only draws what it is told.
 import { api } from "./api.js";
-import { state, startingModel, effortsFor, chosenEffort, modelText, planFor, connected } from "./state.js";
+import { state, originOf, startingModel, effortsFor, chosenEffort, modelText, planFor, connected } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, duration, fillModels } from "./ui.js";
 import { openPlan } from "./plans.js";
 
@@ -33,6 +33,24 @@ const monthOf = (date) => new Date(date.getFullYear(), date.getMonth(), 1);
 const byId = (id) => state.schedules?.find((schedule) => schedule.id === id);
 const projectName = (id) => (id ? state.projects.find((project) => project.id === id)?.name ?? "" : "");
 export const runDetail = (session) => [whenText(session.createdAt), projectName(session.projectId)].filter(Boolean).join(" · ");
+// Runs of one schedule share a name, so the list tells them apart by the time today and by the day before that.
+export const runTime = (ms) => dayKey(new Date(ms)) === dayKey(new Date()) ? clock(ms) : new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+export function originMark(session) {
+	const origin = originOf(session);
+	if (!origin) return null;
+	const mark = el("span", "origin-mark");
+	mark.setAttribute("role", "img");
+	mark.setAttribute("aria-label", origin === "slack" ? "Slack" : "Scheduled run");
+	mark.append(icon(origin === "slack" ? "slack" : "calendar"));
+	return mark;
+}
+// Where a session came from and when it goes by itself, in words.
+export function originText(session) {
+	const origin = originOf(session);
+	if (!origin) return "";
+	const goes = session.deleteAt ? "" : session.run ? "Deleted after 20 newer runs" : session.ephemeralUntil ? `Expires ${whenText(session.ephemeralUntil)} without further activity` : "";
+	return [origin === "slack" ? "Slack" : `Scheduled run, ${whenText(session.createdAt)}`, goes].filter(Boolean).join(" · ");
+}
 const visible = () => state.view === "schedules";
 // What a schedule's settings hold besides `when`, which the Worker writes.
 const bodyOf = ({ when: _when, ...settings }) => settings;

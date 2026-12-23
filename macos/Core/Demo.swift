@@ -231,6 +231,7 @@ actor Demo: Transport {
 			let index = try session(at(1)!)
 			if body["keep"] as? Bool == true {
 				sessions[index]["ephemeralUntil"] = nil
+				sessions[index]["run"] = false
 				return ["kept": true]
 			}
 			if let archived = body["archived"] as? Bool {
@@ -238,11 +239,13 @@ actor Demo: Transport {
 				if let parent = row["parentId"] as? String, try sessions[session(parent)]["deleteAt"] != nil {
 					throw Refusal(message: "Restore the session first.", status: 409)
 				}
-				if row["run"] as? Bool == true { throw Refusal(message: "This run belongs to its schedule.", status: 409) }
 				if archived, row["running"] as? Bool == true || sessions.contains(where: { $0["parentId"] as? String == at(1) && $0["running"] as? Bool == true }) {
 					throw Refusal(message: "Wait for the session and its threads to finish, or stop them before archiving.", status: 409)
 				}
-				if archived { sessions[index]["ephemeralUntil"] = nil }
+				if archived {
+					sessions[index]["ephemeralUntil"] = nil
+					sessions[index]["run"] = false
+				}
 				sessions[index]["deleteAt"] = archived ? (row["deleteAt"] ?? now() + Self.week) : nil
 				return ["deleteAt": sessions[index]["deleteAt"] ?? NSNull()]
 			}

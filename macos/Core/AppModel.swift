@@ -62,8 +62,6 @@ final class AppModel {
 	private(set) var usage: [Plan: [(name: String, percent: Int)]] = [:]
 	// The session whose name is being edited in the list.
 	var renaming: String?
-	var runsExpanded = false
-	var ephemeralExpanded = false
 	// Sessions and threads waiting for the Worker to keep, archive or restore them.
 	private(set) var filing: Set<String> = []
 
@@ -92,7 +90,7 @@ final class AppModel {
 	// Counts each time the person asked to go somewhere, also to where the model already is. A platform whose own
 	// navigation follows the model reads it: the iPhone pushes a screen whenever it changes (Phone/PhoneApp.swift).
 	private(set) var moves = 0
-	// Include the sessions in Scheduled Runs, which the Worker leaves out unless asked.
+	// Include the sessions of scheduled runs, which the Worker leaves out unless asked.
 	private static let sessionsPath = "/sessions?runs=1"
 
 	var catalog: [ModelProvider] { me?.providers ?? [] }
@@ -335,8 +333,6 @@ final class AppModel {
 		usage = [:]
 		sheet = nil
 		renaming = nil
-		runsExpanded = false
-		ephemeralExpanded = false
 		mcp.reset()
 		schedules.reset()
 		place = .session
@@ -385,10 +381,6 @@ final class AppModel {
 		current?.unfollow()
 		renaming = nil
 		if let id, let row = sessions.first(where: { $0.id == id }) {
-			// Find, Back and a restored window can open a session or thread inside a collapsed group.
-			let root = parent(of: id) ?? row
-			if root.run { runsExpanded = true }
-			if root.ephemeralUntil != nil { ephemeralExpanded = true }
 			// An agent may have kept or archived it before the stream opened, when the end replays as history.
 			if row.running { Task { await refreshActivity() } }
 			let session = opened[id] ?? {
@@ -575,7 +567,7 @@ final class AppModel {
 
 	func touched(_ id: String) {
 		guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
-		// A run the person writes in becomes one of the project's sessions.
+		// Newer runs no longer push out a run the person writes in.
 		sessions[index].run = false
 		sessions[index].updatedAt = Date().timeIntervalSince1970 * 1000
 		sessions.sort { $0.updatedAt > $1.updatedAt }
@@ -636,12 +628,15 @@ final class AppModel {
 	}
 
 	func keep(_ id: String) async {
-		guard sessions.contains(where: { $0.id == id && $0.ephemeralUntil != nil }), filing.insert(id).inserted else { return }
+		guard sessions.contains(where: { $0.id == id && $0.expires }), filing.insert(id).inserted else { return }
 		defer { filing.remove(id) }
 		do {
 			let answer = try await api.object("PATCH", "/sessions/\(id)", ["keep": true])
 			guard answer["kept"] as? Bool == true else { return report("The session couldn’t be kept. Try again.") }
-			if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index].ephemeralUntil = nil }
+			if let index = sessions.firstIndex(where: { $0.id == id }) {
+				sessions[index].ephemeralUntil = nil
+				sessions[index].run = false
+			}
 		} catch { report(error) }
 	}
 
@@ -652,7 +647,10 @@ final class AppModel {
 			let answer = try await api.object("PATCH", "/sessions/\(id)", ["archived": archived])
 			if let index = sessions.firstIndex(where: { $0.id == id }) {
 				sessions[index].deleteAt = answer["deleteAt"] as? Double
-				if archived { sessions[index].ephemeralUntil = nil }
+				if archived {
+					sessions[index].ephemeralUntil = nil
+					sessions[index].run = false
+				}
 			}
 		} catch { report(error) }
 	}

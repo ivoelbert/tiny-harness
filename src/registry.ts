@@ -16,8 +16,8 @@ import type { NewThread, ThreadMessage } from "./threads";
 import { TITLE_LENGTH } from "./title";
 import { seal, unseal } from "./vault";
 
-// `scheduleId` names the schedule that started a session. `run` is true until the person writes in it: until then
-// it is filed with its schedule instead of with the project's sessions, and only the newest runs are kept.
+// `scheduleId` names the schedule that started a session. `run` is true until the person writes in it, keeps it or
+// archives it: until then it goes when its schedule does, and only the schedule's newest runs are kept.
 // `parentId` names the session whose agent started this one as a thread. A thread is filed under that session.
 // Slack sessions stay writable while ephemeral. Keeping one removes its deadline, not its thread link.
 export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean; parentId: string | null; deleteAt?: number; ephemeralUntil?: number; slackThread?: string };
@@ -555,8 +555,9 @@ export class Registry extends DurableObject<Env> {
 		return { session, setup: project && startingPoint(project, options) };
 	}
 
+	// Lifts what would delete a session by itself: a Slack session's deadline, or a run's place among its schedule's newest.
 	keep(id: string) {
-		return this.sql.exec("UPDATE sessions SET ephemeral_until = NULL WHERE id = ? AND slack_thread IS NOT NULL AND delete_at IS NULL", id).rowsWritten > 0;
+		return this.sql.exec("UPDATE sessions SET ephemeral_until = NULL, run = 0 WHERE id = ? AND (slack_thread IS NOT NULL OR schedule_id IS NOT NULL) AND delete_at IS NULL", id).rowsWritten > 0;
 	}
 
 	async fork(user: string, source: string, turn: number) {
@@ -648,14 +649,14 @@ export class Registry extends DurableObject<Env> {
 		const row = this.sessionRow(id);
 		if (!row || (row.delete_at !== null && row.delete_at <= Date.now())) return { error: "This session has expired." };
 		if (row.parent_id && this.sessionRow(row.parent_id)?.delete_at) return { error: "Restore the parent session first." };
-		if (row.run) return { error: "This run belongs to its schedule." };
 		if (archived === (row.delete_at !== null)) return { deleteAt: row.delete_at };
 		const threads = archived ? this.threads(id) : [];
 		if (archived && (row.running || threads.some((thread) => thread.running))) {
 			return { error: "Wait for the session and its threads to finish, or stop them before archiving." };
 		}
 		const deleteAt = archived ? Date.now() + RETENTION_MS : null;
-		this.sql.exec("UPDATE sessions SET delete_at = ?, ephemeral_until = NULL WHERE id = ?", deleteAt, id);
+		// An archived run has its own week, so newer runs no longer push it out.
+		this.sql.exec("UPDATE sessions SET delete_at = ?, ephemeral_until = NULL, run = 0 WHERE id = ?", deleteAt, id);
 		await this.arm();
 		if (archived) {
 			for (const session of [row, ...threads]) {

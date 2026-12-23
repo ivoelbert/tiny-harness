@@ -28,8 +28,8 @@ struct SessionPlace: View {
 				.padding(.vertical, 16).overlay(alignment: .top) { Th.line.frame(height: 1) }
 				.frame(maxWidth: Th.column).padding(.horizontal, Th.gutter)
 			} else {
-				if let root = parent ?? row, root.ephemeralUntil != nil || row?.slackThread != nil {
-					SlackContext(root: root, link: row?.slackThread)
+				if let root = parent ?? row, root.expires || row?.slackThread != nil {
+					OriginContext(root: root, link: row?.slackThread)
 				}
 				if let error = session.checkoutError { CheckoutError(session: session, text: error) }
 				if session.ready && !session.queued.isEmpty { QueuedMessages(session: session) }
@@ -79,8 +79,9 @@ struct SessionPlace: View {
 	}
 }
 
-// A thread can keep the family too. Only the linked session can send an update back to Slack.
-private struct SlackContext: View {
+// Where the session came from, and Keep while it would go by itself. A thread can keep the family too. Only the linked
+// session can send an update back to Slack.
+private struct OriginContext: View {
 	@Environment(AppModel.self) private var app
 	let root: SessionRow
 	let link: URL?
@@ -95,14 +96,14 @@ private struct SlackContext: View {
 					}
 					.buttonStyle(.paperLink).fixedSize()
 				}
-				if let until = root.ephemeralUntil {
-					Text("Expires after 7 idle days").help("Expires \(Times.when(until)) without further activity")
+				if root.expires {
+					Text(root.run ? "Scheduled run · Deleted after 20 newer runs" : "Expires after 7 idle days").help(root.help)
 					Spacer(minLength: 0)
 					Button("Keep session") { Task { await app.keep(root.id) } }
 						.buttonStyle(.paper(.plain, height: Th.chip)).fixedSize().disabled(app.filing.contains(root.id))
 				} else { hint }
 			}
-			if root.ephemeralUntil != nil && link != nil { hint }
+			if root.expires && link != nil { hint }
 		}
 		.font(.ui(13)).foregroundStyle(Th.ink2)
 		.frame(maxWidth: Th.column, alignment: .leading)
