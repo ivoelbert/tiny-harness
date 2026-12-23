@@ -98,6 +98,7 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
   - `schedules.js` draws the calendar, a schedule and its runs, and the card of a proposed schedule.
   - `connections.js` holds MCP servers.
   - `plans.js` connects AI providers and shows each plan’s usage.
+  - `settings.js` holds Settings, and `microphones.js` the microphone chosen there.
   - `ui.js` has the small shared pieces.
   - `api.js` talks to the Worker.
   - `state.js` holds what the page knows and chooses models and effort levels from the account’s catalog.

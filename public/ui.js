@@ -75,9 +75,9 @@ export function anchorPopover(popover, anchor, align = "start") {
 		Object.assign(popover.style, {
 			top: above ? "auto" : `${rect.bottom + 8}px`,
 			bottom: above ? `${innerHeight - rect.top + 8}px` : "auto",
-			// A menu that would run past an edge moves in. Its width is the one its stylesheet sets.
+			// A menu that would run past the right edge moves left. Its width is the one its stylesheet sets.
 			left: align === "start" ? `${Math.max(8, Math.min(rect.left, innerWidth - 12 - (parseFloat(getComputedStyle(popover).width) || 0)))}px` : "auto",
-			right: align === "end" ? `${Math.max(12, Math.min(innerWidth - rect.right, innerWidth - 8 - (parseFloat(getComputedStyle(popover).width) || 0)))}px` : "auto",
+			right: align === "end" ? `${Math.max(12, innerWidth - rect.right)}px` : "auto",
 		});
 	});
 }

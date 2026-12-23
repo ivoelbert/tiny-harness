@@ -49,11 +49,12 @@ typeset -A states=(
 	namespace-failed "TH_DEMO_SHEET=billing TH_DEMO_STATE=namespace-failed"
 	pending "TH_DEMO_SHEET=billing TH_DEMO_STATE=billing-pending"
 	failed "TH_DEMO_SHEET=billing TH_DEMO_STATE=billing-failed"
+	preferences "TH_DEMO_SHEET=preferences"
 	settings "TH_DEMO_OPEN=s-flaky TH_DEMO_SHEET=settings"
 	newschedule "TH_DEMO_SHEET=new-schedule"
 	newproject "TH_DEMO_SHEET=new-project"
 )
-order=(signin plans claude gemini codex chatgpt reconnect connected empty home ephemeral archived session mac mac-sheet mac-project mac-request mac-enabled mac-dismissed long steps working schedules projects project secrets secrets-empty new-secret secret-request channels picker slack-empty slack-disabled connections invitations billing namespace-failed pending failed settings newschedule newproject)
+order=(signin plans claude gemini codex chatgpt reconnect connected empty home ephemeral archived session mac mac-sheet mac-project mac-request mac-enabled mac-dismissed long steps working schedules projects project secrets secrets-empty new-secret secret-request channels picker slack-empty slack-disabled connections invitations billing namespace-failed pending failed preferences settings newschedule newproject)
 app=$1
 [[ $app == phone || $app == mac ]] || { echo "usage: macos/shots.sh phone|mac [state ...], where a state is one of: $order"; exit 1; }
 shift

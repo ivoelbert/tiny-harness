@@ -224,16 +224,7 @@ private struct AccountMenu: View {
 		let profile = app.me?.profile
 		Menu {
 			Section([profile?.name, profile?.email].compactMap { $0 }.joined(separator: " · ")) {
-				Button("AI Providers…", systemImage: "sparkles") { app.sheet = .plans }
-				Button("Connections…", systemImage: "powerplug") { app.sheet = .connections(nil) }
-				if app.me?.billing == true { Button("Spending…", systemImage: "chart.bar") { app.sheet = .billing } }
-				if app.me?.admin == true { Button("Invitations…", systemImage: "person.badge.plus") { app.sheet = .invitations } }
-				Picker("Appearance", systemImage: "circle.lefthalf.filled", selection: $shell.appearance) {
-					Text("Auto").tag("auto")
-					Text("Light").tag("light")
-					Text("Dark").tag("dark")
-				}
-				.pickerStyle(.menu)
+				Button("Settings…", systemImage: "gearshape") { app.sheet = .preferences }
 				Button("Open in Browser", systemImage: "safari") { Platform.open(app.api.base) }
 			}
 			Section {

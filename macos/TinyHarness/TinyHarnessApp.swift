@@ -251,35 +251,21 @@ struct RootView: View {
 	}
 }
 
-// The app's settings window (⌘,).
+// The app's settings window (⌘,). What the account holds opens in the main window.
 struct PreferencesView: View {
 	@Environment(AppModel.self) private var app
-	@Environment(Shell.self) private var shell
 
 	var body: some View {
-		@Bindable var shell = shell
 		Form {
-			Section {
-				Picker("Appearance", selection: $shell.appearance) {
-					Text("Auto").tag("auto")
-					Text("Light").tag("light")
-					Text("Dark").tag("dark")
+			DeviceSettings()
+			if app.phase == .signedIn {
+				AccountSettings { sheet in
+					app.sheet = sheet
+					NSApp.windows.first { $0.identifier?.rawValue == "main" }?.makeKeyAndOrderFront(nil)
 				}
-				.pickerStyle(.segmented)
-			} footer: {
-				Text("Auto follows your Mac.")
 			}
-			if app.phase == .signedIn, let profile = app.me?.profile {
-				Section("Account") {
-					LabeledContent(profile.name, value: profile.email)
-					LabeledContent("AI Providers") {
-						Button("Manage…") {
-							app.sheet = .plans
-							NSApp.windows.first { $0.identifier?.rawValue == "main" }?.makeKeyAndOrderFront(nil)
-						}
-					}
-					LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Updater.build))")
-				}
+			Section {
+				LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Updater.build))")
 			}
 		}
 		.formStyle(.grouped)

@@ -21,6 +21,7 @@ struct SheetView: View {
 			switch sheet {
 			case .plans: PlansSheet()
 			case .plan(let plan): PlanSheet(plan: plan)
+			case .preferences: PreferencesSheet()
 			case .settings: SessionSettingsSheet(session: app.current)
 			case .mac: MacSheet(session: app.current)
 			case .connections(let project): ConnectionsSheet(projectId: project)

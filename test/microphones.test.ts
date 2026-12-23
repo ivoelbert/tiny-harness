@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { findMicrophone, microphones, trackName } from "../public/microphones.js";
+import { findMicrophone, microphones, openMicrophone, savedMicrophone, saveMicrophone } from "../public/microphones.js";
 
 const input = (deviceId: string, groupId: string, label: string) => ({ kind: "audioinput", deviceId, groupId, label });
 const devices = [
@@ -25,10 +25,41 @@ test("a saved microphone survives a new id and is never swapped for another", ()
 	assert.equal(findMicrophone(inputs, null), undefined);
 });
 
-test("the name shown is the microphone in use, also behind the browser's default", () => {
-	const inputs = microphones(devices);
-	const track = (deviceId: string, groupId: string, label: string) => ({ label, getSettings: () => ({ deviceId, groupId }) });
-	assert.equal(trackName(track("b", "desk", "Desk Mic (046d:0ab7)"), inputs), "Desk Mic");
-	assert.equal(trackName(track("default", "mac", "Default - MacBook Pro Microphone (Built-in)"), inputs), "MacBook Pro Microphone");
-	assert.equal(trackName(track("x", "", "Headset (Built-in)"), inputs), "Headset");
+test("dictation opens exactly the saved microphone, and the default only when that one is away", async () => {
+	const store = new Map<string, string>();
+	const opened: unknown[] = [];
+	let connected = devices;
+	let blocked = false;
+	const mediaDevices = {
+		enumerateDevices: async () => connected,
+		getUserMedia: async ({ audio }: { audio: { deviceId?: { exact: string } } }) => {
+			const id = audio.deviceId?.exact;
+			if (blocked) throw new DOMException("", "NotAllowedError");
+			if (id && !connected.some(({ deviceId }) => deviceId === id)) throw new DOMException("", "OverconstrainedError");
+			opened.push(id ?? "default");
+			return { id: id ?? "default", getTracks: () => [{ stop: () => opened.push("closed") }] };
+		},
+	};
+	Object.defineProperty(globalThis, "navigator", { value: { mediaDevices }, configurable: true });
+	Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+		getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => store.set(key, value), removeItem: (key: string) => store.delete(key),
+	} });
+	const open = async () => {
+		opened.length = 0;
+		return (await openMicrophone() as unknown as { id: string }).id;
+	};
+
+	assert.equal(await open(), "default");
+	saveMicrophone({ id: "b", name: "Desk Mic" });
+	assert.equal(await open(), "b");
+	assert.deepEqual(opened, ["b"]);
+	saveMicrophone({ id: "old", name: "Desk Mic" });
+	assert.equal(await open(), "b");
+	assert.deepEqual(opened, ["default", "closed", "b"]);
+	assert.equal(savedMicrophone().id, "b");
+	connected = devices.filter(({ deviceId }) => deviceId !== "b");
+	assert.equal(await open(), "default");
+	assert.equal(savedMicrophone().name, "Desk Mic");
+	blocked = true;
+	await assert.rejects(open(), { name: "NotAllowedError" });
 });
