@@ -303,13 +303,17 @@ enum Prose {
 		return out
 	}
 
+	// The mark beside an item of a list. U+FE0E asks for the character's text form: the iPhone otherwise draws it as an
+	// emoji, which ignores the text's color and is too wide for the indent, so the item's words fall to the next line.
+	private static let bullet = "▪\u{FE0E}"
+
 	// One paragraph of the running text. `gap` is the space above it, which the first paragraph of a piece drops.
 	private static func paragraph(_ nodes: [Inline], size: CGFloat, weight: NativeFont.Weight = .regular, tone: Tone, height: CGFloat, gap: CGFloat, indent: CGFloat = 0, marker: String? = nil, into out: NSMutableAttributedString) {
 		let start = out.length
 		if start > 0 { out.append(NSAttributedString(string: "\n")) }
 		let body = NSMutableAttributedString()
 		if let marker {
-			body.append(NSAttributedString(string: marker + "\t", attributes: [.font: marker == "▪" ? Fonts.text(size) : .monospacedDigitSystemFont(ofSize: size, weight: .medium), .foregroundColor: marker == "▪" ? tone.ink : Th.Native.ink3]))
+			body.append(NSAttributedString(string: marker + "\t", attributes: [.font: marker == bullet ? Fonts.text(size) : .monospacedDigitSystemFont(ofSize: size, weight: .medium), .foregroundColor: marker == bullet ? tone.ink : Th.Native.ink3]))
 		}
 		inline(nodes, size: size, weight: weight, color: tone.ink, into: body)
 		// A line break inside a paragraph stays in the paragraph, so its spacing applies once.
@@ -339,7 +343,7 @@ enum Prose {
 				for (index, item) in items.enumerated() {
 					counts[item.depth, default: 0] += 1
 					for deeper in counts.keys where deeper > item.depth { counts[deeper] = 0 }
-					let marker = ordered ? "\(counts[item.depth]!)." : "▪"
+					let marker = ordered ? "\(counts[item.depth]!)." : bullet
 					paragraph(item.inline, size: size, tone: tone, height: Th.textLine, gap: index == 0 ? 10 : 4, indent: 4 + CGFloat(item.depth) * 20, marker: marker, into: running)
 				}
 			case .code(let lang, let text): flush(); parts.append(.code(lang: lang, text: text))
