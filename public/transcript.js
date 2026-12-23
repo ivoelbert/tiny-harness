@@ -1,6 +1,7 @@
 // The open session's transcript: how each stored event is drawn, the status of the turn that runs, Send and
 // Stop, scrolling with the newest output, and the plan's usage the events report.
 import { render } from "./markdown.js";
+import { colorCode } from "./code.js";
 import { state, modelText, readyToSend, beginTurn } from "./state.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { recordUsage } from "./plans.js";
@@ -35,8 +36,13 @@ export function setStatus(text) {
 	if ($("status-text").textContent !== label) $("status-text").textContent = label;
 }
 
+// A phone has room for fewer words, and the composer must not grow to hold its own hint.
+const narrow = matchMedia("(max-width: 760px)");
+narrow.addEventListener("change", updateAct);
+
 export function updateAct() {
 	const { current } = state;
+	$("input").placeholder = current.running && current.ready ? "Send a follow-up" : narrow.matches ? "Ask the agent to build or fix something" : "Ask the agent to build, fix, or explore something";
 	const empty = !readyToSend(current.draft);
 	$("retry").disabled = empty;
 	$("act").disabled = !current.ready || current.sending || current.stopping || empty;
@@ -159,9 +165,10 @@ async function reveal(session) {
 
 // ---- Drawing events ----
 
-// Gives each code block in a rendered reply a header with its language and a copy button.
+// Gives each code block in a rendered reply its colors, and a header with its language and a copy button.
 function decorateCode(container) {
 	for (const pre of container.querySelectorAll(":scope > pre, blockquote > pre")) {
+		if (pre.dataset.lang) colorCode(pre.firstChild, pre.textContent, pre.dataset.lang);
 		const box = el("div", "code");
 		const head = el("div", "code-head");
 		head.append(el("span", "", pre.dataset.lang || "text"), el("span", "grow"));
@@ -170,10 +177,8 @@ function decorateCode(container) {
 		copy.append(icon("copy"), el("span", "", "Copy"));
 		copy.addEventListener("click", async () => {
 			await navigator.clipboard.writeText(pre.textContent);
-			copy.classList.add("done");
 			copy.replaceChildren(icon("check"), el("span", "", "Copied"));
 			setTimeout(() => {
-				copy.classList.remove("done");
 				copy.replaceChildren(icon("copy"), el("span", "", "Copy"));
 			}, 1600);
 		});
@@ -218,7 +223,7 @@ function stepsCard() {
 	if (last?.classList.contains("activity")) return last.lastElementChild;
 	const details = el("details", "activity");
 	const summary = el("summary");
-	summary.append(icon("chevron-right", "icon-sm"), el("span", "cut"));
+	summary.append(el("span", "cut"), icon("chevron-right", "icon-sm"));
 	// Opening a long list at the bottom should reveal its first step, not scroll past it.
 	summary.addEventListener("click", () => {
 		if (!details.open) following = false;
@@ -300,8 +305,12 @@ export function showUserMessage({ text, previews, model, effort, scheduled, agen
 		const thread = state.sessions.find((session) => session.id === state.current.id)?.parentId;
 		sender = thread ? "Sent by its session’s agent" : "Resumed after waiting for threads";
 	}
+	// The model and effort go without saying when the message went out as the person's last one did.
 	const choice = modelText({ model, effort });
-	if (sender || choice) turn.append(el("div", "turn-meta", [sender, choice].filter(Boolean).join(" · ")));
+	const before = [...state.current.log.querySelectorAll(":scope > .turn-start[data-choice]")].at(-1);
+	const said = !sender && before?.dataset.choice === choice;
+	if (!agent) turn.dataset.choice = choice;
+	if (!said && (sender || choice)) turn.append(el("div", "turn-meta", [sender, choice].filter(Boolean).join(" · ")));
 	append(state.current.log, turn);
 	if (state.current.ready && !agent && !queuedId) toBottom();
 	return turn;
@@ -414,7 +423,10 @@ function showAssistantBlock(block, at, streamed) {
 		if (!description) tool.querySelector(".tool-title").classList.add("mono");
 		tool.dataset.started = String(at);
 		if (current.running) tool.classList.add("running");
-		tool.querySelector(".tool-body > div").append(el("pre", "cmd", command ?? `${block.name} ${JSON.stringify(block.input)}`));
+		tool.querySelector(".tool-icon").append(el("span", "morph"));
+		const code = el("pre", "cmd");
+		colorCode(code, command ?? `${block.name} ${JSON.stringify(block.input)}`, command ? "sh" : "");
+		tool.querySelector(".tool-body > div").append(code);
 		tool.activityLabel = description || "Running a command";
 		current.pending.set(block.id, tool);
 		const card = stepsCard();
@@ -501,7 +513,7 @@ function showThread(event) {
 	const card = stepsCard();
 	let group = card.lastElementChild;
 	if (!group?.classList.contains("thread-group")) {
-		group = stepRow(icon("threads"), "Threads", "", "thread-group");
+		group = stepRow("", "Threads", "", "thread-group");
 		group.threads = [];
 		group.querySelector(".tool-body > div").append(el("div", "calls"));
 		append(card, group);

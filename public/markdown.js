@@ -167,6 +167,15 @@ function element(tag, text) {
 	return node;
 }
 
+// The number of each item of an ordered list. Every depth counts for itself, and starts over under a new item.
+export function numbered(items) {
+	const counts = [];
+	return items.map(({ depth }) => {
+		counts.length = Math.min(counts.length, depth + 1);
+		return (counts[depth] = (counts[depth] ?? 0) + 1);
+	});
+}
+
 function renderBlocks(parent, blocks) {
 	for (const block of blocks) {
 		if (block.type === "code") {
@@ -186,8 +195,10 @@ function renderBlocks(parent, blocks) {
 			parent.append(quote);
 		} else if (block.type === "list") {
 			const list = element(block.ordered ? "ol" : "ul");
-			for (const item of block.items) {
+			const numbers = block.ordered ? numbered(block.items) : [];
+			for (const [index, item] of block.items.entries()) {
 				const li = element("li");
+				if (block.ordered) li.value = numbers[index];
 				li.style.marginInlineStart = `${item.depth * 1.25}em`;
 				renderInline(li, item.inline);
 				list.append(li);

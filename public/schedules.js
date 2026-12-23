@@ -589,7 +589,7 @@ $("schedule-edit").addEventListener("click", () => edit(byId(showing)));
 $("schedule-delete").addEventListener("click", async () => {
 	const schedule = byId(showing);
 	if (!schedule) return;
-	const ok = await confirmAction({ title: "delete this schedule?", text: "It stops running, and its runs are deleted with their sessions. Sessions you wrote in are kept. This cannot be undone.", ok: "Delete schedule" });
+	const ok = await confirmAction({ title: "Delete this schedule?", text: "It stops running, and its runs are deleted with their sessions. Sessions you wrote in are kept. This cannot be undone.", ok: "Delete schedule" });
 	if (!ok) return;
 	try {
 		await api("DELETE", `/schedules/${schedule.id}`);

@@ -1,6 +1,6 @@
 # The Mac app's design
 
-The Mac app is a Mac app first, with Bauhaus in the details. **macOS draws the window and everything that frames it; what we draw inside looks at home there, and is ours in its color, its shapes, and a few large words.** This document says where that line runs and why, so every change keeps it. `docs/design.md` records the page's Bauhaus system, which the web app still follows in full, and `macos/AGENTS.md` says how to work on the code.
+The Mac app is a Mac app first, with Bauhaus in the details. **macOS draws the window and everything that frames it; what we draw inside looks at home there, and is ours in its color, its shapes, and a few large words.** This document says where that line runs and why, so every change keeps it. `docs/design.md` records what the apps share with the web page: the colors, the shapes, and what they mean. The page took this look after the Mac, and `macos/AGENTS.md` says how to work on the code.
 
 The first Mac app drew everything itself: its own title bar, sidebar, dialogs, menus, and buttons, each a copy of the page's CSS. Every one of those copies lacked something the Mac gives for free, such as a press state, arrow keys, a focus ring, a pointer that changes, or Esc. Fixing them one at a time never ended, and the app felt like a port. The rebuild gave those parts back to the system and kept our hand for the content, where it means something.
 
@@ -23,14 +23,14 @@ The app's accent color is the person's blue, so the system's own selection, swit
 
 ## What we draw
 
-Each place in the window's main column is paper (`.onPaper()`): the session with its transcript and composer, the welcome, the projects directory, a project's page, and the calendar. It was once the page's cream paper with black rules, and beside the system's white sidebar it read as two apps in one window. What is on it now follows the system, and Bauhaus is in the details:
+Each place in the window's main column is paper (`.onPaper()`): the session with its transcript and composer, the welcome, the projects directory, a project's page, and the calendar. It was once cream paper with black rules, and beside the system's white sidebar it read as two apps in one window. What is on it now follows the system, and Bauhaus is in the details:
 
 - **The ground is the window's white**, or its near-black at night. Cards and controls have the system's rounded corners and a hairline (`.card()`, `.framed()`), never a black edge.
 - **The type is the system's.** Jost sets only the few large words that are ours: the welcome, a project's name, the month.
 - **The person's message is their blue**, round but for the one square corner it is spoken from, and as wide as its words.
 - **What the agent did is one quiet line of words**, such as “4 commands”. Open it, and a shape heads each step (`Mark`): a black square is a command, a blue circle a call to a service the person connected, a yellow triangle a thread it set to work, and a red square a step that failed. A row of small shapes once stood before the words too, and only said the count a second time.
 - **The working shape, the round blue Send, and the red square Stop** are as they are on the page.
-- **Code is colored** in the same blue and red (`Core/CodeColors.swift`), and a quotation has a yellow rule.
+- **Code is colored** in the same blue and red (`Core/CodeColors.swift`, and `public/code.js` on the page), and a quotation has a yellow rule.
 - **One column, one pair of edges.** Replies, code, tables, steps, and the words in the composer all begin at one line, 660 points wide at most.
 - **Say a thing once.** A message names its model and effort only when they differ from the message before.
 
@@ -42,17 +42,16 @@ Three marks of ours appear in the system's chrome, because each carries its mean
 
 These are decisions, not gaps. Do not "fix" them toward the page.
 
-- **Dialogs are sheets.** They have no red bar and no black block, and their headings are in the system font in title case. Lowercase Jost headings belong to paper.
-- **A sheet's confirming button is the system's default button**, in the person's blue. Red stays on paper, for the one action of a place, such as New session on a project's page or Start schedule on a proposal.
+- **Dialogs are sheets**, and their headings are in title case, as the system's are. The page's are in sentence case.
+- **A sheet's confirming button is the system's default button**, in the person's blue, which the page copies. Red stays on paper, for the one action of a place, such as New session on a project's page or Start schedule on a proposal.
 - **A picture opens in a sheet**, whole and as large as the window allows (`Sheets/PictureSheet.swift`). A click or a pinch zooms, a drag moves it, and Done, Esc, or a click beside the sheet closes it. It is not Quick Look, whose panel is a window of its own and reads as another app. The iPhone keeps Quick Look, which opens inside the app there.
 - **There are no toasts.** A failure is an alert, or a line in the sheet that is open. A success shows in the interface itself: the row appears, the switch moves.
 - **Find is the field at the top of the sidebar**, not a dialog. ⌘K puts the keyboard there, the list shows the matches as you type, Return opens the first, and the down arrow walks into them.
-- **The composer's menus are paper inside the system's popover.** Their rows answer the pointer with the quiet fill, not by turning black as the page's do, and a hairline divides them: a black block or a black rule inside a rounded popover fights its shape. A menu hangs from the start of its chip, so it stays still while a choice in it changes the chip's words.
+- **The composer's menus are paper inside the system's popover.** Their rows answer the pointer with the quiet fill, and a hairline divides them. A menu hangs from the start of its chip, so it stays still while a choice in it changes the chip's words.
 - **The working shape has no edge.** In the sidebar it is its color alone, as everywhere else.
 - **Moving a session and choosing a project are menus**, as are a session's other actions, offered in the toolbar, on a right click, and in the Session menu.
 - **The calendar's view, its project filter, and New Schedule are in the toolbar**, as in Calendar. The month's name and its arrows stay on the paper.
 - **The transcript begins under the toolbar** and its words go out over 14 points there, so none stand behind the session's name.
-- **What people read is 14 points, not the page's 15.** "Text" below says why.
 
 ## Text
 

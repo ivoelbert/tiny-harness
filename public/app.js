@@ -580,7 +580,7 @@ function sessionLink(session, open, busy = session.running) {
 		link.append(text);
 	} else link.append(title);
 	if (busy) link.append(el("span", "morph small"));
-	else if (hasDraft(session)) link.append(el("span", "draft", "draft"));
+	else if (hasDraft(session)) link.append(el("span", "draft", "Draft"));
 	link.addEventListener("contextmenu", (event) => openContextMenu(event, link, session.id));
 	link.addEventListener("click", (event) => {
 		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -636,16 +636,16 @@ function renderSessions() {
 		const group = el("section");
 		const heading = el("h2", "group-label");
 		heading.id = `sessions-${project?.id ?? "unfiled"}`;
-		heading.title = project?.name ?? "no project";
+		heading.title = project?.name ?? "No project";
 		heading.append(el("span", "cut", heading.title));
 		group.setAttribute("aria-labelledby", heading.id);
 		group.append(heading, ...rows.map(entry));
 		return group;
 	});
-	for (const [label, rows] of [["scheduled runs", runs], ["ephemeral", ephemeral], ["archived", archived]]) {
+	for (const [label, rows] of [["Scheduled runs", runs], ["Ephemeral", ephemeral], ["Archived", archived]]) {
 		if (!rows.length) continue;
 		const group = el("details", "session-group");
-		group.id = `group-${label.replaceAll(" ", "-")}`;
+		group.id = `group-${label.toLowerCase().replaceAll(" ", "-")}`;
 		group.open = $(group.id)?.open || rows.includes(openEntry);
 		const heading = el("summary", "group-label");
 		group.append(heading, ...rows.map(entry));
@@ -1052,7 +1052,7 @@ async function deleteSession(id) {
 	const under = state.sessions.filter((session) => session.parentId === id);
 	const thread = !!listed(id)?.parentId;
 	const ok = await confirmAction({
-		title: `delete this ${thread ? "thread" : "session"}?`,
+		title: `Delete this ${thread ? "thread" : "session"}?`,
 		text: `Its container, its files, and its conversation are deleted${under.length ? `, and so ${under.length === 1 ? "is its thread" : `are its ${under.length} threads`}` : ""}. This cannot be undone.`,
 		ok: thread ? "Delete thread" : "Delete session",
 	});

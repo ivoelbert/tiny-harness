@@ -233,7 +233,7 @@ export function openConnections(notice, project = null, card) {
 		nameInput.value = card.event.name;
 		showAddress();
 	}
-	$("mcp-title").textContent = project ? `${project.name} · connections` : "account connections";
+	$("mcp-title").textContent = project ? `${project.name} · connections` : "Account connections";
 	$("mcp-description").textContent = project ? "New sessions in this project can use these services. Connect a different account in each project." : "Sessions without a project use these services. Your GitHub account also lets you pick and clone repositories.";
 	renderServers();
 	clearMessages();

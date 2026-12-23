@@ -1,10 +1,12 @@
 # Design
 
-tiny-harness is set as a Bauhaus page: black rules on unbleached paper, a geometric typeface for the harness and a plain one for what people read, and the three primary colors as three shapes. The style is bold, but it is never decoration. **Every color and shape on the page means one thing**, so a person learns to read the page at a glance, and function decides everything else. It should feel charming and a little playful, and it must stay a dense, professional tool.
+tiny-harness is quiet, slim, and at home on the device it runs on, with Bauhaus in the details: the three primary colors as three shapes, and a few large words in a geometric typeface. **Every color and shape on the page means one thing**, so a person learns to read the page at a glance, and function decides everything else. It should feel charming and a little playful, and it must stay a dense, professional tool.
 
 This document records the system so every change keeps it. The tokens and rules live in `public/style.css`; its header repeats the core of what follows.
 
-This is the web page's system. The Mac and iPhone apps have moved to a more native look that keeps the colors, the shapes, and Jost for a few large words. `docs/mac-app.md` says what they draw, and it wins over this document there. The page is to follow (issue #41).
+The page, the Mac app, and the iPhone app share this look. On Apple's devices the system draws the window, the sidebar, and the dialogs; the page draws its own to match. `docs/mac-app.md` says what the apps draw and where they differ, and it wins over this document there.
+
+The page was once unbleached paper with black rules, square corners, and hard black blocks behind its menus. The apps moved to the system's look first, and beside them the page read as heavy.
 
 ## Three shapes, three meanings
 
@@ -12,18 +14,18 @@ Kandinsky's 1923 Bauhaus questionnaire paired the yellow triangle, the red squar
 
 | Shape and color | Means | Where it appears |
 |---|---|---|
-| Blue circle | **The person** | Their messages (a blue block ending in a half circle), their avatar, the Send button, numbered steps they follow, switches that are on, the chosen option in a menu, "connected" |
-| Yellow triangle | **The agent at work** | The command it is running now, what it thought, the open session in the list, text selection, server marks |
-| Red square | **Act, stop, or fail** | New session, the one primary button of a dialog, Stop, a failed step, the top bar of every dialog, the logo |
+| Blue circle | **The person** | Their messages, their avatar, the Send button, the button that confirms a dialog, the focus ring, numbered steps they follow, switches that are on, the chosen option in a menu, "connected" |
+| Yellow triangle | **The agent at work** | The working shape, a thread it set to work, a quotation in its reply, text selection, server marks |
+| Red square | **Act, stop, or fail** | The one primary action of a place, such as New project or Start schedule, Stop, a failed step, the logo |
 
-Everything else is **black on paper by day, paper on black at night**: text, the edges of controls, and finished steps.
+Everything else is **black on white by day, white on near-black at night**, and the greys between: text, controls, the open session in the list, and finished steps.
 
 How to apply it:
 
 - Before you add something, decide what it means. If it belongs to the person, the agent's work, or an action, use that shape and color. Otherwise it is black or a neutral.
 - Never use a primary only to make something livelier. A red that does not act, or a blue that is not the person, teaches the reader the wrong thing.
-- A view has one red primary action. Danger is red too, so a destructive dialog has no other red button.
-- At night, blue marks use `--blue-mark`, which is lighter, because the plain blue does not read on black. Large blue areas, such as a message, keep `--blue`.
+- A view has one red primary action. **A dialog's confirming button is blue**, as the system's default button is in the apps, so red in a dialog always means danger. The exceptions act on the page itself: New project, and the cards of what the agent asks for.
+- At night, blue marks use `--blue-mark`, which is lighter, because the plain blue does not read on black. Anything with white words on it, such as a message or a button, keeps `--blue`.
 
 ## Signature moments
 
@@ -32,33 +34,35 @@ These are the places where the system shows its character. Keep them, and keep t
 - **Send stays put.** The blue circle with an arrow sends even while the agent works. A separate red square to its left stops the turn.
 - **A running turn is one shape changing.** It goes from triangle to square to circle and back, next to what the agent is doing and a timer. The marks by the title, in the list, and beside the timer share one clock (`.morph`). The polygons are generated with matching points so they melt into each other; regenerate them rather than editing them by hand.
 - **Effort is a stair of five steps**, lit up to the one chosen, with the chosen step in red.
-- **The welcome is a small poster** of the three shapes on a black bar. It composes itself once when it appears.
+- **The welcome is a small poster** of the three shapes on a bar. It composes itself once when it appears.
 - **Sign-in is half poster**: the shapes at large scale, cut by the edge of the page.
-- **Menus are cut paper**: a black edge and a hard black block behind them, with no blur. **Dialogs** have a heavy red bar across the top.
+- **What the agent did is one quiet line of words.** Open it, and a shape heads each step: a black square is a command, a blue circle a call to a service, a yellow triangle a thread, and a red square a step that failed.
 
 ## Type
 
-- **Two faces, two voices.** Jost, a geometric sans after Futura, is the harness's own voice: the brand, headings, session titles, buttons, menus, and meta such as times and step counts. Its small x-height and even, round letters look best in short lines. **What people and the agent wrote is set in Geist** (`--text`), a grotesk with a taller x-height that stays easy to read line after line: messages, replies, thinking, step descriptions, and the composer. Geist Mono sets commands, code, and addresses, and matches Geist.
-- **Prose stops at about 80 characters** (`--measure`, 640px). Steps, tables, and code still use the whole column.
-- **Headings the harness writes itself are lowercase**, as Herbert Bayer set them: "what should we work on?", "connections", "today". Names and everything people or the agent wrote keep their case: session titles, messages, button labels, and replies.
-- Hierarchy comes from weight and size, and large headings are tight (letter-spacing about −0.035em). Numbers that matter, such as usage percentages, are set large and bold.
+- **The type is the system's** (`--sans`): San Francisco on Apple's devices, and Geist elsewhere, which the page brings along. Commands, code, and addresses are in `--mono`.
+- **Jost sets only the few large words that are ours** (`--display`): the brand, the welcome, sign-in, a project's name, the month. Those are lowercase, as Herbert Bayer set them, and tight. Everything else, including labels, dialogs, and buttons, is in sentence case.
+- **What people and the agent wrote is 14 pixels** (`--read`), and code is 12, as on the Mac. Below 760 pixels it is 16, as on the iPhone, which also keeps Safari from zooming into a field.
+- Hierarchy comes from weight and from the greys of `--ink`, `--ink-2`, and `--ink-3` before it comes from size.
+- **Code is colored** in the same blue and red (`public/code.js`, the twin of `macos/Core/CodeColors.swift`; change them together).
 
 ## Geometry
 
-- **Square corners everywhere.** The only curves are circles and the person's half circle. Do not add a border radius to make something softer.
-- **A two-pixel black edge means you can act here**: the composer, buttons, fields, menus, and dialogs. Nothing that only divides gets one, the same way a primary color carries only its own meaning.
-- **Areas are divided by tone and space first**, and by a one-pixel hairline in `--line` only when those are not enough. The sidebar is a darker paper with no edge, group labels stand alone above their rows, and the header keeps a hairline so content scrolling under it has an edge. In the conversation, steps sit in a hairline frame, tables are ruled by hairlines with no frame, and code blocks are a block of `--code-bg` with no lines at all.
-- No soft shadows, except the one that lifts a dialog. Depth is a hard block offset (`--block`).
+- **Corners are rounded by role**, from the `--r-*` tokens: the composer 20 pixels, a message 18, a card 12, and a control 8. A menu has 14 and a dialog 16. A thing inside another has the smaller corner. The person's message keeps one square corner, the one it is spoken from.
+- **An edge is a hairline** in `--line` or `--edge`, never black. Areas are divided by tone and space first: the sidebar is a shade off the ground, group labels stand alone above their rows, and content fades out under the header instead of meeting a line.
+- **Rows answer the pointer with a quiet fill** (`--fill`), and what is open or pressed has the stronger one (`--fill-strong`). A row never turns black, yellow, or blue.
+- **Shadows are soft and only under what floats**: the composer, menus, and dialogs (`--shadow-*`).
+- **One column, one pair of edges** (`--column`, 660px). Replies, code, tables, steps, and the words in the composer all begin at one line, and the person's messages end at the other.
 
 ## Density
 
-Bold does not mean big. Rows are 34 to 38 pixels, as in any dense tool: sessions, command steps, menu items. The conversation is set to read comfortably without going airy: replies and messages share one size and weight, so hierarchy comes from the blue block and the shapes, not from type. Space is generous on the welcome and tight where people scan (the sidebar, the steps, menus).
+Rows are 32 pixels (`--row`), as in any dense tool: sessions, command steps, menu items. Below 760 pixels they are 44, for a finger. The conversation is set to read comfortably without going airy: replies and messages share one size and weight, so hierarchy comes from the blue message and the shapes, not from type. **Say a thing once**: a message names its model and effort only when they differ from the message before. Space is generous on the welcome and tight where people scan (the sidebar, the steps, menus).
 
-Between replies, commands, calls and threads share one quiet line with no frame. A yellow triangle marks the current command. When it finishes, the same line counts the work, such as “9 commands · 2 Slack reads”. Opening the line reveals the steps card, where consecutive calls to one server share a row and each step opens on demand. Only individual commands and calls show failures.
+Between replies, commands, calls and threads share one quiet line with no frame, which names the current command. When it finishes, the same line counts the work, such as “9 commands · 2 Slack reads”. Opening the line reveals the steps card, where consecutive calls to one server share a row and each step opens on demand. Only individual commands and calls show failures.
 
 ## The calendar
 
-Schedules are read on a calendar, and the calendar is black on paper. It uses the three primaries only where they already mean something:
+Schedules are read on a calendar, and the calendar is black on white. It uses the three primaries only where they already mean something:
 
 - **A run is a small square, and its fill says how it went.** An outline is planned, solid black is done, red failed or was stopped, and a short dash was skipped. A run going now is the morphing shape, on the same clock as every running turn (`.run-mark`, `.morph`).
 - **Schedules are told apart by name, never by color.** A color for each schedule would be a primary that means nothing, and a fourth color the page does not have.
@@ -66,7 +70,7 @@ Schedules are read on a calendar, and the calendar is black on paper. It uses th
 - **A day holds three rows**: three runs, or two and "+2 more", which opens the list at that day. A schedule's runs in one day fold into one row with their count, and the row takes the state that most needs a look: running, then failed, stopped, planned, done, skipped. When a day's column is narrow, the time goes before the name does.
 - **The month never changes height.** It is always six weeks, so the page keeps its place from month to month, and a month not seen yet is drawn whole when the Worker has answered. The bar with the month and the views stays in view.
 - **The list starts today.** The days already over fold into one row above it, so nothing scrolls when the list opens and what waits for the person stays on top. Below 760 pixels the calendar is always the list, because a month cannot hold names there.
-- **What the agent proposed is a card with the black edge**, because the person acts on it: its name, when it would run, and the whole message every run would start with. Once answered, the card keeps its place and says what happened.
+- **What the agent proposed is a card**, because the person acts on it: its name, when it would run, and the whole message every run would start with. Once answered, the card keeps its place and says what happened.
 - Times are 24-hour. A timezone is named only when it is not the person's own.
 - **The Mac app draws the same calendar** (`macos/TinyHarness/Places/SchedulesPlace.swift`), in the window's main column, so Back returns from a run to the month. It becomes the list when the month would have less than 644 points. The choice of view, the project shown, and New Schedule are in the window's toolbar.
 
@@ -77,7 +81,7 @@ A session's agent can start threads: sessions of their own that work at the same
 - **A thread sits under its session in the list**, set in from a hairline, in the order the agent started them, so a row keeps its place while others work. Threads go one level deep.
 - **The button at the end of the session's row counts its threads and folds them away.** The open thread always shows. A session wears the running shape while any thread of it runs, so a folded session still says it is at work.
 - **In the conversation, threads the agent started in a row fold into one row of the steps card**, like calls to one MCP server. It opens to list each thread, and a thread opens from there. A thread the agent deleted keeps its row, marked with the trash can and set in `--ink-2`, and opens nothing; the list of sessions lets it go.
-- **What an agent wrote to its thread is not blue.** Blue is the person, so that message is a square block of `--fill`, and the line under it says who sent it. When the person writes in a thread, their message is blue as anywhere.
+- **What an agent wrote to its thread is not blue.** Blue is the person, so that message is a block of `--fill`, and the line under it says who sent it. When the person writes in a thread, their message is blue as anywhere.
 - **In a thread, the header reads its session, then its name**, and the session's name goes back to it.
 - **The Mac app files threads the same way** (`Family` in `macos/Core/Listing.swift`), and remembers what is folded on that Mac. It does not notify when a thread finishes, only when its session does.
 
@@ -94,7 +98,7 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
 - `public/style.css`: the tokens at the top, then base, controls, sign-in, documents, the app, the open session, the composer, menus, dialogs, schedules, and narrow screens, in that order.
 - `public/index.html`: the page's markup and its icon sprite.
 - `public/app.js` ties the page together: sign-in, the account, the session list, and the composer. The other modules each own one part:
-  - `transcript.js` draws a session's events.
+  - `transcript.js` draws a session's events, with `markdown.js` for replies and `code.js` for the colors in code.
   - `schedules.js` draws the calendar, a schedule and its runs, and the card of a proposed schedule.
   - `connections.js` holds MCP servers.
   - `plans.js` connects AI providers and shows each plan’s usage.
@@ -102,4 +106,4 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
   - `ui.js` has the small shared pieces.
   - `api.js` talks to the Worker.
   - `state.js` holds what the page knows and chooses models and effort levels from the account’s catalog.
-- `public/theme.js` applies Auto, Light, or Dark before the page paints. There are no other themes. The page is Bauhaus.
+- `public/theme.js` applies Auto, Light, or Dark before the page paints. There are no other themes.

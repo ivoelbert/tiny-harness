@@ -188,7 +188,7 @@ function pick(project, workspace, workspaces) {
 	void load();
 	forget.onclick = async () => {
 		const ok = await confirmAction({
-			title: "forget this workspace?",
+			title: "Forget this workspace?",
 			text: `This disconnects every channel in ${workspace.name} across all your projects.`,
 			ok: "Forget workspace",
 		});
