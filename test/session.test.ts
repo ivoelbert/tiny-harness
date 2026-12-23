@@ -5467,6 +5467,19 @@ test("a shared session reads only what its project shares, and a private one nev
 	assert.equal((await two.api(mine, `sessions/${visible}`)).status, 404);
 });
 
+test("a shared session can page past the first 20 sessions its project shares", async () => {
+	const { a, one, ana, start, share } = await team();
+	const [caller, ...others] = await Promise.all(Array.from({ length: 22 }, () => start()));
+	for (const id of [caller, ...others]) await share(id);
+	// The caller is the newest, so it takes a row of the first page.
+	await ana(`sessions/${caller}/messages`, { text: "What did we decide?", model: "opus", effort: "high" });
+	const { next } = await body(one.api(caller, "sessions"));
+	assert.ok(next, "21 other sessions need a second page");
+	const seen = await one.registry.peers(a, caller);
+	assert.equal(seen.length, 21);
+	assert.ok(seen.every(s => others.includes(s.id)));
+});
+
 test("members use the project's secrets, which stay sealed when the project changes owners", async () => {
 	const { a, b, one, two, ana, ben, project, join, start } = await team();
 	const put = (as, name, value, version = null) => as(`projects/${project.id}/secrets`, { action: "save", name, value, version });

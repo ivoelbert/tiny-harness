@@ -782,7 +782,7 @@ export class Registry extends DurableObject<Env> {
 	async peers(user: string, caller: string, target?: string, before?: { at: number; id: string }) {
 		if (this.ctx.storage.kv.get("erased") || !this.sessionRow(caller)) return [];
 		const scope = this.sharedScope(caller);
-		const filter = { id: target, before, limit: 21, ...(scope !== undefined && { projects: [scope] }) };
+		const filter = { id: target, before, limit: 22, ...(scope !== undefined && { projects: [scope] }) };
 		const own = scope !== undefined ? this.sharedIn([scope], filter) : this.sql.exec<Row>(`SELECT * FROM sessions WHERE (? IS NULL OR id = ?) AND (updated_at, id) < (?, ?)
 			ORDER BY updated_at DESC, id DESC LIMIT 22`, target ?? null, target ?? null, before?.at ?? Number.MAX_SAFE_INTEGER, before?.id ?? "").toArray().map(info);
 		const mine = own.filter(row => row.id !== caller);
