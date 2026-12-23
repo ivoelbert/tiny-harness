@@ -28,6 +28,7 @@ groups = {
 examples = {
     'job': """tiny job start 'npm test'        Print the job ID
 tiny job wait ID [SECONDS]       Wait up to 90 seconds (default 60)
+tiny job wake ID                 Resume this conversation when it ends
 tiny job status [ID]             List jobs or show one with its output
 tiny job stop ID | --all         Cancel one or all jobs
 
@@ -35,7 +36,9 @@ Wait returns the command's exit code and the last 8 KiB of output.
 If still running (124), wait again with the same ID. Lost jobs return 125,
 cancelled jobs 130. Jobs stop after an hour, on Stop or when Linux sleeps.
 To wait for something outside, start a job that polls until it is ready:
-tiny job start 'until curl -fsS https://example.com/health; do sleep 15; done'""",
+tiny job start 'until curl -fsS https://example.com/health; do sleep 15; done'
+When only the job remains, use wake and end with a progress update. Linux stays
+awake meanwhile. A new message or a later wake replaces the wait.""",
     'mac': """tiny mac request                 Show the user an access button
 tiny mac run 'xcodebuild -version'
 tiny mac get /tmp/shot.png [LOCAL_PATH]   Omit LOCAL_PATH for raw stdout

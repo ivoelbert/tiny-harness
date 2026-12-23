@@ -537,7 +537,7 @@ actor Demo: Transport {
 	private static let long = (1 ... 8).map { "Paragraph \($0). " + Array(repeating: "The quick brown fox jumps over the lazy dog.", count: 6).joined(separator: " ") }.joined(separator: "\n\n")
 
 	// A message gets a short scripted turn: one command, then a reply written a word at a time. A message that says
-	// "slow" runs until stopped, "wait for threads" waits for a follow-up or Stop,
+	// "slow" runs until stopped, "wait for threads" or "wait for a job" waits for a follow-up or Stop,
 	// "background work" gives two results with a pause, "fail" ends in an error, "long reply" gets a long one,
 	// "no branch" is refused like a missing branch, and "delete thread" deletes the session's finished threads.
 	private func message(_ id: String, _ body: [String: Any]) throws -> [String: Any] {
@@ -631,8 +631,8 @@ actor Demo: Transport {
 				if text.contains("background work") {
 					stopped = !(await pause(3000, required: true))
 					if !stopped { emit(id, ["type": "result", "duration_ms": 4400.0, "num_turns": 3]) }
-				} else if text.contains("wait for threads"), queues[id]?.isEmpty != false {
-					emit(id, ["type": "harness.waiting", "count": 1])
+				} else if text.contains("wait for threads") || text.contains("wait for a job"), queues[id]?.isEmpty != false {
+					emit(id, text.contains("wait for a job") ? ["type": "harness.waiting", "job": "0123456789ab"] : ["type": "harness.waiting", "count": 1])
 					waiting.insert(id)
 					turns[id] = nil
 					return

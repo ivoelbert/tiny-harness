@@ -32,7 +32,7 @@ let timer;
 
 export function setStatus(text) {
 	const { stopping, waiting } = state.current;
-	const label = stopping ? "Stopping" : waiting ? "Waiting for threads" : text;
+	const label = stopping ? "Stopping" : waiting ? `Waiting for ${waiting}` : text;
 	if ($("status-text").textContent !== label) $("status-text").textContent = label;
 }
 
@@ -288,7 +288,7 @@ function showFollowup(event) {
 }
 
 // A schedule sends the person's saved words. Messages between agents aren't the person's, in either direction.
-export function showUserMessage({ text, previews, model, effort, scheduled, agent, fromThread, queuedId }) {
+export function showUserMessage({ text, previews, model, effort, scheduled, agent, fromThread, fromJob, queuedId }) {
 	$("welcome").hidden = true;
 	const turn = el("div", "turn-start");
 	if (previews?.length) {
@@ -300,7 +300,8 @@ export function showUserMessage({ text, previews, model, effort, scheduled, agen
 	}
 	if (text) turn.append(el("div", agent ? "user from-agent" : "user", text));
 	let sender = scheduled ? "Sent by its schedule" : "";
-	if (fromThread) sender = `From thread “${fromThread}”`;
+	if (fromJob) sender = "Resumed after a background job";
+	else if (fromThread) sender = `From thread “${fromThread}”`;
 	else if (agent) {
 		const thread = state.sessions.find((session) => session.id === state.current.id)?.parentId;
 		sender = thread ? "Sent by its session’s agent" : "Resumed after waiting for threads";
@@ -689,7 +690,7 @@ export function show(event, live) {
 			break;
 		case "harness.waiting":
 			current.resultAt = undefined;
-			current.waiting = true;
+			current.waiting = event.job ? "a background job" : "threads";
 			setRunning(true);
 			break;
 		case "harness.mcp":

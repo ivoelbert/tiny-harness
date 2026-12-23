@@ -596,6 +596,19 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(session.items.last?.kind, .stopped)
 	}
 
+	func testWaitingForAJobSaysSoAndNamesWhatResumedIt() async {
+		let app = await TestApp.make()
+		let session = await opened("s-hello", in: app)
+		session.apply(["type": "harness.user", "text": "Deploy and check"])
+		session.apply(["type": "harness.waiting", "job": "0123456789ab"])
+		XCTAssertTrue(session.running)
+		XCTAssertEqual(session.status, "Waiting for a background job")
+		session.apply(["type": "harness.turn_end", "exitCode": 0, "continuing": true])
+		session.apply(["type": "harness.user", "text": "The background job finished.", "agent": true, "fromJob": true])
+		XCTAssertEqual(session.items.last?.fromAgent, true)
+		XCTAssertEqual(session.items.last?.meta, "Resumed after a background job")
+	}
+
 	func testContinuingStaysBusyAndTheResumingThreadIsNotThePerson() async {
 		let app = await TestApp.make()
 		let session = await opened("s-hello", in: app)

@@ -126,6 +126,16 @@ def job_command(args):
     match args:
         case ['start', command] if command.strip():
             return start(command, jobs)
+        case ['wake', name]:
+            # Unlike wait, this returns at once. The harness watches the job after the turn ends.
+            job = next((job for job in jobs if job.name == name), None)
+            if not job:
+                sys.exit('Unknown job.')
+            os.close(registry)
+            if live(job):
+                return api('threads', '/wake-job', 'POST', json.dumps({'job': name}))
+            print('Already ended. Continue now.')
+            return report(job, 0, True)
         case ['status'] | ['stop', '--all']:
             show = False
         case ['status' | 'stop' | 'wait', name] | ['wait', name, _]:

@@ -424,10 +424,10 @@ final class SessionModel {
 				summary = [Words.duration(ms), turns > 1 ? Words.plural(turns, "step") : ""].filter { !$0.isEmpty }.joined(separator: " · ")
 			}
 		case "harness.waiting":
-			// The CLI exited, but its session stays busy until the threads finish.
+			// The CLI exited, but its session stays busy until its threads or background job finish.
 			settlePending()
 			setRunning(true)
-			if !stopping { status = "Waiting for threads" }
+			if !stopping { status = event["job"] == nil ? "Waiting for threads" : "Waiting for a background job" }
 		case "harness.mcp":
 			mcpCall(event)
 		case "harness.thread":
@@ -727,7 +727,8 @@ final class SessionModel {
 			removeMessage(shown.id)
 		}
 		var sender = ""
-		if let title = event["fromThread"] as? String { sender = "From thread “\(title)”" }
+		if event["fromJob"] as? Bool == true { sender = "Resumed after a background job" }
+		else if let title = event["fromThread"] as? String { sender = "From thread “\(title)”" }
 		else if agent {
 			let thread = app?.sessions.first { $0.id == self.id }?.parentId != nil
 			sender = thread ? "Sent by its session’s agent" : "Resumed after waiting for threads"
