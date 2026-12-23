@@ -581,7 +581,7 @@ export default {
 		}
 		if (collection !== "sessions" || (extra && action !== "queue" && action !== "mac" && action !== "files")) return json({ error: "Not found" }, 404);
 		if (!id) {
-			// A schedule's runs are filed with their schedule, so the list leaves them and their threads out unless asked.
+			// The list leaves out a schedule's runs and their threads unless asked, as clients from before runs were listed expect.
 			if (method === "GET") {
 				const sessions = await registry.list();
 				if (url.searchParams.has("runs")) return json(sessions);

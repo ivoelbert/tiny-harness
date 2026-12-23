@@ -20,10 +20,8 @@ struct SessionGroup: Identifiable {
 extension AppModel {
 	// Keep directory order and file sessions by creation so activity never moves a row or its whole project.
 	// A session of an archived project stays out unless it or a thread of it is on show.
-	var listing: (groups: [SessionGroup], runs: [Family], ephemeral: [Family], archived: [Family]) {
+	var listing: (groups: [SessionGroup], archived: [Family]) {
 		var families: [String: [Family]] = [:]
-		var runs: [Family] = []
-		var ephemeral: [Family] = []
 		var archived: [Family] = []
 		let listed = Set(sessions.map(\.id))
 		var threads: [String: [SessionRow]] = [:]
@@ -39,8 +37,6 @@ extension AppModel {
 			let under = (threads[session.id] ?? []).sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt }
 			let family = Family(session: session, threads: under)
 			if session.deleteAt != nil { archived.append(family); continue }
-			if session.ephemeralUntil != nil { ephemeral.append(family); continue }
-			if session.run { runs.append(family); continue }
 			let project = projects.first { $0.id == session.projectId }
 			if project?.archived == true && session.id != shown && !under.contains(where: { $0.id == shown }) { continue }
 			families[project?.id ?? "", default: []].append(family)
@@ -49,11 +45,11 @@ extension AppModel {
 			families[project.id].map { SessionGroup(project: project, families: $0) }
 		}
 		if let unfiled = families[""] { groups.append(SessionGroup(project: nil, families: unfiled)) }
-		return (groups, runs, ephemeral, archived.sorted { $0.session.deleteAt! > $1.session.deleteAt! })
+		return (groups, archived.sorted { $0.session.deleteAt! > $1.session.deleteAt! })
 	}
 
 	func sessions(in project: Project) -> [SessionRow] {
-		sessions.filter { $0.projectId == project.id && $0.isActiveSession && $0.ephemeralUntil == nil }
+		sessions.filter { $0.projectId == project.id && $0.parentId == nil && $0.deleteAt == nil }
 	}
 
 	// Whether a session's threads are folded away. The thread on show always shows.

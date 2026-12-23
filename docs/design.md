@@ -85,6 +85,15 @@ A session's agent can start threads: sessions of their own that work at the same
 - **In a thread, the header reads its session, then its name**, and the session's name goes back to it.
 - **The Mac app files threads the same way** (`Family` in `macos/Core/Listing.swift`), and remembers what is folded on that Mac. It does not notify when a thread finishes, only when its session does.
 
+## Where a session came from
+
+Every session is listed in its project, in the order they started, whoever started it. A row never moves because someone replied to it or kept it.
+
+- **A grey mark at the end of the row names the origin**: a calendar for a schedule's run, Slack's own mark for a Slack thread. The person's sessions have none, because theirs is the usual case. The mark is grey, since an origin is neither the person, the agent at work, nor something that acts.
+- **The mark is last, after the running shape**, so it holds its column while the shape comes and goes. It stays when the session is kept.
+- **A run also shows when it started**, because the runs of one schedule share a name: the time today, the date before that.
+- **What goes by itself says so** in the row's tooltip and over the composer, beside Keep session.
+
 ## Motion
 
 Motion explains a change and stops. Use the curves in the tokens (`--ease`, `--ease-out`, `--spring`). Only new things animate: the person's message slides in from the right, new output rises, the welcome composes once. History drawn while a session loads appears whole, without entrances. The morphing shape and the blinking cursor are the only motion that loops, and only while a turn runs. Everything respects `prefers-reduced-motion`.

@@ -27,7 +27,6 @@ struct Home: View {
 	}
 
 	@ViewBuilder private var places: some View {
-		@Bindable var app = app
 		let waiting = app.schedules.waitingCount
 		// Sessions run on the person's plan, so the list says first when none is connected.
 		if app.connectedPlans.isEmpty && !app.plans.isEmpty {
@@ -57,7 +56,7 @@ struct Home: View {
 				}
 			}
 		}
-		let (groups, runs, ephemeral, archived) = app.listing
+		let (groups, archived) = app.listing
 		ForEach(groups) { group in
 			let name = group.project?.name ?? "No Project"
 			Section {
@@ -71,24 +70,6 @@ struct Home: View {
 				}
 			}
 		}
-		if !runs.isEmpty {
-			Section {
-				DisclosureGroup(isExpanded: $app.runsExpanded) {
-					rows(runs)
-				} label: {
-					Label("Scheduled Runs", systemImage: "clock.arrow.circlepath").badge(runs.count)
-				}
-			}
-		}
-		if !ephemeral.isEmpty {
-			Section {
-				DisclosureGroup(isExpanded: $app.ephemeralExpanded) {
-					rows(ephemeral)
-				} label: {
-					Label("Ephemeral", systemImage: "hourglass").badge(ephemeral.count)
-				}
-			}
-		}
 		if !archived.isEmpty {
 			Section {
 				DisclosureGroup {
@@ -97,7 +78,7 @@ struct Home: View {
 					Label("Archived", systemImage: "archivebox").badge(archived.count)
 				}
 			}
-		} else if groups.isEmpty && runs.isEmpty && ephemeral.isEmpty {
+		} else if groups.isEmpty {
 			Section {
 				Text("Your sessions appear here.").foregroundStyle(.secondary)
 			}
@@ -189,11 +170,7 @@ private struct SessionLine: View {
 		GoRow(chevron: chevron) { app.open(row.id) } title: {
 			SessionName(row: row)
 		} detail: {
-			if busy {
-				Morph(size: 10).accessibilityLabel("Working").accessibilityHidden(false)
-			} else if app.hasDraft(row.id) {
-				Text("Draft").font(.subheadline).foregroundStyle(.secondary)
-			}
+			SessionState(row: row, busy: busy)
 		}
 		.contextMenu { SessionActions(app: app, row: row) }
 		.swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -201,9 +178,9 @@ private struct SessionLine: View {
 				Button(archive.id == row.id ? "Restore" : "Restore Session", systemImage: "arrow.uturn.backward") {
 					Task { await app.setArchived(archive.id, false) }
 				}
-			} else if !row.run {
+			} else {
 				Button("Archive", systemImage: "archivebox") { Task { await app.setArchived(row.id, true) } }
-				if row.ephemeralUntil != nil {
+				if row.expires {
 					Button("Keep", systemImage: "bookmark") { Task { await app.keep(row.id) } }
 				}
 			}

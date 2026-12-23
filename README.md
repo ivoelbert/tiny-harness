@@ -28,7 +28,7 @@ Choose **Archive thread** to move a finished thread to **Archived** without affe
 
 You can read archived conversations, restore them to continue, or delete them immediately. After seven days the harness deletes them automatically. A thread archived separately keeps its original deadline. If you archive its session too, restore the session first and then the thread. Archiving a project only hides it and does not start this timer.
 
-Choose **Channels** to [connect Tiny to Slack](docs/slack.md). Install one bot per workspace, then choose channels for each project. Open **Ephemeral** to follow a Slack conversation, continue privately, or keep the session in its project. Ephemeral sessions expire after seven days of inactivity.
+Choose **Channels** to [connect Tiny to Slack](docs/slack.md). Install one bot per workspace, then choose channels for each project. A Slack conversation is listed in its project with a Slack mark. Open it to follow along, continue privately, or keep it. Unless you choose **Keep session**, it expires after seven days of inactivity.
 
 Give the project a name and optionally pick a repository. Search public repositories or browse your own using the account GitHub connection. The Worker supplies the credential only to GitHub, never to Git in the machine. Picking a repository does not enable GitHub tools. Choose model and effort in the composer.
 
@@ -83,13 +83,13 @@ Ask the agent in any session: "every weekday at 9, close the issues older than t
 
 **Schedules** is a calendar of every project's runs, which you can narrow to one project. A month shows what ran and what will: an outlined square is planned, a black one is done, a red one failed or was stopped, and a dash was skipped. **List** shows the same runs by day, and is the only view on a phone. Choose a schedule to see its runs, switch it off, or run it now. You can also ask the agent, or @Tiny in Slack, to run one of the project's schedules now. Expand **Prompt** to read its saved message.
 
-Open **Scheduled Runs** in the session list to see recent runs across projects, newest first. You can also find a run by its schedule or project name. Replying moves the session into its project and keeps it there.
+Each run is listed in its project with a calendar mark and the time it started. You can also find a run by its schedule or project name. Reply to a run or choose **Keep session** to keep it when newer runs would replace it.
 
 Choose **Once** to run on a specific date, or ask the agent to do something “tomorrow at 9.” The date and time must still be in the future when you approve it. After that time the schedule turns off, even if the run was skipped. Its history stays available.
 
 A recurring schedule runs on chosen weekdays at a time, every 1, 2, 3, 4, 6, 8, or 12 hours, or on a day of the month. In a month without that day it runs on the month's last day. Times are in the timezone the schedule was made in, and follow its daylight saving.
 
-A run uses the selected model's plan. The calendar shows a skipped run and the reason when that plan is disconnected, the previous run is still going, or the harness could not start it within an hour of its time. A run still going after an hour is stopped. Each schedule keeps the sessions of its 20 newest runs and the record of each run for a year. An account can have 50 schedules.
+A run uses the selected model's plan. The calendar shows a skipped run and the reason when that plan is disconnected, the previous run is still going, or the harness could not start it within an hour of its time. A run still going after an hour is stopped. Each schedule keeps the sessions of its 20 newest runs, besides the ones you keep or archive, and the record of each run for a year. An account can have 50 schedules.
 
 ## Threads
 
@@ -406,7 +406,7 @@ If you installed a universal build, download the Apple silicon version manually 
 
 `macos/` holds the Mac and iPhone apps. They share the same SwiftUI views and `macos/Core` logic for connecting plans, choosing models, working in projects, managing MCP servers and scheduling runs. They use the same `/api` routes and live transcript as the web app. A session keeps running in the cloud even after you close the app.
 
-The Mac draws the window, sidebar, toolbar, sheets and menus. The conversation, composer and calendar use the web app’s design system (`docs/mac-app.md`). The sidebar includes **Scheduled Runs** through `?runs=1`. The app can notify you when a turn finishes in the background.
+The Mac draws the window, sidebar, toolbar, sheets and menus. The conversation, composer and calendar use the web app’s design system (`docs/mac-app.md`). The sidebar includes scheduled runs through `?runs=1`. The app can notify you when a turn finishes in the background.
 
 The app signs in through the system's browser sheet with Google or GitHub, as the page does. It sends `next=/auth/native?challenge=<PKCE challenge>`, so the provider's callback answers `tinyharness://signed-in` with a sealed, two-minute grant instead of a cookie. The app trades the grant and its verifier at `POST /auth/native/token` for a sign-in token. It keeps the token in a file only your Mac account can read, `~/Library/Application Support/tiny-harness/sign-in.json`, and sends it as `Authorization: Bearer`, which the Worker reads like the cookie. This also preserves sign-ins from earlier ad hoc builds.
 
