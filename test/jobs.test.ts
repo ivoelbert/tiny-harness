@@ -48,6 +48,14 @@ test("a job inherits cwd and environment, combines output and saves its actual e
 	assert.equal(run(143, "wait", killed), `${killed}: exit 143`);
 });
 
+test("wake reports a job that already ended instead of arming a wait", (t) => {
+	const { start, run } = fixture(t);
+	const id = start("echo ready; exit 3");
+	run(3, "wait", id);
+	assert.equal(run(3, "wake", id), `Already ended. Continue now.\n${id}: exit 3\nready`);
+	assert.match(run(1, "wake", "123456789abc"), /Unknown job/);
+});
+
 test("start detaches; a wait can expire without cancelling, and a restored disk has no live jobs", (t) => {
 	const { root, start, run } = fixture(t);
 	const id = start("echo ready; sleep 8");

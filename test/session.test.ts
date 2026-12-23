@@ -126,6 +126,7 @@ class Machine {
 	status = "running";
 	log = "";
 	loseReceipt = false;
+	job = "";
 	start(options) { this.running = true; this.options = options; }
 	destroy() { this.running = false; }
 	setInactivityTimeout() {}
@@ -168,6 +169,7 @@ class Machine {
 			this.followups.push(await new Response(options.stdin).json());
 		} else if (script.includes("state=gone")) text = this.status;
 		else if (script.includes("kill -TERM")) this.status = "143";
+		else if (script.includes("tiny job status")) text = this.job && `${first}: ${this.job}\n`;
 		else if (script.includes("/usr/local/bin/tiny job stop --all")) this.stoppedJobs = true;
 		return { output: () => ({ exitCode: 0, stdout: Buffer.from(text) }) };
 	}
@@ -4373,6 +4375,111 @@ test("batch validates before launch, a parent waits through eviction and resumes
 		await finish();
 		assert.equal(fresh.reply().state, "done");
 	}
+});
+
+const JOB = "0123456789ab";
+
+test("a job keeps its machine awake past the idle limit and a restart, then resumes the conversation once", async () => {
+	for (const [state, text] of [["exit 0", /finished/], ["exit 2", /failed \(exit 2\)/], ["timed out", /time limit/], ["", /lost/]] as const) {
+		const { get, root, api, machine, finish, restart, events, rootStore } = family();
+		await get(root).send(message("deploy and check"), root);
+		assert.equal((await api(root, "wake-job", { job: "../x" })).status, 400);
+		assert.equal((await (await api(root, "wake-job", { job: JOB })).json()).waiting, true);
+		machine().job = "running";
+		await finish(root, result("waiting"));
+		assert.deepEqual(events().at(-1), { type: "harness.waiting", job: JOB });
+		assert.equal((await api(root, "wake-job", { job: JOB })).status, 409);
+		rootStore.put("turn", { ...rootStore.get("turn"), waiting: Date.now() - 3_600_000 });
+		const fresh = restart();
+		await fresh.alarm();
+		assert.equal(machine().running, true);
+		assert.equal(machine().cli.launches.length, 1);
+		machine().job = state;
+		await Promise.all([fresh.alarm(), fresh.alarm()]);
+		assert.equal(machine().cli.launches.length, 2);
+		assert.ok(machine().cli.launches[1].includes(JOB));
+		const resumed = events().findLast(event => event.type === "harness.user");
+		assert.equal(resumed.fromJob, true);
+		assert.match(resumed.text, text);
+		await finish(root, result("done"));
+		await fresh.alarm();
+		assert.equal(machine().cli.launches.length, 2);
+		assert.equal(fresh.reply().state, "done");
+	}
+});
+
+test("a job that ends before its turn resumes at once, and one lost with its machine resumes from the saved disk", async () => {
+	const { get, root, api, machine, finish, events } = family();
+	await get(root).send(message("check"), root);
+	await api(root, "wake-job", { job: JOB });
+	machine().job = "exit 0";
+	await finish();
+	assert.equal(machine().cli.launches.length, 2);
+	assert.ok(!events().some(event => event.type === "harness.waiting"));
+	await api(root, "wake-job", { job: JOB });
+	machine().job = "running";
+	await finish();
+	machine().running = false;
+	await get(root).alarm();
+	assert.equal(machine().cli.launches.length, 3);
+	assert.equal(machine().options.containerSnapshot.id, "disk");
+	assert.match(events().findLast(event => event.type === "harness.user").text, /lost/);
+});
+
+test("Stop cancels a job wait and its jobs, and a new message replaces the wait but leaves the job running", async () => {
+	for (const stop of [true, false]) {
+		const { get, root, api, machine, finish } = family();
+		await get(root).send(message("check"), root);
+		await api(root, "wake-job", { job: JOB });
+		machine().job = "running";
+		await finish();
+		if (stop) await get(root).stop();
+		else await get(root).send({ ...message("actually"), queue: true }, root);
+		await get(root).alarm();
+		assert.equal(machine().stoppedJobs, stop || undefined);
+		if (!stop) await finish();
+		machine().job = "exit 0";
+		await get(root).alarm();
+		assert.equal(machine().cli.launches.length, stop ? 1 : 2);
+		assert.equal(get(root).reply().state, stop ? "stopped" : "done");
+	}
+});
+
+test("a thread can wait for its own job, and its parent resumes only after the thread's real answer", async () => {
+	const { get, root, api, machine, finish } = family();
+	await get(root).send(message("coordinate"), root);
+	const { id } = await (await api(root, "", batch[0])).json();
+	await api(root, "wake", { mode: "all" });
+	await finish();
+	assert.equal((await api(id, "wake-job", { job: JOB })).status, 200);
+	machine(id).job = "running";
+	await finish(id, result("still waiting"));
+	await get(root).alarm();
+	assert.equal(machine().cli.launches.length, 1);
+	machine(id).job = "exit 0";
+	await get(id).alarm();
+	await get(root).alarm();
+	assert.equal(machine().cli.launches.length, 1);
+	await finish(id, result("answer"));
+	await get(root).alarm();
+	assert.equal(machine().cli.launches.length, 2);
+	assert.equal(get(id).reply().reply, "answer");
+});
+
+test("a job the agent waits for keeps Mac access until Stop, and a wait for threads does not", async t => {
+	const f = await macSession(t);
+	const wait = (path, body) => f.machine(f.id).threads.fetch(new Request("http://threads.internal/" + path, { method: "POST", body: JSON.stringify(body) }));
+	f.machine(f.id).job = "running";
+	assert.equal((await wait("wake-job", { job: JOB })).status, 200);
+	await f.finish(f.id);
+	assert.equal((await f.run()).status, 200);
+	await f.get(f.id).stop();
+	assert.equal((await f.run()).status, 403);
+	await f.get(f.id).send(message("again"), f.id);
+	await f.thread();
+	assert.equal((await wait("wake", { mode: "all" })).status, 200);
+	await f.finish(f.id);
+	assert.equal((await f.run()).status, 403);
 });
 
 test("a note interrupts a wait, Stop disarms it, and late messages cannot wake an idle session", async () => {

@@ -458,6 +458,13 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 			const result = await session.archiveAfterTurn();
 			return reply("error" in result ? 409 : 202, result);
 		}
+		// Before the check for a thread below: its own jobs are no business of its parent's.
+		if (method === "POST" && id === "wake-job") {
+			const { job } = ((await request.json().catch(() => null)) ?? {}) as { job?: unknown };
+			if (typeof job !== "string" || !/^[0-9a-f]{12}$/.test(job)) return reply(400, { error: "Expected a job ID." });
+			if (!await session.watchJob(job)) return reply(409, { error: "Only an active turn can wait." });
+			return reply(200, { waiting: true, job, note: "End your turn with a progress update. The harness resumes this conversation once when the job ends." });
+		}
 		if (extra === "file") {
 			if (method === "PUT") {
 				const length = Number(request.headers.get("content-length") ?? -1);

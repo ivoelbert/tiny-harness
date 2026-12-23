@@ -27,9 +27,12 @@ import { replyOf, type ThreadReply } from "./threads";
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
 // `agent` is set for a message the agent of a thread's session wrote, instead of the person.
 type SlackThread = { team: string; thread: string; event: string };
-export type Message = Preferences & { text: string; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; receipt?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
+export type Message = Preferences & { text: string; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromJob?: boolean; receipt?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
 type Delivery = { accepted: true; turn?: number; queued?: true; failed?: true; duplicate?: true } | { accepted: false; reason: string; code?: string };
-type Watch = { ids: string[]; mode: "next" | "all" };
+type ThreadWatch = { ids: string[]; mode: "next" | "all" };
+// What resumes the agent after it ends its turn: its threads, or one background job in its own workspace.
+type Watch = ThreadWatch | { job: string };
+const jobOf = (watch?: Watch) => watch && "job" in watch ? watch.job : undefined;
 type Report = { id: string; running: boolean; outcome?: { ok: boolean; stopped: boolean; archive?: boolean } };
 export type Connections = { on: string[] } | { off: string[] };
 // What starts a session without the person writing its first message: a schedule's run, or a session's thread.
@@ -263,7 +266,7 @@ export class Session extends DurableObject<Env> {
 		return true;
 	}
 
-	private begin(id: string, n: number, message: { text: string; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; followupId?: string }, scheduled?: boolean, queuedId?: string): Turn {
+	private begin(id: string, n: number, message: { text: string; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; fromJob?: boolean; followupId?: string }, scheduled?: boolean, queuedId?: string): Turn {
 		const pending = this.kv.get<ConnectionRequest>("connection");
 		if (pending) this.closeConnection(pending, "expired");
 		this.kv.delete("secretCards");
@@ -275,7 +278,7 @@ export class Session extends DurableObject<Env> {
 		this.kv.put(`before:${n}`, this.lastSeq());
 		this.kv.put("name", id);
 		this.kv.delete("inspectOnly");
-		this.append({ type: "harness.user", turn: n, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, followupId: message.followupId, queuedId: message.followupId ? undefined : queuedId });
+		this.append({ type: "harness.user", turn: n, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, fromJob: message.fromJob, followupId: message.followupId, queuedId: message.followupId ? undefined : queuedId });
 		return turn;
 	}
 
@@ -777,7 +780,7 @@ export class Session extends DurableObject<Env> {
 
 	// Only the running parent can arm a single continuation. Recheck after its CLI exits, including children
 	// that finished between the gateway's list and this write. A late signal cannot start another turn.
-	watchThreads(watch: Watch): boolean {
+	watchThreads(watch: ThreadWatch): boolean {
 		const turn = this.turn;
 		if (!turn || turn.stopping || turn.waiting || this.kv.get("thread")) return false;
 		turn.watch = watch;
@@ -785,9 +788,38 @@ export class Session extends DurableObject<Env> {
 		return true;
 	}
 
+	// A thread can wait for its own job too: it still counts as running, so its parent keeps waiting.
+	watchJob(job: string): boolean {
+		const turn = this.turn;
+		if (!turn || turn.stopping || turn.waiting) return false;
+		turn.watch = { job };
+		this.kv.put("turn", turn);
+		return true;
+	}
+
+	// The message that continues the conversation once the job has ended, or nothing while it runs. A job
+	// cannot outlive its machine, so a stopped machine ends the wait too.
+	private async jobEnded(job: string): Promise<Message | undefined> {
+		let state = "lost";
+		if (this.container.running) {
+			const { text } = await this.run('/usr/local/bin/tiny job status "$1" | head -n 1', [job]);
+			if (text.startsWith(`${job}: `)) state = text.slice(job.length + 2).trim();
+			if (state === "running") return;
+		}
+		return {
+			...this.kv.get<Preferences>("preferences")!, agent: true, fromJob: true,
+			text: state === "exit 0" ? "The background job finished."
+				: state === "lost" ? "The background job was lost when the machine stopped."
+				: state === "timed out" ? "The background job reached its time limit."
+				: state === "cancelled" ? "The background job was cancelled."
+				: `The background job failed (${state}).`,
+			context: `Read its output with tiny job status ${job} and continue the original task.`,
+		};
+	}
+
 	async threadChanged(id: string) {
 		const turn = this.turn;
-		if (turn?.waiting && turn.watch?.ids.includes(id)) await this.exclusive(async () => {
+		if (turn?.waiting && turn.watch && "ids" in turn.watch && turn.watch.ids.includes(id)) await this.exclusive(async () => {
 			if (this.turn === turn) await this.settle();
 		});
 	}
@@ -1111,12 +1143,13 @@ export class Session extends DurableObject<Env> {
 
 	// Don't hold the turn lock across startup, uploads or a build. Stop and the
 	// desktop remain available, but a second sync can't replace a running build's files.
+	// A job the agent waits for is still this turn's work, so it keeps its Mac.
 	async macCommand(user: string, action: "request" | "run" | "file" | "stop", value = "", body?: ReadableStream<Uint8Array>): Promise<Response> {
 		const token = macToken(this.env);
 		const turn = this.turn;
 		const stops = this.macStops;
 		const access = await this.macAccess();
-		if (!token || user !== this.owner() || !turn || !access || this.turn !== turn || turn.stopping || turn.waiting || turn.runnerDone) {
+		if (!token || user !== this.owner() || !turn || !access || this.turn !== turn || turn.stopping || ((turn.waiting || turn.runnerDone) && !jobOf(turn.watch))) {
 			return new Response("Mac access isn’t available in this session.", { status: 403 });
 		}
 		if (stops !== this.macStops) return new Response("Mac stopped.", { status: 409 });
@@ -1338,7 +1371,7 @@ export class Session extends DurableObject<Env> {
 		}
 		if (this.turn) {
 			await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
-			if (!this.turn.waiting && !this.turn.stopping && this.container.running) await this.container.setInactivityTimeout(INACTIVITY_MS);
+			if ((!this.turn.waiting || jobOf(this.turn.watch)) && !this.turn.stopping && this.container.running) await this.container.setInactivityTimeout(INACTIVITY_MS);
 			// A stalled tail is not evidence that the command is still running.
 			await this.settle();
 			this.follow();
@@ -1478,7 +1511,9 @@ export class Session extends DurableObject<Env> {
 	private async finish(turn: Turn, exitCode: number | null, error?: string, lost?: true): Promise<void> {
 		if (turn.runnerKey) for (const [key] of this.kv.list({ prefix: "attachments" })) this.kv.delete(key);
 		let resume: Message | undefined;
-		if (exitCode === 0 && !turn.stopping && turn.watch) {
+		const job = jobOf(turn.watch);
+		if (exitCode === 0 && !turn.stopping && job) resume = await this.jobEnded(job);
+		else if (exitCode === 0 && !turn.stopping && turn.watch && "ids" in turn.watch) {
 			const { ids, mode } = turn.watch;
 			const threads = await this.env.REGISTRY.getByName(this.owner()!).threads(turn.id);
 			const done = ids.filter((id) => !threads.some((t) => t.id === id && t.running));
@@ -1524,8 +1559,8 @@ export class Session extends DurableObject<Env> {
 			if (!turn.waiting) {
 				turn.waiting = Date.now();
 				this.kv.put("turn", turn);
-				this.append({ type: "harness.waiting", count: turn.watch.ids.length });
-			} else if (this.container.running && Date.now() - turn.waiting >= IDLE_STOP_MS) {
+				this.append({ type: "harness.waiting", ...("ids" in turn.watch ? { count: turn.watch.ids.length } : turn.watch) });
+			} else if (!job && this.container.running && Date.now() - turn.waiting >= IDLE_STOP_MS) {
 				await this.snapshot();
 				this.kv.delete("temporarySecrets");
 				await this.container.destroy();
