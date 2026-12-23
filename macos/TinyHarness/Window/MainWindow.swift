@@ -30,9 +30,12 @@ struct MainWindow: View {
 						.disabled(!app.canGoForward)
 						.help("Forward")
 				}
-				ToolbarItem(placement: .primaryAction) {
-					Button { shell.newSession(app, in: app.projectHere) } label: { Label("New Session", systemImage: "square.and.pencil") }
-						.help("New session (⌘N)")
+				// New Session is the sidebar's first row, so the toolbar offers it only while the sidebar is hidden.
+				if columns == .detailOnly {
+					ToolbarItem(placement: .navigation) {
+						Button { shell.newSession(app, in: app.projectHere) } label: { Label("New Session", systemImage: "square.and.pencil") }
+							.help("New session (⌘N)")
+					}
 				}
 			}
 		}
