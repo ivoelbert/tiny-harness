@@ -4,6 +4,8 @@ import SwiftUI
 
 // What a row of the sidebar stands for, which is also what the list's selection holds.
 enum SideItem: Hashable {
+	// The session being written, which has no row of its own until its first message is sent.
+	case newSession
 	case projects, schedules
 	case project(String)
 	case session(String)
@@ -21,7 +23,7 @@ struct Sidebar: View {
 	private var selection: Binding<SideItem?> {
 		Binding {
 			switch app.place {
-			case .session: app.current.id.map(SideItem.session)
+			case .session: app.current.id.map(SideItem.session) ?? .newSession
 			case .schedules: .schedules
 			case .projects: .projects
 			case .project(let id): query.isEmpty ? .projects : .project(id)
@@ -30,18 +32,27 @@ struct Sidebar: View {
 			switch item {
 			case .session(let id):
 				guard app.shown != id else { return }
-				// Release the list for the incoming composer while the click is still the current event.
-				// By MainWindow's onChange it can already be a mouse exit. Arrows keep focus here.
-				if let event = NSApp.currentEvent, event.type == .leftMouseDown || event.type == .leftMouseUp {
-					event.window?.makeFirstResponder(nil)
-				}
+				releaseAfterClick()
 				app.open(id)
+			case .newSession:
+				guard !writingNew else { return }
+				releaseAfterClick()
+				app.fresh(app.projectHere, carry: false)
 			case .schedules: if app.place != .schedules { app.showSchedules() }
 			case .projects: if app.place != .projects { app.show(.projects) }
 			case .project(let id): app.show(.project(id))
 			case nil: break
 			}
 		}
+	}
+
+	private var writingNew: Bool { app.place == .session && app.current.id == nil }
+
+	// Release the list for the incoming composer while the click is still the current event.
+	// By MainWindow's onChange it can already be a mouse exit. Arrows keep focus here.
+	private func releaseAfterClick() {
+		guard let event = NSApp.currentEvent, event.type == .leftMouseDown || event.type == .leftMouseUp else { return }
+		event.window?.makeFirstResponder(nil)
 	}
 
 	var body: some View {
@@ -52,8 +63,11 @@ struct Sidebar: View {
 			if case .session(let id) = items.first, let row = app.sessions.first(where: { $0.id == id }) { SessionActions(app: app, row: row) }
 			if case .project(let id) = items.first { Button("New Session") { shell.newSession(app, in: id) } }
 		} primaryAction: { items in
-			// Return, or a double click, on a session goes on to write in it.
-			if case .session = items.first { shell.writing += 1 }
+			// Return, or a double click, on a session or New Session goes on to write in it.
+			switch items.first {
+			case .session, .newSession: shell.writing += 1
+			default: break
+			}
 		}
 		.focused($inList)
 		.accessibilityIdentifier("sidebar")
@@ -92,6 +106,8 @@ struct Sidebar: View {
 	@ViewBuilder private var places: some View {
 		let waiting = app.schedules.waitingCount
 		Section {
+			writingRow(.newSession, open: writingNew) { Label("New Session", systemImage: "square.and.pencil") }
+				.help("New session (⌘N)")
 			Label("Projects", systemImage: "folder").tag(SideItem.projects)
 			// The count is of the schedules the agent proposed that wait for an answer.
 			Label("Schedules", systemImage: "calendar")
@@ -119,11 +135,15 @@ struct Sidebar: View {
 	// The list handles selection. Only a click on the already selected row needs a separate
 	// focus request, since the session won't change. Leave the rename field alone.
 	private func sessionRow(_ id: String, @ViewBuilder label: () -> some View) -> some View {
+		writingRow(.session(id), open: app.shown == id, label: label)
+	}
+
+	private func writingRow(_ item: SideItem, open: Bool, @ViewBuilder label: () -> some View) -> some View {
 		label()
 			.frame(maxWidth: .infinity, alignment: .leading)
 			.contentShape(Rectangle().inset(by: -8)) // Include the list’s padding around the label.
-			.simultaneousGesture(TapGesture().onEnded { shell.writing += 1 }, isEnabled: app.shown == id && app.renaming == nil)
-			.tag(SideItem.session(id))
+			.simultaneousGesture(TapGesture().onEnded { shell.writing += 1 }, isEnabled: open && app.renaming == nil)
+			.tag(item)
 	}
 
 	private func rows(_ families: [Family]) -> some View {

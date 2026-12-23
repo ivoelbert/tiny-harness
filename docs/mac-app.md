@@ -10,7 +10,7 @@ The first Mac app drew everything itself: its own title bar, sidebar, dialogs, m
 |---|---|---|
 | The window | A standard window with a unified toolbar | It drags, zooms, tiles, and goes full screen as any window does. The smallest it gets is 760 by 520 points. |
 | The sidebar | `NavigationSplitView` with a source `List` | Selection, arrow keys, disclosure of threads, context menus, and the translucent material are the system's. |
-| The toolbar | System toolbar items | Back and Forward, New Session, and each place's own items. The window's title is the name of what it shows, and the subtitle is where that is. |
+| The toolbar | System toolbar items | Back and Forward, and each place's own items. New Session is the sidebar's first row, as on the page, and joins the toolbar beside Back and Forward only while the sidebar is hidden. The window's title is the name of what it shows, and the subtitle is where that is. |
 | Sheets | A grouped `Form` of system controls in the system font | Return presses the confirming button and Esc closes. A sheet never grows past its window; its form scrolls instead. |
 | Alerts | `NSAlert` attached to the window | Every question before something that cannot be undone, and every failure of something the person asked for. |
 | Menus | The menu bar, context menus, and toolbar menus | Everything in the window is also in the menu bar, with its shortcut. |
@@ -111,7 +111,7 @@ The iPhone app draws the line in the same place, with the same files: every plac
 
 | Part | What it is | What follows from that |
 |---|---|---|
-| The list of sessions | The first screen, the system's grouped `List` | It is the Mac's sidebar: Projects and Schedules, then each project's sessions, runs and Slack threads included, with their threads folded under them, then Archived, collapsed. Find is the system's search field. Pulling down refreshes, a long press offers a session's actions, and a swipe offers Archive or, in Archived, Restore and Delete. |
+| The list of sessions | The first screen, the system's grouped `List` | It is the Mac's sidebar, with New Session in the bar: Projects and Schedules, then each project's sessions, runs and Slack threads included, with their threads folded under them, then Archived, collapsed. Find is the system's search field. Pulling down refreshes, a long press offers a session's actions, and a swipe offers Archive or, in Archived, Restore and Delete. |
 | Places | Screens pushed on a `NavigationStack` | A session, the calendar, the projects, and one project. The bar's back button and the swipe from the edge are the system's. The bar's title is the name of what the screen shows, and the subtitle is where that is. |
 | Sheets | The system's sheet over a grouped `Form` | The bar holds Cancel and the confirming button, and a third button such as Delete is in the bar at the foot. The heading opens the form, where a long name wraps whole. |
 | Alerts | The system's alert | Every question and every failure, as on the Mac. Renaming a session asks for the name in one. |
