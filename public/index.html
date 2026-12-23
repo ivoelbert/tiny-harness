@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="robots" content="noindex">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f1e8">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0e0c">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1e1e1d">
 <title>tiny-harness</title>
 <script src="/theme.js"></script>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -24,6 +24,7 @@
 	<symbol id="i-folder" viewBox="0 0 24 24"><path d="M2.5 5h7l2.5 3h9.5v11h-19z"/></symbol>
 	<symbol id="i-projects" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></symbol>
 	<symbol id="i-logo" viewBox="0 0 24 24"><rect class="logo-tile" x="1" y="1" width="22" height="22"/><path class="logo-prompt" d="m7.25 8.75 3.25 3.25-3.25 3.25"/><path class="logo-cursor" d="M12.75 15.5h4"/></symbol>
+	<symbol id="i-compose" viewBox="0 0 24 24"><path d="M11 4.5H4.5v15h15V13M10 14l.6-3.2L18.4 3a1.9 1.9 0 0 1 2.6 2.6l-7.8 7.8z"/></symbol>
 	<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 	<symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
 	<symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14M18 13l-6 6-6-6"/></symbol>
@@ -96,21 +97,21 @@
 				<svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
 				<span>tiny-harness</span>
 			</a>
-			<button id="find" class="icon-btn" aria-label="Find projects and sessions" title="Find projects and sessions"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
 			<button id="close-sidebar" class="icon-btn" aria-label="Close sidebar"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
 		</div>
 		<div class="side-actions">
+			<button id="find" aria-haspopup="dialog" aria-label="Find projects and sessions"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>Find</button>
 			<button id="new" class="side-link" aria-haspopup="dialog">
-				<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
-				new session
+				<svg class="icon" aria-hidden="true"><use href="#i-compose"/></svg>
+				New session
 			</button>
 			<button id="projects" class="side-link" aria-haspopup="dialog">
 				<svg class="icon" aria-hidden="true"><use href="#i-projects"/></svg>
-				projects
+				Projects
 			</button>
 			<a id="open-schedules" class="side-link" href="/schedules">
 				<svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>
-				<span>schedules</span>
+				<span>Schedules</span>
 				<span id="schedules-count" class="side-count" hidden></span>
 			</a>
 		</div>
@@ -118,7 +119,7 @@
 		<div class="side-bottom">
 			<button id="open-mcp" type="button" class="side-link">
 				<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>
-				<span>account connections</span>
+				<span>Account connections</span>
 				<span id="mcp-count" class="side-count" hidden></span>
 			</button>
 			<button id="account-button" type="button" class="account" popovertarget="account-menu" aria-haspopup="menu">
@@ -142,7 +143,7 @@
 				<button id="parent" class="cut" hidden></button>
 				<h1 id="title">New session</h1>
 			</div>
-			<h1 id="schedules-title">schedules</h1>
+			<h1 id="schedules-title">Schedules</h1>
 			<span id="live-mark" class="morph small" hidden aria-hidden="true"></span>
 			<span class="grow"></span>
 			<button id="choose-project" class="chip" aria-haspopup="dialog" hidden></button>
@@ -312,7 +313,7 @@
 <dialog id="library" class="sheet" aria-labelledby="library-title">
 	<header class="sheet-head">
 		<div>
-			<button id="all-projects" class="chip"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-right"/></svg>projects</button>
+			<button id="all-projects" class="chip"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-right"/></svg>Projects</button>
 			<h2 id="library-title">projects</h2>
 			<p id="library-repo" class="cut"></p>
 		</div>
@@ -374,7 +375,7 @@
 		<div id="channels-guide" hidden>
 			<p class="sheet-lede">Mention <strong>@Tiny</strong> in a connected Slack channel. In a DM, you can choose any active project.</p>
 			<p class="sheet-lede">Only the person who connected Slack can start a session. Then anyone can mention <strong>@Tiny</strong> in that thread to ask questions or make changes using the project’s model and connections. Everyone in the channel can read the replies.</p>
-			<p class="sheet-lede">Find Slack questions under <strong>ephemeral</strong>. They expire after 7 days of inactivity unless you choose <strong>Keep session</strong> or ask Tiny to make changes.</p>
+			<p class="sheet-lede">Find Slack questions under <strong>Ephemeral</strong>. They expire after 7 days of inactivity unless you choose <strong>Keep session</strong> or ask Tiny to make changes.</p>
 			<p class="sheet-lede">Replies here stay private. Ask “report this to Slack” to post an update to the thread.</p>
 		</div>
 	</div>
@@ -552,7 +553,7 @@
 			</button>
 		</div>
 		<div id="claude-setup" hidden>
-			<h2 id="claude-title">connect Claude</h2>
+			<h2 id="claude-title">Connect Claude</h2>
 			<p class="sheet-lede">Use your Pro or Max plan with Claude Code on your private machine.</p>
 			<ol class="how">
 				<li id="claude-step-open">
@@ -577,7 +578,7 @@
 			</div>
 		</div>
 		<div id="codex-setup" hidden>
-			<h2 id="codex-title">connect ChatGPT</h2>
+			<h2 id="codex-title">Connect ChatGPT</h2>
 			<p class="sheet-lede">Codex uses your ChatGPT plan on a private machine, separate from your projects.</p>
 			<ol class="how">
 				<li>
@@ -661,7 +662,7 @@
 <dialog id="mcp" class="sheet" aria-labelledby="mcp-title">
 	<header class="sheet-head">
 		<div>
-			<h2 id="mcp-title">connections</h2>
+			<h2 id="mcp-title">Connections</h2>
 			<p class="sheet-lede" id="mcp-description"></p>
 		</div>
 		<button type="button" class="icon-btn" data-close aria-label="Close">

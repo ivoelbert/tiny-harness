@@ -561,7 +561,7 @@ form.addEventListener("submit", async (event) => {
 async function disconnect() {
 	const { id, name } = byId(provider);
 	const ok = await confirmAction({
-		title: `disconnect ${name}?`,
+		title: `Disconnect ${name}?`,
 		text: PROMPTS[id]?.disconnect ?? `You won’t be able to run ${name} sessions until you reconnect.`,
 		ok: "Disconnect",
 	});

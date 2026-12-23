@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parse, parseInline, safeHref } from "../public/markdown.js";
+import { numbered, parse, parseInline, safeHref } from "../public/markdown.js";
 
 test("blocks", () => {
 	const blocks = parse("# Title\n\nA paragraph\nover two lines.\n\n- one\n- two\n  - nested\n\n1. first\n\n```js\nconst a = `x`;\n# not a heading\n```\n\n> quoted\n\n---\n");
@@ -10,6 +10,11 @@ test("blocks", () => {
 	assert.equal(blocks[2].ordered, false);
 	assert.equal(blocks[3].ordered, true);
 	assert.deepEqual({ lang: blocks[4].lang, text: blocks[4].text }, { lang: "js", text: "const a = `x`;\n# not a heading" });
+});
+
+test("each depth of an ordered list counts for itself", () => {
+	const [list] = parse("1. a\n2. b\n   1. c\n   2. d\n3. e\n   1. f");
+	assert.deepEqual(numbered(list.items), [1, 2, 1, 2, 3, 1]);
 });
 
 test("a fence that is still being written runs to the end", () => {

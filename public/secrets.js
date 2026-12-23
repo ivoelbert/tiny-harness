@@ -138,7 +138,7 @@ form.onsubmit = async (event) => {
 
 async function confirmDelete(info, row) {
 	const ok = await confirmAction({
-		title: "delete this secret?",
+		title: "Delete this secret?",
 		text: `Remove ${info.name} from ${info.projectName} next turn. Running processes may keep the old value.`,
 		ok: "Delete secret",
 	});
