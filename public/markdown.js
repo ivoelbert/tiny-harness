@@ -1,5 +1,6 @@
 // A small Markdown reader for the agent's replies. parse() turns text into plain data, and render() turns that
-// data into DOM nodes with createElement and textContent only, so nothing the agent writes is read as HTML.
+// data into DOM nodes with createElement and textContent only, so nothing the agent writes is read as HTML. What a
+// person sent is read by message.js.
 
 const FENCE = /^ {0,3}(```+|~~~+)\s*([\w+#.-]*)\s*$/;
 const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
@@ -143,7 +144,7 @@ export function parseInline(text) {
 // Only web and mail links become links. Anything else, such as javascript:, is shown as its text.
 export const safeHref = (href) => (/^(https?:\/\/|mailto:)/i.test(href) ? href : undefined);
 
-function renderInline(parent, inline) {
+export function renderInline(parent, inline) {
 	for (const node of inline) {
 		if (node.type === "text") parent.append(node.text);
 		else if (node.type === "code") parent.append(element("code", node.text));
@@ -161,7 +162,7 @@ function renderInline(parent, inline) {
 	}
 }
 
-function element(tag, text) {
+export function element(tag, text) {
 	const node = document.createElement(tag);
 	if (text !== undefined) node.textContent = text;
 	return node;

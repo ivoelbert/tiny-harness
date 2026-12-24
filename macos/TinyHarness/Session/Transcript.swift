@@ -299,7 +299,7 @@ private struct ItemView: View, Equatable {
 				// The person's message: their blue, round but for the corner it is spoken from. One agent's message to
 				// another is the same shape without the color.
 				if !item.text.isEmpty {
-					ProseText(text: Prose.plain(item.text, font: Fonts.text(Th.text), color: item.fromAgent ? Th.Native.ink : Th.Native.white, height: Th.messageLine), maxWidth: 460, hugs: true)
+					MessageView(text: item.text, fromAgent: item.fromAgent)
 						.padding(.vertical, 9).padding(.horizontal, 15)
 						.background(UnevenRoundedRectangle(topLeadingRadius: Th.messageCorner, bottomLeadingRadius: Th.messageCorner, bottomTrailingRadius: 3, topTrailingRadius: Th.messageCorner, style: .continuous).fill(item.fromAgent ? Th.fill : Th.blue))
 						.enter(item, session, from: CGSize(width: 0, height: 14), duration: 0.4)
