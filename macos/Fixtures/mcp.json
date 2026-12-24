@@ -24,7 +24,10 @@
 			"signedIn": true,
 			"issuer": "https://slack.com"
 		},
-		"builtin": null
+		"builtin": {
+			"title": "Slack",
+			"ready": true
+		}
 	},
 	{
 		"name": "warehouse",

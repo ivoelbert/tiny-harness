@@ -9,15 +9,27 @@ const github = catalogEntry("github")!;
 const selfRegistering = { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp" };
 const APP = { OAUTH_GITHUB_CLIENT_ID: "Ov23abc", OAUTH_GITHUB_CLIENT_SECRET: "shh" };
 
-test("only GitHub is reserved and receives deployment credentials", () => {
-	assert.deepEqual(CATALOG.map(entry => entry.name), ["github"]);
-	assert.ok(validName(github.name));
-	assert.equal(publicHttpsProblem(new URL(github.url)), undefined);
-	for (const name of ["Slack", "PostHog", "Datadog", "Linear"]) {
+test("built-in servers are reserved, public, and the only ones to receive deployment credentials", () => {
+	assert.deepEqual(CATALOG.map(entry => entry.name), ["github", "slack"]);
+	for (const entry of CATALOG) {
+		assert.ok(validName(entry.name));
+		assert.equal(publicHttpsProblem(new URL(entry.url)), undefined);
+		assert.equal(validateServer(entry.title, { url: "https://example.com/mcp" }).ok, false);
+	}
+	for (const name of ["PostHog", "Datadog", "Linear"]) {
 		assert.equal(validateServer(name, { url: "https://example.com/mcp" }).ok, true);
 		const keys = appSecretNames(name);
 		assert.deepEqual(appsOf({ [keys.clientId]: "id", [keys.clientSecret]: "secret" }), {});
 	}
+});
+
+test("the Slack app's manifest grants exactly the scopes a sign-in asks for", () => {
+	// Slack refuses a sign-in that asks for a scope the app lacks, and its MCP server refuses apps without MCP.
+	const slack = catalogEntry("slack")!;
+	const manifest = slack.app!.manifest!("https://harness.example") as { oauth_config: { redirect_urls: string[]; scopes: { user: string[] } }; settings: { is_mcp_enabled: boolean } };
+	assert.deepEqual(manifest.oauth_config.scopes.user, slack.scope!.split(" "));
+	assert.deepEqual(manifest.oauth_config.redirect_urls, ["https://harness.example/oauth/callback"]);
+	assert.equal(manifest.settings.is_mcp_enabled, true);
 });
 
 test("a user cannot store a server of their own under a built-in name", () => {

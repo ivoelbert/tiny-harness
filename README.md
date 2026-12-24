@@ -230,9 +230,9 @@ Limit: there is no per-call approval. A server a session can reach can be called
 
 ### Connecting with OAuth
 
-GitHub is the only built-in connection. For any MCP server, choose **Add a server**, enter its URL and choose **Sign in** if it uses OAuth. Include the correct regional endpoint in the URL.
+GitHub and Slack are built in (`src/catalog.ts`), because each only signs in apps registered with it by hand. Press **Connect** and approve access at the provider. For any other MCP server, choose **Add a server**, enter its URL and choose **Sign in** if it uses OAuth. Include the correct regional endpoint in the URL.
 
-An upgrade keeps saved endpoints, tokens, tool limits and session choices. Previously built-in MCP servers still require sign-in. Servers that require a manually registered OAuth app, including Slack MCP, may reject generic sign-in or renewal. The Worker no longer uses the Slack MCP app credentials. [Slack Channels](docs/slack.md) uses a separate bot.
+An upgrade keeps saved endpoints, tokens, tool limits and session choices. PostHog and Datadog, which used to be built in, still require sign-in. A server of your own that was saved as “Slack” with another address, a token or a tool limit stays as it is. Remove it to get the built-in Slack back. The built-in connection lets a session use Slack as you. [Slack Channels](docs/slack.md) uses a separate bot.
 
 The Worker runs the flow with the MCP SDK's client code (`src/oauth.ts`, `Registry` in `src/registry.ts`): it finds the server's authorization server from the server's own metadata, uses PKCE (S256), checks the issuer, and renews access tokens with the refresh token, shortly before they end or once after the server refuses one.
 
@@ -242,7 +242,7 @@ How the harness introduces itself depends on what the provider accepts:
 |---|---|---|
 | A client ID metadata document | Nobody does anything. The harness publishes one at `/oauth/client.json` | PostHog, Linear, Notion, Sentry |
 | Dynamic client registration | Nobody does anything. The harness registers itself once | Datadog, Cloudflare |
-| Only apps registered by hand | Whoever deploys the harness registers one app, once (see [Set up](#set-up)). Only GitHub uses it | GitHub |
+| Only apps registered by hand | Whoever deploys the harness registers one app, once (see [Set up](#set-up)). Every user's sign-in goes through it | GitHub, Slack |
 
 What keeps a sign-in safe:
 
@@ -292,6 +292,10 @@ GitHub signs in only apps that were registered with it, so the GitHub button say
 2. Run `npm run oauth-app github` and enter the client ID and the secret. The secret is not shown, and both are stored as Worker secrets (`OAUTH_GITHUB_CLIENT_ID`, `OAUTH_GITHUB_CLIENT_SECRET`).
 
 The button works a few seconds later. The harness asks GitHub for the scopes `gh` itself asks for, `repo`, `read:org` and `gist`, and for `workflow`, without which GitHub refuses a push that changes `.github/workflows/`. A session allowed to use GitHub can therefore change a repository's workflows, which run with its Actions secrets. Someone who connected before a scope was added gets it by pressing Disconnect, then Connect. `npm run oauth-app github remove` deletes the app's secrets again.
+
+### Slack, once per deployment
+
+Slack's MCP server also signs in only apps registered with it, and only apps that stay inside one Slack workspace. Run `npm run oauth-app slack`: it asks for your harness's address and prints a link that creates the app with everything filled in, which are the callback URL, MCP access, and the user scopes Slack's tools need. Pick the workspace, create the app, and enter its client ID and secret from Basic Information. They are stored as `OAUTH_SLACK_CLIENT_ID` and `OAUTH_SLACK_CLIENT_SECRET`, apart from the Slack Channels bot's own. People of that workspace can then connect Slack. Until the deployment has the app, Slack is not offered.
 
 ### Deleting old snapshots, once per deployment
 

@@ -26,7 +26,17 @@ if (action === "remove") {
 } else {
 	try {
 		console.log(`${entry.title} only signs in apps that were registered with it. Register one for this tiny-harness, once.\n`);
-		const steps = [`Open ${entry.app.registerAt}`, "As the callback (redirect) URL, enter the address of your tiny-harness followed by /oauth/callback", "Register the app, then create a client secret for it."];
+		let steps;
+		if (entry.app.manifest) {
+			// The provider builds the whole app from a manifest, so a link to its page has every setting filled in.
+			const origin = new URL(await ask("Your tiny-harness's address, such as https://tiny-harness.example.workers.dev: ")).origin;
+			const link = new URL(entry.app.registerAt);
+			link.searchParams.set("new_app", "1");
+			link.searchParams.set("manifest_json", JSON.stringify(entry.app.manifest(origin)));
+			steps = [`Open this link, which fills in the whole app:\n\n     ${link}\n`, "Pick your workspace and create the app.", "Under Basic Information, copy the Client ID and the Client Secret."];
+		} else {
+			steps = [`Open ${entry.app.registerAt}`, "As the callback (redirect) URL, enter the address of your tiny-harness followed by /oauth/callback", "Register the app, then create a client secret for it."];
+		}
 		console.log([...steps.map((step, i) => `  ${i + 1}. ${step}`), ""].join("\n"));
 		const clientId = await ask("Client ID: ");
 		const clientSecret = await ask("Client secret (not shown): ", true);

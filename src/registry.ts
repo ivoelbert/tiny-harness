@@ -2,10 +2,10 @@
 // sessions, the MCP servers they connected, and their schedules, whose runs it starts.
 import { DurableObject } from "cloudflare:workers";
 import { auth } from "@modelcontextprotocol/client";
-import { CATALOG, catalogEntry, ready, type OAuthApp, type OAuthApps } from "./catalog";
+import { CATALOG, catalogEntry, ready, type CatalogEntry, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
-import { builderKey, builderName, connectionRegistry, startingPoint, type Project, type NewSession, type Setup } from "./projects";
+import { builderKey, builderName, connectionRegistry, startingPoint, type Project, type NewSession, type Setup, type Suggestion } from "./projects";
 import { PROVIDERS, LEGACY_MODEL, enabled, planFor, plansFor, type Preferences, type Provider } from "./providers";
 import { privateHome } from "./runner";
 import { describe, nextAfter, occurrences, PAST_DATE, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
@@ -390,7 +390,9 @@ export class Registry extends DurableObject<Env> {
 		return this.sql.exec<{ settings: string }>("SELECT settings FROM projects ORDER BY rowid").toArray().map((row) => {
 			// Only projects that already opted into GitHub keep authenticated checkout on upgrade.
 			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, mac, suggested, members, owner } = JSON.parse(row.settings);
-			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, mac, ...(suggested?.length && { suggested }), ...(members?.length && { members }), ...(owner && { owner }) };
+			// A service that became built-in has its own Connect button, so an earlier suggestion of it is over.
+			const offered = (suggested as Suggestion[] | undefined)?.filter((item) => !catalogEntry(item.name));
+			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, mac, ...(offered?.length && { suggested: offered }), ...(members?.length && { members }), ...(owner && { owner }) };
 		});
 	}
 
@@ -1401,12 +1403,12 @@ export class Registry extends DurableObject<Env> {
 				};
 			}),
 		);
-		const builtin = CATALOG.map((entry) => ({
+		const builtin = CATALOG.filter((entry) => !this.replaced(entry)).map((entry) => ({
 			...(stored.find((server) => server.name === entry.name) ?? { name: entry.name, url: entry.url ?? "", headerNames: [], tools: null, oauth: { signedIn: false, issuer: null } }),
 			title: entry.title,
 			builtin: { title: entry.title, ready: ready(entry, apps) },
 		}));
-		return [...builtin, ...stored.filter((server) => !catalogEntry(server.name)).map((server) => ({ ...server, builtin: null }))];
+		return [...builtin, ...stored.filter((server) => !builtin.some(({ name }) => name === server.name)).map((server) => ({ ...server, builtin: null }))];
 	}
 
 	// Stores a server under its key, replacing one with the same key and signing it out. `server` has passed validateServer().
@@ -1456,7 +1458,7 @@ export class Registry extends DurableObject<Env> {
 	async oauthStart(name: string, origin: string, apps: OAuthApps, native = false): Promise<{ url: string } | { error: string }> {
 		return this.exclusive(name, async () => {
 			const entry = catalogEntry(name);
-			if (entry) {
+			if (entry && !this.replaced(entry)) {
 				if (!ready(entry, apps)) {
 					return { error: `${entry.title} is unavailable. Refresh connections and try again.` };
 				}
@@ -1585,7 +1587,15 @@ export class Registry extends DurableObject<Env> {
 		return { url: server.url, app: builtin && apps[builtin.name], scope: builtin?.scope, record };
 	}
 
-	// Call inside exclusive() before starting GitHub sign-in.
+	// True when the person's own server, saved while its name was not reserved, stands in for a built-in one. It keeps
+	// its address, token and tool limit, and removing it brings the built-in one back. GitHub's name always was reserved.
+	private replaced(entry: CatalogEntry): boolean {
+		if (entry.mcp === false) return false;
+		const [row] = this.sql.exec<Pick<McpRow, "url" | "header_names" | "tools">>("SELECT url, header_names, tools FROM mcp_servers WHERE name = ?", entry.name).toArray();
+		return row !== undefined && (row.url !== entry.url || row.header_names !== "[]" || row.tools !== null);
+	}
+
+	// Call inside exclusive() before starting a built-in server's sign-in.
 	private async builtinPut(name: string, url: string): Promise<void> {
 		const [row] = this.sql.exec<{ url: string }>("SELECT url FROM mcp_servers WHERE name = ?", name).toArray();
 		if (row?.url === url) return;

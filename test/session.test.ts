@@ -5115,10 +5115,10 @@ test("connection requests reject moved sessions, expire on a new turn and dismis
 	assert.ok((await offer()).error);
 });
 
-test("a fresh registry offers just GitHub and a migrated MCP server keeps its address and sign-in boundary", async () => {
+test("a fresh registry offers the built-in servers and a migrated MCP server keeps its address and sign-in boundary", async () => {
 	const ctx = { storage: storage() }, env = { MCP_KEY: "ba".repeat(32) };
 	let registry = new Registry(ctx, env);
-	assert.deepEqual((await registry.mcpList({})).map(s => s.name), ["github"]);
+	assert.deepEqual((await registry.mcpList({})).map(s => s.name), ["github", "slack"]);
 	const url = "https://example.org/mcp";
 	await registry.mcpPut("posthog", "PostHog", { url, headers: {}, tools: ["query"] });
 	await registry.mcpPut("slack", "Slack", { url, headers: {}, tools: null });
@@ -5142,6 +5142,82 @@ test("a fresh registry offers just GitHub and a migrated MCP server keeps its ad
 	assert.deepEqual((await registry.mcpList({})).map(s => s.name), ["github", "slack"]);
 	await registry.mcpPut("slack", "Slack", { url, headers: {}, tools: null });
 	assert.deepEqual(await new Registry(ctx, env).mcpUsable({}), ["slack"]);
+});
+
+// Slack's own answers: a 401 that names its metadata, and metadata that offers no way for a client to register itself.
+function slackProvider(t) {
+	const calls = [];
+	t.mock.method(globalThis, "fetch", async (input, init) => {
+		const url = new URL(String(input?.url ?? input));
+		const json = (value, status = 200, headers = {}) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json", ...headers } });
+		if (url.href === "https://slack.com/api/oauth.v2.user.access") {
+			calls.push(new URLSearchParams(String(init.body)));
+			return json({ ok: true, access_token: "xoxp-example", token_type: "Bearer", scope: "chat:write" });
+		}
+		if (url.host !== "mcp.slack.com") throw new Error("Unexpected request to " + url);
+		if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) return json({ resource: "https://mcp.slack.com", authorization_servers: ["https://mcp.slack.com"], scopes_supported: ["pins:read"] });
+		if (url.pathname.startsWith("/.well-known/oauth-authorization-server")) return json({
+			issuer: "https://mcp.slack.com", authorization_endpoint: "https://slack.com/oauth/v2_user/authorize", token_endpoint: "https://slack.com/api/oauth.v2.user.access",
+			response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], token_endpoint_auth_methods_supported: ["client_secret_post"], code_challenge_methods_supported: ["S256"],
+		});
+		return json({}, 401, { "www-authenticate": 'Bearer resource_metadata="https://mcp.slack.com/.well-known/oauth-protected-resource"' });
+	});
+	return calls;
+}
+
+test("Slack signs in through the deployment's app, including one saved while it was an ordinary server", async t => {
+	const calls = slackProvider(t);
+	const ctx = { storage: storage() }, env = { MCP_KEY: "ba".repeat(32) };
+	const apps = { slack: { clientId: "app-id", clientSecret: "app-secret" } };
+	const slack = catalogEntry("slack"), origin = "https://harness.example";
+	const registry = new Registry(ctx, env);
+	const listed = async () => (await registry.mcpList(apps)).filter(s => s.name === "slack");
+	await registry.mcpPut("slack", "slack", { url: slack.url, headers: {}, tools: null });
+	assert.deepEqual((await listed()).map(s => s.builtin), [{ title: "Slack", ready: true }]);
+	assert.deepEqual(await registry.mcpUsable(apps), []);
+	assert.match((await registry.oauthStart("slack", origin, {})).error, /unavailable/);
+	const started = new URL((await registry.oauthStart("slack", origin, apps, true)).url);
+	assert.equal(started.origin + started.pathname, "https://slack.com/oauth/v2_user/authorize");
+	assert.equal(started.searchParams.get("client_id"), "app-id");
+	assert.equal(started.searchParams.get("scope"), slack.scope);
+	assert.equal(started.searchParams.get("redirect_uri"), origin + "/oauth/callback");
+	const query = new URLSearchParams({ code: "code", state: started.searchParams.get("state") });
+	assert.deepEqual(await registry.oauthFinish(query.toString(), apps), { server: "slack", title: "Slack" });
+	assert.equal(calls[0].get("client_secret"), "app-secret");
+	assert.deepEqual(await registry.mcpUsable(apps), ["slack"]);
+	assert.equal(await registry.oauthToken("slack", apps), "xoxp-example");
+});
+
+test("a person's own server saved as Slack keeps its address, token and tool limit until it is removed", async t => {
+	slackProvider(t);
+	const apps = { slack: { clientId: "app-id", clientSecret: "app-secret" } };
+	const { url } = catalogEntry("slack");
+	for (const own of [{ url: "https://example.org/mcp", headers: {}, tools: null }, { url, headers: { Authorization: "Bearer example" }, tools: null }, { url, headers: {}, tools: ["search"] }]) {
+		const registry = new Registry({ storage: storage() }, { MCP_KEY: "ba".repeat(32) });
+		await registry.mcpPut("slack", "Slack", own);
+		const listed = async () => (await registry.mcpList(apps)).filter(s => s.name === "slack");
+		assert.deepEqual((await listed()).map(s => s.builtin), [null]);
+		assert.deepEqual(await registry.mcpUsable(apps), ["slack"]);
+		// A sign-in never replaces it, and the app's credentials go to Slack's address alone.
+		const started = await registry.oauthStart("slack", "https://harness.example", apps);
+		if (own.url === url) assert.equal(new URL(started.url).searchParams.get("client_id"), "app-id");
+		else assert.ok(started.error);
+		const kept = await registry.mcpOpen("slack");
+		assert.deepEqual({ url: kept.url, headers: kept.headers, tools: kept.tools }, own);
+		await registry.mcpRemove("slack");
+		assert.deepEqual((await listed()).map(s => s.builtin?.title), ["Slack"]);
+	}
+});
+
+test("an agent can offer a Slack card only when the deployment can sign in to Slack", async () => {
+	const { get, root, env } = await personalRunner();
+	const session = get(root);
+	await session.send(message("Read the thread"), root);
+	const offer = () => session.requestConnection(session.owner(), { kind: "mcp", name: "slack" });
+	assert.ok((await offer()).error);
+	env.OAUTH_SLACK_CLIENT_ID = "example";
+	env.OAUTH_SLACK_CLIENT_SECRET = crypto.randomUUID();
+	assert.match((await offer()).message, /Card shown/);
 });
 
 test("GitHub card merges session access and resumes only after approval", async () => {
@@ -5352,6 +5428,12 @@ test("a shared project has one set of settings, personal default models, and own
 	for (const url of ["https://x.example/mcp?key=1", "https://u:p@x.example/", "http://x.example/"]) {
 		assert.equal((await edit(ana, { suggested: [{ title: "X", url }] })).status, 400);
 	}
+	// Slack was suggested before it was built in. Its own Connect button replaces that, and it can't be suggested again.
+	const slack = { title: "Slack", url: "https://mcp.slack.com/mcp" };
+	assert.equal((await edit(ana, { suggested: [slack] })).status, 400);
+	const stored = () => JSON.parse(one.registry.sql.exec("SELECT settings FROM projects WHERE id = ?", project.id).toArray()[0].settings);
+	one.registry.sql.exec("UPDATE projects SET settings = ? WHERE id = ?", JSON.stringify({ ...stored(), suggested: [...stored().suggested, { ...slack, name: "slack" }] }), project.id);
+	assert.deepEqual((await body(ana("projects")))[0].suggested.map(s => s.name), ["posthog"]);
 	assert.equal((await edit(ben, { archived: true })).status, 409);
 	assert.equal((await ben(`projects/${project.id}/members/someone`, undefined, "DELETE")).status, 409);
 	// A member who missed the removal is still out at once, and their copy catches up.

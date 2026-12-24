@@ -210,9 +210,9 @@ export async function challengeOf(serverUrl: string): Promise<{ resourceMetadata
 export function describeFailure(error: unknown): string {
 	if (error instanceof IssuerMismatchError) return "the answer came from a different authorization server than the one the sign-in started with";
 	const message = error instanceof Error ? error.message : String(error);
-	// The SDK's words for a provider, such as GitHub, that neither registers clients on request nor takes a client document.
+	// The SDK's words for a provider that neither registers clients on request nor takes a client document.
 	if (/dynamic client registration/i.test(message)) {
-		return "this provider only signs in clients that were registered with it by hand, so a server of your own cannot use it. It has to be one of the built-in servers, with an OAuth app of the deployment";
+		return "this service only accepts apps registered with it in advance, and tiny-harness isn’t one of them";
 	}
 	return message;
 }
