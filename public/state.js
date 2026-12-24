@@ -27,7 +27,7 @@ export function beginTurn(session, event) {
 	const { sent } = session;
 	session.started = true;
 	if (!event.followupId) session.sent = null;
-	if (sent && !event.followupId && !event.agent && !event.queuedId && !event.scheduled &&
+	if (sent && !event.followupId && !event.agent && !event.queuedId && !event.scheduled && !event.approved &&
 		sent.text === event.text && (sent.previews ?? []).join() === (event.previews ?? []).join()) {
 		sent.confirmed = true;
 		return true;

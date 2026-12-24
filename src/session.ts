@@ -141,6 +141,7 @@ export class Session extends DurableObject<Env> {
 		this.sql.exec("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, json TEXT NOT NULL)");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, message TEXT NOT NULL)");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS forks (turn INTEGER PRIMARY KEY, seq INTEGER NOT NULL, disk TEXT NOT NULL, until INTEGER NOT NULL)");
+		this.clearCardMessages();
 		// Both private runners used the first one's field names. Keep any in-flight turn and offset.
 		const saved = this.kv.get<Turn & { neon?: string; neonDone?: Turn["runnerDone"] }>("turn");
 		if (saved) {
@@ -158,6 +159,22 @@ export class Session extends DurableObject<Env> {
 				} else await this.ctx.storage.setAlarm(Date.now());
 			});
 		}
+	}
+
+	// Approving a card used to post one of these as the person's own message. They never wrote it, so take the words
+	// out of older logs once, and out of the history that sessions search.
+	private clearCardMessages() {
+		if (this.kv.get("cardMessagesCleared")) return;
+		const { rowsWritten } = this.sql.exec(`UPDATE events SET json = json_set(json, '$.text', '', '$.approved', json('true'))
+			WHERE json LIKE '{"type":"harness.user",%' AND json_extract(json, '$.agent') IS NULL AND json_extract(json, '$.text') IN (
+				'AI provider connected. Continue with the current model.', 'GitHub enabled for this session. Continue.',
+				'MCP server enabled for this session. Check tiny mcp list and continue.',
+				'Secret shared. Continue without displaying its value.', 'Mac access enabled. Continue.')`);
+		if (rowsWritten) {
+			this.sql.exec("DROP TABLE IF EXISTS conversation");
+			this.kv.delete("indexed");
+		}
+		this.kv.put("cardMessagesCleared", true);
 	}
 
 	// ---- Called by the Worker ----
@@ -239,6 +256,8 @@ export class Session extends DurableObject<Env> {
 			delete turn.archive;
 			this.kv.put("turn", turn);
 		}
+		// The card already shows the person's answer. There is nothing of theirs to list or take back.
+		if (message.cardTurn) return { accepted: true, queued: true };
 		const entry = message.followupId ? { type: "harness.followup", followupId: message.followupId } : { type: "harness.queued", id };
 		this.append({ ...entry, by: message.by, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, agent: message.agent });
 		if (turn.waiting) this.ctx.waitUntil(this.exclusive(() => this.settle()));
@@ -276,7 +295,7 @@ export class Session extends DurableObject<Env> {
 		return true;
 	}
 
-	private begin(id: string, n: number, message: { text: string; by?: Person; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; fromJob?: boolean; followupId?: string }, scheduled?: boolean, queuedId?: string): Turn {
+	private begin(id: string, n: number, message: { text: string; by?: Person; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; fromJob?: boolean; followupId?: string; cardTurn?: number }, scheduled?: boolean, queuedId?: string): Turn {
 		const pending = this.kv.get<ConnectionRequest>("connection");
 		if (pending) this.closeConnection(pending, "expired");
 		this.kv.delete("secretCards");
@@ -288,7 +307,7 @@ export class Session extends DurableObject<Env> {
 		this.kv.put(`before:${n}`, this.lastSeq());
 		this.kv.put("name", id);
 		this.kv.delete("inspectOnly");
-		this.append({ type: "harness.user", turn: n, by: message.by, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, fromJob: message.fromJob, followupId: message.followupId, queuedId: message.followupId ? undefined : queuedId });
+		this.append({ type: "harness.user", turn: n, by: message.by, text: message.cardTurn ? "" : message.text, approved: message.cardTurn ? true : undefined, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, fromJob: message.fromJob, followupId: message.followupId, queuedId: message.followupId ? undefined : queuedId });
 		return turn;
 	}
 
@@ -551,8 +570,9 @@ export class Session extends DurableObject<Env> {
 		this.kv.put("recap", true);
 	}
 
-	// A card is a shortcut for the person's next message. Only a signed-in action can
-	// send it. No model text or credential is interpolated into that message.
+	// Approving a card continues the work with the person's authority, and only a signed-in action can do it. The agent
+	// is told what happened, but the log carries no text: the card shows the answer, and the person wrote no message.
+	// No model text or credential is interpolated into what the agent reads.
 	private async continueCard(turn: number, text: string) {
 		const user = this.owner(), id = this.kv.get<string>("name");
 		const preferences = this.kv.get<Preferences>("preferences");
@@ -624,8 +644,9 @@ export class Session extends DurableObject<Env> {
 		if ("error" in result) return result;
 		const { card, answer } = result;
 		if (action === "use") {
-			const text = card.kind === "provider" ? "AI provider connected. Continue with the current model."
-				: card.kind === "github" ? "GitHub enabled for this session. Continue." : "MCP server enabled for this session. Check tiny mcp list and continue.";
+			const text = card.kind === "provider" ? "Automatic message: the user connected the AI provider you asked for. Continue with the current model."
+				: card.kind === "github" ? "Automatic message: the user enabled GitHub for this session. Continue."
+				: "Automatic message: the user enabled the MCP server you asked for in this session. Check tiny mcp list and continue.";
 			await this.continueCard(card.turn, text);
 		}
 		return answer;
@@ -734,7 +755,7 @@ export class Session extends DurableObject<Env> {
 		if (!cards.includes(request)) return;
 		this.kv.put("secretCards", cards.filter(key => key !== request));
 		if (resume && (action === "save" || action === "ephemeral") && cards.length === 1) {
-			await this.continueCard(this.kv.get<number>("turns")!, "Secret shared. Continue without displaying its value.");
+			await this.continueCard(this.kv.get<number>("turns")!, "Automatic message: the user shared the secret you asked for. Continue without displaying its value.");
 		}
 	}
 
@@ -1121,7 +1142,7 @@ export class Session extends DurableObject<Env> {
 			this.append({ type: "harness.mac_answer", ...answer });
 			return answer;
 		});
-		if (turn && resume && action === "enable") await this.continueCard(turn, "Mac access enabled. Continue.");
+		if (turn && resume && action === "enable") await this.continueCard(turn, "Automatic message: the user enabled Mac access. Continue.");
 		return result;
 	}
 
@@ -1640,9 +1661,9 @@ export class Session extends DurableObject<Env> {
 		if (!ok) {
 			const card = this.kv.get<ConnectionRequest>("connection");
 			if (card) this.closeConnection(card, "expired");
-			const cancelled = this.sql.exec<{ id: string }>("SELECT id FROM pending").toArray();
+			const cancelled = this.sql.exec<{ id: string; card: number | null }>("SELECT id, json_extract(message, '$.cardTurn') AS card FROM pending").toArray();
 			for (const row of cancelled) this.unqueue(row.id);
-			if (cancelled.length) this.append({ type: "harness.notice", message: "The agent stopped before it could read all your messages." });
+			if (cancelled.some(row => row.card === null)) this.append({ type: "harness.notice", message: "The agent stopped before it could read all your messages." });
 		}
 		const message: Message | undefined = next ? JSON.parse(next.message) : ok ? resume : undefined;
 		this.append({ type: "harness.turn_end", turn: turn.n, exitCode, stopped: turn.stopping || undefined, lost, error: turn.stopping ? undefined : error, continuing: message ? true : undefined });

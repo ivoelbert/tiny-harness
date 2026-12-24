@@ -73,6 +73,7 @@ Schedules are read on a calendar, and the calendar is black on white. It uses th
 - **The month never changes height.** It is always six weeks, so the page keeps its place from month to month, and a month not seen yet is drawn whole when the Worker has answered. The bar with the month and the views stays in view.
 - **The list starts today.** The days already over fold into one row above it, so nothing scrolls when the list opens and what waits for the person stays on top. Below 760 pixels the calendar is always the list, because a month cannot hold names there.
 - **What the agent proposed is a card**, because the person acts on it: its name, when it would run, and the whole message every run would start with. Once answered, the card keeps its place and says what happened.
+- **Only what the person wrote is their message.** Approving a card shows on the card, and the agent carries on beneath it. Never post words in the blue bubble for them.
 - Times are 24-hour. A timezone is named only when it is not the person's own.
 - **The Mac app draws the same calendar** (`macos/TinyHarness/Places/SchedulesPlace.swift`), in the window's main column, so Back returns from a run to the month. It becomes the list when the month would have less than 644 points. The choice of view, the project shown, and New Schedule are in the window's toolbar.
 

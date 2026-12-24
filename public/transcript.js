@@ -683,7 +683,8 @@ export function show(event, live) {
 			if (event.followupId) showFollowup(event);
 			else {
 				shown?.node.remove();
-				showUserMessage(event);
+				// Approving a card continues the work beneath it. The person wrote no message.
+				if (!event.approved) showUserMessage(event);
 			}
 			setRunning(true);
 			break;
