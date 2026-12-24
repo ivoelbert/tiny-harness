@@ -734,11 +734,14 @@ final class SessionModel {
 		let text = event["text"] as? String ?? ""
 		let previews = Self.previews(event)
 		let agent = event["agent"] as? Bool == true
+		let approved = event["approved"] as? Bool == true
 		if followupId == nil, let shown = sent {
 			sent = nil
-			if shown.text == text && shown.previews.map(\.data) == previews.map(\.data) && !agent && event["queuedId"] == nil && event["scheduled"] as? Bool != true { return true }
+			if shown.text == text && shown.previews.map(\.data) == previews.map(\.data) && !agent && event["queuedId"] == nil && event["scheduled"] as? Bool != true && !approved { return true }
 			removeMessage(shown.id)
 		}
+		// Approving a card continues the work beneath it. The person wrote no message.
+		if approved { return false }
 		var sender = ""
 		if event["fromJob"] as? Bool == true { sender = "Resumed after a background job" }
 		else if let title = event["fromThread"] as? String { sender = "From thread “\(title)”" }

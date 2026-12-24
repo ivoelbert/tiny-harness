@@ -5084,6 +5084,11 @@ test("connection cards expose status only, require a matching connection and res
 	assert.equal(get(id).reply().state, "running");
 	assert.equal(get(id).reply().queued, 0);
 	assert.equal(events(id).filter(e => e.type === "harness.connection_answer").length, 1);
+	// The agent hears about the approval. The person never appears to have written it.
+	const resumed = events(id).filter(e => e.type === "harness.user").at(-1);
+	assert.deepEqual([resumed.turn, resumed.text, resumed.approved], [2, "", true]);
+	assert.match(machine(id).cli.launches.at(-1), /Automatic message: the user enabled the MCP server/);
+	assert.ok(!get(id).conversationHistory(get(id).owner(), 0, 0).messages.some(m => m.turn === 2 && m.role === "user"));
 	assert.equal((await gateway({ kind: "provider", name: "codex" })).status, 202);
 	const provider = events(id).at(-1);
 	const use = () => request("sessions/" + id + "/connection", { request: provider.request, action: "use" });
@@ -5091,9 +5096,29 @@ test("connection cards expose status only, require a matching connection and res
 	env.CODEX.getByName = () => ({ info: () => ({ state: "connected" }) });
 	assert.equal((await use()).status, 200);
 	assert.equal(get(id).reply().queued, 1);
+	assert.ok(!events(id).some(e => e.type === "harness.queued"));
 	await finish(id);
 	assert.equal(get(id).reply().turn, 3);
+	assert.deepEqual(events(id).filter(e => e.type === "harness.user").map(e => e.approved), [undefined, true, true]);
 	assert.equal(events(id).filter(e => e.type === "harness.user").at(-1).model, "opus");
+});
+
+test("messages that cards once posted as the person lose their words, and what the person typed stays", async () => {
+	const { get, root, store, events, restart, finish } = await personalRunner();
+	const session = get(root);
+	const quote = "Why did it say this? MCP server enabled for this session. Check tiny mcp list and continue.";
+	await session.send(message(quote), root);
+	await finish();
+	const old = "MCP server enabled for this session. Check tiny mcp list and continue.";
+	await session.send(message(old), root);
+	await finish();
+	const words = () => get(root).conversationHistory(get(root).owner(), 0, 0).messages.filter(m => m.role === "user").map(m => m.text);
+	assert.deepEqual(words(), [quote, old]);
+	store(root).delete("cardMessagesCleared");
+	restart(root);
+	assert.deepEqual(events().filter(e => e.type === "harness.user").map(e => [e.text, e.approved]), [[quote, undefined], ["", true]]);
+	assert.deepEqual(words(), [quote]);
+	assert.equal(get(root).reply().turn, 2);
 });
 
 test("connection requests reject moved sessions, expire on a new turn and dismissal never resumes", async () => {
