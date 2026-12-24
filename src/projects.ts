@@ -1,3 +1,4 @@
+import { catalogEntry } from "./catalog.ts";
 import { toKey, validName } from "./mcp.ts";
 import { PUBLIC_PLANS, planFor, preferences, type Plans, type Preferences } from "./providers.ts";
 import type { Member, Person } from "./sharing.ts";
@@ -34,7 +35,7 @@ export function parseSuggestions(input: unknown): Suggestion[] | undefined {
 		const { title, url } = (item ?? {}) as Partial<Suggestion>;
 		if (typeof title !== "string" || title.length > 64 || typeof url !== "string" || url.length > 2000 || !URL.canParse(url)) return;
 		const name = toKey(title), address = new URL(url);
-		if (!validName(name) || name === "github" || seen.has(name) || address.protocol !== "https:" || address.username || address.password || address.search || address.hash) return;
+		if (!validName(name) || catalogEntry(name) || seen.has(name) || address.protocol !== "https:" || address.username || address.password || address.search || address.hash) return;
 		seen.add(name);
 		list.push({ name, title, url: address.href });
 	}
@@ -51,7 +52,7 @@ export function parseProject(input: unknown, plans: Plans = PUBLIC_PLANS): Omit<
 	if (defaultModel != null && !planFor(defaultModel, plans)) return { error: "Choose an available default model." };
 	if (machine !== undefined && (typeof machine !== "string" || !Object.hasOwn(MACHINES, machine))) return { error: "Choose a machine size." };
 	const connections = suggested === undefined ? undefined : parseSuggestions(suggested);
-	if (suggested !== undefined && !connections) return { error: "Suggest connections with an HTTPS address that contains no sign-in, query or fragment." };
+	if (suggested !== undefined && !connections) return { error: "Suggest connections with an HTTPS address that contains no sign-in, query or fragment, and a name no built-in service has." };
 	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout, ...(defaultModel !== undefined && { defaultModel }), ...(machine && { machine }), ...(mac !== undefined && { mac }), ...(connections && { suggested: connections }) };
 }
 

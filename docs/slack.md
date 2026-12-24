@@ -35,7 +35,7 @@ Turn off a channel to unlink just that project. **Forget workspace** removes you
 ## Enable Tiny once per deployment
 
 1. Deploy the Worker with Channels support and sign in to Wrangler for that deployment. From the repository root, run `npm run slack` with Node 24 or newer. Enter your public tiny-harness HTTPS address.
-2. Open the generated link, pick a Slack workspace and create the preconfigured Tiny app. This bot is independent of any MCP server you configure.
+2. Open the generated link, pick a Slack workspace and create the preconfigured Tiny app. This is a separate bot from the optional `npm run oauth-app slack` connection, which lets a session use Slack as you.
 3. Under **Basic Information → App Credentials**, copy the client ID, client secret and signing secret into the terminal prompts. The script sends them to Wrangler on standard input. Never send them in chat. Updating Worker secrets publishes a Worker version.
 4. In **Event Subscriptions**, check that the request URL is verified. Retry after saving the secrets if Slack checked too early. Events and interactivity both use `/slack/events`. The OAuth redirect is `/api/slack/callback`.
 5. To install this same bot outside its home workspace, enable distribution in Slack under **Manage Distribution**. Your workspace may require admin approval. Now use **Add to Slack** in Channels.

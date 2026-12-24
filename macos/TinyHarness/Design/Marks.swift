@@ -380,7 +380,7 @@ struct Spinner: View {
 // A server's mark: a yellow square with its logo when the app has one, otherwise its first letter (markOf in
 // public/connections.js).
 struct ServerMark: View {
-	static let logos: Set<String> = ["github"]
+	static let logos: Set<String> = ["github", "slack"]
 	let name: String
 	let title: String
 	var size: CGFloat = 22

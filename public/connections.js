@@ -8,7 +8,7 @@ import { $, el, icon, toast, confirmAction, anchorPopover } from "./ui.js";
 export const titleOf = (server) => server.builtin?.title ?? server.title ?? server.name;
 
 // The built-in servers that have a mark in the sprite. Others show their first letter.
-export const MARKS = { github: "github" };
+export const MARKS = { github: "github", slack: "slack" };
 
 // A server's mark: its logo when the sprite has one, otherwise its first letter.
 export function markOf(server, className = "mark") {
