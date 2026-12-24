@@ -540,7 +540,7 @@ button.thread-link:hover { background: var(--fill); }
 .reply-file video { border: var(--hair); border-radius: var(--r-control); background: var(--code-bg); }
 .reply-file figcaption { display: flex; align-items: baseline; gap: 10px; margin-top: 6px; font-size: 13px; }
 .reply-file figcaption span:first-child { flex: 1; min-width: 0; }
-.reply-file figcaption a, .file-duration, .file-error { font-size: 13px; color: var(--ink-2); }
+.reply-file figcaption a, .reply-file figcaption button, .file-duration, .file-error { font-size: 13px; color: var(--ink-2); }
 button.file-error { text-decoration: underline; }
 .pictures { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 12px 12px; }
 .picture { display: block; max-width: 100%; overflow: hidden; border: var(--hair); border-radius: var(--r-control); background: var(--code-bg); transition: opacity 0.12s var(--ease); }
@@ -1004,6 +1004,9 @@ details.sub .form-grid { margin-top: 12px; }
 #viewer-zoom { display: block; cursor: zoom-in; }
 #viewer-zoom[aria-pressed="true"] { cursor: zoom-out; }
 #viewer-zoom[aria-pressed="true"] img { max-width: none; max-height: none; }
+#viewer-chart { display: none; border: 0; border-radius: 16px; background: var(--bg); color-scheme: inherit; }
+#viewer.chart .viewer-scroll { display: none; }
+#viewer.chart #viewer-chart { display: block; width: min(1080px, calc(100vw - 36px)); height: min(680px, calc(100dvh - 36px)); }
 #viewer-close { position: absolute; top: -14px; right: -14px; }
 
 /* Give the Mac the whole screen without moving the conversation underneath. */

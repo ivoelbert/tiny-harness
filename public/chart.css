@@ -1,0 +1,51 @@
+/* The page of one chart, inlined by src/chart.ts. The colors are those of style.css, whose blue, red and yellow come
+   first. In a chart they only tell series apart (docs/design.md, "Charts"). */
+:root {
+	color-scheme: light dark;
+	--bg: light-dark(#ffffff, #1e1e1d); --surface: light-dark(#ffffff, #282827); --fill: light-dark(#f3f2f0, #323130);
+	--line: light-dark(#e9e8e5, #353433); --axis: light-dark(#a9a7a2, #6b6967);
+	--ink: light-dark(#1c1b19, #efedea); --ink-2: light-dark(#52514d, #bebcb9); --ink-3: light-dark(#75736f, #969491);
+	--s1: light-dark(oklch(0.47 0.165 258), oklch(0.62 0.15 258)); --s2: oklch(0.585 0.215 29); --s3: light-dark(oklch(0.8 0.165 85), oklch(0.86 0.17 91));
+	--s4: light-dark(#1c1b19, #efedea); --s5: light-dark(oklch(0.72 0.1 245), oklch(0.8 0.08 245)); --s6: light-dark(oklch(0.76 0.11 25), oklch(0.8 0.09 25));
+	--s7: light-dark(#a3a19c, #7d7b78); --s8: light-dark(oklch(0.55 0.09 85), oklch(0.68 0.09 85));
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body {
+	display: flex; flex-direction: column; padding: 24px 26px 18px; background: var(--bg); color: var(--ink);
+	font: 400 14px/1.45 "Geist", system-ui, sans-serif; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased;
+}
+header { position: relative; padding-right: 72px; }
+h1 { margin: 0; font-size: 19px; line-height: 1.3; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
+header p { margin: 3px 0 0; color: var(--ink-2); }
+button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+#reset { position: absolute; top: -1px; right: 0; padding: 4px 11px; border-radius: 8px; background: var(--fill); font-size: 13px; }
+#legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 12px; }
+#legend button { display: flex; align-items: center; gap: 7px; padding: 2px 0; font-size: 13px; color: var(--ink-2); border-radius: 4px; }
+#legend button[aria-pressed="false"] { opacity: 0.4; text-decoration: line-through; }
+.key { width: 10px; height: 10px; flex: none; }
+#frame { position: relative; flex: 1; min-height: 200px; margin-top: 16px; }
+#plot { position: absolute; inset: 0; touch-action: pan-y; user-select: none; -webkit-user-select: none; border-radius: 4px; }
+svg { display: block; font-size: 12px; }
+.grid line { stroke: var(--line); shape-rendering: crispEdges; }
+.grid .zero { stroke: var(--axis); }
+.axis text { fill: var(--ink-3); }
+.axis .name, .axis .note { fill: var(--ink-2); }
+.axis .value { fill: var(--ink); font-weight: 500; }
+line.note { stroke: var(--axis); stroke-dasharray: 2 3; }
+.cross { stroke: var(--axis); shape-rendering: crispEdges; }
+.ring { stroke: var(--bg); stroke-width: 2; }
+.band { fill: var(--s1); opacity: 0.12; }
+rect.dim { opacity: 0.4; }
+#tip {
+	position: absolute; max-width: min(280px, 80%); padding: 9px 12px; border-radius: 10px; background: var(--surface); pointer-events: none;
+	box-shadow: 0 10px 32px -6px rgb(0 0 0 / 0.2), 0 2px 6px rgb(0 0 0 / 0.08), 0 0 0 1px var(--line); font-size: 13px;
+}
+#tip strong { font-weight: 500; color: var(--ink-2); }
+#tip .row { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
+#tip span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tip b { margin-left: 10px; font-weight: 600; }
+footer { margin-top: 10px; font-size: 12px; color: var(--ink-3); }
+@media (max-width: 520px) { body { padding: 18px 16px 14px; } h1 { font-size: 17px; } }

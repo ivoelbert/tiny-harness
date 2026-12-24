@@ -4,9 +4,11 @@
 // accounts or trust an account, project or session ID in message text.
 import { DurableObject } from "cloudflare:workers";
 import { appsOf } from "./catalog";
+import { chartLink } from "./chart";
 import { connectionRegistry, type Project } from "./projects";
 import { LEGACY_MODEL, type Preferences } from "./providers";
 import type { SessionInfo } from "./registry";
+import type { PostedChart } from "./session";
 import type { Person } from "./sharing";
 import { fallbackTitle } from "./title";
 import { seal, unseal } from "./vault";
@@ -30,6 +32,30 @@ const show = (c: Channel) => ({ id: c.id, name: c.name, private: !!c.is_private 
 const plain = (text: string) => ({ type: "plain_text", text, emoji: true });
 const INTERRUPTED_START = "I lost contact while starting this request. Check your sessions before trying again.";
 const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+// Slack shows a picture only as a block of its own, so an answer with charts is cut at each of them. `text` is the
+// same answer for a notification, and for when Slack can't load a picture.
+function withCharts(reply: string, charts: { line: number; label: string; url: string }[], footer: string) {
+	const lines = reply.split(/\r?\n/), blocks: unknown[] = [], text: string[] = [];
+	let room = 3200, next = 0;
+	const prose = (end: number) => {
+		const part = escape(lines.slice(next, end).join("\n").trim().slice(0, room));
+		room -= part.length;
+		if (!part) return;
+		blocks.push({ type: "markdown", text: part });
+		text.push(part);
+	};
+	for (const { line, label, url } of charts) {
+		if (room <= 0) break;
+		prose(line);
+		next = line + 1;
+		blocks.push({ type: "image", image_url: `${url}.png`, alt_text: label },
+			{ type: "context", elements: [{ type: "mrkdwn", text: `<${url}|Explore this chart ↗>` }] });
+		text.push(`[${escape(label).replace(/[[\]]/g, "")}](${url})`);
+	}
+	if (room > 0) prose(lines.length);
+	return { blocks: [...blocks, { type: "markdown", text: footer }], text: [...text, footer].join("\n\n") };
+}
 
 function namedProject(projects: Project[], text: string) {
 	const named = projects.filter(p => {
@@ -297,8 +323,19 @@ export class Slack extends DurableObject<Env> {
 			if (!ephemeral) clearStatus = false; // Slack clears it on a reply.
 			return response.ts;
 		};
-		const complete = async (progress: string | undefined, markdown_text: string) => {
+		const complete = async (progress: string | undefined, markdown_text: string, blocks?: unknown[]) => {
 			if (!active()) return;
+			if (blocks) {
+				// Slack loads each picture before it accepts the message. If it refuses, the text has links instead.
+				const message = { channel, text: markdown_text, blocks, unfurl_links: false, unfurl_media: false };
+				try {
+					return void await slack(token, progress ? "chat.update" : "chat.postMessage", { ...message, ...(progress ? { ts: progress } : { thread_ts: root }) });
+				} catch (error) {
+					// Some channels allow no pictures.
+					if (!/: (invalid_blocks|invalid_blocks_format|block_mismatch|posting_to_channel_denied)$/.test(String(error))) throw error;
+					console.error("Slack refused a chart", id, String(error));
+				}
+			}
 			if (!progress) return post({ markdown_text });
 			await slack(token, "chat.update", { channel, ts: progress, markdown_text, unfurl_links: false, unfurl_media: false });
 		};
@@ -326,6 +363,15 @@ export class Slack extends DurableObject<Env> {
 					return done();
 				}
 				if (result.state === "running") return;
+				const posted: PostedChart[] = "charts" in result ? result.charts as PostedChart[] : [];
+				if (posted.length) {
+					// The links end with the session, so one with charts in Slack doesn't expire.
+					await registry.keep(session);
+					const charts = await Promise.all(posted.map(async ({ line, label, file }) => ({ line, label, url: `${origin}/c/${await chartLink(this.env.MCP_KEY, session, file)}` })));
+					const answer = withCharts(result.reply!, charts, `[Open session](${origin}/s/${session})`);
+					await complete(progress, answer.text, answer.blocks);
+					return done();
+				}
 				const text = result.state === "done" ? escape(result.reply?.slice(0, 3200) || "Finished.") : result.state === "stopped" ? "Stopped." : "I couldn’t finish this task.";
 				await complete(progress, `${text}\n\n[Open session](${origin}/s/${session})`);
 				return done();

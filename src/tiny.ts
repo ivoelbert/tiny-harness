@@ -6,7 +6,7 @@ import { MAC_CLI } from "./macCli.ts";
 // The gateways decide what this turn can do. No credentials or account state here.
 export const TINY = String.raw`
 #!/usr/bin/python3 -I
-import http.client, json, os, re, shutil, subprocess, sys
+import http.client, json, os, re, shutil, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -15,6 +15,7 @@ ${MAC_CLI}
 
 groups = {
     'job': 'Run background commands and check their results',
+    'chart': 'Draw a chart people can explore in the apps and in Slack',
     'mac': 'Request access, run macOS commands and retrieve files',
     'threads': 'Delegate work and collect replies or files',
     'sessions': 'Read your other sessions, ask questions and coordinate',
@@ -39,6 +40,27 @@ To wait for something outside, start a job that polls until it is ready:
 tiny job start 'until curl -fsS https://example.com/health; do sleep 15; done'
 When only the job remains, use wake and end with a progress update. Linux stays
 awake meanwhile. A new message or a later wake replaces the wait.""",
+    'chart': """tiny chart signups.json signups.png     Use - to read the JSON from stdin
+
+{"title": "Signups doubled since the launch", "subtitle": "Per week", "type": "line",
+ "x": ["2026-11-02", "2026-11-09", "2026-11-16"],
+ "series": [{"name": "Web", "values": [120, 180, 260]},
+            {"name": "iPhone", "values": [null, 40, 95], "type": "bar"}],
+ "marks": [{"at": "2026-11-09", "label": "Launch"}], "source": "Production database"}
+
+Show it with ![Title](signups.png) on its own line in your reply. The picture
+holds the data, so anyone who opens it can hover, zoom and hide series.
+
+type       line, area, bar or dot. A series can have its own.
+x          Names, sorted numbers, or sorted dates such as 2026-01,
+           2026-01-31 or 2026-01-31T09:30Z. Up to 5000.
+series     1 to 8, with one value per x. Use null for a gap, not 0.
+Optional   stacked (area, bar), horizontal (bar, for ranking long names, up to
+           24), marks, subtitle, source, xLabel, yLabel, prefix ("$"),
+           suffix ("%", " ms").
+
+Say what the chart shows in its title. Order names by value unless they have an
+order of their own. Look at the picture before you show it.""",
     'mac': """tiny mac request                 Show the user an access button
 tiny mac run 'xcodebuild -version'
 tiny mac get /tmp/shot.png [LOCAL_PATH]   Omit LOCAL_PATH for raw stdout
@@ -172,6 +194,41 @@ def options(args, *allowed):
                 return {key: args[1]}
     usage(sys.argv[1])
 
+CAMERA = '''
+const { chromium } = require('playwright');
+(async () => {
+	const [page, picture, height] = process.argv.slice(1);
+	const browser = await chromium.launch();
+	const tab = await browser.newPage({ viewport: { width: 760, height: Number(height) }, deviceScaleFactor: 2, colorScheme: 'light' });
+	await tab.goto('file://' + page);
+	await tab.waitForSelector('html[data-ready]', { timeout: 20000 });
+	await tab.screenshot({ path: picture });
+	await browser.close();
+})().catch(error => { console.error(error.message); process.exit(1); });
+'''
+
+def chart_command(args):
+    if len(args) != 2 or not args[1].lower().endswith('.png'):
+        usage('chart')
+    source, output = args
+    page = request('mcp', 'POST', '/-/chart', sys.stdin.buffer.read() if source == '-' else Path(source).read_bytes()).read()
+    data = re.search(rb'id="data">(.*?)</script>', page, re.S)[1]
+    chart = json.loads(data)
+    height = max(300, 150 + 34 * len(chart['x'])) if chart.get('horizontal') else 460
+    with tempfile.TemporaryDirectory() as folder:
+        html, shot = Path(folder, 'chart.html'), Path(folder, 'chart.png')
+        html.write_bytes(page)
+        subprocess.run(['node', '-e', CAMERA, str(html), str(shot), str(height)], cwd=folder, check=True, timeout=60)
+        png = shot.read_bytes()
+    # The data goes right after the header, where the session looks for it.
+    chunk = b'tEXttiny-chart\0' + data
+    chunk = struct.pack('>I', len(chunk) - 4) + chunk + struct.pack('>I', zlib.crc32(chunk))
+    Path(output).write_bytes(png[:33] + chunk + png[33:])
+    label, path = re.sub(r'[\[\]]', '', chart['title']), os.path.relpath(os.path.realpath(output), '/workspace')
+    if path.startswith('..'):
+        return print('Saved. Move it into /workspace to show it.')
+    print(f'Show it with ![{label}]({quote(path)}) on its own line.')
+
 def service_command(args):
     match args:
         case ['connect', 'list']:
@@ -263,6 +320,8 @@ def main(args):
             return job_command(rest)
         except FileNotFoundError:
             sys.exit('Unknown job.')
+    if group == 'chart':
+        return chart_command(rest)
     if group == 'mac':
         return mac_command(rest)
     return service_command(args)

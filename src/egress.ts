@@ -3,6 +3,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { Client, SdkHttpError, StreamableHTTPClientTransport, UnauthorizedError, type AuthProvider } from "@modelcontextprotocol/client";
 import { appsOf, catalogEntry } from "./catalog";
+import { chartPage, parseChart } from "./chart";
 import { targetOf } from "./connect";
 import { githubToken } from "./checkout";
 import { MAC_LIMIT } from "./mac";
@@ -102,6 +103,11 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 			if (report !== undefined && (!report || report.length > 3600)) return reply(400, { error: "Send 1–3600 characters of Markdown." });
 			if (!await session.slackAction(user, report)) return reply(409, { error: "This action is unavailable for this turn or the Slack thread is no longer linked." });
 			return reply(200, { message: report ? "Posted to the original Slack thread." : "Session kept in the project." });
+		}
+		// Checks a chart and draws its page, which `tiny chart` takes a picture of. Nothing is stored or published.
+		if (request.method === "POST" && url.pathname === "/-/chart") {
+			const parsed = parseChart(await request.json().catch(() => null));
+			return "chart" in parsed ? chartPage(this.env, parsed.chart) : reply(400, parsed);
 		}
 		const route = parseRoute(url.pathname);
 		const method = request.method;

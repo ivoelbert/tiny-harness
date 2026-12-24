@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
+import { pack } from "../src/chart.ts";
 import { INSTALL_TINY, TINY } from "../src/tiny.ts";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -978,7 +979,11 @@ async function slackFixture(t, native = false) {
 			if (history.delay) return new Response(null, { status: 429, headers: { "retry-after": String(history.delay) } });
 			return Response.json({ ok: true, messages });
 		}
-		if (method.startsWith("chat.")) posts.push({ method, ...JSON.parse(options.body) });
+		if (method.startsWith("chat.")) {
+			const post = { method, ...JSON.parse(options.body) };
+			if (history.refuseBlocks && post.blocks) return Response.json({ ok: false, error: "invalid_blocks" });
+			posts.push(post);
+		}
 		else throw new Error(method);
 		return Response.json({ ok: true, ts: `${posts.length}.123` });
 	});
@@ -1308,6 +1313,70 @@ test("a Slack history rate limit delays the whole thread, then resumes once, eve
 	assert.match(launches[0], /Please fix it$/);
 	assert.equal(statuses.at(-1).status, "is looking into it…");
 	assert.equal(sessions().length, 1);
+});
+
+test("a chart in a Slack answer is a picture with a public page, which end with the session", async t => {
+	const { env, one, link, mention, tick, posts, sessions, machine, finish, history, registry } = await slackFixture(t);
+	env.ASSETS = { fetch: async request => new Response(readFileSync(new URL("../public" + new URL(request.url).pathname, import.meta.url))) };
+	const dir = mkdtempSync(join(tmpdir(), "tiny-chart-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const data = Buffer.from("tEXttiny-chart\0" + pack({ title: "Signups", type: "bar", x: ["Web", "iPhone"], series: [{ name: "Signups", values: [3, 4] }] }), "latin1");
+	const size = Buffer.alloc(4);
+	size.writeUInt32BE(data.length - 4);
+	const png = Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), Buffer.alloc(25), size, data, Buffer.alloc(4)]);
+	writeFileSync(join(dir, "signups.png"), png);
+	writeFileSync(join(dir, "shot.png"), png.subarray(0, 33));
+	await link(one);
+	const answer = "Up <!here>\n\n![Signups <3](signups.png)\n\nMostly iPhone.\n![Private](shot.png)";
+	const ask = async (ts, text) => {
+		await mention(ts, "Chart our signups");
+		await tick();
+		const { id } = sessions()[0];
+		const m = machine(id), exec = m.exec.bind(m);
+		m.exec = (args, opts) => {
+			if (args[3]?.includes("O_NOFOLLOW") !== true) return exec(args, opts);
+			const out = spawnSync(args[0], ["-I", "-c", args[3].replace("'/workspace'", JSON.stringify(dir)), ...args.slice(4)], { env: { PATH: dir } });
+			return { stdout: [out.stdout], exitCode: out.status };
+		};
+		await finish(id, JSON.stringify({ type: "tiny.text", text }) + "\n" + result(text));
+		m.exec = exec;
+		await tick();
+		return id;
+	};
+	const id = await ask("2.0", answer);
+	const { method, blocks, text, markdown_text } = posts.at(-1);
+	assert.equal(method, "chat.update");
+	assert.equal(markdown_text, undefined);
+	assert.deepEqual(blocks.map(b => b.type), ["markdown", "image", "context", "markdown", "markdown"]);
+	assert.equal(blocks[0].text, "Up &lt;!here&gt;");
+	assert.equal(blocks[1].alt_text, "Signups <3");
+	assert.match(blocks[4].text, /Open session/);
+	const page = blocks[1].image_url.replace(/\.png$/, "");
+	assert.match(page, /^https:\/\/h\.example\/c\/[\w-]{64}$/);
+	assert.equal(blocks[2].elements[0].text, `<${page}|Explore this chart ↗>`);
+	assert.ok(text.includes(`[Signups &lt;3](${page})`) && !text.includes("signups.png"));
+	assert.equal(registry.list().find(s => s.id === id).ephemeralUntil ?? null, null);
+	// Anyone can open it, and nothing else of the session.
+	const open = url => worker.fetch(new Request(url), env, {});
+	const picture = await open(page + ".png");
+	assert.equal(picture.headers.get("content-type"), "image/png");
+	assert.deepEqual(Buffer.from(await picture.arrayBuffer()), png);
+	const viewer = await open(page);
+	assert.match(viewer.headers.get("content-security-policy"), /frame-ancestors 'none'; sandbox allow-scripts/);
+	assert.match(await viewer.text(), /"values":\[3,4\]/);
+	assert.equal((await open(page.slice(0, -1) + (page.endsWith("A") ? "Q" : "A"))).status, 404);
+	// Slack can fail to load a picture. The answer still arrives, with a link.
+	history.refuseBlocks = true;
+	await ask("3.0", answer);
+	assert.equal(posts.at(-1).blocks, undefined);
+	assert.ok(posts.at(-1).markdown_text.includes(`https://h.example/c/`));
+	const plain = "No chart here.\n![Private](shot.png)";
+	history.refuseBlocks = false;
+	await ask("4.0", plain);
+	assert.equal(posts.at(-1).blocks, undefined);
+	await registry.erase(id);
+	assert.equal((await open(page)).status, 404);
+	assert.equal((await open(page + ".png")).status, 404);
 });
 
 test("a stopped Slack turn replaces the progress link without publishing partial output", async t => {

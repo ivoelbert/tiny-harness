@@ -4,6 +4,7 @@ import type { DeletionRequest, InvitationChange } from "./accounts";
 import { billingConfig } from "./billing";
 import { spendingRefusal } from "./spending";
 import { appsOf } from "./catalog";
+import { chartPage, openChartLink } from "./chart";
 import { repositories } from "./checkout";
 import { dictate } from "./dictation";
 import { privateHome } from "./runner";
@@ -16,7 +17,7 @@ import { PROVIDERS as MODEL_PROVIDERS, LEGACY_MODEL, enabled, modelChoices, plan
 import { parseSchedule, validTimezone } from "./schedules";
 import { secretChange } from "./secrets";
 import { accessTo, sharedCalendar, sharedRuns, sharedSchedules, sharedSessions, type Access } from "./sharing";
-import { projectBase, type Message } from "./session";
+import { projectBase, type Message, type Session } from "./session";
 import { slackApi, slackNative, slackWebhook } from "./slack";
 import {
 	PROVIDERS,
@@ -285,6 +286,32 @@ async function handleOps(request: Request, env: Env, url: URL, collection?: stri
 	return json({ error: "Not found" }, 404);
 }
 
+// A file of a reply, or the page that explores a chart's data.
+async function replyFile(request: Request, env: Env, session: DurableObjectStub<Session>, id: string) {
+	const { searchParams } = new URL(request.url);
+	if (searchParams.has("chart")) {
+		const chart = await session.chart(id);
+		return chart ? chartPage(env, chart) : new Response(null, { status: 404 });
+	}
+	return session.attachment(id, request.headers.get("Range"), searchParams.has("preview"), searchParams.has("download"));
+}
+
+// Public: a chart Tiny posted to Slack, as a page or as the picture Slack shows. Only the harness can sign a link.
+async function postedChart(env: Env, url: URL, name: string) {
+	const [, link, picture] = /^([\w-]{64})(\.png)?$/.exec(name) ?? [];
+	const ids = link && await openChartLink(env.MCP_KEY, link);
+	const session = ids && env.SESSION.getByName(ids.session);
+	const chart = session && await session.chart(ids.file);
+	if (!chart) return new Response("This chart is no longer available.\n", { status: 404, headers: { "cache-control": "no-store" } });
+	if (!picture) return chartPage(env, chart, { picture: `${url.origin}/c/${link}.png`, frame: "'none'" });
+	const saved = await session.attachment(ids.file, null, false, false);
+	const headers = new Headers(saved.headers);
+	headers.set("cache-control", "public, max-age=3600");
+	headers.set("cross-origin-resource-policy", "cross-origin");
+	headers.set("x-robots-tag", "noindex");
+	return new Response(saved.body, { status: saved.status, headers });
+}
+
 // What someone else in the project can do with a shared session. It runs on its owner's plan and connections,
 // so they read, write, stop and fork, and nothing else.
 async function sharedSession(request: Request, env: Env, ctx: ExecutionContext, user: string, id: string, access: Extract<Access, { role: "member" }>, action?: string, extra?: string): Promise<Response> {
@@ -297,9 +324,7 @@ async function sharedSession(request: Request, env: Env, ctx: ExecutionContext, 
 		headers.set("x-guest", JSON.stringify({ user, session: id }));
 		return session.fetch(new Request(request, { headers }));
 	}
-	if (action === "files" && extra && method === "GET") {
-		return session.attachment(extra, request.headers.get("Range"), url.searchParams.has("preview"), url.searchParams.has("download"));
-	}
+	if (action === "files" && extra && method === "GET") return replyFile(request, env, session, extra);
 	if (action === "stop" && method === "POST") return json(await session.stop());
 	if (action === "queue" && extra && method === "DELETE") return json({ removed: await session.unqueue(extra, user) });
 	if (action === "fork" && method === "POST") {
@@ -374,6 +399,7 @@ export default {
 		if (root === "auth") return handleAuth(request, env, url, collection, id);
 		if (root === "ops") return handleOps(request, env, url, collection, id, action, extra);
 		if (url.pathname === "/slack/events" && request.method === "POST") return slackWebhook(request, env);
+		if (root === "c" && collection && !id && request.method === "GET") return postedChart(env, url, collection);
 		// A session's address, the calendar's, and the sign-in page are the page itself; the page decides what to show.
 		const page = ((root === "s" || root === "p") && collection && !id) || (root === "schedules" && !id) || (root === "signin" && !collection);
 		if (page && (request.method === "GET" || request.method === "HEAD")) {
@@ -696,9 +722,7 @@ export default {
 		const session = env.SESSION.getByName(id);
 		const plan = planFor(defaults.model ?? LEGACY_MODEL, plans);
 
-		if (action === "files" && extra && method === "GET") {
-			return session.attachment(extra, request.headers.get("Range"), url.searchParams.has("preview"), url.searchParams.has("download"));
-		}
+		if (action === "files" && extra && method === "GET") return replyFile(request, env, session, extra);
 
 		if (action === "connection" && method === "POST" && !extra) {
 			const { request: card, action: answer } = await request.json<Record<string, unknown>>().catch(() => null) ?? {};

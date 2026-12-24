@@ -24,6 +24,7 @@ struct ReplyFileView: View {
 	@State private var exporting = false
 	@State private var document: ExportedFile?
 	@State private var original: URL?
+	@State private var chart: ChartPage?
 
 	private var path: String { "/sessions/\(session)/files/\(file.id ?? "")" }
 
@@ -41,6 +42,7 @@ struct ReplyFileView: View {
 						Text(String(format: "%d:%02d", seconds / 60, seconds % 60)).font(.ui(12)).foregroundStyle(Th.ink2)
 					}
 					Spacer(minLength: 0)
+					if file.chart == true { Button("Explore") { open(save: false) }.buttonStyle(.paperLink) }
 					save("Save")
 				}
 			} else {
@@ -50,6 +52,7 @@ struct ReplyFileView: View {
 		.disabled(busy)
 		.task(id: file.id) { await loadPreview() }
 		.onDisappear { player?.pause() }
+		.sheet(item: $chart) { page in SheetStack { ChartSheet(page: page) } }
 		.fileExporter(isPresented: $exporting, document: document, contentType: .data, defaultFilename: file.name) { result in
 			document = nil
 			if case .failure(let error) = result { app.report(error) }
@@ -104,6 +107,10 @@ struct ReplyFileView: View {
 		Task {
 			defer { busy = false }
 			do {
+				if file.chart == true, !save {
+					chart = ChartPage(html: String(decoding: try await app.api.call("GET", path + "?chart"), as: UTF8.self))
+					return
+				}
 				if let original, !save { preview = original; return }
 				let bytes = try await app.api.call("GET", path)
 				if save {
