@@ -202,7 +202,7 @@ tiny connect request mcp linear
 
 Plans apply across devices. The current session keeps its original provider. GitHub and MCP use the project the session started in, or account connections for a standalone session. Approving makes that one service available to this session. For a new MCP server, enter its HTTPS URL and choose the allowed tools. Sign in, supply a header, or use a public server without OAuth. A configured server may still require authentication.
 
-**Connect and continue** sends a short follow-up on the current plan after approval. Mac access and secret cards also offer continuation. A dismissal never starts a turn. A new turn supersedes a pending connection request. To change access later, use the connection switches in the composer.
+**Connect and continue** lets the agent carry on under the card, on the current plan. The card shows your answer, and nothing is posted as your message. Mac access and secret cards also offer continuation. A dismissal never starts a turn. A new turn supersedes a pending connection request. To change access later, use the connection switches in the composer.
 
 ## MCP servers, without tools
 

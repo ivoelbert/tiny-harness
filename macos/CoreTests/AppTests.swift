@@ -609,6 +609,18 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(session.items.last?.meta, "Resumed after a background job")
 	}
 
+	func testApprovingACardContinuesWithoutAMessageFromThePerson() async {
+		let app = await TestApp.make()
+		let session = await opened("s-hello", in: app)
+		session.apply(["type": "harness.user", "text": "Read the thread"])
+		session.apply(["type": "harness.turn_end", "turn": 2, "exitCode": 0])
+		let before = session.items.count
+		session.apply(["type": "harness.user", "turn": 3, "text": "", "approved": true, "model": "opus", "effort": "high"])
+		XCTAssertEqual(session.items.count, before)
+		XCTAssertTrue(session.running)
+		XCTAssertEqual(session.status, "Working")
+	}
+
 	func testContinuingStaysBusyAndTheResumingThreadIsNotThePerson() async {
 		let app = await TestApp.make()
 		let session = await opened("s-hello", in: app)

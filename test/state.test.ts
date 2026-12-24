@@ -17,7 +17,7 @@ test("confirming a send keeps the clock from Send, while a new turn starts its o
 	assert.equal(session.sent, null);
 	assert.equal(sent.confirmed, true);
 
-	for (const change of [{ followupId: "next" }, { queuedId: "q" }, { agent: true }, { scheduled: true }, { text: "Other" }, { previews: [] }]) {
+	for (const change of [{ followupId: "next" }, { queuedId: "q" }, { agent: true }, { scheduled: true }, { approved: true }, { text: "Other" }, { previews: [] }]) {
 		const next = { ready: true, startedAt: 100, sent: { ...sent, confirmed: false } };
 		assert.equal(beginTurn(next, { text: "Look", previews: ["image"], ...change }), false);
 		assert.ok(next.startedAt > 100);
