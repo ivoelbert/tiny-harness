@@ -69,6 +69,97 @@ final class MarkdownTests: XCTestCase {
 	}
 }
 
+// What a person sent. test/message.test.ts asks the same of the page's reader.
+final class MessageTests: XCTestCase {
+	// What a message shows, with [kind ...] around what is formatted.
+	private func shown(_ nodes: [Inline]) -> String {
+		nodes.map { node in
+			switch node {
+			case .text(let text): text
+			case .code(let text): "[code \(text)]"
+			case .strong(let inner): "[strong \(shown(inner))]"
+			case .em(let inner): "[em \(shown(inner))]"
+			case .strike(let inner): "[strike \(shown(inner))]"
+			case .link(let inner, let href): "[\(href) \(shown(inner))]"
+			}
+		}.joined()
+	}
+	private func inline(_ text: String) -> String { shown(MessageText.parseInline(text)) }
+	private func blocks(_ text: String) -> [String] { described(MessageText.parse(text)) }
+	private func described(_ blocks: [MessageBlock]) -> [String] {
+		blocks.map { block in
+			switch block.kind {
+			case .text(let nodes): shown(nodes)
+			case .list(let items): items.map { String(repeating: "  ", count: $0.depth) + ($0.marker.isEmpty ? "-" : $0.marker) + " " + shown($0.inline) }.joined(separator: "|")
+			case .code(let lang, let text): "<\(lang)>\(text)"
+			case .quote(let inner): "quote: " + described(inner).joined(separator: "|")
+			}
+		}
+	}
+
+	func testMarksAPersonMeansAreFormatted() {
+		XCTAssertEqual(inline("run `npm test` **now**, *please* ~~later~~"), "run [code npm test] [strong now], [em please] [strike later]")
+		XCTAssertEqual(inline("**bold with `code` and *more* in it**"), "[strong bold with [code code] and [em more] in it]")
+		XCTAssertEqual(inline("(**a**) “*b*”: **Note:** 这是**重点**"), "([strong a]) “[em b]”: [strong Note:] 这是[strong 重点]")
+		XCTAssertEqual(inline("look in **src/** and **.env**"), "look in [strong src/] and [strong .env]")
+		XCTAssertEqual(inline("don`t use `foo`s 🎉 **ok**"), "don`t use [code foo]s 🎉 [strong ok]")
+	}
+
+	func testCodeGlobsPathsAndArithmeticAreShownAsTyped() {
+		for text in [
+			"fix __init__ and _private_ in snake_case", "def f(*args, **kwargs): g(*args, **kwargs)", "2*3*4 and 2 * 3 * 4 and 2**3**4",
+			"src/*.ts and test/*.ts", "*.ts, lib/*", "**/*.ts, test/**", "only *test*.js", "SELECT *, count(*) FROM t", "*/5 * * * *", "char *p, *q; (*p) = (*q)",
+			#"C:\*foo\* \_bar"#, #"\*not em\*"#, "***", "/* a comment */", "don`t and won`t", "html`x`", "~/a and ~/b", "a unclosed ` tick", "[x](foo.md) [y](javascript:alert)",
+		] { XCTAssertEqual(inline(text), text) }
+	}
+
+	func testLinks() {
+		XCTAssertEqual(inline("[the `docs`](https://example.com/a_(b)) or https://example.org/x_y_z."),
+			"[https://example.com/a_(b) the [code docs]] or [https://example.org/x_y_z https://example.org/x_y_z].")
+		XCTAssertEqual(inline("[https://a.com](https://b.com)"), "[https://b.com https://a.com]")
+	}
+
+	func testLinesBlankLinesAndIndentationStay() {
+		for text in ["one\ntwo\n\n\nthree", "if x:\n    return\n        y", "# TODO remove this", "| a | b |\n|---|---|\n| 1 | 2 |", "a\n---\nb", "* * *", ">= 5\n>>> print()", "+ added"] {
+			XCTAssertEqual(blocks(text), [text])
+		}
+		let read = MessageText.parse("a\n\n- b\n\n\n- c\nd")
+		XCTAssertEqual(read.map(\.gap), [0, 1, 0])
+		guard case .list(let items) = read[1].kind else { return XCTFail("\(read)") }
+		XCTAssertEqual(items.map(\.gap), [0, 2])
+	}
+
+	func testListsKeepTheirNumbersAndWhatBelongsToAnItem() {
+		XCTAssertEqual(blocks("Do:\n1) a\n5) b\n  - c\n- d"), ["Do:", "1) a|5) b|  - c|- d"])
+		XCTAssertEqual(blocks("- a\n  more\n      code\nafter"), ["- a\nmore\n    code", "after"])
+	}
+
+	func testCodeBetweenFencesAlsoWhenTheFencesShareItsLines() {
+		XCTAssertEqual(blocks("Look:\n```js\n  a *b* c\n\n# d\n```\nok"), ["Look:", "<js>  a *b* c\n\n# d", "ok"])
+		XCTAssertEqual(blocks("```select *\nfrom x```\nok"), ["<>select *\nfrom x", "ok"])
+		XCTAssertEqual(blocks("- run\n  ```\n  a\n    b\n  ```\n2. then"), ["- run", "<>a\n  b", "2. then"])
+		XCTAssertEqual(blocks("```sh\nnpm test\n"), ["<sh>npm test"])
+		XCTAssertEqual(blocks("```\n```\nok"), ["```\n```\nok"])
+		XCTAssertEqual(blocks("```not closed\nok"), ["```not closed\nok"])
+		XCTAssertEqual(blocks("```a b```"), ["[code a b]"])
+	}
+
+	func testQuotations() {
+		XCTAssertEqual(blocks("> a\n>\n> **b**\nno"), ["quote: a\n\n[strong b]", "no"])
+		_ = MessageText.parse(String(repeating: "> ", count: 10_000) + "a")
+	}
+
+	// A person can paste a log. Reading it takes time in proportion to its length, whatever it holds.
+	func testALongMessageIsReadQuickly() {
+		for piece in ["**a ", "*a ", "`a ", "``` a b\n", "[a](https://", "~~a ", "((", "- a\n", "> a\n", String(repeating: "x", count: 80) + "\n"] {
+			let text = String(repeating: piece, count: 200_000 / piece.count)
+			let start = Date()
+			_ = MessageText.parse(text)
+			XCTAssertLessThan(Date().timeIntervalSince(start), 5, piece)
+		}
+	}
+}
+
 final class WordsTests: XCTestCase {
 	func testDurations() {
 		XCTAssertEqual(Words.duration(59_400), "59s")

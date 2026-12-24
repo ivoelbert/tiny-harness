@@ -27,7 +27,7 @@ Each place in the window's main column is paper (`.onPaper()`): the session with
 
 - **The ground is the window's white**, or its near-black at night. Cards and controls have the system's rounded corners and a hairline (`.card()`, `.framed()`), never a black edge.
 - **The type is the system's.** Jost sets only the few large words that are ours: the welcome, a project's name, the month.
-- **The person's message is their blue**, round but for the one square corner it is spoken from, and as wide as its words.
+- **The person's message is their blue**, round but for the one square corner it is spoken from, and as wide as its words. `Core/Message.swift` reads what is formatted in it, and `MessageView` in `Design/Prose.swift` draws it.
 - **What the agent did is one quiet line of words**, such as “4 commands”. Open it, and a shape heads each step (`Mark`): a black square is a command, a blue circle a call to a service the person connected, a yellow triangle a thread it set to work, and a red square a step that failed. A row of small shapes once stood before the words too, and only said the count a second time.
 - **The working shape, the round blue Send, and the red square Stop** are as they are on the page.
 - **Code is colored** in the same blue and red (`Core/CodeColors.swift`, and `public/code.js` on the page), and a quotation has a yellow rule.

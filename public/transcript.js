@@ -1,6 +1,7 @@
 // The open session's transcript: how each stored event is drawn, the status of the turn that runs, Send and
 // Stop, scrolling with the newest output, and the plan's usage the events report.
 import { render } from "./markdown.js";
+import { renderMessage } from "./message.js";
 import { colorCode } from "./code.js";
 import { state, hostOf, modelText, readyToSend, beginTurn } from "./state.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
@@ -165,7 +166,7 @@ async function reveal(session) {
 
 // ---- Drawing events ----
 
-// Gives each code block in a rendered reply its colors, and a header with its language and a copy button.
+// Gives each code block in a rendered reply or message its colors, and a header with its language and a copy button.
 function decorateCode(container) {
 	for (const pre of container.querySelectorAll(":scope > pre, blockquote > pre")) {
 		if (pre.dataset.lang) colorCode(pre.firstChild, pre.textContent, pre.dataset.lang);
@@ -299,7 +300,12 @@ export function showUserMessage({ text, previews, model, effort, by, scheduled, 
 		}
 		turn.append(strip);
 	}
-	if (text) turn.append(el("div", agent ? "user from-agent" : "user", text));
+	if (text) {
+		const message = el("div", agent ? "user from-agent" : "user");
+		renderMessage(message, text);
+		decorateCode(message);
+		turn.append(message);
+	}
 	// A message without a name is from the session's owner.
 	let sender = scheduled ? "Sent by its schedule" : (by ? by.id !== state.me?.id && by.name : hostOf()?.name) || "";
 	const person = !!sender && !scheduled && !agent;

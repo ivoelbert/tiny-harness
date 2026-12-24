@@ -45,6 +45,8 @@ These are the places where the system shows its character. Keep them, and keep t
 - **What people and the agent wrote is 14 pixels** (`--read`), and code is 12, as on the Mac. Below 760 pixels it is 16, as on the iPhone, which also keeps Safari from zooming into a field.
 - Hierarchy comes from weight and from the greys of `--ink`, `--ink-2`, and `--ink-3` before it comes from size.
 - **Code is colored** in the same blue and red (`public/code.js`, the twin of `macos/Core/CodeColors.swift`; change them together).
+- **A message is formatted without losing what was typed.** Code, bold, italics, links, lists and quotations are formatted when the marks can hardly mean anything else. Line breaks, blank lines, indentation, list numbers, headings, tables, backslashes and underscores stay as typed, because people paste code, logs and globs (`public/message.js`, the twin of `macos/Core/Message.swift`; change them together). The agent always receives the text itself.
+- **What is formatted in a message keeps the message's own ink.** Links are underlined, code in a line has a lighter ground, and a quotation has a rule in that ink, not yellow. A block of code is the same card as in a reply, 8 pixels from the message's edge.
 
 ## Geometry
 
@@ -114,7 +116,7 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
 - `public/style.css`: the tokens at the top, then base, controls, sign-in, documents, the app, the open session, the composer, menus, dialogs, schedules, and narrow screens, in that order.
 - `public/index.html`: the page's markup and its icon sprite.
 - `public/app.js` ties the page together: sign-in, the account, the session list, and the composer. The other modules each own one part:
-  - `transcript.js` draws a session's events, with `markdown.js` for replies and `code.js` for the colors in code.
+  - `transcript.js` draws a session's events, with `markdown.js` for replies, `message.js` for what people sent, and `code.js` for the colors in code.
   - `schedules.js` draws the calendar, a schedule and its runs, and the card of a proposed schedule.
   - `connections.js` holds MCP servers, and those a project suggests.
   - `people.js` holds who is in a project.

@@ -50,6 +50,8 @@ enum Th {
 		static let ink3 = dynamic(c(0.459, 0.451, 0.434), c(0.588, 0.582, 0.568))
 		// Blue on black is too dark to read as a mark, so marks the person makes lighten it at night.
 		static let blueMark = dynamic(c(0.0473, 0.3366, 0.7087), c(0.2831, 0.5226, 0.8736))
+		// Behind code in the person's message, which is blue by day and at night.
+		static let onBlue = white.withAlphaComponent(0.16)
 		static let danger = dynamic(c(0.7593, 0.1019, 0.0753), c(0.9528, 0.3894, 0.3265))
 		// Yellow as ink, for a number in code, which the mark's yellow is too pale for by day.
 		static let amber = dynamic(c(0.620, 0.420, 0.000), c(0.957, 0.780, 0.318))

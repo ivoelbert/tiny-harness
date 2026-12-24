@@ -1,7 +1,8 @@
 // Text people read and select, set in the system's own text view, NSTextView on the Mac and UITextView on the iPhone:
 // a reply's paragraphs, headings, and lists are one piece of text, so a selection runs across them, links open, and
 // Look Up, Copy, and the rest of the system's menu work as they do anywhere. Code blocks, tables, and quotes are blocks
-// of their own between those pieces. Core/Markdown.swift reads the text; this file draws it.
+// of their own between those pieces. Core/Markdown.swift reads a reply and Core/Message.swift what a person sent; this
+// file draws both.
 #if os(macOS)
 import AppKit
 #else
@@ -48,7 +49,8 @@ struct ProseText: NSViewRepresentable {
 // Rounds the block of color behind code in a line, which the text system draws as a bare rectangle as tall as the line.
 private final class ProseLayout: NSLayoutManager {
 	override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count: Int, forCharacterRange charRange: NSRange, color: NSColor) {
-		guard textStorage?.attribute(.backgroundColor, at: charRange.location, effectiveRange: nil) as? NSColor === Th.Native.fill, color != Th.Native.selection else {
+		let behind = textStorage?.attribute(.backgroundColor, at: charRange.location, effectiveRange: nil) as? NSColor
+		guard Prose.Tone.fills.contains(where: { $0 === behind }), color != Th.Native.selection else {
 			return super.fillBackgroundRectArray(rectArray, count: count, forCharacterRange: charRange, color: color)
 		}
 		color.setFill()
@@ -80,7 +82,8 @@ final class ProseTextView: NSTextView {
 		view.displaysLinkToolTips = true
 		// Yellow is the agent's color, and what is selected is its words.
 		view.selectedTextAttributes = [.backgroundColor: Th.Native.selection]
-		view.linkTextAttributes = [.foregroundColor: Th.Native.blueMark, .cursor: NSCursor.pointingHand]
+		// A link has the color its text gives it, because blue does not show on the person's message.
+		view.linkTextAttributes = [.cursor: NSCursor.pointingHand]
 		view.setContentHuggingPriority(.defaultLow, for: .horizontal)
 		return view
 	}
@@ -170,7 +173,8 @@ final class ProseTextView: UITextView, UITextViewDelegate {
 		view.dataDetectorTypes = []
 		view.adjustsFontForContentSizeCategory = false
 		view.delegate = view
-		view.linkTextAttributes = [.foregroundColor: Th.Native.blueMark]
+		// A link has the color its text gives it, because blue does not show on the person's message.
+		view.linkTextAttributes = [:]
 		view.setContentHuggingPriority(.defaultLow, for: .horizontal)
 		view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 		return view
@@ -241,8 +245,17 @@ enum Prose {
 	struct Tone {
 		var ink = Th.Native.ink
 		var size = Th.text
+		// Behind code in a line.
+		var fill = Th.Native.fill
+		var link = Th.Native.blueMark
+		// A link in the ink of the words around it is told from them by its line.
+		var underlined = false
 		static let reply = Tone()
 		static let quoted = Tone(ink: Th.Native.ink2)
+		// The person's message, and one agent's message to another.
+		static let sent = Tone(ink: Th.Native.white, fill: Th.Native.onBlue, link: Th.Native.white, underlined: true)
+		static let sentByAgent = Tone(fill: Th.Native.fillStrong, link: Th.Native.ink, underlined: true)
+		static let fills = [Th.Native.fill, Th.Native.onBlue, Th.Native.fillStrong]
 	}
 
 	// A paragraph whose lines are `height` apart, with the letters centered in each line as CSS line-height sets them.
@@ -267,7 +280,8 @@ enum Prose {
 		return NSAttributedString(string: text, attributes: attributes)
 	}
 
-	static func inline(_ nodes: [Inline], size: CGFloat, weight: NativeFont.Weight = .regular, color: NativeColor, slanted: Bool = false, struck: Bool = false, into out: NSMutableAttributedString) {
+	static func inline(_ nodes: [Inline], size: CGFloat, weight: NativeFont.Weight = .regular, tone: Tone, color: NativeColor? = nil, slanted: Bool = false, struck: Bool = false, into out: NSMutableAttributedString) {
+		let color = color ?? tone.ink
 		for node in nodes {
 			switch node {
 			case .text(let text):
@@ -276,14 +290,19 @@ enum Prose {
 				out.append(NSAttributedString(string: text, attributes: attributes))
 			case .code(let text):
 				// Code in a line is a point smaller than the words around it, as a step's command is beside its name.
-				out.append(NSAttributedString(string: text, attributes: [.font: Fonts.mono(size - 1.5), .foregroundColor: color, .backgroundColor: Th.Native.fill]))
-			case .strong(let children): inline(children, size: size, weight: .semibold, color: color, slanted: slanted, struck: struck, into: out)
-			case .em(let children): inline(children, size: size, weight: weight, color: color, slanted: true, struck: struck, into: out)
-			case .strike(let children): inline(children, size: size, weight: weight, color: color, slanted: slanted, struck: true, into: out)
+				out.append(NSAttributedString(string: text, attributes: [.font: Fonts.mono(size - 1.5), .foregroundColor: color, .backgroundColor: tone.fill]))
+			case .strong(let children): inline(children, size: size, weight: .semibold, tone: tone, color: color, slanted: slanted, struck: struck, into: out)
+			case .em(let children): inline(children, size: size, weight: weight, tone: tone, color: color, slanted: true, struck: struck, into: out)
+			case .strike(let children): inline(children, size: size, weight: weight, tone: tone, color: color, slanted: slanted, struck: true, into: out)
 			case .link(let children, let href):
 				let start = out.length
-				inline(children, size: size, weight: weight, color: color, slanted: slanted, struck: struck, into: out)
-				if let url = Markdown.safeLink(href) { out.addAttribute(.link, value: url, range: NSRange(location: start, length: out.length - start)) }
+				let url = Markdown.safeLink(href)
+				inline(children, size: size, weight: weight, tone: tone, color: url == nil ? color : tone.link, slanted: slanted, struck: struck, into: out)
+				if let url {
+					var attributes: [NSAttributedString.Key: Any] = [.link: url]
+					if tone.underlined { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue; attributes[.underlineColor] = tone.link.withAlphaComponent(0.55) }
+					out.addAttributes(attributes, range: NSRange(location: start, length: out.length - start))
+				}
 			}
 		}
 	}
@@ -315,7 +334,7 @@ enum Prose {
 		if let marker {
 			body.append(NSAttributedString(string: marker + "\t", attributes: [.font: marker == bullet ? Fonts.text(size) : .monospacedDigitSystemFont(ofSize: size, weight: .medium), .foregroundColor: marker == bullet ? tone.ink : Th.Native.ink3]))
 		}
-		inline(nodes, size: size, weight: weight, color: tone.ink, into: body)
+		inline(nodes, size: size, weight: weight, tone: tone, into: body)
 		// A line break inside a paragraph stays in the paragraph, so its spacing applies once.
 		body.mutableString.replaceOccurrences(of: "\n", with: "\u{2028}", range: NSRange(location: 0, length: body.length))
 		let font = Fonts.text(size, weight)
@@ -365,6 +384,60 @@ enum Prose {
 		set[text] = parts
 		return parts
 	}
+
+	// ---- A message as attributed text ----
+
+	// Its lines stay on one grid, so blank lines are as tall as they were typed. Code and a quotation have room of
+	// their own around them instead.
+	static func parts(_ blocks: [MessageBlock], tone: Tone) -> [Part] {
+		var parts: [Part] = []
+		var running = NSMutableAttributedString()
+		let font = Fonts.text(tone.size)
+		let flush = {
+			if running.length > 0 { parts.append(.text(running)) }
+			running = NSMutableAttributedString()
+		}
+		let line = { (nodes: [Inline], gap: Int, marker: NSAttributedString?, indent: CGFloat, hang: CGFloat) in
+			if running.length > 0 { running.append(plain(String(repeating: "\n", count: gap + 1), font: font, color: tone.ink, height: Th.messageLine)) }
+			let body = NSMutableAttributedString()
+			inline(nodes, size: tone.size, tone: tone, into: body)
+			if let marker {
+				// An item's further lines hang under its first.
+				body.mutableString.replaceOccurrences(of: "\n", with: "\u{2028}", range: NSRange(location: 0, length: body.length))
+				body.insert(NSAttributedString(string: "\t", attributes: [.font: font]), at: 0)
+				body.insert(marker, at: 0)
+			}
+			body.addAttributes(style(font, height: Th.messageLine, indent: indent, hang: hang), range: NSRange(location: 0, length: body.length))
+			running.append(body)
+		}
+		for block in blocks {
+			switch block.kind {
+			case .text(let nodes): line(nodes, block.gap, nil, 0, 0)
+			case .list(let items):
+				let markers = items.map { item in
+					NSAttributedString(string: item.marker.isEmpty ? bullet : item.marker, attributes: [.font: item.marker.isEmpty ? font : .monospacedDigitSystemFont(ofSize: tone.size, weight: .medium), .foregroundColor: tone.ink])
+				}
+				let hang = max(22, (markers.map { $0.size().width }.max() ?? 0).rounded(.up) + 6)
+				for (index, item) in items.enumerated() {
+					line(item.inline, index == 0 ? block.gap : item.gap, markers[index], CGFloat(item.depth) * 20, hang)
+				}
+			case .code(let lang, let text): flush(); parts.append(.code(lang: lang, text: text))
+			case .quote(let inner): flush(); parts.append(.quote(Prose.parts(inner, tone: tone)))
+			}
+		}
+		flush()
+		return parts
+	}
+
+	private static var sent: [String: [Part]] = [:]
+	static func parts(ofMessage text: String, fromAgent: Bool) -> [Part] {
+		let key = (fromAgent ? "agent " : "person ") + text
+		if let parts = sent[key] { return parts }
+		if sent.count > 400 { sent.removeAll() }
+		let parts = parts(MessageText.parse(text), tone: fromAgent ? .sentByAgent : .sent)
+		sent[key] = parts
+		return parts
+	}
 }
 
 // ---- A reply ----
@@ -376,6 +449,73 @@ struct MarkdownView: View {
 
 	var body: some View {
 		PartsView(parts: kept ? Prose.parts(of: text) : Prose.parts(Markdown.parse(text))).frame(maxWidth: .infinity, alignment: .leading)
+	}
+}
+
+// ---- A message ----
+
+// What a person or another agent sent, as wide as its widest line or block. The bubble around it is the transcript's.
+struct MessageView: View {
+	let text: String
+	let fromAgent: Bool
+
+	var body: some View {
+		let parts = Prose.parts(ofMessage: text, fromAgent: fromAgent)
+		if parts.count == 1, case .text(let words) = parts[0] { ProseText(text: words, maxWidth: MessageStack.limit, hugs: true) }
+		else { MessageParts(parts: parts, ink: fromAgent ? Th.ink : Th.white, bleed: 7) }
+	}
+}
+
+private struct MessageParts: View {
+	let parts: [Prose.Part]
+	let ink: Color
+	// How far code reaches past the words on both sides, so it stands 8 points from the bubble's edge all around.
+	var bleed: CGFloat = 0
+
+	var body: some View {
+		MessageStack {
+			ForEach(parts.indices, id: \.self) { index in
+				switch parts[index] {
+				case .text(let text): ProseText(text: text, maxWidth: MessageStack.limit, hugs: true)
+				case .code(let lang, let text):
+					CodeBlock(lang: lang, text: text, corner: 10)
+						.padding(.horizontal, -bleed)
+						.padding(.top, bleed > 0 && index == 0 ? -1 : 0)
+						.padding(.bottom, bleed > 0 && index == parts.count - 1 ? -1 : 0)
+				case .quote(let inner):
+					// Yellow is the agent's, so a quotation in a message has a rule in the message's own ink.
+					AnyView(MessageParts(parts: inner, ink: ink))
+						.padding(.leading, 14)
+						.overlay(alignment: .leading) { Capsule().fill(ink.opacity(0.45)).frame(width: 3).padding(.vertical, 2) }
+				case .table, .rule: EmptyView()
+				}
+			}
+		}
+	}
+}
+
+// Blocks one under the other, all as wide as the widest of them wants to be. In a VStack, a block of code would take all
+// the width there is.
+private struct MessageStack: Layout {
+	static let limit: CGFloat = 460
+	private let spacing: CGFloat = 8
+
+	func makeCache(subviews: Subviews) -> CGFloat { subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0 }
+	func updateCache(_ cache: inout CGFloat, subviews: Subviews) { cache = makeCache(subviews: subviews) }
+
+	func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CGFloat) -> CGSize {
+		let width = min(proposal.width ?? .infinity, Self.limit, cache)
+		let heights = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
+		return CGSize(width: width, height: heights.reduce(0, +) + spacing * CGFloat(max(0, heights.count - 1)))
+	}
+
+	func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout CGFloat) {
+		var y = bounds.minY
+		for view in subviews {
+			let offered = ProposedViewSize(width: bounds.width, height: nil)
+			view.place(at: CGPoint(x: bounds.minX, y: y), proposal: offered)
+			y += view.sizeThatFits(offered).height + spacing
+		}
 	}
 }
 
@@ -404,6 +544,7 @@ private struct PartsView: View {
 private struct CodeBlock: View {
 	let lang: String
 	let text: String
+	var corner = Th.card
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 0) {
@@ -421,7 +562,7 @@ private struct CodeBlock: View {
 			.scrollIndicators(.automatic)
 		}
 		.background(Th.codeBg)
-		.framed(corner: Th.card)
+		.framed(corner: corner)
 	}
 }
 
@@ -447,7 +588,7 @@ private struct TableBlock: View {
 	// A cell wraps past 320 points, so one long cell does not stretch its column across the whole table.
 	private func cell(_ nodes: [Inline], weight: NativeFont.Weight) -> some View {
 		let text = NSMutableAttributedString()
-		Prose.inline(nodes, size: Th.text, weight: weight, color: Th.Native.ink, into: text)
+		Prose.inline(nodes, size: Th.text, weight: weight, tone: .reply, into: text)
 		text.addAttributes(Prose.style(Fonts.text(Th.text, weight), height: Th.messageLine), range: NSRange(location: 0, length: text.length))
 		return ProseText(text: text, maxWidth: 320, hugs: true).padding(.vertical, 6)
 	}
