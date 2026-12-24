@@ -373,10 +373,17 @@ function renderFiles(parent, block, session) {
 				gallery = el("div", "gallery");
 				parent.append(gallery);
 			}
-			const button = pictureButton("Open " + file.label, preview, url);
+			const button = pictureButton("Open " + file.label, preview, url, file.chart && url + "?chart");
 			media = button.firstChild;
 			media.loading = "lazy";
 			media.alt = file.label;
+			if (file.chart) {
+				const explore = el("button", "", "Explore");
+				explore.type = "button";
+				explore.setAttribute("aria-label", "Explore " + file.label);
+				explore.addEventListener("click", () => button.click());
+				caption.append(explore);
+			}
 			figure.append(button);
 			gallery.append(figure);
 		} else {
@@ -593,7 +600,8 @@ function showToolResult(block, at) {
 	if (current.running) setStatus("Working");
 }
 
-export function pictureButton(label, preview, full = preview) {
+// A chart opens as the page that explores its data, and any other picture at its full size.
+export function pictureButton(label, preview, full = preview, chart) {
 	const button = el("button", "picture");
 	button.type = "button";
 	button.setAttribute("aria-label", label);
@@ -602,8 +610,14 @@ export function pictureButton(label, preview, full = preview) {
 	image.src = preview;
 	button.append(image);
 	button.addEventListener("click", () => {
-		$("viewer-img").src = full;
-		$("viewer-img").alt = image.alt;
+		$("viewer").classList.toggle("chart", !!chart);
+		if (chart) {
+			$("viewer-chart").src = chart;
+			$("viewer-chart").title = image.alt;
+		} else {
+			$("viewer-img").src = full;
+			$("viewer-img").alt = image.alt;
+		}
 		$("viewer").showModal();
 	});
 	return button;
@@ -617,6 +631,7 @@ $("viewer").addEventListener("click", (event) => {
 $("viewer").addEventListener("close", () => {
 	$("viewer-zoom").setAttribute("aria-pressed", "false");
 	$("viewer-img").removeAttribute("src");
+	$("viewer-chart").removeAttribute("src");
 });
 
 // A command that never got a result, because the turn ended first.

@@ -8,6 +8,7 @@ struct ReplyFile: Equatable, Decodable {
 	let mime: String?
 	let width, height, duration: Int?
 	let preview: Bool?
+	let chart: Bool?
 	let error: String?
 
 	var image: Bool { mime?.hasPrefix("image/") == true }

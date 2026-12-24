@@ -16,6 +16,14 @@ The session’s owner can choose **Keep session** at any time to keep an investi
 
 If a channel has several projects, name one or choose from Tiny’s private menu. The choice sticks to the thread. In a DM with Tiny, you can choose any active project. Start a different thread to change projects.
 
+## Charts
+
+Ask for a chart in a thread and Tiny’s answer shows it as a picture. **Explore this chart** opens a page where anyone can hover, zoom and hide series. Pasting that page’s address elsewhere shows the picture as a preview where the app allows it.
+
+**Anyone with a chart’s link can see it and its data, without signing in.** Slack needs that to load the picture. The address holds a signature that can’t be guessed, there is no list of charts, and search engines are told not to index it. Only charts in Tiny’s answers in Slack get a link. Other pictures and files stay in the session.
+
+A session that posted a chart is kept, so the chart keeps working. Delete the session to end its links. Slack and browsers can hold a copy of a picture for longer.
+
 ## Who can use it
 
 **A thread is one session.** It belongs to whoever started it and runs on their plan and connections. Everyone in the project can open it in tiny-harness, unless its owner stops sharing it. When anyone else mentions @Tiny in the thread, their message goes to that same session.

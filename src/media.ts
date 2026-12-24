@@ -1,3 +1,5 @@
+import { chartIn } from "./chart.ts";
+
 // A complete line of assistant Markdown can attach a workspace file. Keep the text intact for
 // search, older clients and copying. The line number places the saved copy on newer clients.
 export type Reference = { line: number; path: string; label: string; embed: boolean };
@@ -85,7 +87,7 @@ function format(bytes: Uint8Array) {
 	if (head.startsWith("\x1a\x45\xdf\xa3")) return "video/webm";
 }
 
-type FileInfo = { id: string; name: string; mime: string; size: number; preview: boolean; width: number; height: number; duration: number };
+type FileInfo = { id: string; name: string; mime: string; size: number; preview: boolean; width: number; height: number; duration: number; chart?: true };
 type Part = { id: string; part: number; data: ArrayBuffer };
 type Row = { seq: number; id: string; info: string };
 type Saved = { files: FileInfo[]; json: string };
@@ -131,6 +133,7 @@ export class Media {
 					} else {
 						if (part === -1 && format(buf) !== "image/jpeg") throw Error("Invalid poster");
 						if (part === 0 && ref.embed) file!.mime = format(buf) ?? file!.mime;
+						if (part === 0 && file!.mime === "image/png" && chartIn(buf)) file!.chart = true;
 						this.writePart({ id, part, data: buf.buffer });
 						if (part >= 0) remaining -= used;
 						part++;
@@ -209,6 +212,11 @@ export class Media {
 			for (const part of this.sql.exec<Part>("SELECT * FROM file_parts WHERE id = ?", row.id)) await target.importPart(part);
 			await target.importFile(row);
 		}
+	}
+
+	chart(id: string) {
+		const [row] = this.sql.exec<Row>("SELECT * FROM files WHERE id = ? AND seq IS NOT NULL", id).toArray();
+		return row && (JSON.parse(row.info) as FileInfo).chart ? chartIn(new Uint8Array(this.part(id, 0))) : undefined;
 	}
 
 	response(id: string, range: string | null, preview: boolean, download: boolean) {

@@ -9,7 +9,7 @@ import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
 import { history, indexConversation, match } from "./conversations";
 import { GITHUB_HOSTS, MAC_HOST, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST } from "./egress";
 import { LineReader, shellCall, shellResult, turnOutput, type Line } from "./events";
-import { Media, turnBytes } from "./media";
+import { Media, references, turnBytes } from "./media";
 import { MCP_HOST } from "./mcp";
 import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MacError, MacRefused, macToken, Namespace, type Mac } from "./mac";
 import { INSTALL_TINY } from "./tiny";
@@ -107,6 +107,9 @@ cmp -s "$ca" "$trusted" || { cp "$ca" "$trusted" && update-ca-certificates >/dev
 const encoder = new TextEncoder();
 const frame = (json: string, seq?: number) => encoder.encode(`${seq === undefined ? "" : `id: ${seq}\n`}data: ${json}\n\n`);
 const KEEP_ALIVE = encoder.encode(": keep-alive\n\n");
+
+// A chart in a reply: its line there, its saved file, and what it shows.
+export type PostedChart = { line: number; file: string; label: string };
 
 export class Session extends DurableObject<Env> {
 	private readonly sql: SqlStorage;
@@ -502,6 +505,11 @@ export class Session extends DurableObject<Env> {
 		return this.media.response(id, range, preview, download);
 	}
 
+	// A posted link can outlive its session, whose storage is then empty.
+	chart(id: string) {
+		return this.owner() ? this.media.chart(id) : undefined;
+	}
+
 	importHistory(rows: HistoryRow[], guest?: Person & { owner: Person }) {
 		for (const { seq, at, json } of rows) {
 			const event = JSON.parse(json);
@@ -790,16 +798,21 @@ export class Session extends DurableObject<Env> {
 
 	// A follow-up may already be running by the time the parent asks for an answer.
 	reply(number?: number): ThreadReply & { turn: number; queued: number } {
+		const { turn, start, end } = this.span(number);
+		const rows = this.sql.exec<{ json: string }>(`SELECT json FROM events WHERE seq > ? AND seq <= ? AND json_extract(json, '$.type') IN ('result','harness.turn_end') ORDER BY seq DESC`, start, end);
+		const answer = replyOf(rows.toArray().map((row) => JSON.parse(row.json)), { running: turn === this.turn?.n, started: start !== null });
+		return { ...answer, turn, queued: this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM pending").one().n };
+	}
+
+	// The events of one turn, the latest unless given.
+	private span(number?: number) {
 		const latest = this.kv.get<number>("turns") ?? 0;
 		const turn = number ?? latest;
 		const before = (n: number) => this.kv.get<number>(`before:${n}`) ?? this.sql.exec<{ seq: number | null }>(
 			`SELECT max(seq) - 1 AS seq FROM events WHERE json_extract(json, '$.type') = 'harness.user' AND json_extract(json, '$.turn') = ?`, n,
 		).one().seq;
 		const start = turn > 0 && turn <= latest ? before(turn) : null;
-		const end = turn >= latest ? this.lastSeq() : before(turn + 1);
-		const rows = this.sql.exec<{ json: string }>(`SELECT json FROM events WHERE seq > ? AND seq <= ? AND json_extract(json, '$.type') IN ('result','harness.turn_end') ORDER BY seq DESC`, start, end);
-		const answer = replyOf(rows.toArray().map((row) => JSON.parse(row.json)), { running: turn === this.turn?.n, started: start !== null });
-		return { ...answer, turn, queued: this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM pending").one().n };
+		return { turn, start, end: turn >= latest ? this.lastSeq() : before(turn + 1) };
 	}
 
 	async archiveAfterTurn() {
@@ -887,9 +900,28 @@ export class Session extends DurableObject<Env> {
 	}
 
 	// The Slack inbox admits only one mention at a time per thread. The receipt survives a lost send response.
-	slackResult(event: string) {
+	slackResult(event: string): (ReturnType<Session["reply"]> & { charts: PostedChart[] }) | undefined {
 		const slack = this.kv.get<SlackThread & { turn: number }>("slack");
-		if (slack?.event === event) return this.reply(slack.turn);
+		if (slack?.event !== event) return;
+		const answer = this.reply(slack.turn);
+		return { ...answer, charts: answer.state === "done" && answer.reply ? this.charts(slack.turn, answer.reply) : [] };
+	}
+
+	// Where the final reply shows charts. The copies were saved with the messages it was made from.
+	private charts(turn: number, reply: string): PostedChart[] {
+		const { start, end } = this.span(turn);
+		const rows = this.sql.exec<{ json: string }>(`SELECT json FROM events WHERE seq > ? AND seq <= ? AND json_extract(json, '$.type') = 'assistant' AND instr(json, '"chart":true') ORDER BY seq`, start, end).toArray();
+		const saved = new Map<string, { file: string; label: string }>();
+		for (const row of rows) for (const block of JSON.parse(row.json).message.content) {
+			const lines = String(block.text ?? "").split(/\r?\n/);
+			for (const file of block.attachments ?? []) if (file.chart) saved.set(lines[file.line].trim(), { file: file.id, label: file.label });
+		}
+		if (!saved.size) return [];
+		const lines = reply.split(/\r?\n/);
+		return references(reply).flatMap(({ line }) => {
+			const found = saved.get(lines[line].trim());
+			return found ? [{ line, ...found }] : [];
+		});
 	}
 
 	// The project shell can neither choose the destination nor publish an extra reply on a Slack turn.

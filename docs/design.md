@@ -76,6 +76,16 @@ Schedules are read on a calendar, and the calendar is black on white. It uses th
 - Times are 24-hour. A timezone is named only when it is not the person's own.
 - **The Mac app draws the same calendar** (`macos/TinyHarness/Places/SchedulesPlace.swift`), in the window's main column, so Back returns from a run to the month. It becomes the list when the month would have less than 644 points. The choice of view, the project shown, and New Schedule are in the window's toolbar.
 
+## Charts
+
+`tiny chart` draws every chart the same way, for a picture and for the page that explores it (`public/chart.js` and `public/chart.css`).
+
+- **In a chart the colors only tell series apart**, in a fixed order: blue, red, yellow, ink, then quieter ones. It is the one place where the primaries carry no other meaning, because the data is the subject. A chart with one series is blue.
+- **Flat and square.** No gradients, rounded bars, shadows or frames. Hairlines mark the values, a darker one marks zero, and bars and areas always start there.
+- **The title says what the chart shows**, and a ranking has its values beside its bars.
+- **Explore stands in quiet words by Save.** The picture itself opens the same page.
+- A picture is always drawn by day, since it travels. The page follows the device.
+
 ## Threads
 
 A session's agent can start threads: sessions of their own that work at the same time. They are sessions, so they look like sessions.
