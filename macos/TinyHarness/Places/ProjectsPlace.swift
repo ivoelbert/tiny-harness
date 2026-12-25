@@ -150,8 +150,8 @@ struct ProjectPlace: View {
 					PaperList(items: rows) { row in
 						Button { app.open(row.id) } label: {
 							HStack(spacing: 10) {
+								WorkMark(busy: row.running)
 								Text(Words.title(row.title)).font(.ui(14)).lineLimit(1)
-								if row.running { Morph(size: 10) }
 								Spacer(minLength: 12)
 								Text(app.hasDraft(row.id) ? "Draft" : day(row.updatedAt)).font(.ui(12)).foregroundStyle(Th.ink3)
 								OriginMark(row: row)

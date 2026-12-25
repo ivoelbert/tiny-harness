@@ -51,8 +51,19 @@ struct PersonMark: View {
 	}
 }
 
-// The end of a session's row in the list: when a run started, whether the session is at work or holds a draft, its
-// origin, and whose it is. Those two come last, so they stay in place while the running shape comes and goes.
+// The start of a session's row: the running shape while it is at work. The place is kept when it is not, so the name
+// stays where it is as work comes and goes.
+struct WorkMark: View {
+	let busy: Bool
+
+	var body: some View {
+		Color.clear.frame(width: 10, height: 10)
+			.overlay { if busy { Morph(size: 10).accessibilityLabel("Working").accessibilityHidden(false) } }
+	}
+}
+
+// The end of a session's row in the list: when a run started, whether the session holds a draft, its origin, and whose
+// it is.
 struct SessionState: View {
 	@Environment(AppModel.self) private var app
 	let row: SessionRow
@@ -60,9 +71,7 @@ struct SessionState: View {
 
 	var body: some View {
 		if row.scheduleId != nil { Text(Times.brief(row.createdAt)).font(.caption).monospacedDigit().foregroundStyle(.secondary).fixedSize() }
-		if busy {
-			Morph(size: 10).accessibilityLabel("Working").accessibilityHidden(false)
-		} else if app.hasDraft(row.id) {
+		if !busy, app.hasDraft(row.id) {
 			Text("Draft").font(.caption).foregroundStyle(.secondary)
 		}
 		OriginMark(row: row)

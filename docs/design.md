@@ -103,7 +103,7 @@ A session's agent can start threads: sessions of their own that work at the same
 Every session is listed in its project, in the order they started, whoever started it. A row never moves because someone replied to it or kept it.
 
 - **A grey mark at the end of the row names the origin**: a calendar for a schedule's run, Slack's own mark for a Slack thread. The person's sessions have none, because theirs is the usual case. The mark is grey, since an origin is neither the person, the agent at work, nor something that acts.
-- **The mark is last, after the running shape**, so it holds its column while the shape comes and goes. It stays when the session is kept.
+- **The running shape is first, before the name**, whatever started the session, so one glance down the left edge finds what is at work. Its place is kept when nothing runs, so the name never moves. The time, a draft and the marks stay at the end of the row, and the origin stays when the session is kept.
 - **A coworker's session ends in their initial**, in a small grey circle (`.person-mark`, `PersonMark`). It is grey because blue is the person reading. Their shared sessions stand among one's own, in the same order. In a conversation, someone else's message has their name under it.
 - **A run also shows when it started**, because the runs of one schedule share a name: the time today, the date before that.
 - **What goes by itself says so** in the row's tooltip and over the composer, beside Keep session.

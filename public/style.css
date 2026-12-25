@@ -295,13 +295,14 @@ input:read-only { color: var(--ink-2); }
 .session-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .session-title.renamed, #title.renamed { animation: fade 0.5s var(--ease); }
 .session-title.renaming { overflow: visible; }
+/* The place at the start of every session's row where the running shape shows. */
+.work-mark { display: grid; flex: none; width: 10px; height: 10px; }
 /* What started a session when the person did not, in grey: a calendar for a schedule's run, and Slack's own mark. */
 .origin-mark { display: grid; flex: none; color: var(--ink-3); }
 .origin-mark .icon { width: 13px; height: 13px; }
 /* Whose a coworker's session or schedule is: their initial, in the grey of the other marks. */
 .person-mark { display: grid; place-items: center; width: 16px; height: 16px; margin-right: -1px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 11%, transparent); font: 600 9.5px/1 var(--sans); color: var(--ink-2); }
 .run-time { flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--ink-3); }
-.session .morph { margin-right: 2px; }
 /* A session's threads sit under it, set in. The button at the end of its row counts and folds them. */
 .family-head { position: relative; }
 .family-head > .session { padding-right: 48px; }
