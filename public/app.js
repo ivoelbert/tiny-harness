@@ -13,7 +13,7 @@ import { enabledServers, loadSessionServers, renderSessionMcp, openConnections }
 import { openChannels } from "./channels.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
 import { peopleHooks } from "./people.js";
-import { scheduleHooks, setSchedules, openCalendar, calendarPath, originMark, personMark, originText, runTime, timezone, refreshScheduleModels } from "./schedules.js";
+import { scheduleHooks, setSchedules, openCalendar, calendarPath, originMark, workMark, personMark, originText, runTime, timezone, refreshScheduleModels } from "./schedules.js";
 import { hooks, blankSession, show, mount, readingPosition, loader, pictureButton, showUserMessage, setRunning, paintRunning, setLive, setStatus, updateAct, stopTimer } from "./transcript.js";
 
 state.current = blankSession(null);
@@ -582,12 +582,10 @@ function sessionLink(session, open, busy = session.running) {
 	link.title = [name, session.owner && `${session.owner.name}’s session`, originText(session)].filter(Boolean).join("\n");
 	if (session.id === open) link.setAttribute("aria-current", "page");
 	const title = el("span", `session-title${session.id === renamed ? " renamed" : ""}`, name);
-	link.append(title);
+	link.append(workMark(busy), title);
 	if (session.scheduleId) link.append(el("span", "run-time", runTime(session.createdAt)));
-	if (busy) link.append(el("span", "morph small"));
-	else if (hasDraft(session)) link.append(el("span", "draft", "Draft"));
-	// The marks come last, so they stay in their column while the running shape comes and goes. A thread's
-	// session already says whose it is.
+	if (!busy && hasDraft(session)) link.append(el("span", "draft", "Draft"));
+	// A thread's session already says whose it is.
 	for (const mark of [originMark(session), !session.parentId && personMark(session)]) if (mark) link.append(mark);
 	link.addEventListener("contextmenu", (event) => openContextMenu(event, link, session.id));
 	link.addEventListener("click", (event) => {

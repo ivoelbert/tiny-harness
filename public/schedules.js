@@ -35,6 +35,12 @@ const projectName = (id) => (id ? state.projects.find((project) => project.id ==
 export const runDetail = (session) => [whenText(session.createdAt), projectName(session.projectId)].filter(Boolean).join(" · ");
 // Runs of one schedule share a name, so the list tells them apart by the time today and by the day before that.
 export const runTime = (ms) => dayKey(new Date(ms)) === dayKey(new Date()) ? clock(ms) : new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+// The start of a session's row, which is kept for the running shape, so the name stays where it is as work comes and goes.
+export function workMark(busy) {
+	const mark = el("span", "work-mark");
+	if (busy) mark.append(el("span", "morph small"));
+	return mark;
+}
 export function originMark(session) {
 	const origin = originOf(session);
 	if (!origin) return null;

@@ -168,6 +168,7 @@ private struct SessionLine: View {
 
 	var body: some View {
 		GoRow(chevron: chevron) { app.open(row.id) } title: {
+			WorkMark(busy: busy)
 			SessionName(row: row)
 		} detail: {
 			SessionState(row: row, busy: busy)

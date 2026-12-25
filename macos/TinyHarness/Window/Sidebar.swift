@@ -226,6 +226,7 @@ private struct SessionLabel: View {
 
 	var body: some View {
 		HStack(spacing: 6) {
+			WorkMark(busy: busy)
 			if app.renaming == row.id {
 				RenameField(row: row)
 			} else {

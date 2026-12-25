@@ -5,7 +5,7 @@ import { enabledServers, openConnections, startOAuth, titleOf } from "./connecti
 import { openChannels } from "./channels.js";
 import { openSecrets } from "./secrets.js";
 import { openPeople } from "./people.js";
-import { originMark, personMark, runDetail } from "./schedules.js";
+import { originMark, workMark, personMark, runDetail } from "./schedules.js";
 
 export const projectHooks = {};
 const unfiled = { id: null, name: "No project" };
@@ -78,7 +78,7 @@ export function showProjects(project = null) {
 				library.close();
 				projectHooks.open(session.id);
 			});
-			if (session.running) item.prepend(el("span", "morph small"));
+			item.prepend(workMark(session.running));
 			for (const mark of [originMark(session), personMark(session)]) if (mark) item.append(mark);
 			list.append(item);
 		}
