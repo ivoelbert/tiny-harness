@@ -4,7 +4,7 @@
 // transcript.js (drawing one session). This one ties them together.
 import { dictation } from "./dictation.js";
 import { api, onSignedOut, startup, loadSessions } from "./api.js";
-import { state, listed, hostOf, isTeam, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey, startingModel } from "./state.js";
+import { state, listed, hostOf, isTeam, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey, startingModel, avatarPath } from "./state.js";
 import { openInvitations } from "./invitations.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, titleText, plural } from "./ui.js";
 import { openSettings } from "./settings.js";
@@ -271,7 +271,7 @@ function renderAccount() {
 			img.hidden = false;
 			img.dataset.loaded = "1";
 		};
-		img.src = "/auth/avatar";
+		img.src = avatarPath(profile);
 	}
 	renderPlans();
 	$("settings-plans").textContent = providers().filter(connected).map(({ name }) => name).join(", ") || "None connected";

@@ -70,6 +70,9 @@ export function sessionListing(sessions, projects, open) {
 	return { groups: [...groups.values(), unfiled].filter(group => group.rows.length), threads, archived };
 }
 
+// A browser keeps pictures by address. Naming the picture keeps one account's photo from showing for the next.
+export const avatarPath = (profile) => `/auth/avatar?${new URLSearchParams({ of: profile.avatar })}`;
+
 // /me lists eligible plans in picker order, whether or not they're connected. A saved session
 // can only change models within its own plan. Without access its history stays read-only.
 export const providers = () => state.me?.providers ?? [];

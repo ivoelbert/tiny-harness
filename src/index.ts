@@ -147,7 +147,9 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 		const response = await fetch(avatar, { redirect: "manual", cf: { cacheTtl: 86_400 } }).catch(() => undefined);
 		const type = response?.headers.get("content-type") ?? "";
 		if (!response?.ok || !/^image\/(png|jpeg|gif|webp)$/.test(type)) return new Response(null, { status: 404 });
-		return new Response(response.body, { headers: { "content-type": type, "cache-control": "private, max-age=86400" } });
+		// The page names the picture it wants, so a browser may keep that one. The bare address, which the apps use,
+		// answers for whoever is signed in, so nothing may keep it for the next person.
+		return new Response(response.body, { headers: { "content-type": type, "cache-control": url.searchParams.get("of") === avatar ? "private, max-age=86400" : "no-store" } });
 	}
 	// The Mac app trades the grant its sign-in ended with, and the verifier only it holds, for that sign-in.
 	if (step === "native" && sub === "token" && request.method === "POST") {
