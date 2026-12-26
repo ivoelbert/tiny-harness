@@ -5,6 +5,7 @@ import SwiftUI
 struct ConnectionsSheet: View {
 	@Environment(AppModel.self) private var app
 	@Environment(\.dismiss) private var dismiss
+	@Environment(\.isPage) private var isPage
 	let projectId: String?
 	var target: String? = nil
 	var completed: (() -> Void)? = nil
@@ -20,8 +21,8 @@ struct ConnectionsSheet: View {
 	@State private var incomplete = false
 	@State private var presence = Presence()
 
-	// Whether the sheet is still open, for work that ends after it closed. The sheet can stand over the window, over
-	// Settings, or over a card in a session, so AppModel.sheet does not say.
+	// Whether the sheet is still open, for work that ends after it closed. It can also be a page of
+	// Settings, or the sheet of a card in a session, so AppModel.sheet does not say.
 	private final class Presence { var open = true }
 
 	private var project: Project? { app.projects.first { $0.id == projectId } }
@@ -31,7 +32,7 @@ struct ConnectionsSheet: View {
 
 	var body: some View {
 		SheetPage(
-			title: project.map { "\($0.name) Connections" } ?? "Account Connections",
+			title: project.map { "\($0.name) Connections" } ?? (isPage ? "Connections" : "Account Connections"),
 			lede: project == nil
 				? "Sessions without a project use these services. Your GitHub account also lets you pick and clone repositories."
 				: project?.isTeam == true
@@ -62,7 +63,7 @@ struct ConnectionsSheet: View {
 				}
 			}
 		}
-		.toolbar {
+		.sheetBar {
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}
 		.onAppear { presence.open = true }

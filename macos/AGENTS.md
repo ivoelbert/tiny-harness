@@ -30,6 +30,8 @@ Each of these cost a debugging session. They were checked on macOS 26.3.
 - `.onSubmit(of: .search)` never fires for a `.searchable` field placed in the sidebar. `FindField` in `Window/Sidebar.swift` holds an `NSSearchField` for that reason.
 - A view created in the same update as a focus request does not see the request. Resign the old first responder instead, and let the new view take the keyboard when it enters the window, as `ComposerText` does.
 - `.accessibilityIdentifier` on a stack replaces the identifiers of the views inside it. Set identifiers on the control itself.
+- A `Settings` scene centers its toolbar under the title and ignores `.windowToolbarStyle`. `UnifiedToolbar` in `TinyHarnessApp.swift` sets the style on the window. Its Back button is always there, disabled on the first page, because a toolbar that comes and goes changes the window's height.
+- `.listRowBackground(.clear)` does nothing in a grouped `Form`. Put what should have no box in a section's footer or a `.safeAreaBar`.
 - Bars above and below a list are `.safeAreaBar`, not `.safeAreaInset`, or rows show through them.
 
 When SwiftUI cannot do what the Mac does, wrap the AppKit control (`NSSearchField`, `NSTextView`) in an `NSViewRepresentable`. Do not rebuild the control from shapes and gestures.
@@ -53,10 +55,10 @@ A place or a sheet is written once and must read well in a window 1180 points wi
 - `Th.text`, `Th.textLine`, `Th.messageLine`, `Th.code`, and `Th.codeLine` for what people read, which is 14 points on the Mac and 16 on the iPhone, and `Th.row`, `Th.listRow`, and `Th.chip` for the height of what acts, which is 44 points under a finger. A view that writes `34` for a row's height is right on one of the two.
 - `NativeColor`, `NativeFont`, `NativeImage`, `Th.Native`, `Fonts.native`, and `Clipboard` for what the text views take. `ProseText` and `ComposerText` are an `NSTextView` on the Mac and a `UITextView` on the iPhone behind one name.
 - In `Design/Controls.swift`: `.barless()`, `.paperBar()`, `.sheetLink()`, `.pointingHand()`, `.focusShape()`, `.dismissingKeyboard()`, and `ScrollReach`.
-- In `Sheets/SheetParts.swift`: `SheetStack` around every sheet, also one opened over another; `SheetField` for a text field of a form; `.typedExactly()` for a field a machine reads; and the placement `.sheetAside` for a sheet's third button.
+- In `Sheets/SheetParts.swift`: `SheetStack` around every sheet, also one opened over another; `.sheetBar` and `PageActions` for content that is a sheet in one place and a page of Settings in another (`isPage`), where Back takes the place of Done and Cancel; `SheetField` for a text field of a form; `.typedExactly()` for a field a machine reads; and the placement `.sheetAside` for a sheet's third button.
 - `ViewThatFits` when a row of controls should stack on a phone, as a project's page does.
 
-The iPhone has no window to move around in, so its stack of screens follows the model. Anything that goes somewhere calls `app.open`, `app.show`, or `app.showSchedules`, each of which counts in `AppModel.moves`, and `Shell.pushed` in `Phone/PhoneApp.swift` puts the model's place on top. Do not push a screen any other way, and do not use `NavigationLink`.
+The iPhone has no window to move around in, so its stack of screens follows the model. Anything that goes somewhere calls `app.open`, `app.show`, or `app.showSchedules`, each of which counts in `AppModel.moves`, and `Shell.pushed` in `Phone/PhoneApp.swift` puts the model's place on top. Do not push a screen any other way, and do not use `NavigationLink`. Pages inside a sheet or the Mac's Settings window are the exception: a row there is a `NavigationLink(value:)` with a `Sheet`, and `.leadsToPages()` shows it.
 
 What the iPhone gets wrong, each checked on iOS 26.1:
 
@@ -86,7 +88,7 @@ These environment variables put the demo in any state without clicking to it:
 - `TH_DEMO_STATE`: `signed-out`, `no-claude`, `claude-ended`, or `empty` (an account with nothing in it), separated by commas.
 - `TH_DEMO_OPEN`: a session id from `Fixtures/sessions.json`, such as `s-flaky` (every kind of item, with threads), `s-long` (349 events, for scrolling and performance), or `s-long-title`.
 - `TH_DEMO_PLACE`: `schedules`, `projects`, or `project`.
-- `TH_DEMO_SHEET`: `claude`, `preferences` (the iPhone's Settings), `settings`, `connections`, `project-connections`, `project`, `new-project`, `schedule`, or `new-schedule`.
+- `TH_DEMO_SHEET`: `claude`, `preferences` (Settings), `plans`, `billing`, and `invitations` (its pages, which the Mac opens in its Settings window), `settings`, `connections`, `project-connections`, `project`, `new-project`, `schedule`, or `new-schedule`.
 - `TH_DEMO_UNFOLD=1` opens each run of steps, and `TH_DEMO_SAY` sends a message, such as `slow`.
 - `TH_DEMO_APPEARANCE`: `light` or `dark`. On the Mac, `TH_DEMO_WINDOW` is a size such as `760x620`, and `TH_DEMO_UPDATE=1` offers an update. On the iPhone, `TH_DEMO_NEW` starts in a new session, in the project whose id it holds; started this way with the simulator set to dark, the bar over it stays light, which a new session reached by a tap does not do.
 - `TH_DEMO_FRAMES=1` prints a line a second to stderr such as `frames 1797425000 shown 58 missed 2 worst 34ms busiest 21ms`: the frames shown and missed, the longest gap between two frames, and the longest the main thread worked without rest. A path, such as `TH_DEMO_FRAMES=/tmp/frames.log`, writes the lines to that file, which is how to read them from the iPhone app in a simulator.

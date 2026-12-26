@@ -858,9 +858,33 @@ dialog:not([open])::backdrop { opacity: 0; }
 #confirm-text { overflow-wrap: anywhere; }
 
 /* Keep one sheet and one scrim in view when opening a plan from the list or a scheduled run. */
-#plans:has(~ #plan[open]), #plan[open] ~ #schedule, #plan:has(~ #confirm[open]) { opacity: 0; }
-#plans[open] ~ #plan::backdrop, #plan:has(~ #schedule[open])::backdrop, #plan[open] ~ #confirm::backdrop { background: none; }
-#settings .sheet-head { padding-bottom: 0; }
+#plan[open] ~ #schedule, #plan:not(.page):has(~ #confirm[open]) { opacity: 0; }
+#plan:has(~ #schedule[open])::backdrop, #plan:not(.page)[open] ~ #confirm::backdrop { background: none; }
+
+/* Settings and its pages are one dialog to look at: every page stands exactly over the one it came from, in the same
+   frame, and only its words move. Closing a page shows the one below at once. Closing all of Settings fades the page. */
+#settings, dialog.page { width: min(480px, calc(100vw - 32px)); height: min(552px, calc(100dvh - 48px)); max-height: none; }
+dialog.page:not(.leaving) { transition: none; box-shadow: none; }
+dialog.page::backdrop { background: none; }
+dialog.covered { opacity: 0; transition: none; }
+.page[open] > * { animation: page-in 0.22s var(--ease-out); }
+@keyframes page-in { from { opacity: 0; transform: translateX(10px); } }
+.back { display: none; }
+.page .back { display: inline-grid; }
+.page :is(.sheet-head, .plan-top) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0 6px; }
+.page .sheet-head { padding: 14px 14px 12px; }
+.page .plan-top { margin-bottom: 14px; }
+.page .sheet-pad { flex: 1; padding: 14px 24px 18px; }
+.page .plan-top { margin-inline: -10px; }
+.page :is(.sheet-head, .plan-top) .icon-btn { margin: 0; }
+.page .sheet-head > div { display: contents; }
+.page .sheet-head h2 { margin: 0; }
+.page .sheet-head .sheet-lede { grid-column: 1 / -1; grid-row: 2; margin: 8px 10px 0; }
+.page .sheet-body { flex: 1; }
+.page:is(#spending, #invitations, #mcp) .sheet-body { padding-inline: 24px; }
+.page .sheet-actions :is([data-close], .grow) { display: none; }
+#settings .sheet-head { align-items: center; padding: 14px 14px 0 24px; }
+#settings .sheet-head h2, #settings .sheet-head .icon-btn { margin: 0; }
 #settings .sheet-body { padding: 0 12px 14px; }
 #settings h3 { margin: 18px 12px 4px; font-size: 11.5px; font-weight: 600; color: var(--ink-3); }
 .setting { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 6px 12px; border-radius: var(--r-control); font-size: 13px; }
@@ -932,9 +956,7 @@ button.setting:active { background: var(--fill-strong); }
 
 /* Shared infrastructure spending. */
 #spending-title { margin: 0; }
-#spending { height: 610px; }
 #billing .sub { margin: 0 0 12px; }
-#spending:has(.namespace-usage) { height: 790px; }
 .namespace-usage { border-top: var(--hair); padding-top: 16px; }
 .namespace-usage h3 { margin: 0 0 4px; }
 .namespace-usage a { display: inline-block; margin-top: 8px; }

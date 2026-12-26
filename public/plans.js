@@ -1,7 +1,8 @@
 // The account's AI providers. Each CLI handles its own sign-in, outside the session.
 import { api } from "./api.js";
 import { state, providers, planFor, connected, hasDraft, usageKey, usagePlan, usageWindows } from "./state.js";
-import { $, el, icon, confirmAction, plural, timeOf } from "./ui.js";
+import { openSettings } from "./settings.js";
+import { $, el, icon, confirmAction, plural, timeOf, showPage } from "./ui.js";
 
 export const planHooks = { refresh: () => {}, changed: () => {} };
 const byId = id => providers().find(plan => plan.id === id);
@@ -25,6 +26,12 @@ const PROMPTS = {
 	},
 };
 
+// All the providers are a page of Settings, also when the welcome opens them.
+export function openPlans() {
+	if (!$("settings").open) openSettings();
+	showPage($("plans"));
+}
+
 // The welcome and sidebar follow the selected model, not whichever plan was connected last.
 export function renderPlan() {
 	const plan = state.view === "session" && planFor(state.current.model);
@@ -46,7 +53,7 @@ export function renderPlan() {
 		$("connect-plan-title").textContent = "Connect a plan";
 		$("connect-plan-text").textContent = "Use your own plan to run sessions on all your devices.";
 		button.textContent = "Connect";
-		button.onclick = () => $("plans").showModal();
+		button.onclick = openPlans;
 		return;
 	}
 	const ended = state.me[id]?.state === "ended";
@@ -122,6 +129,9 @@ export function recordUsage(event, model) {
 	localStorage.setItem(key, JSON.stringify({ connectedAt, at, unifiedWindows: event.rate_limit_info.unifiedWindows }));
 	if (dialog.open && provider === plan.id) renderUsage(plan, windows);
 }
+
+// A page of Settings has Back instead of Done.
+const focusDone = () => (dialog.classList.contains("page") ? dialog.querySelector("[data-back]") : $("plan-done").querySelector(".btn-primary")).focus();
 
 function renderUsage(plan, windows) {
 	const usage = $("usage");
@@ -296,7 +306,7 @@ async function prepareClaude(current, checking = false) {
 		state.me.claude = step.claude;
 		planHooks.changed();
 		showState(true);
-		$("plan-done").querySelector(".btn-primary").focus();
+		focusDone();
 	} else if (checking && step.step === "pending") {
 		claudeTimer = setTimeout(() => prepareClaude(current, true), 1000);
 	} else if (!checking && step.step === "open" && /^[a-f0-9-]{36}$/.test(step.attempt)
@@ -408,7 +418,7 @@ async function prepareCodex(current) {
 		state.me.codex = step.codex;
 		planHooks.changed();
 		showState(true);
-		$("plan-done").querySelector(".btn-primary").focus();
+		focusDone();
 		return;
 	}
 	if (step.step === "device" && typeof step.attempt === "string" && /^[A-Z0-9]{3,6}-[A-Z0-9]{3,6}$/.test(step.code)) {
@@ -467,10 +477,10 @@ export function openPlan(id, onConnected) {
 	const active = connected(plan);
 	const ended = state.me[id]?.state === "ended";
 	showState(active);
-	const title = `${ended ? "reconnect" : "connect"} ${plan.name}`;
+	const title = `${ended ? "Reconnect" : "Connect"} ${plan.name}`;
 	if (active || id === "codex" || id === "claude") {
-		dialog.showModal();
-		if (active) return $("plan-done").querySelector(".btn-primary").focus();
+		showPage(dialog);
+		if (active) return focusDone();
 		if (id === "claude") {
 			$("claude-title").textContent = title;
 			$("claude-forget").hidden = !ended;
@@ -499,7 +509,7 @@ export function openPlan(id, onConnected) {
 		$("plan-retry").textContent = "Reset and start sign-in";
 		$("plan-retry").hidden = false;
 	} else void prepareSignIn();
-	dialog.showModal();
+	showPage(dialog);
 }
 dialog.addEventListener("close", () => {
 	if (dialog.open) return;
@@ -548,7 +558,7 @@ form.addEventListener("submit", async (event) => {
 	codeField.readOnly = false;
 	if (step.step === "connected") {
 		showState(true);
-		$("plan-done").querySelector(".btn-primary").focus();
+		focusDone();
 	} else {
 		if (step.message) $("plan-error").textContent = step.message;
 		else showError(step.reason);

@@ -12,6 +12,8 @@ struct TinyHarnessApp: App {
 	@NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 	@State private var app: AppModel
 	@State private var shell: Shell
+	// The pages open in Settings while its window has the keyboard.
+	@FocusedValue(\.settings) private var settings
 
 	init() {
 		Fonts.register()
@@ -60,12 +62,13 @@ struct TinyHarnessApp: App {
 					.disabled(!signedIn)
 			}
 			CommandGroup(after: .sidebar) {
-				Button("Back") { app.goBack() }
+				// In Settings, Back is the window's own.
+				Button("Back") { if settings != nil { _ = shell.settings.popLast() } else { app.goBack() } }
 					.keyboardShortcut("[")
-					.disabled(!app.canGoBack)
+					.disabled(settings.map(\.isEmpty) ?? !app.canGoBack)
 				Button("Forward") { app.goForward() }
 					.keyboardShortcut("]")
-					.disabled(!app.canGoForward)
+					.disabled(settings != nil || !app.canGoForward)
 				Divider()
 				Button("Projects") { app.show(.projects) }
 					.keyboardShortcut("p", modifiers: [.command, .shift])
@@ -98,12 +101,12 @@ struct TinyHarnessApp: App {
 				}
 			}
 			CommandGroup(after: .appSettings) {
-				Button("AI Providers…") { app.sheet = .plans }
+				Button("AI Providers…") { app.showSettings(.plans) }
 					.disabled(!signedIn)
-				Button("Connections…") { app.sheet = .connections(nil) }
+				Button("Connections…") { app.showSettings(.connections(nil)) }
 					.disabled(!signedIn)
-				if app.me?.billing == true { Button("Spending…") { app.sheet = .billing } }
-				if app.me?.admin == true { Button("Invitations…") { app.sheet = .invitations } }
+				if app.me?.billing == true { Button("Spending…") { app.showSettings(.billing) } }
+				if app.me?.admin == true { Button("Invitations…") { app.showSettings(.invitations) } }
 				Divider()
 				Button("Sign Out") { Task { await app.signOut() } }
 					.disabled(!signedIn)
@@ -137,6 +140,9 @@ final class Shell {
 	var finding = 0
 	var writing = 0
 	var dictationRequest = 0
+	// The pages open in the Settings window over its first, and requests to bring that window up.
+	var settings: [Sheet] = []
+	private(set) var settingsRequest = 0
 	@ObservationIgnored private let defaults: UserDefaults
 
 	init(defaults: UserDefaults) {
@@ -147,6 +153,11 @@ final class Shell {
 	// Set on the app, so the window, its sheets, its menus, and its alerts all follow.
 	func apply() {
 		NSApp.appearance = appearance == "light" ? NSAppearance(named: .aqua) : appearance == "dark" ? NSAppearance(named: .darkAqua) : nil
+	}
+
+	func showSettings(_ page: Sheet?) {
+		settings = page.map { [$0] } ?? []
+		settingsRequest += 1
 	}
 
 	// A new session, ready to be written in.
@@ -164,6 +175,7 @@ extension Launch {
 		Platform.open = { NSWorkspace.shared.open($0) }
 		Platform.anchor = { NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first ?? NSWindow() }
 		Platform.requestAttention = { NSApp.requestUserAttention(.informationalRequest) }
+		Platform.showSettings = { AppDelegate.shell?.showSettings($0) }
 		Platform.confirm = { await Alerts.ask($0) }
 		Platform.report = { Alerts.say($0) }
 	}
@@ -233,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 struct RootView: View {
 	@Environment(AppModel.self) private var app
 	@Environment(Shell.self) private var shell
+	@Environment(\.openSettings) private var openSettings
 
 	var body: some View {
 		Group {
@@ -248,42 +261,56 @@ struct RootView: View {
 			Launch.arrange(app)
 		}
 		.task { await shell.updater.watch() }
+		.onChange(of: shell.settingsRequest) { openSettings() }
 	}
 }
 
-// The app's settings window (⌘,). What the account holds opens over it, and closing that returns here.
+// The app's settings window (⌘,). A row goes to its page, and Back returns, as in System Settings. The window keeps one
+// size, so nothing moves from page to page, and closing it goes back to the first page.
 struct PreferencesView: View {
 	@Environment(AppModel.self) private var app
-	@State private var detail: Sheet?
+	@Environment(Shell.self) private var shell
 
 	var body: some View {
-		Form {
-			DeviceSettings()
-			if app.phase == .signedIn {
-				AccountSettings { detail = $0 }
+		@Bindable var shell = shell
+		NavigationStack(path: $shell.settings) {
+			SheetPage(title: "Settings") {
+				DeviceSettings()
+				if app.phase == .signedIn { AccountSettings() }
+				Section {
+					LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Updater.build))")
+				}
 			}
-			Section {
-				LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Updater.build))")
+			.environment(\.isPage, true)
+			.leadsToPages()
+		}
+		// Always there, so the toolbar has one height and nothing moves when a page opens.
+		.toolbar {
+			ToolbarItem(placement: .navigation) {
+				Button { _ = shell.settings.popLast() } label: { Label("Back", systemImage: "chevron.left") }
+					.disabled(shell.settings.isEmpty)
+					.help("Back")
 			}
 		}
-		.formStyle(.grouped)
-		.frame(width: 440)
-		.fixedSize(horizontal: false, vertical: true)
-		.sheet(item: $detail) { SheetView(sheet: $0) }
-		// Signing out closes the main window's sheet in AppModel. This one belongs to the account too.
-		.onChange(of: app.phase) { if app.phase != .signedIn { detail = nil } }
-		.onReceive(NotificationCenter.default.publisher(for: NSWindow.didResizeNotification)) { note in
-			if let sheet = note.object as? NSWindow { keepOnScreen(sheet) }
-		}
+		.background(UnifiedToolbar())
+		.frame(width: 560, height: 500)
+		.focusedSceneValue(\.settings, shell.settings)
+		// The pages belong to the account.
+		.onChange(of: app.phase) { if app.phase != .signedIn { shell.settings = [] } }
+		.onDisappear { shell.settings = [] }
 	}
+}
 
-	// The system fits a sheet on the screen only as it opens. One that grows later, such as Spending once it has loaded,
-	// could put its buttons behind the Dock, because this window is small and can stand anywhere. So the window moves up.
-	private func keepOnScreen(_ sheet: NSWindow) {
-		guard var window = sheet.sheetParent else { return }
-		while let parent = window.sheetParent { window = parent }
-		guard window.identifier?.rawValue != "main", let screen = window.screen else { return }
-		let hidden = screen.visibleFrame.minY - sheet.frame.minY
-		if hidden > 0 { window.setFrameOrigin(NSPoint(x: window.frame.minX, y: window.frame.minY + hidden)) }
+// The Mac centers a Settings window's toolbar under its title, as for a row of tabs, and `.windowToolbarStyle` does not
+// change that. This puts Back beside the title.
+private struct UnifiedToolbar: NSViewRepresentable {
+	final class Probe: NSView {
+		override func viewDidMoveToWindow() { window?.toolbarStyle = .unified }
 	}
+	func makeNSView(context: Context) -> Probe { Probe() }
+	func updateNSView(_ view: Probe, context: Context) {}
+}
+
+extension FocusedValues {
+	@Entry var settings: [Sheet]?
 }

@@ -1,20 +1,19 @@
 // The app's settings: how it looks and which microphone it uses on this device, and the way to what the account
-// holds. The Mac shows them in its Settings window (TinyHarnessApp.swift) and the iPhone in a sheet.
+// holds. The Mac shows them in its Settings window (TinyHarnessApp.swift) and the iPhone in a sheet. Either is one stack:
+// a row goes to its page, and Back returns.
 import SwiftUI
 
 struct PreferencesSheet: View {
 	@Environment(\.dismiss) private var dismiss
-	@State private var detail: Sheet?
 
 	var body: some View {
 		SheetPage(title: "Settings") {
 			DeviceSettings()
-			AccountSettings { detail = $0 }
+			AccountSettings()
 		}
 		.toolbar {
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}
-		.sheet(item: $detail) { SheetView(sheet: $0) }
 	}
 }
 
@@ -58,15 +57,11 @@ struct DeviceSettings: View {
 
 struct AccountSettings: View {
 	@Environment(AppModel.self) private var app
-	let open: (Sheet) -> Void
 
 	private func row(_ title: String, value: String = "", _ sheet: Sheet) -> some View {
-		LabeledContent {
-			HStack {
-				Text(value).lineLimit(1)
-				Button("Manage…") { open(sheet) }.accessibilityLabel("Manage \(title)")
-			}
-		} label: { Text(title).fixedSize() }
+		NavigationLink(value: sheet) {
+			LabeledContent { Text(value).lineLimit(1) } label: { Text(title).fixedSize() }
+		}
 	}
 
 	var body: some View {

@@ -82,14 +82,37 @@ export function anchorPopover(popover, anchor, align = "start") {
 	});
 }
 
-// A dialog closes from any of its [data-close] buttons, and when the backdrop around it is clicked.
+// Opens a dialog, which is a page of Settings when it opens from there: it stands exactly over Settings with a Back
+// button, so Settings reads as one dialog. Closing a page alone, as Back and Esc do, shows the one it came from.
+export function showPage(dialog) {
+	dialog.classList.remove("leaving");
+	dialog.classList.toggle("page", $("settings").open);
+	dialog.showModal();
+}
+
+// Closes every open dialog. The one on top fades, and those behind it go at once, so none of them shows on the way.
+export function closeDialogs() {
+	const open = [...document.querySelectorAll("dialog[open]")];
+	const top = open.findLast((dialog) => dialog.classList.contains("page"));
+	for (const dialog of open.reverse()) {
+		if (top) dialog.classList.add(dialog === top ? "leaving" : "covered");
+		dialog.close();
+	}
+}
+
+// A dialog closes from any of its [data-close] buttons, and when the backdrop around it is clicked. From a page, both
+// close all of Settings.
+const dismiss = (dialog) => (dialog.classList.contains("page") ? closeDialogs() : dialog.close());
 document.addEventListener("click", (event) => {
-	const closer = event.target.closest?.("dialog [data-close]");
-	if (closer) closer.closest("dialog").close();
+	const button = event.target.closest?.("dialog :is([data-close], [data-back])");
+	if (!button) return;
+	const dialog = button.closest("dialog");
+	if (button.matches("[data-back]")) dialog.close();
+	else dismiss(dialog);
 });
 for (const dialog of document.querySelectorAll("dialog")) {
 	dialog.addEventListener("click", (event) => {
-		if (event.target === dialog) dialog.close();
+		if (event.target === dialog) dismiss(dialog);
 	});
 }
 

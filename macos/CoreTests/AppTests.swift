@@ -902,6 +902,24 @@ final class AppTests: XCTestCase {
 		XCTAssertTrue(reported.isEmpty)
 	}
 
+	func testSettingsOpenInTheirWindowOrInASheetWithoutOne() async {
+		let app = await TestApp.make()
+		let show = Platform.showSettings
+		defer { Platform.showSettings = show }
+		Platform.showSettings = nil
+		app.showSettings()
+		XCTAssertEqual(app.sheet, .preferences)
+		app.showSettings(.plans)
+		XCTAssertEqual(app.sheet, .plans)
+		app.sheet = nil
+		var shown: [Sheet?] = []
+		Platform.showSettings = { shown.append($0) }
+		app.showSettings()
+		app.showSettings(.billing)
+		XCTAssertEqual(shown, [nil, .billing])
+		XCTAssertNil(app.sheet)
+	}
+
 	func testDisconnectingOnePlanKeepsTheProviderListOpen() async {
 		let app = await TestApp.make(["gemini", "no-codex"])
 		app.sheet = .plans

@@ -816,6 +816,11 @@ final class AppModel {
 		}
 	}
 
+	// Opens a page of Settings, or Settings itself.
+	func showSettings(_ page: Sheet? = nil) {
+		if let show = Platform.showSettings { show(page) } else { sheet = page ?? .preferences }
+	}
+
 	func planEnded(_ plan: Plan) {
 		me?[plan]?.state = "ended"
 		sheet = .plan(plan)
