@@ -16,7 +16,7 @@ The first Mac app drew everything itself: its own title bar, sidebar, dialogs, m
 | Alerts | `NSAlert` attached to the window | Every question before something that cannot be undone, and every failure of something the person asked for. |
 | Menus | The menu bar, context menus, and toolbar menus | Everything in the window is also in the menu bar, with its shortcut. |
 | Popovers | The system popover | It places itself, points at its control, and closes on Esc or a click elsewhere. What is inside it is paper. |
-| Settings | A Settings scene, opened with ⌘, | Appearance, the microphone, and the way to what the account holds: AI Providers, Connections, Spending, and Invitations. Each is a page of the window with Back beside its name, and the window keeps its size from page to page. The items for them in the app menu open the window at that page. The iPhone shows the same settings in a sheet that pushes the same pages. |
+| Settings | A Settings scene, opened with ⌘, | A sidebar of pages, as in System Settings: General, which has the appearance, the microphone, and the account, then AI Providers, Connections, Spending, and Invitations. The window keeps its size from page to page. The items for them in the app menu open the window at that page. The iPhone shows the same settings in a sheet, where a row goes to its page and Back returns. |
 
 Nothing in this table takes a custom font, color, corner, or button style. If a system control looks wrong next to the paper, the answer is not to restyle it.
 
@@ -45,7 +45,7 @@ These are decisions, not gaps. Do not "fix" them toward the page.
 
 - **Dialogs are sheets**, and their headings are in title case, as the system's are. The page's are in sentence case.
 - **A sheet's confirming button is the system's default button**, in the person's blue, which the page copies. Red stays on paper, for the one action of a place, such as New session on a project's page or Start schedule on a proposal.
-- **Settings never opens a sheet over a sheet.** Looking around is going to a page and back. Only a question before something that cannot be undone, such as Disconnect, stands on top, as an alert. The same panel opened from a session, such as Connect Claude, is one sheet with its own buttons.
+- **Settings never opens a sheet over a sheet.** Looking around is choosing a page, and a page shows all it has: a plan's usage and Disconnect are on AI Providers, not a level deeper, so the window needs no Back. One sheet is for a short task that is finished or cancelled, such as Connect Claude, here or from a session. A question before something that cannot be undone, such as Disconnect, is an alert.
 - **A picture opens in a sheet**, whole and as large as the window allows (`Sheets/PictureSheet.swift`). A click or a pinch zooms, a drag moves it, and Done, Esc, or a click beside the sheet closes it. It is not Quick Look, whose panel is a window of its own and reads as another app. The iPhone keeps Quick Look, which opens inside the app there.
 - **There are no toasts.** A failure is an alert, or a line in the sheet that is open. A success shows in the interface itself: the row appears, the switch moves.
 - **Find is the field at the top of the sidebar**, not a dialog. ⌘K puts the keyboard there, the list shows the matches as you type, Return opens the first, and the down arrow walks into them.
@@ -68,7 +68,7 @@ The composer's placeholder stands on the line the typed text takes: both center 
 A person can do everything without the pointer. These hold in every state:
 
 - ⌘N starts a new session with the keyboard in the composer. Return sends, and Shift-Return starts a new line. ⌘. stops a turn.
-- ⌘K finds. ⌘[ and ⌘] go back and forward, and in Settings ⌘[ leaves a page. ⇧⌘P shows projects, and ⇧⌘S shows schedules.
+- ⌘K finds. ⌘[ and ⌘] go back and forward. ⇧⌘P shows projects, and ⇧⌘S shows schedules.
 - In the sidebar, the arrows walk the sessions and open each one passed, and Return goes on to write in the one selected.
 - A sheet that has a field opens with the keyboard in it. Return confirms, and Esc closes.
 

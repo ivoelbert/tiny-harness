@@ -1,6 +1,6 @@
 // The app's settings: how it looks and which microphone it uses on this device, and the way to what the account
-// holds. The Mac shows them in its Settings window (TinyHarnessApp.swift) and the iPhone in a sheet. Either is one stack:
-// a row goes to its page, and Back returns.
+// holds. The iPhone shows them in a sheet, where a row goes to its page and Back returns. The Mac has a window with the
+// pages in a sidebar (TinyHarnessApp.swift).
 import SwiftUI
 
 struct PreferencesSheet: View {

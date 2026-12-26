@@ -30,7 +30,7 @@ Each of these cost a debugging session. They were checked on macOS 26.3.
 - `.onSubmit(of: .search)` never fires for a `.searchable` field placed in the sidebar. `FindField` in `Window/Sidebar.swift` holds an `NSSearchField` for that reason.
 - A view created in the same update as a focus request does not see the request. Resign the old first responder instead, and let the new view take the keyboard when it enters the window, as `ComposerText` does.
 - `.accessibilityIdentifier` on a stack replaces the identifiers of the views inside it. Set identifiers on the control itself.
-- A `Settings` scene centers its toolbar under the title and ignores `.windowToolbarStyle`. `UnifiedToolbar` in `TinyHarnessApp.swift` sets the style on the window. Its Back button is always there, disabled on the first page, because a toolbar that comes and goes changes the window's height.
+- A `Settings` scene centers its title as for a row of tabs and ignores `.windowToolbarStyle`. `SidebarWindow` in `TinyHarnessApp.swift` gives it the frame of a window with a sidebar. The toolbar's background draws a line under the name whatever `.scrollEdgeEffectStyle` says, so a page shows it only once it has scrolled. `dismiss()` in a page of that window closes the window.
 - `.listRowBackground(.clear)` does nothing in a grouped `Form`. Put what should have no box in a section's footer or a `.safeAreaBar`.
 - Bars above and below a list are `.safeAreaBar`, not `.safeAreaInset`, or rows show through them.
 
@@ -55,10 +55,10 @@ A place or a sheet is written once and must read well in a window 1180 points wi
 - `Th.text`, `Th.textLine`, `Th.messageLine`, `Th.code`, and `Th.codeLine` for what people read, which is 14 points on the Mac and 16 on the iPhone, and `Th.row`, `Th.listRow`, and `Th.chip` for the height of what acts, which is 44 points under a finger. A view that writes `34` for a row's height is right on one of the two.
 - `NativeColor`, `NativeFont`, `NativeImage`, `Th.Native`, `Fonts.native`, and `Clipboard` for what the text views take. `ProseText` and `ComposerText` are an `NSTextView` on the Mac and a `UITextView` on the iPhone behind one name.
 - In `Design/Controls.swift`: `.barless()`, `.paperBar()`, `.sheetLink()`, `.pointingHand()`, `.focusShape()`, `.dismissingKeyboard()`, and `ScrollReach`.
-- In `Sheets/SheetParts.swift`: `SheetStack` around every sheet, also one opened over another; `.sheetBar` and `PageActions` for content that is a sheet in one place and a page of Settings in another (`isPage`), where Back takes the place of Done and Cancel; `SheetField` for a text field of a form; `.typedExactly()` for a field a machine reads; and the placement `.sheetAside` for a sheet's third button.
+- In `Sheets/SheetParts.swift`: `SheetStack` around every sheet, also one opened over another; `.sheetBar` and `PageActions` for content that is a sheet in one place and a page of Settings in another (`isPage`), which has no Done or Cancel; `SheetField` for a text field of a form; `.typedExactly()` for a field a machine reads; and the placement `.sheetAside` for a sheet's third button.
 - `ViewThatFits` when a row of controls should stack on a phone, as a project's page does.
 
-The iPhone has no window to move around in, so its stack of screens follows the model. Anything that goes somewhere calls `app.open`, `app.show`, or `app.showSchedules`, each of which counts in `AppModel.moves`, and `Shell.pushed` in `Phone/PhoneApp.swift` puts the model's place on top. Do not push a screen any other way, and do not use `NavigationLink`. Pages inside a sheet or the Mac's Settings window are the exception: a row there is a `NavigationLink(value:)` with a `Sheet`, and `.leadsToPages()` shows it.
+The iPhone has no window to move around in, so its stack of screens follows the model. Anything that goes somewhere calls `app.open`, `app.show`, or `app.showSchedules`, each of which counts in `AppModel.moves`, and `Shell.pushed` in `Phone/PhoneApp.swift` puts the model's place on top. Do not push a screen any other way, and do not use `NavigationLink`. Pages inside a sheet are the exception: a row there is a `NavigationLink(value:)` with a `Sheet`, and `.leadsToPages()` shows it.
 
 What the iPhone gets wrong, each checked on iOS 26.1:
 
