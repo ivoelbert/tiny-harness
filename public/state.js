@@ -137,3 +137,26 @@ export function usageWindows(plan, info) {
 		return Number.isFinite(used) ? [{ label, percent: Math.round(used * 100) }] : [];
 	});
 }
+
+// ---- Getting ready ----
+
+// Connected means signed in, given a token of the person's own, or a server that asked for neither.
+export const serviceConnected = (server) => !!server && !!(server.oauth.signedIn || server.headerNames?.length || server.oauth.open);
+
+// What a person connects before work in a project goes well, in the order it matters. `done` is undefined until the
+// project's own connections are known. Without a project, GitHub is how the first one finds its repository.
+export function readySteps(project, { planned, account, servers }) {
+	const steps = [{ name: "plan", done: planned, required: true }];
+	const github = account?.find((server) => server.name === "github");
+	if (github && (github.oauth.signedIn || github.builtin?.ready) && (!project || project.repo)) {
+		const separate = !project?.accountCheckout && servers?.find((server) => server.name === "github")?.account === "separate";
+		// A private repository can't be cloned without it.
+		steps.push({ name: "github", done: github.oauth.signedIn || separate, required: !!project?.accountCheckout });
+	}
+	for (const { name, title, url } of project?.suggested ?? []) {
+		const server = servers?.find((item) => item.name === name);
+		if (server?.builtin && !server.builtin.ready && !server.oauth.signedIn) continue;
+		steps.push({ name, title, url, done: servers ? serviceConnected(server) : undefined, required: false });
+	}
+	return steps;
+}

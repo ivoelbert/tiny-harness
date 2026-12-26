@@ -108,7 +108,7 @@ function append(parent, ...nodes) {
 let following = true;
 let lastTop = 0;
 const updateScrollUi = () => {
-	$("to-bottom").hidden = nearBottom(240);
+	$("to-bottom").hidden = nearBottom(240) || !$("welcome").hidden;
 };
 scroller.addEventListener(
 	"scroll",
@@ -121,7 +121,7 @@ scroller.addEventListener(
 	{ passive: true },
 );
 const keepPosition = new ResizeObserver(() => {
-	if (following) toBottom();
+	if (following) $("welcome").hidden && toBottom();
 	else if (nearBottom()) following = true;
 	updateScrollUi();
 });
@@ -145,7 +145,8 @@ export function mount(node) {
 	for (const entering of node.querySelectorAll(".enter")) entering.classList.remove("enter");
 	const top = node === loader ? undefined : state.current.scrollTop;
 	following = top === undefined;
-	scroller.scrollTop = top ?? scroller.scrollHeight;
+	// A conversation opens at its end, and the welcome at its start.
+	scroller.scrollTop = $("welcome").hidden ? top ?? scroller.scrollHeight : 0;
 	lastTop = scroller.scrollTop;
 	updateScrollUi();
 }

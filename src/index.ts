@@ -11,12 +11,12 @@ import { privateHome } from "./runner";
 import { macToken } from "./mac";
 import { readNamespaceUsage } from "./namespaceUsage";
 import { validName, validateServer } from "./mcp";
-import { CLIENT_DOCUMENT_PATH, clientDocument } from "./oauth";
+import { CLIENT_DOCUMENT_PATH, clientDocument, serverOfState } from "./oauth";
 import { connectionRegistry, parseProject, parseSession, serverNames, validBranch, type Project } from "./projects";
 import { PROVIDERS as MODEL_PROVIDERS, LEGACY_MODEL, enabled, modelChoices, planFor, plansFor, preferences, sessionPreferences, type Preferences } from "./providers";
 import { parseSchedule, validTimezone } from "./schedules";
 import { secretChange } from "./secrets";
-import { accessTo, sharedCalendar, sharedRuns, sharedSchedules, sharedSessions, type Access } from "./sharing";
+import { acceptInvitation, accessTo, invitationsFor, openInvitation, sharedCalendar, sharedRuns, sharedSchedules, sharedSessions, type Access } from "./sharing";
 import { projectBase, type Message, type Session } from "./session";
 import { slackApi, slackNative, slackWebhook } from "./slack";
 import {
@@ -101,8 +101,10 @@ function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | 
 	return message;
 }
 
-function prepareProjects(env: Env, user: string, projects: Project[], maintenance = false) {
-	const active = projects.filter((p) => p.repo && !p.archived);
+async function prepareProjects(env: Env, user: string, projects: Project[], maintenance = false) {
+	let active = projects.filter((p) => p.repo && !p.archived);
+	// A clone that needs the person's GitHub waits for it. Failing first would hold back the one that works.
+	if (!maintenance && active.some((p) => p.accountCheckout) && !await env.REGISTRY.getByName(user).signedInTo("github")) active = active.filter((p) => !p.accountCheckout);
 	return Promise.all(active.map((project) => projectBase(env, user, project, { maintenance })));
 }
 
@@ -131,6 +133,12 @@ async function handleAuth(request: Request, env: Env, url: URL, step: string | u
 	const key = env.MCP_KEY;
 	if (step === "providers" && !sub) {
 		return json({ providers: (Object.keys(PROVIDERS) as (keyof typeof PROVIDERS)[]).filter((provider) => apps[provider]).map((provider) => ({ id: provider, title: PROVIDERS[provider].title })) });
+	}
+	// What an invitation's link says before its reader signs in. The ID is the only way to ask.
+	if (step === "invitation" && sub && request.method === "GET") {
+		const invitation = await openInvitation(env, sub).catch(() => null);
+		if (invitation === null) return accessUnavailable();
+		return invitation ? json(invitation) : json({ error: "This invitation has ended. Ask for a new one." }, 404);
 	}
 	if (step === "signout" && !sub && request.method === "POST") {
 		if (!sameOrigin(request, url)) return json({ error: "Forbidden" }, 403);
@@ -403,7 +411,7 @@ export default {
 		if (url.pathname === "/slack/events" && request.method === "POST") return slackWebhook(request, env);
 		if (root === "c" && collection && !id && request.method === "GET") return postedChart(env, url, collection);
 		// A session's address, the calendar's, and the sign-in page are the page itself; the page decides what to show.
-		const page = ((root === "s" || root === "p") && collection && !id) || (root === "schedules" && !id) || (root === "signin" && !collection);
+		const page = ((root === "s" || root === "p" || root === "join") && collection && !id) || (root === "schedules" && !id) || (root === "signin" && !collection);
 		if (page && (request.method === "GET" || request.method === "HEAD")) {
 			return env.ASSETS.fetch(new Request(new URL("/", url), request));
 		}
@@ -422,6 +430,9 @@ export default {
 		if (scope !== null && !(await env.REGISTRY.getByName(user).projects()).some((project) => project.id === scope)) {
 			return json({ error: "No such project." }, 404);
 		}
+		// GitHub is the person's one connection, so signing in to it always happens in their account.
+		const github = scope !== null && ((collection === "mcp" && id === "github") || (collection === "oauth" && id === "finish"));
+		const account = env.REGISTRY.getByName(user);
 		const registry = env.REGISTRY.getByName(connectionRegistry(user, scope ?? undefined));
 		const plans = plansFor(env, user);
 		const method = request.method;
@@ -450,14 +461,24 @@ export default {
 
 		// Each enabled plan reports only the signed-in account’s connection.
 		if (collection === "me" && !id && method === "GET") {
-			const [profile, states] = await Promise.all([registry.profile(), registry.planStates(user)]);
+			// An invitation that can't be read now shows the next time the page asks.
+			const [profile, states, invitations] = await Promise.all([registry.profile(), registry.planStates(user), invitationsFor(env, user).catch(() => [])]);
 			let admin: boolean;
 			try { admin = await env.ACCOUNTS.getByName("main").isAdmin(user); }
 			catch { return accessUnavailable(); }
 			return json({
 				id: user, profile: profile ?? null, providers: plans, ...states, mac: macToken(env) ? true : undefined,
-				admin, billing: admin && !!billingConfig(env),
+				admin, billing: admin && !!billingConfig(env), invitations,
 			});
+		}
+
+		if (collection === "invitation" && id && !action) {
+			if (method === "POST") {
+				const joined = await acceptInvitation(env, user, id);
+				return json(joined, "error" in joined ? 409 : 200);
+			}
+			if (method === "DELETE") return json({ dismissed: await env.ACCOUNTS.getByName("main").settleInvite(user, id) });
+			return json({ error: "Method not allowed" }, 405);
 		}
 
 		if (collection === "codex" && enabled(env, user, collection) && !action) {
@@ -548,7 +569,14 @@ export default {
 
 		// MCP servers. GET lists the built-in servers and the user's own. A credential goes in with PUT and no route returns it.
 		if (collection === "mcp" && !action) {
-			if (!id && method === "GET") return json(await registry.mcpList(appsOf(env)));
+			if (!id && method === "GET") return json(await account.connectionsIn(user, scope ?? undefined, appsOf(env)));
+			// Whether sessions in this project may use the account's GitHub.
+			if (github && scope && (method === "PUT" || method === "DELETE")) {
+				const { use } = method === "PUT" ? await request.json<{ use?: unknown }>().catch(() => null) ?? {} : { use: false };
+				if (typeof use !== "boolean") return json({ error: "Choose whether this project uses GitHub." }, 400);
+				await account.useGithub(user, scope, use);
+				return json({ use });
+			}
 			// The path holds the name the user gave the server, such as GlideOS; it is stored under a key derived from it.
 			if (id && method === "PUT") {
 				let title: string;
@@ -575,17 +603,22 @@ export default {
 		if (collection === "mcp" && id && method === "POST" && !extra && validName(id)) {
 			if (action === "signin") {
 				const { native } = ((await request.json().catch(() => null)) ?? {}) as { native?: unknown };
-				const started = await registry.oauthStart(id, url.origin, appsOf(env), native === true);
+				const started = await (github ? account : registry).oauthStart(id, url.origin, appsOf(env), native === true);
 				return json(started, "url" in started ? 200 : 400);
 			}
 			if (action === "signout") {
-				await registry.oauthSignOut(id);
+				if (github && scope) await account.useGithub(user, scope, false);
+				else await registry.oauthSignOut(id);
 				return json({ signedOut: id });
 			}
 		}
 		if (collection === "oauth" && id === "finish" && method === "POST" && !action) {
 			const { query } = ((await request.json().catch(() => null)) ?? {}) as { query?: unknown };
-			const finished = await registry.oauthFinish(typeof query === "string" ? query.slice(0, 8192) : "", appsOf(env));
+			const answer = typeof query === "string" ? query.slice(0, 8192) : "";
+			const mine = github && serverOfState(new URLSearchParams(answer).get("state") ?? "") === "github";
+			const finished = await (mine ? account : registry).oauthFinish(answer, appsOf(env));
+			// Connected from a project, so its sessions may use it.
+			if (mine && scope && "server" in finished) await account.useGithub(user, scope, true);
 			return json(finished, "server" in finished ? 200 : 400);
 		}
 		if (collection === "projects" && id && action === "secrets" && !extra) {
@@ -610,8 +643,10 @@ export default {
 		if (collection === "projects" && id && action === "members") {
 			if (!extra && method === "POST") {
 				const { email } = (await request.json().catch(() => null) ?? {}) as { email?: unknown };
-				const result = await registry.addMember(user, id, typeof email === "string" ? email : "");
-				return json(result, "error" in result ? 409 : 201);
+				const invited = await registry.invite(user, id, email);
+				if ("error" in invited) return json(invited, 409);
+				const project = (await registry.projects()).find(item => item.id === id)!;
+				return json({ ...project, invites: await env.ACCOUNTS.getByName("main").projectInvites(user, id) }, 201);
 			}
 			if (extra && method === "DELETE") {
 				const result = await registry.removeMember(user, id, extra);
@@ -619,11 +654,18 @@ export default {
 			}
 			return json({ error: "Method not allowed" }, 405);
 		}
+		if (collection === "projects" && id && action === "invites" && extra && method === "DELETE") {
+			const withdrawn = await env.ACCOUNTS.getByName("main").withdrawInvite(user, id, extra);
+			return withdrawn ? json({ withdrawn }) : json({ error: "This invitation was already answered." }, 409);
+		}
 		if (collection === "projects" && !action) {
 			if (!id && method === "GET") {
-				const projects = await registry.refreshShared(user);
+				const [projects, invites] = await Promise.all([registry.refreshShared(user), (async () => env.ACCOUNTS.getByName("main").projectInvites(user))().catch(() => [])]);
 				ctx.waitUntil(prepareProjects(env, user, projects));
-				return json(projects);
+				return json(projects.map(project => {
+					const waiting = invites.filter(invite => invite.project === project.id);
+					return waiting.length ? { ...project, invites: waiting } : project;
+				}));
 			}
 			if ((!id && method === "POST") || (id && method === "PUT")) {
 				const data = parseProject(await request.json().catch(() => null), plans);
@@ -701,7 +743,7 @@ export default {
 				if (!options) return json({ error: "Check the session settings and branch name." }, 400);
 				if (options.projectId && !options.connections) {
 					if (!(await registry.projects()).some((p) => p.id === options.projectId && !p.archived)) return json({ error: "No such project." }, 404);
-					options.connections = await env.REGISTRY.getByName(connectionRegistry(user, options.projectId)).mcpUsable(appsOf(env));
+					options.connections = await registry.usableIn(user, options.projectId, appsOf(env));
 				}
 				options.model ??= await registry.defaultModel(user, options.projectId);
 				const plan = planFor(options.model, plans);

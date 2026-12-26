@@ -1,7 +1,6 @@
 // The workspace can name a capability, never an account, project, URL or credential.
 import { appsOf, catalogEntry } from "./catalog";
 import { validName, toKey } from "./mcp";
-import { connectionRegistry } from "./projects";
 import { plansFor } from "./providers";
 import type { Connections } from "./session";
 
@@ -19,7 +18,7 @@ export function targetOf(input: unknown): Target | undefined {
 export async function capabilities(env: Env, user: string, scope: string | undefined, choice: Connections) {
 	const [plans, servers] = await Promise.all([
 		env.REGISTRY.getByName(user).planStates(user),
-		env.REGISTRY.getByName(connectionRegistry(user, scope)).mcpList(appsOf(env)),
+		env.REGISTRY.getByName(user).connectionsIn(user, scope, appsOf(env)),
 	]);
 	return [
 		...plansFor(env, user).map(({ id, name }) => ({

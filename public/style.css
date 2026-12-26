@@ -319,6 +319,15 @@ input:read-only { color: var(--ink-2); }
 .sessions-empty { margin: 14px 8px; font-size: 13px; color: var(--ink-3); }
 .rename-field { height: 24px !important; margin-left: -6px; padding: 0 6px !important; border-radius: 6px !important; font-size: 13px !important; background: var(--surface) !important; box-shadow: inset 0 0 0 1px var(--blue-mark) !important; }
 
+/* An invitation waits above the sessions until it is answered. */
+#side-invitations { display: grid; gap: 6px; margin: 0 10px 8px; }
+#side-invitations:empty { display: none; }
+.side-invitation { display: flex; align-items: center; gap: 9px; min-height: 48px; padding: 6px 10px 6px 8px; border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); font-size: 13px; transition: background-color 0.12s; }
+.side-invitation:hover { background: var(--fill); }
+.side-invitation .person-mark { width: 26px; height: 26px; margin: 0; font-size: 12px; }
+.side-invitation .option-text { flex: 1; }
+.side-join { font-weight: 600; color: var(--blue-mark); }
+
 .side-bottom { display: grid; gap: 1px; padding: 8px 10px 10px; }
 .side-link { display: flex; align-items: center; gap: 9px; height: var(--row); padding: 0 8px; border-radius: var(--r-control); font-size: 13px; color: var(--ink); transition: background-color 0.12s; }
 .side-link .icon { color: var(--ink-2); }
@@ -343,7 +352,8 @@ input:read-only { color: var(--ink-2); }
 #bar::after { content: ""; position: absolute; top: 100%; left: 0; right: 16px; height: 14px; background: linear-gradient(var(--bg), transparent); pointer-events: none; }
 #app.schedules #bar::after, #bar:has(+ #startup-notice:not([hidden]))::after { display: none; }
 #startup-notice { align-items: center; margin: 0 12px; padding-block: 6px; }
-#menu { display: none; margin-left: -6px; }
+#menu { position: relative; display: none; margin-left: -6px; }
+#menu.waiting::after { content: ""; position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--blue-mark); box-shadow: 0 0 0 2px var(--bg); }
 /* The name of what is open, and under it where that is. */
 .crumb { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; justify-items: start; line-height: 1.3; }
 .crumb:has(.renaming) { flex: 1; }
@@ -379,11 +389,24 @@ input:read-only { color: var(--ink-2); }
 #welcome.intro .bar { --from: scaleX(0); animation-delay: 0.2s; }
 @keyframes compose { from { opacity: 0; transform: var(--from); } }
 #welcome h2 { margin: 0 0 12px; font: 700 46px/1 var(--display); letter-spacing: -0.04em; text-wrap: balance; }
-#starting-point[hidden] + .connect-card { margin-top: 28px; }
+#starting-point[hidden] ~ :is(#welcome-invitations, .ready) { margin-top: 28px; }
+#welcome-invitations { display: grid; gap: 10px; }
+#welcome-invitations .person-mark { width: 34px; height: 34px; margin: 0; font-size: 14px; }
 .connect-card { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line); background: var(--surface); }
 .connect-mark { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 9px; background: var(--fill); color: var(--ink-2); }
 .connect-text { display: grid; flex: 1; min-width: 0; gap: 2px; font-size: 13px; color: var(--ink-2); }
-.connect-text strong { font-size: 14px; font-weight: 600; color: var(--ink); }
+.connect-text strong { font-size: 14px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+/* What a new session still needs, in one card. A row keeps its place and height when it is connected. */
+.ready { border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line); background: var(--surface); }
+.ready.shake { animation: shake 0.4s var(--ease); }
+#welcome:has(.ready-step + .ready-step + .ready-step) { padding-top: 12px; }
+#welcome:has(.ready-step + .ready-step + .ready-step) .composition { margin-bottom: 24px; }
+.ready-head { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 8px 0 16px; font-size: 13px; color: var(--ink-3); }
+.ready-head .chip { margin-left: auto; }
+.ready-head strong { font-weight: 600; color: var(--ink); }
+.ready-step { display: flex; align-items: center; gap: 14px; min-height: 58px; padding: 10px 16px; }
+.ready-step + .ready-step { box-shadow: inset 0 1px 0 var(--line); }
+.ready-step .connect-mark { font: 700 15px/1 var(--display); }
 
 /* The conversation. */
 .transcript { display: flow-root; }
@@ -638,7 +661,7 @@ button.file-error { text-decoration: underline; }
 /* The model of a coworker's session is a fact, not a choice. */
 #model-button.fixed { background: none; }
 #model-button.fixed .icon { display: none; }
-#mcp-button, #add-connection { min-width: 0; }
+#mcp-button, #add-connection, #ready-chip { min-width: 0; }
 #model-button { flex: none; max-width: calc(100% - 114px); }
 #model-button:has(~ #stop:not([hidden])) { max-width: calc(100% - 148px); }
 .composer-row:has(#dictation:not([hidden])) > :is(.chip, .grow) { display: none; }
@@ -794,6 +817,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 #project-form { display: grid; gap: 10px; padding-bottom: 16px; }
 #project-form .field { min-width: 0; gap: 4px; }
 #project-mac, .share-row { display: flex; align-items: center; gap: 16px; padding-block: 4px; }
+:is(#project-mac, .share-row) .field { flex: 1; }
 #project-mac:hover .field-help, .share-row:hover .field-help { color: var(--ink-2); }
 #schedule-message summary { min-height: 30px; font-weight: 500; }
 #schedule-message summary:hover { color: var(--ink); }
@@ -828,12 +852,20 @@ dialog:not([open])::backdrop { opacity: 0; }
 .secret-row { display: flex; align-items: center; gap: 6px; padding-block: 4px; border-top: var(--hair); }
 .secret-row code { font-size: 12.5px; }
 .secret-row .icon-btn:hover { color: var(--danger); background: var(--danger-soft); }
-#mcp-suggested { margin-bottom: 14px; }
 .person-row { display: flex; align-items: center; gap: 10px; min-height: 48px; }
 .person-row + .person-row { border-top: var(--hair); }
 .person-row .person-mark { width: 26px; height: 26px; margin: 0; font-size: 12px; }
 #people-form { display: flex; align-items: end; gap: 8px; margin-top: 14px; }
-#people-help:not(:empty), #people-error:not(:empty) { margin-top: 10px; }
+#people-help:not(:empty), #people-error:not(:empty), #people-note:not(:empty) { margin-top: 10px; }
+.person-actions { display: flex; align-items: center; gap: 2px; }
+.person-row.invited .person-mark { background: none; box-shadow: inset 0 0 0 1px var(--fill-strong); }
+#people-declare { margin-top: 18px; }
+/* Services a project uses, pressed when chosen. */
+.chip-set { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip.choice { max-width: 100%; box-shadow: var(--edge); }
+.chip.choice[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--blue-mark); color: var(--ink); }
+.chip-set + .field-help { margin-top: 0; }
+#join .sheet-actions { margin-top: 8px; }
 #add-secret, #secrets-list .secret-row + p, #secret-form .field, #secret-key { margin-top: 14px; }
 #secret-temporary { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; margin-top: 14px; padding-block: 4px; }
 #secret-key { display: block; font-size: 13px; font-weight: 600; }
@@ -982,10 +1014,10 @@ button.setting:active { background: var(--fill-strong); }
 .banner-error { background: var(--danger-soft); }
 .banner-error .icon { color: var(--danger); }
 #mcp-title { overflow-wrap: anywhere; }
-:is(#mcp-list, #mcp-suggestions) { margin: 0 0 14px; padding: 0; list-style: none; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line); }
-:is(#mcp-list, #mcp-suggestions):empty { display: none; }
-:is(#mcp-list, #mcp-suggestions) li { display: flex; align-items: center; gap: 14px; padding: 12px 10px 12px 14px; }
-:is(#mcp-list, #mcp-suggestions) li + li { box-shadow: inset 0 1px 0 var(--line); }
+:is(#mcp-list, #mcp-declared) { margin: 0 0 14px; padding: 0; list-style: none; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line); }
+:is(#mcp-list, #mcp-declared):empty { display: none; }
+:is(#mcp-list, #mcp-declared) li { display: flex; align-items: center; gap: 14px; padding: 12px 10px 12px 14px; }
+:is(#mcp-list, #mcp-declared) li + li { box-shadow: inset 0 1px 0 var(--line); }
 .server-mark { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 9px; background: var(--yellow); color: var(--black); font: 700 15px/1 var(--display); }
 .server-mark .icon { width: 18px; height: 18px; }
 .server-text { display: grid; flex: 1; min-width: 0; gap: 2px; }
@@ -994,6 +1026,7 @@ button.setting:active { background: var(--fill-strong); }
 .server-sub.wrap { white-space: normal; overflow-wrap: anywhere; }
 .server-sub code { font-size: 12px; color: var(--ink-2); }
 .server-actions { display: flex; align-items: center; gap: 4px; }
+.server-switch { display: grid; place-items: center; width: 42px; height: 34px; border-radius: var(--r-control); }
 .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; }
 .badge-ok { color: var(--blue-mark); }
 .badge-ok::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
@@ -1197,12 +1230,12 @@ select {
 	.sheet #library-title { font-size: 26px; line-height: 34px; }
 	.library-actions .btn { padding-inline: 6px; gap: 4px; }
 	.channel-list { height: min(252px, 32dvh); }
-	:is(#mcp-list, #mcp-suggestions) li { gap: 8px; padding: 10px; }
-	:is(#mcp-list, #mcp-suggestions) .custom-server { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
+	:is(#mcp-list, #mcp-declared) li { gap: 8px; padding: 10px; }
+	:is(#mcp-list, #mcp-declared) .custom-server { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
 	.custom-server .server-text { display: contents; }
 	.custom-server .server-actions { grid-area: 1 / 3; }
 	.custom-server .server-sub { grid-column: 1 / -1; }
-	:is(#mcp-list, #mcp-suggestions) .btn { padding-inline: 8px; }
+	:is(#mcp-list, #mcp-declared) .btn { padding-inline: 8px; }
 	.project-actions .btn, #setup-form .btn { padding-inline: 9px; }
 	#column { padding: 20px 16px 16px; }
 	#dock { padding: 0 10px max(10px, env(safe-area-inset-bottom)); }
@@ -1212,6 +1245,8 @@ select {
 	#welcome { padding-top: 12px; }
 	.composition { transform: scale(0.72); transform-origin: left top; margin-bottom: 6px; }
 	#welcome h2 { font-size: 34px; }
+	.ready-step { gap: 12px; padding-inline: 12px; }
+	.ready-head { padding-left: 12px; }
 	.thinking summary { height: 36px; }
 	:is(.thinking, .activity) summary, .tool-title { font-size: 14px; }
 	.turn-meta, .turn-end { font-size: 12.5px; }

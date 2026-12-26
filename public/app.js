@@ -6,6 +6,8 @@ import { dictation } from "./dictation.js";
 import { api, onSignedOut, startup, loadSessions } from "./api.js";
 import { state, listed, hostOf, isTeam, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey, startingModel, avatarPath } from "./state.js";
 import { openInvitations } from "./invitations.js";
+import { agree, greet, invitationIn, joinHooks, openInvitation, renderInvitations } from "./join.js";
+import { connectedReady, missingGithub, nudgeReady, renderReady } from "./ready.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, titleText, plural, showPage, closeDialogs } from "./ui.js";
 import { openSettings } from "./settings.js";
 import { openPlan, openPlans, planHooks, renderPlan, renderPlans } from "./plans.js";
@@ -119,18 +121,25 @@ function showSignIn(reason = "") {
 	stopTimer();
 	state.me = null;
 	$("app").hidden = true;
-	$("signin").hidden = false;
 	document.title = "Sign in · tiny-harness";
 	const params = new URLSearchParams(location.search);
 	// Where to come back to: the session that was open, or the one a link named.
-	const next = /^\/[sp]\//.test(location.pathname) ? location.pathname : location.pathname === "/schedules" ? location.pathname + location.search : params.get("next") ?? "/";
+	const next = /^\/(?:[sp]|join)\//.test(location.pathname) ? location.pathname : location.pathname === "/schedules" ? location.pathname + location.search : params.get("next") ?? "/";
 	const openApp = $("signin-open-app");
 	openApp.hidden = !canOpenApp || !/^\/s\/[A-Za-z0-9_-]{1,128}$/.test(next);
 	if (!openApp.hidden) openApp.href = appLink(next);
 	if (location.pathname !== "/signin") history.replaceState(null, "", next === "/" ? "/signin" : `/signin?next=${encodeURIComponent(next)}`);
 	$("signin-error").replaceChildren(...(SIGN_IN_ERRORS[reason] ? [icon("info"), el("span", "", SIGN_IN_ERRORS[reason])] : []));
 	void loadSignIns(next);
+	// The page appears once, with the invitation already on it.
+	$("signin").hidden = !!invitationIn(next);
+	if (invitationIn(next)) void greet(next).then((invitation) => {
+		invited = invitation;
+		if (invitation && reason === "not-invited") $("signin-error").lastChild.textContent = `That account can’t use this invitation. Sign in with ${invitation.email}.`;
+		$("signin").hidden = !!state.me;
+	});
 }
+let invited;
 
 async function loadSignIns(next) {
 	const signIns = await fetch("/auth/providers", { signal: AbortSignal.timeout(15_000) })
@@ -152,6 +161,7 @@ async function loadSignIns(next) {
 			link.append(icon(provider.id), el("span", "", `Continue with ${provider.title}`));
 			// Leaving for the provider can take a moment; the button says so instead of looking idle.
 			link.addEventListener("click", () => {
+				if (invited) agree(invited);
 				for (const other of $("providers").children) other.classList.add("leaving");
 				link.classList.replace("leaving", "chosen");
 			});
@@ -224,7 +234,10 @@ async function start() {
 	$("signin").hidden = true;
 	$("app").hidden = false;
 	renderAccount();
+	const invitation = invitationIn(location.pathname);
 	openLocation();
+	restoreDraft();
+	if (invitation) void openInvitation(invitation);
 	// Coming back from a provider's sign-in page: show the result where the sign-in started.
 	if (params.has("slack")) {
 		if (!state.project) return toast("Start again from Channels. This Slack link has expired.", "alert");
@@ -232,6 +245,16 @@ async function start() {
 		return openChannels(state.project, params.get("slack"), params.get("team"));
 	}
 	if (state.servers) resumeConnections();
+}
+
+// A first message that was being written when the browser left to connect something.
+function restoreDraft() {
+	const { projectId, text } = JSON.parse(sessionStorage.getItem("draftReturn") ?? "{}");
+	sessionStorage.removeItem("draftReturn");
+	if (!text || state.current.id || state.current.projectId !== projectId || input.value) return;
+	input.value = text;
+	input.dispatchEvent(new Event("input"));
+	input.setSelectionRange(text.length, text.length);
 }
 
 function resumeConnections() {
@@ -245,6 +268,9 @@ function resumeConnections() {
 		sessionStorage.removeItem("mcpNotice");
 		const project = projectOf(sessionStorage.getItem("mcpScope"));
 		sessionStorage.removeItem("mcpScope");
+		const ready = sessionStorage.getItem("mcpFrom") === "ready";
+		sessionStorage.removeItem("mcpFrom");
+		if (ready) return connectedReady();
 		if (!project && resumePicker()) return;
 		if (project) showProjects(project);
 		else if (sessionStorage.getItem("mcpSettings")) openSettings();
@@ -275,6 +301,8 @@ function renderAccount() {
 		img.src = avatarPath(profile);
 	}
 	renderPlans();
+	renderInvitations();
+	renderReady();
 	$("settings-plans").textContent = providers().filter(connected).map(({ name }) => name).join(", ") || "None connected";
 }
 
@@ -725,6 +753,7 @@ function renderWorkspace() {
 	renderProjectHeader();
 	renderModelMenu();
 	renderSessionMcp();
+	renderInvitations();
 	renderSessions();
 	const row = listed(state.current.id);
 	const root = familyRoot(row);
@@ -1017,6 +1046,15 @@ hooks.openThread = async (id) => {
 	}
 };
 
+joinHooks.joined = async (projectId) => {
+	await refreshProjects();
+	openSession(null, { history: "push", projectId });
+};
+joinHooks.declined = () => renderReady();
+joinHooks.switchAccount = async (next) => {
+	await fetch("/auth/signout", { method: "POST" }).catch(() => {});
+	location.replace(`/signin?next=${encodeURIComponent(next)}`);
+};
 projectHooks.fresh = (projectId, carryDraft) => openSession(null, { history: "push", projectId, carryDraft });
 projectHooks.open = (id) => openSession(id, { history: "push" });
 projectHooks.hasDraft = (id) => hasDraft(blanks.get(id));
@@ -1460,6 +1498,10 @@ $("composer").addEventListener("submit", async (event) => {
 	if (!plan && !host) return toast("This model is no longer available. Choose another model to send this draft.", "alert");
 	if (images?.length && !plan?.images) return toast("Choose a model that accepts images or remove the pictures.", "alert");
 	if (!host && !connected(plan)) return openPlan(plan.id);
+	if (!host && missingGithub()) {
+		toast(`Connect GitHub so the agent gets ${state.project.repo}`, "alert");
+		return nudgeReady();
+	}
 	const followupId = current.running ? crypto.randomUUID() : undefined;
 	const { projectId, model, effort, connections } = current;
 	const branch = !current.started && current.setup?.repo ? current.setup.branch : undefined;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PROVIDERS } from "../src/providers.ts";
-import { state, beginTurn, sessionListing, originOf, readyToSend, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows, avatarPath } from "../public/state.js";
+import { state, beginTurn, sessionListing, originOf, readyToSend, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows, avatarPath, readySteps, serviceConnected } from "../public/state.js";
 
 const claude = PROVIDERS.find(plan => plan.id === "claude")!;
 const gemini = PROVIDERS.find(plan => plan.id === "gemini")!;
@@ -186,4 +186,27 @@ test("a pending dictation keeps both typed text and attachments in the draft", (
 		assert.equal(readyToSend({ ...draft, dictating: true }), false);
 		assert.equal(readyToSend(draft), true);
 	}
+});
+
+test("what is left to connect follows the project, the person's GitHub and each service's own way in", () => {
+	const server = (name: string, more = {}) => ({ name, oauth: { signedIn: false }, headerNames: [], ...more });
+	const github = (signedIn: boolean, ready = true) => [{ ...server("github"), oauth: { signedIn }, builtin: { ready } }];
+	const project = { repo: "acme/web", accountCheckout: true, suggested: [{ name: "slack", title: "Slack", url: "https://mcp.slack.com/mcp" }, { name: "docs", title: "Docs", url: "https://docs.example/mcp" }] };
+	const steps = (of: unknown, more: object) => readySteps(of as never, { planned: false, account: github(false), servers: [], ...more } as never)
+		.map(step => [step.name, step.done, step.required]);
+
+	assert.deepEqual(steps(project, {}), [["plan", false, true], ["github", false, true], ["slack", false, false], ["docs", false, false]]);
+	assert.deepEqual(steps(project, { servers: undefined }).slice(2), [["slack", undefined, false], ["docs", undefined, false]], "nothing is called missing before it is known");
+	assert.deepEqual(steps(project, { planned: true, account: github(true), servers: [server("slack", { oauth: { signedIn: true } }), server("docs", { headerNames: ["Authorization"] })] })
+		.every(([, done]) => done), true);
+
+	assert.deepEqual(steps({ repo: "acme/open", suggested: [] }, {})[1], ["github", false, false], "a public repository only needs GitHub to push");
+	assert.deepEqual(steps({ repo: "acme/open", suggested: [] }, { servers: [server("github", { account: "separate" })] })[1], ["github", true, false], "a project that kept its own sign-in is connected");
+	assert.equal(steps({ suggested: [] }, {}).length, 1, "a project without a repository does not ask for GitHub");
+	assert.equal(steps(null, {}).length, 2, "before the first project, GitHub finds its repository");
+	assert.equal(steps(project, { account: github(false, false) }).some(([name]) => name === "github"), false, "a deployment without GitHub never asks for it");
+	assert.equal(steps(project, { servers: [server("slack", { builtin: { ready: false } })] }).some(([name]) => name === "slack"), false);
+
+	assert.equal(serviceConnected(server("open", { oauth: { signedIn: false, open: true } })), true);
+	assert.equal(serviceConnected(undefined), false);
 });

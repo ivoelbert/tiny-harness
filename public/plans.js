@@ -32,38 +32,39 @@ export function openPlans() {
 	showPage($("plans"));
 }
 
-// The welcome and sidebar follow the selected model, not whichever plan was connected last.
+// The sidebar and welcome follow the selected model, not whichever plan was connected last.
 export function renderPlan() {
 	const plan = state.view === "session" && planFor(state.current.model);
 	const active = connected(plan);
 	const subtitle = $("account-sub");
 	subtitle.classList.toggle("warn", state.view === "session" && !active);
-	$("connect-plan").hidden = !plan || active;
 	if (!plan) {
 		subtitle.textContent = state.view === "session" ? "Model unavailable" : `${plural(providers().filter(connected).length, "plan")} connected`;
 		return;
 	}
 	const { id, name } = plan;
-	const { current, project } = state;
-	const choosing = !current.id && !current.draft?.model && !hasDraft(current) && project?.defaultModel !== current.model
-		&& providers().length > 1 && !providers().some(connected);
-	const button = $("connect-plan-button");
-	if (choosing) {
-		subtitle.textContent = "No plan connected";
-		$("connect-plan-title").textContent = "Connect a plan";
-		$("connect-plan-text").textContent = "Use your own plan to run sessions on all your devices.";
-		button.textContent = "Connect";
-		button.onclick = openPlans;
-		return;
-	}
 	const ended = state.me[id]?.state === "ended";
-	subtitle.textContent = active ? `${name} plan` : ended ? `Reconnect ${name}` : `${name} not connected`;
-	if (active) return;
-	$("connect-plan-title").textContent = `${ended ? "Reconnect" : "Connect"} ${name}`;
-	$("connect-plan-text").textContent = ended ? `Your ${name} connection ended. Sign in again to keep working.`
-		: PROMPTS[id]?.welcome ?? `Sessions run on your ${name} plan.`;
-	button.textContent = ended ? "Reconnect" : "Connect";
-	button.onclick = () => openPlan(id);
+	subtitle.textContent = active ? `${name} plan` : choosingPlan() ? "No plan connected" : ended ? `Reconnect ${name}` : `${name} not connected`;
+}
+
+function choosingPlan() {
+	const { current, project } = state;
+	return !current.id && !current.draft?.model && !hasDraft(current) && project?.defaultModel !== current.model
+		&& providers().length > 1 && !providers().some(connected);
+}
+
+// The plan's row among what a new session still needs (ready.js).
+export function planStep() {
+	const plan = planFor(state.current.model);
+	if (!plan) return null;
+	if (choosingPlan()) return { title: "Connect a plan", text: "Use your own plan to run sessions on all your devices.", action: "Connect", open: openPlans };
+	const { id, name } = plan;
+	if (connected(plan)) return { title: name, text: "Runs your sessions", done: true };
+	const ended = state.me[id]?.state === "ended";
+	return {
+		title: `${ended ? "Reconnect" : "Connect"} ${name}`, action: ended ? "Reconnect" : "Connect", open: () => openPlan(id),
+		text: ended ? `Your ${name} connection ended. Sign in again to keep working.` : PROMPTS[id]?.welcome ?? `Sessions run on your ${name} plan.`,
+	};
 }
 
 // Keep each button in place so closing a plan returns focus to the same row, even after sign-in.

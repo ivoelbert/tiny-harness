@@ -74,8 +74,8 @@
 	</div>
 	<div class="gate-card">
 		<svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
-		<h1>sign in to tiny-harness</h1>
-		<p class="gate-lede">Coding agents in the cloud, on your own plan.</p>
+		<h1 id="signin-title">sign in to tiny-harness</h1>
+		<p id="signin-lede" class="gate-lede">Coding agents in the cloud, on your own plan.</p>
 		<p id="signin-error" class="gate-note" role="alert"></p>
 		<div id="providers" class="providers"></div>
 		<p class="gate-foot"><a id="signin-open-app" hidden>Open in app</a><a href="/privacy">Privacy</a><a href="https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness-arm64.dmg" data-mac hidden>Mac app</a></p>
@@ -116,6 +116,7 @@
 				<span id="schedules-count" class="side-count" hidden></span>
 			</a>
 		</div>
+		<div id="side-invitations" role="region" aria-label="Invitations"></div>
 		<nav id="sessions" aria-label="Sessions"></nav>
 		<div class="side-bottom">
 			<button id="open-mcp" type="button" class="side-link">
@@ -230,14 +231,8 @@
 					</div>
 					<h2 id="poster">what should we work on?</h2>
 					<button id="starting-point" class="chip" hidden></button>
-					<div id="connect-plan" class="connect-card" hidden>
-						<span class="connect-mark" aria-hidden="true"><svg class="icon"><use href="#i-spark"/></svg></span>
-						<span class="connect-text">
-							<strong id="connect-plan-title"></strong>
-							<span id="connect-plan-text"></span>
-						</span>
-						<button type="button" id="connect-plan-button" class="btn btn-primary">Connect</button>
-					</div>
+					<div id="welcome-invitations"></div>
+					<section id="ready" class="ready" aria-label="Connect to get started" hidden></section>
 				</section>
 				<div class="transcript"></div>
 				<div id="live" class="assistant"></div>
@@ -287,6 +282,9 @@
 					</button>
 					<button id="add-connection" type="button" class="chip chip-dim" hidden>
 						<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg><span class="cut">Add connection</span>
+					</button>
+					<button id="ready-chip" type="button" class="chip chip-dim" hidden>
+						<svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg><span class="cut"></span>
 					</button>
 					<span class="grow"></span>
 					<div id="dictation" hidden>
@@ -344,6 +342,20 @@
 	<div id="library-list" class="sheet-body"></div>
 </dialog>
 
+<dialog id="join" class="sheet sheet-small" aria-labelledby="join-title">
+	<div class="sheet-pad" tabindex="-1" autofocus>
+		<h2 id="join-title"></h2>
+		<p id="join-text" class="sheet-lede"></p>
+		<p id="join-shares" class="sheet-lede">Everyone in it shares the repository, settings, secrets and Slack channels. Your plans, connections and sessions stay yours.</p>
+		<p id="join-error" class="field-error" role="alert"></p>
+		<div class="sheet-actions">
+			<button type="button" id="join-decline" class="btn btn-ghost">Decline</button>
+			<button type="button" id="join-close" class="btn btn-ghost" data-close>Close</button>
+			<button type="button" id="join-accept" class="btn btn-primary"></button>
+		</div>
+	</div>
+</dialog>
+
 <dialog id="people" class="sheet sheet-small" aria-labelledby="people-title">
 	<header class="sheet-head">
 		<div>
@@ -356,10 +368,15 @@
 		<div id="people-list"></div>
 		<p id="people-help" class="sheet-lede"></p>
 		<form id="people-form" autocomplete="off">
-			<label class="field grow"><span class="field-label">Add someone by email</span><input name="email" type="email" required maxlength="254" placeholder="name@example.com" autocapitalize="off" spellcheck="false"></label>
-			<button class="btn btn-primary">Add</button>
+			<label class="field grow"><span class="field-label">Invite someone by email</span><input name="email" type="email" required maxlength="254" placeholder="name@example.com" autocapitalize="off" spellcheck="false"></label>
+			<button class="btn btn-primary">Invite</button>
 		</form>
 		<p id="people-error" class="field-error" role="alert"></p>
+		<p id="people-note" class="field-help"></p>
+		<div id="people-declare" class="connect-card" hidden>
+			<span class="connect-text"><strong id="declare-title"></strong><span>If so, anyone you invite is asked to connect their own account.</span></span>
+			<button type="button" id="declare-button" class="btn btn-secondary">Add to project</button>
+		</div>
 	</div>
 </dialog>
 
@@ -430,6 +447,11 @@
 		</div>
 		<label class="field"><span class="field-label">Starting branch</span><input name="branch" required maxlength="200" spellcheck="false" autocapitalize="off"></label>
 		<p class="field-help" id="repo-help"></p>
+		<div class="field" id="project-uses" hidden>
+			<span class="field-label" id="project-uses-label">Connections</span>
+			<div id="project-connections" class="chip-set" role="group" aria-labelledby="project-uses-label"></div>
+			<p class="field-help">Everyone in the project is asked to connect their own account to these.</p>
+		</div>
 		<label class="field"><span class="field-label">Your default model</span><select name="defaultModel" aria-describedby="project-model-help"></select></label>
 		<p class="field-help" id="project-model-help">Only for you, in new sessions and Slack. With Last used, Slack picks a connected plan.</p>
 		<label class="field">
@@ -710,15 +732,16 @@
 	<div class="sheet-body" tabindex="-1" autofocus>
 		<p id="mcp-notice" class="banner banner-ok" role="status"></p>
 		<p id="mcp-error" class="banner banner-error" role="alert"></p>
-		<ul id="mcp-list"></ul>
-		<section id="mcp-suggested" hidden>
-			<p class="group-label">Suggested in this project</p>
-			<ul id="mcp-suggestions"></ul>
+		<section id="mcp-project" hidden>
+			<p class="group-label">This project uses</p>
+			<ul id="mcp-declared"></ul>
 		</section>
+		<p id="mcp-own" class="group-label" hidden>Only you</p>
+		<ul id="mcp-list"></ul>
 		<details id="mcp-add">
 			<summary>
 				<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
-				<span>Add a server</span>
+				<span>Add another service</span>
 			</summary>
 			<form id="mcp-form">
 				<div class="form-grid form-grid-url">
@@ -736,7 +759,7 @@
 					<span class="field-label">Allowed tools <span class="field-optional">Optional</span></span>
 					<input name="tools" placeholder="All tools, or names separated by commas" autocomplete="off" spellcheck="false">
 				</label>
-				<details class="sub">
+				<details id="mcp-token" class="sub">
 					<summary>
 						<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-right"/></svg>
 						<span>Use a token in a header instead of OAuth</span>
@@ -752,6 +775,13 @@
 						</label>
 					</div>
 				</details>
+				<button type="button" id="mcp-declare" class="share-row" role="switch" aria-checked="true" hidden>
+					<span class="field">
+						<span class="field-label">Everyone in this project uses it</span>
+						<span class="field-help">They’re asked to connect their own account. Your token is never shared.</span>
+					</span>
+					<span class="switch"></span>
+				</button>
 				<div class="form-foot">
 					<p class="field-help">A server that uses OAuth needs nothing more. Save it, then sign in.</p>
 					<button class="btn btn-primary">Save server</button>

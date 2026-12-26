@@ -72,7 +72,7 @@ export class GitHubEgress extends WorkerEntrypoint<Env, { session?: string; user
 		if (!sessionId || !user || !await canWork(this.env, user)) return;
 		const { scope, choice } = await this.env.SESSION.get(this.env.SESSION.idFromString(sessionId)).mcpAccess();
 		if ("on" in choice ? !choice.on.includes("github") : choice.off.includes("github")) return;
-		return githubToken(this.env, connectionRegistry(user, scope));
+		return githubToken(this.env, user, scope);
 	}
 }
 
@@ -116,7 +116,7 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 		// A session's choices never grant access to a server the account disconnected.
 		const { scope, choice } = await session.mcpAccess();
 		const registry = this.env.REGISTRY.getByName(connectionRegistry(user, scope));
-		const usable = await registry.mcpUsable(appsOf(this.env));
+		const usable = await this.env.REGISTRY.getByName(user).usableIn(user, scope, appsOf(this.env));
 		const enabled = usable.filter((name) => catalogEntry(name)?.mcp !== false && ("on" in choice ? choice.on.includes(name) : !choice.off.includes(name)));
 		if (!route.server) {
 			return reply(200, {
