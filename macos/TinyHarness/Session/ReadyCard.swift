@@ -26,7 +26,7 @@ struct InvitationCard: View {
 	}
 }
 
-// Everything a new session here needs, with a button for each part that is missing. The red one is what to do next.
+// Everything a new session here needs, with a button for each part that is missing.
 struct ReadyCard: View {
 	@Environment(AppModel.self) private var app
 	let session: SessionModel
@@ -34,7 +34,6 @@ struct ReadyCard: View {
 	@State private var opening: String?
 
 	var body: some View {
-		let next = steps.first { $0.done == false }
 		let skippable = !steps.contains { $0.required && $0.done != true }
 		VStack(spacing: 0) {
 			if steps.count > 1 || skippable {
@@ -53,7 +52,7 @@ struct ReadyCard: View {
 			}
 			ForEach(steps) { step in
 				if step != steps.first { Th.line.frame(height: 1) }
-				row(step, act: step == next)
+				row(step)
 			}
 		}
 		.card()
@@ -61,7 +60,7 @@ struct ReadyCard: View {
 		.accessibilityIdentifier("ready")
 	}
 
-	private func row(_ step: ReadyStep, act: Bool) -> some View {
+	private func row(_ step: ReadyStep) -> some View {
 		let (title, text, action) = words(step)
 		return HStack(spacing: 12) {
 			mark(step, title)
@@ -82,7 +81,7 @@ struct ReadyCard: View {
 				.foregroundStyle(Th.blueMark).fixedSize()
 			} else if step.done == false {
 				Button(action) { connect(step) }
-					.buttonStyle(.paper(act ? .act : .plain, height: Th.phone ? 38 : 32, busy: opening == step.id))
+					.buttonStyle(.paper(.plain, height: Th.phone ? 38 : 32, busy: opening == step.id))
 					.fixedSize()
 					.disabled(opening != nil)
 					.accessibilityLabel(title.hasPrefix(action) ? title : "\(action) \(title)")
