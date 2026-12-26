@@ -48,9 +48,22 @@ Connect other services separately in each project, even when you use the same pr
 
 ### Share a project with your team
 
-Open **People** on a project and invite someone by the email address they sign in with. The app copies a link for you to send, and sends no email itself. The link shows the project and who invited them. Only the invited address can join with it. Once they choose their account, the project opens on a new session that lists what they need to connect: a plan, GitHub and the services the project uses. Someone who already uses tiny-harness also sees the invitation in the sidebar and on a new session, on the web, Mac and iPhone.
+Open **People** on a project and invite someone by the email address they sign in with, as a **Developer** or an **Admin**. The app copies a link for you to send, and sends no email itself. The link shows the project and who invited them. Only the invited address can join with it. Once they choose their account, the project opens on a new session that lists what they need to connect: a plan, GitHub and the services the project uses. Someone who already uses tiny-harness also sees the invitation in the sidebar and on a new session, on the web, Mac and iPhone.
 
-Until they answer, the invitation stays in **People**, where you can copy its link again or take it back. The deployment’s owner can invite anyone, and the invitation lets a new person into tiny-harness. Other project owners can invite people who [already have access](#set-up). Someone whose access was revoked needs a new invitation from **Account → Invitations** first.
+Until they answer, the invitation stays in **People**, where you can copy its link again or take it back. The deployment’s owner can invite anyone, and the invitation lets a new person into tiny-harness. Other project admins can invite people who [already have access](#set-up). Someone whose access was revoked needs a new invitation from **Account → Invitations** first.
+
+**Admins configure the project, and developers work in it.** Change someone’s role in **People** at any time.
+
+| | Developer | Admin |
+| --- | --- | --- |
+| Start sessions and schedules, share them, and use the project’s secrets and Slack channels | Yes | Yes |
+| Connect their own plan, GitHub, Slack and services, and choose their own default model | Yes | Yes |
+| Share a temporary secret with one of their own sessions | Yes | Yes |
+| Change the project’s name, repository, branch, connections, machine size and cloud Mac access | No | Yes |
+| Add, replace or delete project secrets, and choose Slack channels | No | Yes |
+| Invite and remove people, and change roles | No | Yes |
+
+Whoever created the project is its owner: always an admin, never removed, and the only one who can archive it. People who joined before there were roles are admins, because they could already change all of this. A developer’s sessions still run with the project’s secrets, so the role limits who changes them, not who can read them.
 
 Everyone in a project shares its repository, settings, secrets and Slack channels. These stay personal:
 
@@ -189,7 +202,7 @@ The agent runs arbitrary commands with open internet access. The Worker keeps pl
 - **Page**: it loads nothing from other sites (enforced by a Content-Security-Policy in `public/_headers`) and renders the agent's Markdown with `textContent` only. The one thing it draws from a session is a picture a command returned, as PNG, JPEG, GIF, or WebP data inside the page.
 - **Sign-in**: Google or GitHub, run by the Worker with PKCE and a sealed, ten-minute cookie that ties the provider's answer to the browser that asked. An account needs a verified email. The browser then holds an `HttpOnly`, `Secure`, `SameSite=Lax` cookie for 90 days; only its hash is stored, and signing out deletes it. Requests that change something must come from the page's own origin. Only the configured owner and individually invited addresses can sign in.
 - **Accounts are separate**: a session is found only through its owner's registry, so another account's session ID answers 404 unless its owner shared it with a project both are in. A session uses only its owner's selected plan and the MCP servers granted to that session, whoever writes in it.
-- **Shared projects** (`src/sharing.ts`): a project lives in its owner's registry, which alone says who its members are. Every request for a coworker's session checks that registry, and an open stream checks it again every 15 seconds. Members' registries hold a copy of the settings and never the secrets' values. A member of a shared session directs an agent that acts as its owner, with the owner's connections and the project's secrets, so share only with people you would let do that.
+- **Shared projects** (`src/sharing.ts`): a project lives in its owner's registry, which alone says who its members are and which are admins. It checks the role on every change, so a member's own copy or an older client never grants more. Every request for a coworker's session checks that registry, and an open stream checks it again every 15 seconds. Members' registries hold a copy of the settings and never the secrets' values. A member of a shared session directs an agent that acts as its owner, with the owner's connections and the project's secrets, so share only with people you would let do that.
 
 Review Anthropic’s [hosting conditions and authentication rules](https://code.claude.com/docs/en/legal-and-compliance) and [our open questions](docs/claude.md) before enabling access for other people. Hosting requires agreement to their Commercial Terms unless otherwise agreed.
 
@@ -390,8 +403,9 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `GET /api/claude/terminal/<id>/` | Open the temporary terminal as its signed-in owner. Its WebSocket also requires a matching origin |
 | `POST /api/claude/check` | Check local CLI sign-in and save the home, or return the terminal path |
 | `DELETE /api/claude` | Disconnect the plan |
-| `GET /api/projects`, `POST /api/projects`, `PUT /api/projects/<id>` | List projects, create one by name, or replace its settings, including `archived` and `suggested` (`[{"title", "url"}]`). A shared project names its `members` and, for a member, its `owner`. An owner also sees the `invites` nobody has answered. `defaultModel` is always the caller’s own |
-| `POST /api/projects/<id>/members`, `DELETE /api/projects/<id>/members/<member>` | Owner only: invite someone by `email`, or remove a member by ID. A member can delete their own ID to leave |
+| `GET /api/projects`, `POST /api/projects`, `PUT /api/projects/<id>` | List projects, create one by name, or replace its settings, including `archived` and `suggested` (`[{"title", "url"}]`). A shared project names its `members` and, for a member, its `owner`. Each member has a `role`, `developer` or `admin`. Replacing settings takes an admin, who also sees the `invites` nobody has answered. `defaultModel` is always the caller’s own |
+| `PATCH /api/projects/<id>` | Choose your own `defaultModel` for the project, or `null` for the last used |
+| `POST /api/projects/<id>/members`, `PUT /api/projects/<id>/members/<member>`, `DELETE /api/projects/<id>/members/<member>` | Admins only: invite someone by `email` with a `role`, which is `developer` unless given, change a member’s `role`, or remove a member by ID. A member can delete their own ID to leave |
 | `DELETE /api/projects/<id>/invites/<invite>` | Owner only: take back an invitation |
 | `GET /api/projects/<id>/secrets`, `POST /api/projects/<id>/secrets` | List names and versions, save or delete a secret, or answer a request with `action: "ephemeral"` or `"dismiss"`. Supply the version you saw, or `null` to create. |
 | `GET /api/repositories?page=1` | List your GitHub repositories. Add `&q=<name>` to search public repositories instead |

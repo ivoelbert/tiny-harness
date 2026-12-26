@@ -763,7 +763,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 .sheet { --field: light-dark(var(--surface), #323130); }
 .sheet :is(input:not([type="checkbox"]), textarea, select, .btn-secondary, #choose-repo) { background-color: var(--field); }
 .sheet .btn-secondary:hover:not(:disabled, [aria-disabled="true"]), .sheet #choose-repo:hover { background-color: light-dark(var(--fill), var(--fill-strong)); }
-#invitations { width: min(480px, calc(100vw - 32px)); }
+#invitations, #people { width: min(480px, calc(100vw - 32px)); }
 #invitation-list { display: grid; gap: 12px; align-content: start; }
 #invitation-list:has(.loading) { align-content: center; text-align: center; }
 #invitation-list form, .invitation { display: flex; align-items: center; gap: 10px; }
@@ -816,6 +816,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 #project-editor h2 { margin-bottom: 0; }
 #project-form { display: grid; gap: 10px; padding-bottom: 16px; }
 #project-form .field { min-width: 0; gap: 4px; }
+#project-form.personal > :not(.own) { display: none; }
 #project-mac, .share-row { display: flex; align-items: center; gap: 16px; padding-block: 4px; }
 :is(#project-mac, .share-row) .field { flex: 1; }
 #project-mac:hover .field-help, .share-row:hover .field-help { color: var(--ink-2); }
@@ -855,7 +856,13 @@ dialog:not([open])::backdrop { opacity: 0; }
 .person-row { display: flex; align-items: center; gap: 10px; min-height: 48px; }
 .person-row + .person-row { border-top: var(--hair); }
 .person-row .person-mark { width: 26px; height: 26px; margin: 0; font-size: 12px; }
+.person-role { flex: none; font-size: 13px; color: var(--ink-2); }
+select.person-role, #people-form select { width: 112px; }
+/* In a row the role reads as text until someone reaches for it. */
+#people select.person-role { height: 30px; padding-block: 0; border-radius: var(--r-control); background-color: transparent; box-shadow: none; }
+#people select.person-role:hover { background-color: var(--fill); color: var(--ink); }
 #people-form { display: flex; align-items: end; gap: 8px; margin-top: 14px; }
+#people-form .field { min-width: 0; }
 #people-help:not(:empty), #people-error:not(:empty), #people-note:not(:empty) { margin-top: 10px; }
 .person-actions { display: flex; align-items: center; gap: 2px; }
 .person-row.invited .person-mark { background: none; box-shadow: inset 0 0 0 1px var(--fill-strong); }
@@ -884,6 +891,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 .channel-heading button:last-child { flex: none; color: var(--ink-2); }
 .channel-heading button:last-child:hover { color: var(--danger); background: var(--danger-soft); }
 .channel-list { height: min(228px, 34dvh); overflow-y: auto; padding: 0; margin: 8px 0; }
+.channel-row { display: flex; align-items: center; gap: 8px; min-height: var(--row); margin: 0; padding: 0 10px; font-size: 13.5px; }
+.channel-list.fixed { height: auto; max-height: min(228px, 34dvh); }
 .channel-list .menu-item[aria-busy="true"] { cursor: progress; }
 #channels-guide { display: grid; gap: 6px; margin-top: 18px; padding-top: 14px; border-top: var(--hair); }
 #confirm-text { overflow-wrap: anywhere; }
@@ -1223,12 +1232,15 @@ select {
 	#share-button { height: 40px; max-width: 110px; }
 	.composer-row .chip { height: 36px; padding: 0 6px; gap: 4px; font-size: 13.5px; }
 	.act, #dictate, #discard { width: 34px; height: 34px; }
-	#billing input, #invitation-list input, #project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #plan-code, #microphone { font-size: 16px; }
+	#billing input, #invitation-list input, #people-form :is(input, select), #project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #plan-code, #microphone { font-size: 16px; }
 	:is(#spending, #invitations, #library, #channels, #secrets, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
 	#library.directory #library-list { padding-inline: 4px; }
 	.sheet #library-title { font-size: 26px; line-height: 34px; }
 	.library-actions .btn { padding-inline: 6px; gap: 4px; }
 	.channel-list { height: min(252px, 32dvh); }
+	#people-form { flex-wrap: wrap; }
+	#people-form .field { flex-basis: 100%; }
+	#people-form select { flex: 1; }
 	:is(#mcp-list, #mcp-declared) li { gap: 8px; padding: 10px; }
 	:is(#mcp-list, #mcp-declared) .custom-server { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
 	.custom-server .server-text { display: contents; }

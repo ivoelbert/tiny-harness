@@ -1,4 +1,5 @@
-// Each person connects their own Slack member once per workspace. A project's channels belong to everyone in it.
+// Each person connects their own Slack member once per workspace. A project's channels belong to everyone in it, and
+// its admins choose them.
 import Foundation
 import Observation
 
@@ -31,6 +32,8 @@ final class ProjectChannels {
 
 	var name: String { app.projectName(project) ?? "Project" }
 	var active: Bool { app.projects.contains { $0.id == project && !$0.archived } }
+
+	var managed: Bool { app.projects.contains { $0.id == project && app.manages($0) } }
 
 	func load() async throws {
 		struct Status: Decodable { let ready: Bool; let workspaces: [SlackWorkspace] }

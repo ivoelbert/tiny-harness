@@ -8,6 +8,9 @@ export const listed = (id) => state.sessions.find((s) => s.id === id);
 export const hostOf = (session = state.current) => listed(session?.id)?.owner;
 // Whether anyone else is in a project, which is when sharing something with it means anything.
 export const isTeam = (project) => !!(project?.owner || project?.members?.length);
+// Whether this person configures a project and manages its people. The owner always does. The Worker checks it again.
+export const canManage = (project) => !project?.owner || roleIn(project) === "admin";
+const roleIn = (project) => project.members?.find((member) => member.id === state.me?.id)?.role;
 export const familyRoot = (row) => row?.parentId ? listed(row.parentId) : row;
 // What started a session when the person did not: a schedule or Slack. Theirs, and an agent's threads, have no mark.
 export const originOf = (row) => row?.scheduleId ? "schedule" : row?.slackThread || row?.ephemeralUntil ? "slack" : null;

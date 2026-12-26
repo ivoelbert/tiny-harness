@@ -85,7 +85,7 @@ open -n /tmp/th-build/Build/Products/Debug/tiny-harness.app --env TH_DEMO="$PWD/
 
 These environment variables put the demo in any state without clicking to it:
 
-- `TH_DEMO_STATE`: `signed-out`, `no-claude`, `no-github`, `claude-ended`, `empty` (an account with nothing in it), `invited` (two invitations wait), or `joined` (a project just joined), separated by commas.
+- `TH_DEMO_STATE`: `signed-out`, `no-claude`, `no-github`, `claude-ended`, `empty` (an account with nothing in it), `invited` (two invitations wait), `joined` (a project just joined), `team` (other people in two projects), or `team,developer` (the first project is someone else's, and the person is a developer in it), separated by commas.
 - `TH_DEMO_OPEN`: a session id from `Fixtures/sessions.json`, such as `s-flaky` (every kind of item, with threads), `s-long` (349 events, for scrolling and performance), or `s-long-title`.
 - `TH_DEMO_PLACE`: `schedules`, `projects`, `project`, or `joined` (a new session in the project `joined` adds).
 - `TH_DEMO_SHEET`: `claude`, `preferences` (Settings), `plans`, `billing`, and `invitations` (its pages, which the Mac opens in its Settings window), `settings`, `connections`, `project-connections`, `project`, `new-project`, `people`, `join`, `schedule`, or `new-schedule`.

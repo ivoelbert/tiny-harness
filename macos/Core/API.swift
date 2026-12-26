@@ -11,7 +11,13 @@ let DEFAULT_SERVER = URL(string: "https://tiny-harness.ivo-elbert1.workers.dev")
 
 struct Profile: Decodable { var name: String; var email: String; var avatar: String? }
 // Someone in a shared project (src/sharing.ts). Only a project's members come with an address.
-struct Person: Decodable, Identifiable, Hashable { let id: String; let name: String; var email: String? }
+struct Person: Decodable, Identifiable, Hashable { let id: String; let name: String; var email: String?; var role: Role? }
+// What someone can do in a project (src/sharing.ts). Admins configure it and manage its people. The owner always can.
+enum Role: String, Decodable, CaseIterable, Identifiable {
+	case developer, admin
+	var id: Self { self }
+	var title: String { self == .admin ? "Admin" : "Developer" }
+}
 // A service a project uses, which each person connects with an account of their own. `name` is the server's key.
 struct Suggestion: Decodable, Identifiable, Hashable {
 	let title: String
@@ -22,7 +28,7 @@ struct Suggestion: Decodable, Identifiable, Hashable {
 }
 // Someone's invitation to a project, as it waits for them, and one its owner is waiting on.
 struct ProjectInvitation: Decodable, Identifiable, Hashable { let id: String; let project: String; let by: String }
-struct ProjectInvite: Decodable, Identifiable, Hashable { let id: String; let email: String }
+struct ProjectInvite: Decodable, Identifiable, Hashable { let id: String; let email: String; var role: Role? }
 
 // The sign-in flows this client knows. The Worker supplies the offers, in order, and everything about their models.
 enum Plan: String, CodingKey, Identifiable {
@@ -268,10 +274,10 @@ struct Project: Decodable, Identifiable, Hashable {
 	// New sessions read the repository with the person's own GitHub sign-in (src/projects.ts). Archiving or restoring
 	// sends the whole project back, so it must keep this as it was. A fixture written before it existed has none.
 	var accountCheckout = false
-	// Whose project it is when it is someone else's, and the people its owner added.
+	// Whose project it is when it is someone else's, and the people its admins added.
 	var owner: Person?
 	var members: [Person] = []
-	// Who the owner invited and is still waiting on. Only the owner sees them.
+	// Who is invited and has not answered yet. Only admins see them.
 	var invites: [ProjectInvite] = []
 	var suggested: [Suggestion] = []
 	// Whether anyone else is in it, which is when sharing something with it means anything.

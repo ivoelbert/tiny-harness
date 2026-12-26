@@ -360,7 +360,7 @@
 	<header class="sheet-head">
 		<div>
 			<h2 id="people-title"></h2>
-			<p class="sheet-lede">Everyone here shares this project’s settings, secrets and Slack channels. Sessions and schedules stay private until you share them. Plans and connections are always personal.</p>
+			<p class="sheet-lede">Admins change this project’s settings, secrets, Slack channels and people. Developers work in it with their own sessions and connections. Sessions and schedules stay private until you share them.</p>
 		</div>
 		<button class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
 	</header>
@@ -369,6 +369,7 @@
 		<p id="people-help" class="sheet-lede"></p>
 		<form id="people-form" autocomplete="off">
 			<label class="field grow"><span class="field-label">Invite someone by email</span><input name="email" type="email" required maxlength="254" placeholder="name@example.com" autocapitalize="off" spellcheck="false"></label>
+			<select name="role" aria-label="Role"></select>
 			<button class="btn btn-primary">Invite</button>
 		</form>
 		<p id="people-error" class="field-error" role="alert"></p>
@@ -448,8 +449,8 @@
 			<div id="project-connections" class="chip-set" role="group" aria-labelledby="project-uses-label"></div>
 			<p class="field-help">Everyone in the project is asked to connect their own account to these.</p>
 		</div>
-		<label class="field"><span class="field-label">Your default model</span><select name="defaultModel" aria-describedby="project-model-help"></select></label>
-		<p class="field-help" id="project-model-help">Only for you, in new sessions and Slack. With Last used, Slack picks a connected plan.</p>
+		<label class="field own"><span class="field-label">Your default model</span><select name="defaultModel" aria-describedby="project-model-help"></select></label>
+		<p class="field-help own" id="project-model-help">Only for you, in new sessions and Slack. With Last used, Slack picks a connected plan.</p>
 		<label class="field">
 			<span class="field-label">Machine size <span class="field-optional">Larger machines cost more.</span></span>
 			<select name="machine">

@@ -12,11 +12,11 @@ import { macToken } from "./mac";
 import { readNamespaceUsage } from "./namespaceUsage";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument, serverOfState } from "./oauth";
-import { connectionRegistry, parseProject, parseSession, serverNames, validBranch, type Project } from "./projects";
+import { connectionRegistry, parseProject, parseSession, serverNames, validBranch, validRole, type Project } from "./projects";
 import { PROVIDERS as MODEL_PROVIDERS, LEGACY_MODEL, enabled, modelChoices, planFor, plansFor, preferences, sessionPreferences, type Preferences } from "./providers";
 import { parseSchedule, validTimezone } from "./schedules";
 import { secretChange } from "./secrets";
-import { acceptInvitation, accessTo, invitationsFor, openInvitation, sharedCalendar, sharedRuns, sharedSchedules, sharedSessions, type Access } from "./sharing";
+import { acceptInvitation, accessTo, invitationsFor, managedHost, openInvitation, sharedCalendar, sharedRuns, sharedSchedules, sharedSessions, waitingInvites, type Access } from "./sharing";
 import { projectBase, type Message, type Session } from "./session";
 import { slackApi, slackNative, slackWebhook } from "./slack";
 import {
@@ -642,11 +642,18 @@ export default {
 		}
 		if (collection === "projects" && id && action === "members") {
 			if (!extra && method === "POST") {
-				const { email } = (await request.json().catch(() => null) ?? {}) as { email?: unknown };
-				const invited = await registry.invite(user, id, email);
+				const { email, role } = (await request.json().catch(() => null) ?? {}) as { email?: unknown; role?: unknown };
+				if (role !== undefined && !validRole(role)) return json({ error: "Choose Developer or Admin." }, 400);
+				const invited = await registry.invite(user, id, email, role);
 				if ("error" in invited) return json(invited, 409);
 				const project = (await registry.projects()).find(item => item.id === id)!;
-				return json({ ...project, invites: await env.ACCOUNTS.getByName("main").projectInvites(user, id) }, 201);
+				return json({ ...project, invites: await env.ACCOUNTS.getByName("main").projectInvites(project.owner?.id ?? user, id) }, 201);
+			}
+			if (extra && method === "PUT") {
+				const { role } = (await request.json().catch(() => null) ?? {}) as { role?: unknown };
+				if (!validRole(role)) return json({ error: "Choose Developer or Admin." }, 400);
+				const result = await registry.setRole(user, id, extra, role);
+				return json(result, "error" in result ? 409 : 200);
 			}
 			if (extra && method === "DELETE") {
 				const result = await registry.removeMember(user, id, extra);
@@ -655,17 +662,27 @@ export default {
 			return json({ error: "Method not allowed" }, 405);
 		}
 		if (collection === "projects" && id && action === "invites" && extra && method === "DELETE") {
-			const withdrawn = await env.ACCOUNTS.getByName("main").withdrawInvite(user, id, extra);
+			const host = await managedHost(env, user, id);
+			if (!host) return json({ error: "Only an admin can take back an invitation." }, 409);
+			const withdrawn = await env.ACCOUNTS.getByName("main").withdrawInvite(host, id, extra, user);
 			return withdrawn ? json({ withdrawn }) : json({ error: "This invitation was already answered." }, 409);
 		}
 		if (collection === "projects" && !action) {
 			if (!id && method === "GET") {
-				const [projects, invites] = await Promise.all([registry.refreshShared(user), (async () => env.ACCOUNTS.getByName("main").projectInvites(user))().catch(() => [])]);
+				const projects = await registry.refreshShared(user);
+				const invites = await waitingInvites(env, user, projects);
 				ctx.waitUntil(prepareProjects(env, user, projects));
 				return json(projects.map(project => {
 					const waiting = invites.filter(invite => invite.project === project.id);
 					return waiting.length ? { ...project, invites: waiting } : project;
 				}));
+			}
+			// The one setting that is each person's own.
+			if (id && method === "PATCH") {
+				const { defaultModel } = (await request.json().catch(() => null) ?? {}) as Partial<Project>;
+				if (defaultModel === undefined || (defaultModel !== null && !planFor(defaultModel, plans))) return json({ error: "Choose an available default model." }, 400);
+				const project = await registry.setDefaultModel(id, defaultModel);
+				return json(project, "error" in project ? 409 : 200);
 			}
 			if ((!id && method === "POST") || (id && method === "PUT")) {
 				const data = parseProject(await request.json().catch(() => null), plans);

@@ -1,5 +1,6 @@
-// Each person connects their own Slack member once per workspace. Only the channel choices belong to this project.
-import { state } from "./state.js";
+// Each person connects their own Slack member once per workspace. Only the channel choices belong to this project, and
+// its admins make them.
+import { state, canManage } from "./state.js";
 import { api } from "./api.js";
 import { $, el, icon, confirmAction } from "./ui.js";
 
@@ -60,13 +61,14 @@ function list(project, workspaces) {
 	content.replaceChildren();
 	content.parentElement.scrollTop = 0;
 	if (project.archived) content.append(el("p", "sheet-lede", "Restore this project to connect new channels."));
-	else if (!workspaces.length) content.append(el("p", "sheet-lede", "Connect your Slack account once per workspace, then choose channels for this project."));
+	else if (!workspaces.length) content.append(el("p", "sheet-lede", canManage(project) ? "Connect your Slack account once per workspace, then choose channels for this project."
+		: "Connect your Slack account to start sessions from this project’s channels."));
 	for (const workspace of workspaces) {
 		const button = el("button", "menu-item workspace");
 		const label = el("span", "option-text");
 		const names = workspace.channels.map((channel) => `#${channel.name}`).join(", ");
-		label.append(el("strong", "cut", workspace.name), el("small", "cut", names || "Choose channels"));
-		button.title = `Choose channels in ${workspace.name}`;
+		label.append(el("strong", "cut", workspace.name), el("small", "cut", names || (canManage(project) ? "Choose channels" : "No channels connected")));
+		button.title = `${canManage(project) ? "Choose channels" : "Channels"} in ${workspace.name}`;
 		button.append(icon("slack"), label, icon("chevron-right"));
 		button.onclick = () => pick(project, workspace, workspaces);
 		content.append(button);
@@ -100,6 +102,7 @@ function pick(project, workspace, workspaces) {
 	back.onclick = () => list(project, workspaces);
 	const forget = el("button", "chip", "Forget workspace");
 	heading.append(back, forget);
+	const fixed = !canManage(project);
 	const query = el("input");
 	query.type = "search";
 	query.placeholder = "Find a channel";
@@ -112,9 +115,9 @@ function pick(project, workspace, workspaces) {
 	const more = el("button", "menu-item");
 	results.append(rows, empty, more);
 	error.textContent = "";
-	content.replaceChildren(heading, query, results, el("p", "sheet-lede", "Invite Tiny to private channels in Slack first."));
+	content.replaceChildren(heading, ...(fixed ? [] : [query]), results, el("p", "sheet-lede", fixed ? "An admin chooses this project’s channels." : "Invite Tiny to private channels in Slack first."));
 	content.parentElement.scrollTop = 0;
-	if (matchMedia("(hover: hover)").matches) query.focus({ preventScroll: true });
+	if (!fixed && matchMedia("(hover: hover)").matches) query.focus({ preventScroll: true });
 
 	// Show existing choices first, even when Slack lists them on a later page or no longer lists them.
 	const seen = new Set();
@@ -150,7 +153,18 @@ function pick(project, workspace, workspaces) {
 		};
 		rows.append(button);
 	}
-	for (const channel of workspace.channels) append(channel, true);
+	if (fixed) {
+		results.classList.add("fixed");
+		rows.append(...workspace.channels.map((channel) => {
+			const row = el("p", "channel-row");
+			row.append(icon(channel.private ? "lock" : "hash"), el("span", "cut grow", channel.name));
+			return row;
+		}));
+		more.hidden = true;
+		empty.hidden = workspace.channels.length > 0;
+		empty.textContent = "No channels connected.";
+	}
+	for (const channel of fixed ? [] : workspace.channels) append(channel, true);
 	let cursor = "";
 	function filter() {
 		const needle = query.value.trim().replace(/^#/, "").toLowerCase();
@@ -185,7 +199,7 @@ function pick(project, workspace, workspaces) {
 		error.textContent = "";
 		void load();
 	};
-	void load();
+	if (!fixed) void load();
 	forget.onclick = async () => {
 		const ok = await confirmAction({
 			title: "Forget this workspace?",

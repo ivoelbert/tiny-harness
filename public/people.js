@@ -1,6 +1,6 @@
-// The people in a project. Its owner adds and removes them, and anyone else can leave.
+// The people in a project and what each can do. Admins manage them, and anyone but the owner can leave.
 import { api } from "./api.js";
-import { state } from "./state.js";
+import { state, canManage } from "./state.js";
 import { $, el, icon, confirmAction, toast } from "./ui.js";
 import { invitationLink } from "./join.js";
 
@@ -8,9 +8,12 @@ export const peopleHooks = {};
 const dialog = $("people");
 const list = $("people-list");
 const form = $("people-form");
-const email = form.elements.email;
+const { email, role: joining } = form.elements;
 const error = $("people-error");
 let managing;
+
+const ROLES = { developer: "Developer", admin: "Admin" };
+joining.append(...Object.entries(ROLES).map(([value, label]) => new Option(label, value)));
 
 export function openPeople(project) {
 	managing = project;
@@ -34,25 +37,41 @@ async function copyInvitation(id) {
 function paint() {
 	const { name, owner, members = [], invites = [], archived } = managing;
 	$("people-title").textContent = `${name} · people`;
-	const me = state.me.id;
-	const row = (person, detail, action) => {
+	const me = state.me.id, manage = canManage(managing);
+	const row = (person, detail, ...actions) => {
 		const node = el("div", "person-row");
 		const text = el("span", "option-text grow");
 		text.append(el("span", "cut", person.id === me ? `${person.name} (you)` : person.name), el("small", "cut", detail));
 		node.append(el("span", "person-mark", person.name.slice(0, 1).toUpperCase()), text);
-		if (action) node.append(action);
+		node.append(...actions.filter(Boolean));
+		return node;
+	};
+	// Nobody changes their own role, so an admin can't lose it by a slip.
+	const role = (person) => {
+		if (!manage || person.id === me) return el("span", "person-role", ROLES[person.role]);
+		const node = el("select", "person-role");
+		node.setAttribute("aria-label", `Role of ${person.name}`);
+		node.append(...Object.entries(ROLES).map(([value, label]) => new Option(label, value, false, value === person.role)));
+		node.onchange = () => changeRole(person, node.value);
 		return node;
 	};
 	const button = (person) => {
-		if (owner && person.id !== me) return;
-		const node = el("button", "chip chip-danger", owner ? "Leave" : "Remove");
-		if (!owner) node.setAttribute("aria-label", `Remove ${person.name}`);
+		if (person.id === me) {
+			const node = el("button", "chip chip-danger", "Leave");
+			node.onclick = () => remove(person);
+			return node;
+		}
+		if (!manage) return;
+		const node = el("button", "icon-btn");
+		node.title = `Remove ${person.name}`;
+		node.setAttribute("aria-label", node.title);
+		node.append(icon("x"));
 		node.onclick = () => remove(person);
 		return node;
 	};
 	list.replaceChildren(
 		row(owner ?? { id: me, name: state.me.profile?.name ?? "Owner" }, "Owner"),
-		...members.map((person) => row(person, person.email, button(person))),
+		...members.map((person) => row(person, person.email, role(person), button(person))),
 		...invites.map((invite) => {
 			const actions = el("span", "person-actions");
 			const copy = el("button", "chip", "Copy link");
@@ -63,14 +82,13 @@ function paint() {
 			cancel.append(icon("x"));
 			cancel.onclick = () => withdraw(invite);
 			actions.append(copy, cancel);
-			const node = row({ name: invite.email }, "Invited", actions);
+			const node = row({ name: invite.email }, `Invited as ${ROLES[invite.role].toLowerCase()}`, actions);
 			node.classList.add("invited");
 			return node;
 		}),
 	);
-	form.hidden = !!owner || archived;
-	$("people-help").hidden = !owner;
-	$("people-help").textContent = owner ? `Ask ${owner.name} to invite someone.` : "";
+	form.hidden = !manage || archived;
+	$("people-help").textContent = manage ? "" : "An admin can invite people and change roles.";
 }
 
 form.onsubmit = async (event) => {
@@ -81,7 +99,7 @@ form.onsubmit = async (event) => {
 	button.disabled = true;
 	try {
 		const address = email.value.trim();
-		const saved = await api("POST", `/projects/${project.id}/members`, { email: address });
+		const saved = await api("POST", `/projects/${project.id}/members`, { email: address, role: joining.value });
 		peopleHooks.changed(project, saved);
 		if (managing !== project) return;
 		form.reset();
@@ -96,6 +114,22 @@ form.onsubmit = async (event) => {
 	}
 };
 form.oninput = () => { error.textContent = ""; };
+
+async function changeRole(person, role) {
+	const project = managing;
+	error.textContent = $("people-note").textContent = "";
+	list.inert = true;
+	try {
+		await api("PUT", `/projects/${project.id}/members/${person.id}`, { role });
+		peopleHooks.changed(project, { ...project, members: project.members.map((other) => other.id === person.id ? { ...other, role } : other) });
+	} catch (err) {
+		if (managing === project) error.textContent = err.message;
+	} finally {
+		// A refusal puts the old role back.
+		if (managing === project) paint();
+		list.inert = false;
+	}
+}
 
 async function withdraw(invite) {
 	const project = managing;
@@ -114,7 +148,7 @@ async function withdraw(invite) {
 
 async function remove(person) {
 	const project = managing;
-	const leaving = !!project.owner;
+	const leaving = person.id === state.me.id;
 	const ok = await confirmAction({
 		title: leaving ? `Leave ${project.name}?` : `Remove ${person.name}?`,
 		text: leaving

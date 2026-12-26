@@ -1,5 +1,5 @@
 import { api } from "./api.js";
-import { state, listed, hostOf, isTeam, archivedBy, hasDraft, modelText, planFor } from "./state.js";
+import { state, listed, hostOf, isTeam, canManage, archivedBy, hasDraft, modelText, planFor } from "./state.js";
 import { $, el, icon, plural, toast, titleText, fillModels } from "./ui.js";
 import { MARKS, enabledServers, openConnections, startOAuth, titleOf, toKey } from "./connections.js";
 import { openChannels } from "./channels.js";
@@ -152,6 +152,8 @@ function edit(project, name = project?.name ?? "", settings = project) {
 	$("project-submit").textContent = project ? "Save changes" : "Create project";
 	$("project-error").textContent = "";
 	$("archive").hidden = !project || !!project.owner;
+	// A developer changes only what is their own.
+	form.classList.toggle("personal", !canManage(project));
 	fields.name.value = name;
 	refreshProjectModels(settings?.defaultModel ?? "");
 	fillConnections(settings?.suggested);
@@ -174,9 +176,26 @@ function selectRepo({ repo = "", branch = "main", accountCheckout = false }) {
 $("remove-repo").onclick = () => selectRepo({});
 form.onsubmit = (event) => {
 	event.preventDefault();
+	if (!canManage(editing)) return void saveModel(editing, fields.defaultModel.value || null);
 	void saveProject(editing, { name: fields.name.value, ...repository, branch: fields.branch.value.trim(), ...projectSettings() });
 };
 $("archive").onclick = () => saveProject(editing, { ...editing, archived: true });
+
+async function saveModel(project, defaultModel) {
+	const dialog = $("project-editor");
+	if (defaultModel === (project.defaultModel ?? null)) return dialog.close();
+	$("project-submit").disabled = true;
+	try {
+		Object.assign(project, await api("PATCH", `/projects/${project.id}`, { defaultModel }));
+		projectHooks.updated(project, true);
+		if (dialog.open && editing === project) dialog.close();
+	} catch (error) {
+		if (dialog.open && editing === project) $("project-error").textContent = error.message;
+		else toast(error.message, "alert");
+	} finally {
+		$("project-submit").disabled = false;
+	}
+}
 
 async function saveProject(project, data) {
 	const dialog = $("project-editor");
@@ -253,6 +272,7 @@ function macRequestStatus({ session, projectId, projectName, action, replaced, s
 		|| row.parentId || row.scheduleId || row.slackThread || row.deleteAt || !planFor(session.model)) return "Mac access unavailable";
 	if (project.mac) return "enabled";
 	if (action === "enable") return "Mac access was enabled";
+	if (!canManage(project)) return "A project admin can allow a Mac";
 	return stale || "waiting";
 }
 

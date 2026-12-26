@@ -117,7 +117,8 @@ Every session is listed in its project, in the order they started, whoever start
 - **Private is the default and the switch is in plain sight.** Share sits in a session's header, with what it means under the switch. A schedule has the same switch on its card, in its sheet and in its form.
 - **An invitation is asked once.** Choosing an account on an invitation’s sign-in page is the yes. Inside the app, the dialog says what people in a project share before they join.
 - **People keeps who is still invited** in the same list, with an outlined initial, their link and a way to take it back.
-- **What only the owner can do is left out for others**, not greyed out. A card that waits for the owner says who can answer it.
+- **What someone can’t do is left out**, not greyed out, whether it takes the owner or an admin. A sheet that is then only for reading says in one line who can change it, and a card that waits for someone says who can answer it.
+- **A role reads as text in People** until an admin reaches for it. Nobody changes their own.
 
 ## Motion
 

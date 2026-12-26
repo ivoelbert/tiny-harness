@@ -2,12 +2,15 @@
 // members are. Members' registries hold a copy of its settings. Sessions stay in their creator's registry and
 // run on the creator's plan and connections, whoever writes in them.
 import type { ProjectInvite } from "./accounts";
-import type { Project } from "./projects";
+import { manages, type Project } from "./projects.ts";
 import type { ScheduleInfo, SessionInfo } from "./registry";
 import type { RunInfo } from "./schedules";
 
 export type Person = { id: string; name: string };
-export type Member = Person & { email: string };
+// Admins configure the project and manage its people. Developers work in it with their own sessions and connections.
+// The owner is always an admin, and is not in the list of members.
+export type Role = "admin" | "developer";
+export type Member = Person & { email: string; role: Role };
 export type SharedSession = SessionInfo & { owner: Person };
 // What the person invited sees before they answer.
 export type Invitation = { id: string; project: string; by: string };
@@ -33,6 +36,26 @@ async function circle(env: Env, user: string, only?: string[]) {
 export async function inProject(env: Env, user: string, { id, owner }: Pick<Project, "id" | "owner">) {
 	const host = owner?.id ?? user;
 	return (await env.REGISTRY.getByName(host).people(id, host, user)).length > 0;
+}
+
+// The account that owns a project, when this person may configure it. Its registry decides, never their own copy.
+export async function managedHost(env: Env, user: string, id: string): Promise<string | undefined> {
+	const project = (await env.REGISTRY.getByName(user).projects()).find(p => p.id === id);
+	const host = project?.owner?.id ?? user;
+	if (project && await env.REGISTRY.getByName(host).manages(id, host, user)) return host;
+}
+
+// Who is still invited to the projects this person manages.
+export async function waitingInvites(env: Env, user: string, projects: Project[]): Promise<ProjectInvite[]> {
+	const directory = env.ACCOUNTS.getByName("main");
+	const lists = await Promise.allSettled([
+		(async () => directory.projectInvites(user))(),
+		...projects.filter(p => p.owner && manages(p, user)).map(async ({ id }) => {
+			const host = await managedHost(env, user, id);
+			return host ? directory.projectInvites(host, id) : [];
+		}),
+	]);
+	return lists.flatMap(list => list.status === "fulfilled" ? list.value : []);
 }
 
 // Other people's shared sessions and their threads, the most recently used first.
@@ -75,7 +98,9 @@ export async function sharedCalendar(env: Env, user: string, from: number, to: n
 // Someone's invitations as they stand now: a renamed project has its new name, and one that is gone has none.
 async function describeInvite(env: Env, invite: ProjectInvite): Promise<Invitation | undefined> {
 	const about = await env.REGISTRY.getByName(invite.host).invitedTo(invite.project);
-	return about && { id: invite.id, ...about };
+	if (!about) return;
+	const sender = invite.sender && invite.sender !== invite.host ? await env.REGISTRY.getByName(invite.sender).profile() : undefined;
+	return { id: invite.id, project: about.project, by: sender?.name || about.by };
 }
 
 export async function invitationsFor(env: Env, user: string): Promise<Invitation[]> {
@@ -101,7 +126,7 @@ export async function acceptInvitation(env: Env, user: string, id: string): Prom
 	if (!invite) return { error: "This invitation has ended. Ask for a new one." };
 	if (!mine) return { error: `This invitation is for ${hintOf(invite.email)}. Sign in with that address to join.` };
 	const profile = await env.REGISTRY.getByName(user).profile();
-	const added = await env.REGISTRY.getByName(invite.host).addMember(invite.host, invite.project, { id: user, name: profile?.name || invite.email, email: invite.email });
+	const added = await env.REGISTRY.getByName(invite.host).addMember(invite.host, invite.project, { id: user, name: profile?.name || invite.email, email: invite.email, role: invite.role });
 	if ("error" in added) return added;
 	const copy = await env.REGISTRY.getByName(invite.host).readShared(invite.host, invite.project, user);
 	if (copy) await env.REGISTRY.getByName(user).joinProject(copy);
