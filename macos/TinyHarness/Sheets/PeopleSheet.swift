@@ -24,6 +24,8 @@ struct PeopleSheet: View {
 				if managed && !project.archived {
 					Section {
 						SheetEmail(email: $email, action: "Invite", busy: adding, add: add)
+							// The line under a row starts at its last text, which here is the button's.
+							.alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
 							.onChange(of: email) { error = nil }
 						LabeledContent("Invite as") { RoleMenu(role: joining, about: "Invite as") { joining = $0 } }
 					} footer: {
@@ -75,6 +77,7 @@ struct PeopleSheet: View {
 				Text(person.role?.title ?? "Owner").foregroundStyle(.secondary).fixedSize()
 			}
 		}
+		.alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
 		.accessibilityElement(children: .contain)
 	}
 
@@ -95,6 +98,7 @@ struct PeopleSheet: View {
 			Spacer(minLength: 8)
 			RoleMenu(role: invite.role ?? .developer, about: "Role of \(invite.email)", out: "Take Back Invitation", remove: { takeBack(invite) }) { change(invite, to: $0) }
 		}
+		.alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
 		.accessibilityElement(children: .contain)
 	}
 
@@ -180,8 +184,10 @@ private struct RoleMenu: View {
 				Image(systemName: "chevron.down").imageScale(.small).fontWeight(.medium)
 			}
 			.foregroundStyle(.secondary)
+			.contentShape(Rectangle())
 		}
-		.menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden)
+		// The plain style keeps the label's own layout and grey. The others move the chevron on the Mac and tint it on the iPhone.
+		.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
 		.fixedSize()
 		.accessibilityLabel(about)
 		.accessibilityValue(role.title)
