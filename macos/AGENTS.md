@@ -1,6 +1,6 @@
 # The Mac app and the iPhone app
 
-`macos/` holds the native Mac client and the iPhone app, which is the same places and sheets in the iPhone's own navigation. Both need Xcode 26; the Mac app runs on macOS 26 and the iPhone app on iOS 26. Read `docs/mac-app.md` before you change anything a person sees: it says what the Mac draws, what we draw, and why. The root AGENTS.md's Design section applies here in full.
+`macos/` holds the native Mac client and the iPhone app, which is the same places and sheets in the iPhone's own navigation. GitHub builds the iPhone app with Xcode 27, which App Store Connect requires from April 2027, and the Mac app with Xcode 26. They run on iOS 26 and macOS 26 or later. Read `docs/mac-app.md` before you change anything a person sees: it says what the Mac draws, what we draw, and why. The root AGENTS.md's Design section applies here in full.
 
 ## Where things live
 
