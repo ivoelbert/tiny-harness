@@ -859,7 +859,6 @@ dialog:not([open])::backdrop { opacity: 0; }
 #people-help:not(:empty), #people-error:not(:empty), #people-note:not(:empty) { margin-top: 10px; }
 .person-actions { display: flex; align-items: center; gap: 2px; }
 .person-row.invited .person-mark { background: none; box-shadow: inset 0 0 0 1px var(--fill-strong); }
-#people-declare { margin-top: 18px; }
 /* Services a project uses, pressed when chosen. */
 .chip-set { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip.choice { max-width: 100%; box-shadow: var(--edge); }

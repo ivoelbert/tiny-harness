@@ -3,7 +3,6 @@ import { api } from "./api.js";
 import { state } from "./state.js";
 import { $, el, icon, confirmAction, toast } from "./ui.js";
 import { invitationLink } from "./join.js";
-import { declareOwn, titleOf, undeclared } from "./connections.js";
 
 export const peopleHooks = {};
 const dialog = $("people");
@@ -20,32 +19,6 @@ export function openPeople(project) {
 	$("people-note").textContent = "";
 	paint();
 	dialog.showModal();
-	void offerConnections();
-}
-
-// Services the owner connected here that nobody else would be asked for.
-async function offerConnections() {
-	const project = managing;
-	$("people-declare").hidden = true;
-	if (project.owner || project.archived) return;
-	const servers = await undeclared(project).catch(() => []);
-	if (managing !== project || !servers.length) return;
-	const names = new Intl.ListFormat("en").format(servers.map(titleOf));
-	$("declare-title").textContent = `Does everyone need ${names}?`;
-	$("people-declare").hidden = false;
-	$("declare-button").disabled = false;
-	$("declare-button").onclick = async ({ currentTarget: button }) => {
-		button.disabled = true;
-		try {
-			await declareOwn(project, servers);
-			if (managing !== project) return;
-			$("people-declare").hidden = true;
-			$("people-note").textContent = `${names} added to the project.`;
-		} catch (err) {
-			button.disabled = false;
-			if (managing === project) error.textContent = err.message;
-		}
-	};
 }
 
 async function copyInvitation(id) {
