@@ -80,7 +80,7 @@ jobs:
   phone:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.checkPhone == 'true'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6

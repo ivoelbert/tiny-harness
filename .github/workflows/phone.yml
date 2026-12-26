@@ -26,7 +26,7 @@ jobs:
   release:
     if: github.ref == 'refs/heads/main'
     environment: testflight
-    runs-on: ${{ inputs.verify_only && 'ubuntu-latest' || 'macos-26' }}
+    runs-on: ${{ inputs.verify_only && 'ubuntu-latest' || 'xcode-27' }}
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v6
