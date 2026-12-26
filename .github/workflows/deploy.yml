@@ -25,7 +25,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     environment: production
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Pushing every image took over 15 minutes on a day the registry was slow.
+    timeout-minutes: 40
     steps:
       # The whole history, to compare this commit with the one that is live.
       - uses: actions/checkout@v6
@@ -40,12 +41,21 @@ jobs:
       # The version's message names the commit, so `wrangler deployments list` shows what is live.
       # Building and rolling out the container images takes minutes; the Worker alone takes seconds.
       # Rebuild only when an image input changed or the live commit is unknown.
-      # Secret changes make deployments of their own and change no image, so they are skipped.
+      # Secret changes make deployments of their own and change no image, so they are skipped, also when the new
+      # secret was uploaded first and deployed later under a message of its own.
       - name: ${{ inputs.verify_only && 'Check Cloudflare access' || 'Deploy' }}
         run: |
           : "${CLOUDFLARE_API_TOKEN:?Missing production environment secret CLOUDFLARE_API_TOKEN}"
           set -o pipefail
-          live=$(npx wrangler deployments list --json | jq -r '[.[] | select(.annotations["workers/triggered_by"] != "secret")] | last | .annotations["workers/message"] // ""')
+          deployments=$(npx wrangler deployments list --json | jq -r 'reverse[] | [.annotations["workers/triggered_by"] // "-", (if (.versions | length) == 1 then .versions[0].version_id else "-" end), .annotations["workers/message"] // ""] | join(" ")')
+          live=
+          while read -r trigger version message; do
+            if [[ $trigger == secret ]]; then continue; fi
+            live=$message
+            if [[ $live =~ ^[0-9a-f]{40}$ || $version == - ]]; then break; fi
+            change=$(npx wrangler versions view "$version" --json < /dev/null | jq -r '.annotations["workers/message"] // ""')
+            if [[ $change != "Updated secret: "* ]]; then break; fi
+          done <<< "$deployments"
           if [[ "$VERIFY_ONLY" == true ]]; then exit 0; fi
           if [[ $live =~ ^[0-9a-f]{40}$ && $live != "$GITHUB_SHA" ]] && git merge-base --is-ancestor HEAD "$live"; then
             echo "A newer commit is already live."
