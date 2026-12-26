@@ -1,7 +1,7 @@
 import { catalogEntry } from "./catalog.ts";
 import { toKey, validName } from "./mcp.ts";
 import { PUBLIC_PLANS, planFor, preferences, type Plans, type Preferences } from "./providers.ts";
-import type { Member, Person } from "./sharing.ts";
+import type { Member, Person, Role } from "./sharing.ts";
 
 export const MACHINES = {
 	"standard-1": { cpu: 0.5, memory: 4 },
@@ -10,7 +10,11 @@ export const MACHINES = {
 	"standard-4": { cpu: 4, memory: 12 },
 };
 export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; defaultModel?: Preferences["model"] | null; machine?: keyof typeof MACHINES; mac?: boolean;
-	suggested?: Suggestion[]; members?: Member[]; owner?: Person };
+	suggested?: Suggestion[]; members?: Member[]; owner?: Person & { email?: string } };
+// Whether this person may configure a project, by their own copy of it. A change is checked with its owner's registry.
+export const manages = (project: Pick<Project, "owner" | "members">, user: string) =>
+	!project.owner || project.members?.find(member => member.id === user)?.role === "admin";
+export const validRole = (role: unknown): role is Role => role === "admin" || role === "developer";
 // A service the project uses. Everyone connects their own account to it. GitHub needs no entry: a project with a
 // repository uses it.
 export type Suggestion = { name: string; title: string; url: string };

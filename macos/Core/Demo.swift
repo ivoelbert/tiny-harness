@@ -38,11 +38,13 @@ actor Demo: Transport {
 	private var gathered: Bool
 	// The person's ID, and the coworker "team" puts in a project of theirs.
 	private static let me = "u-ada"
-	private static let weber: [String: Any] = ["id": "u-max", "name": "Max Weber", "email": "max@example.com"]
+	private static let weber: [String: Any] = ["id": "u-max", "name": "Max Weber", "email": "max@example.com", "role": "developer"]
+	private static let jin: [String: Any] = ["id": "u-jin", "name": "Jin Park", "email": "jin.park@example.com"]
+	private static let ada: [String: Any] = ["id": me, "name": "Ada Morgan", "email": "ada@example.com", "role": "developer"]
 	// A project of Jin's that "invited" asks the person to join, and that "joined" has them in.
 	private static func atlas(_ name: String) -> [String: Any] {
 		["id": "p-atlas", "name": name, "archived": false, "repo": "acme/atlas", "branch": "main", "accountCheckout": true,
-		 "owner": ["id": "u-jin", "name": "Jin Park"], "members": [["id": me, "name": "Ada Morgan", "email": "ada@example.com"]],
+		 "owner": jin, "members": [["id": me, "name": "Ada Morgan", "email": "ada@example.com", "role": "admin"]],
 		 "suggested": [["title": "Slack", "url": "https://mcp.slack.com/mcp", "name": "slack"], ["title": "Linear", "url": "https://mcp.linear.app/mcp", "name": "linear"]]]
 	}
 	private let repos: [[String: Any]]
@@ -150,11 +152,17 @@ actor Demo: Transport {
 			switch projects[index]["id"] as? String {
 			case "p-harness":
 				projects[index]["members"] = [Self.weber]
-				projects[index]["invites"] = [["id": "i-jin", "email": "jin@example.com"]]
+				projects[index]["invites"] = [["id": "i-jin", "email": "jin@example.com", "role": "developer"]]
 				projects[index]["suggested"] = [["title": "PostHog", "url": "https://mcp.posthog.com/mcp", "name": "posthog"], ["title": "Linear", "url": "https://mcp.linear.app/mcp", "name": "linear"]]
+				// "developer" makes it Jin's instead, with the person as a developer in it.
+				if state.contains("developer") {
+					projects[index]["owner"] = Self.jin
+					projects[index]["members"] = [Self.ada, Self.weber.merging(["role": "admin"]) { $1 }]
+					projects[index]["invites"] = nil
+				}
 			case "p-site":
-				projects[index]["owner"] = ["id": "u-jin", "name": "Jin Park"]
-				projects[index]["members"] = [["id": Self.me, "name": "Ada Morgan", "email": "ada@example.com"]]
+				projects[index]["owner"] = Self.jin
+				projects[index]["members"] = [Self.ada]
 			default: break
 			}
 		}
@@ -280,18 +288,31 @@ actor Demo: Transport {
 		case ("GET", "projects", 1): return projects
 		case ("POST", "projects", 1): return try save(project: nil, body)
 		case ("PUT", "projects", 2): return try save(project: at(1), body)
+		case ("PATCH", "projects", 2):
+			guard let index = projects.firstIndex(where: { $0["id"] as? String == at(1) }) else { throw none }
+			projects[index]["defaultModel"] = body["defaultModel"]
+			return projects[index]
+		case ("PUT", "projects", 4) where at(2) == "members":
+			let index = try managed(at(1))
+			guard let role = body["role"] as? String, Role(rawValue: role) != nil, var members = projects[index]["members"] as? [[String: Any]],
+				let member = members.firstIndex(where: { $0["id"] as? String == at(3) }) else { throw none }
+			members[member]["role"] = role
+			projects[index]["members"] = members
+			return ["role": role]
 		case ("POST", "projects", 3) where at(2) == "members":
-			guard let index = projects.firstIndex(where: { $0["id"] as? String == at(1) && $0["owner"] == nil }) else { throw none }
+			let index = try managed(at(1))
 			let email = (body["email"] as? String ?? "").lowercased()
 			guard email.contains("@") else { throw Refusal(message: "Enter one email address.") }
 			if (projects[index]["members"] as? [[String: Any]] ?? []).contains(where: { $0["email"] as? String == email }) {
 				throw Refusal(message: "This person is already in the project.")
 			}
 			let invites = projects[index]["invites"] as? [[String: Any]] ?? []
-			if !invites.contains(where: { $0["email"] as? String == email }) { projects[index]["invites"] = invites + [["id": id("invite"), "email": email]] }
+			if let known = invites.firstIndex(where: { $0["email"] as? String == email }) {
+				if let role = body["role"] { projects[index]["invites"] = invites.enumerated().map { $0 == known ? $1.merging(["role": role]) { $1 } : $1 } }
+			} else { projects[index]["invites"] = invites + [["id": id("invite"), "email": email, "role": body["role"] ?? "developer"]] }
 			return projects[index]
 		case ("DELETE", "projects", 4) where at(2) == "invites":
-			guard let index = projects.firstIndex(where: { $0["id"] as? String == at(1) }) else { throw none }
+			let index = try managed(at(1))
 			projects[index]["invites"] = (projects[index]["invites"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != at(3) }
 			return ["withdrawn": true]
 		case ("POST", "invitation", 2), ("DELETE", "invitation", 2):
@@ -311,6 +332,7 @@ actor Demo: Transport {
 					sessions[i]["shared"] = nil
 				}
 			} else {
+				_ = try managed(at(1))
 				projects[index]["members"] = (projects[index]["members"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != at(3) }
 				for row in sessions where row["projectId"] as? String == at(1) && (row["owner"] as? [String: Any])?["id"] as? String == at(3) { erase(row["id"] as! String) }
 			}
@@ -844,6 +866,7 @@ actor Demo: Transport {
 		if action != "dismiss" {
 			guard secretVersions[project]?[name] == version else { throw Refusal(message: "This secret has changed. Check the project’s secrets.", status: 409) }
 			if action != "ephemeral" {
+				_ = try managed(project)
 				secretVersions[project, default: [:]][name] = action == "save" ? id("version") : nil
 			}
 		}
@@ -851,7 +874,18 @@ actor Demo: Transport {
 		return ["ok": true]
 	}
 
+	// Where a project is, once the person may configure it, as `manages` in src/registry.ts decides.
+	private func managed(_ id: String?) throws -> Int {
+		guard let index = projects.firstIndex(where: { $0["id"] as? String == id }) else { throw Refusal(message: "No such project.", status: 404) }
+		let members = projects[index]["members"] as? [[String: Any]] ?? []
+		guard projects[index]["owner"] == nil || members.contains(where: { $0["id"] as? String == Self.me && $0["role"] as? String == "admin" }) else {
+			throw Refusal(message: "Only an admin can change this project.", status: 409)
+		}
+		return index
+	}
+
 	private func save(project id: String?, _ body: [String: Any]) throws -> [String: Any] {
+		if let id { _ = try managed(id) }
 		let name = (body["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 		if name.isEmpty { throw Refusal(message: "Give the project a name.") }
 		let branch = (body["branch"] as? String ?? "").isEmpty ? "main" : body["branch"] as? String ?? "main"
@@ -919,6 +953,7 @@ actor Demo: Transport {
 		}
 		guard let project = body["project"] as? String, let channel = body["channel"] as? String,
 		      channels.contains(where: { $0["id"] as? String == channel }) else { throw missing }
+		_ = try managed(project)
 		if method == "PUT" { slack?[project, default: []].insert(channel) }
 		else if method == "DELETE" { slack?[project]?.remove(channel) }
 		else { throw missing }

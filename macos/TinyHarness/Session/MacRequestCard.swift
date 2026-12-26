@@ -25,6 +25,7 @@ struct MacRequestCard: View {
 		switch session.macStatus(for: info) {
 		case .dismissed: Text("Dismissed")
 		case .unavailable: Text(session.host.map { "\($0.name) can answer this" } ?? "Mac access unavailable")
+		case .needsAdmin: Text("A project admin can allow a Mac")
 		case .previouslyEnabled: Text("Mac access was enabled")
 		case .stale: Text("No longer waiting")
 		case .enabled:

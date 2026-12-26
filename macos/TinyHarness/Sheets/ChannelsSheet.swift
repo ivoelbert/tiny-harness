@@ -45,7 +45,8 @@ struct ChannelsSheet: View {
 			if !model.active {
 				Text("Restore this project to connect new channels.")
 			} else if model.workspaces.isEmpty {
-				Text("Connect your Slack account once per workspace, then choose channels for this project.")
+				Text(model.managed ? "Connect your Slack account once per workspace, then choose channels for this project."
+					: "Connect your Slack account to start sessions from this project’s channels.")
 			}
 			ForEach(model.workspaces) { workspace in
 				HStack(spacing: 12) {
@@ -56,8 +57,8 @@ struct ChannelsSheet: View {
 						Text(names.nonEmpty ?? "No channels connected").font(.callout).foregroundStyle(.secondary).lineLimit(2).help(names)
 					}
 					Spacer(minLength: 0)
-					Button("Choose…") { error = nil; picker = workspace }
-						.fixedSize().accessibilityLabel("Choose channels in \(workspace.name)")
+					Button(model.managed ? "Choose…" : "View…") { error = nil; picker = workspace }
+						.fixedSize().accessibilityLabel("\(model.managed ? "Choose channels" : "Channels") in \(workspace.name)")
 						.accessibilityIdentifier("choose-\(workspace.id)")
 				}
 			}
@@ -122,29 +123,14 @@ private struct ChannelPicker: View {
 	private var busy: Bool { forgetting || !model.saving.isEmpty }
 
 	var body: some View {
-		SheetPage(title: "Choose Channels", lede: "Connect channels in \(workspace.name) to \(model.name). For private channels, invite Tiny in Slack first.", width: 480) {
-			Section {
-				SheetField("Find", text: $query, prompt: "Channel name").typedExactly().accessibilityIdentifier("channel-search")
-			}
-			if let error { Section { SheetError(text: error) } }
-			Section {
-				let matches = directory.matching(query)
-				ForEach(matches) { channel in row(channel) }
-				if let pageError {
-					SheetError(text: pageError)
-					Button("Try Again") { Task { await load() } }
-				} else if loading && directory.cursor.isEmpty {
-					SheetProgress(title: "Loading channels…")
-				} else {
-					if matches.isEmpty {
-						SheetNote(text: !directory.cursor.isEmpty ? "No matches on these pages." : query.isEmpty ? "No channels found." : "No matching channels.")
-					}
-					if !directory.cursor.isEmpty {
-						Button { Task { await load() } } label: { BusyLabel(title: "Load More", busy: loading) }.disabled(loading)
-					}
+		SheetPage(title: model.managed ? "Choose Channels" : "\(workspace.name) Channels", lede: model.managed ? "Connect channels in \(workspace.name) to \(model.name). For private channels, invite Tiny in Slack first." : "An admin chooses the channels of \(model.name).", width: 480) {
+			if model.managed { choices } else {
+				if let error { Section { SheetError(text: error) } }
+				Section {
+					if workspace.channels.isEmpty { Text("No channels connected.").foregroundStyle(.secondary) }
+					ForEach(workspace.channels) { name($0) }
 				}
 			}
-			.disabled(forgetting)
 		}
 		.toolbar {
 			ToolbarItem(placement: .sheetAside) {
@@ -155,7 +141,36 @@ private struct ChannelPicker: View {
 			}
 		}
 		.interactiveDismissDisabled(busy)
-		.task { await load() }
+		.task { if model.managed { await load() } }
+	}
+
+	private func name(_ channel: SlackChannel) -> some View {
+		Label(channel.name, systemImage: channel.isPrivate ? "lock" : "number").lineLimit(1)
+	}
+
+	@ViewBuilder private var choices: some View {
+		Section {
+			SheetField("Find", text: $query, prompt: "Channel name").typedExactly().accessibilityIdentifier("channel-search")
+		}
+		if let error { Section { SheetError(text: error) } }
+		Section {
+			let matches = directory.matching(query)
+			ForEach(matches) { channel in row(channel) }
+			if let pageError {
+				SheetError(text: pageError)
+				Button("Try Again") { Task { await load() } }
+			} else if loading && directory.cursor.isEmpty {
+				SheetProgress(title: "Loading channels…")
+			} else {
+				if matches.isEmpty {
+					SheetNote(text: !directory.cursor.isEmpty ? "No matches on these pages." : query.isEmpty ? "No channels found." : "No matching channels.")
+				}
+				if !directory.cursor.isEmpty {
+					Button { Task { await load() } } label: { BusyLabel(title: "Load More", busy: loading) }.disabled(loading)
+				}
+			}
+		}
+		.disabled(forgetting)
 	}
 
 	private func row(_ channel: SlackChannel) -> some View {
@@ -169,7 +184,7 @@ private struct ChannelPicker: View {
 				catch is SignedOut {} catch { self.error = error.localizedDescription }
 			}
 		}) {
-			Label(channel.name, systemImage: channel.isPrivate ? "lock" : "number").lineLimit(1)
+			name(channel)
 		}
 		.disabled(model.saving.contains(channel.id) || (!model.active && !model.connected(channel, team: workspace.id)))
 		.help(title).accessibilityLabel(title).accessibilityIdentifier("channel-\(channel.id)")

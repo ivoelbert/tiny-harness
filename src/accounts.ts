@@ -2,11 +2,14 @@
 // Everything else about an account, its sessions included, is in the registry named after the account's ID.
 import { DurableObject } from "cloudflare:workers";
 import type { CleanupReport } from "./snapshots";
+import type { Role } from "./sharing";
 import { addressOf, invitations, type Identity } from "./signin";
 
 export type DeletionRequest = { email?: unknown; user?: unknown; confirm?: unknown };
-// An invitation to one project, for whoever proves they own its address. Its ID is what a link carries.
-export type ProjectInvite = { id: string; project: string; host: string; email: string; at: number };
+// An invitation to one project, for whoever proves they own its address. Its ID is what a link carries. `host` owns
+// the project, and `sender` is the admin who invited them, when that is known.
+export type ProjectInvite = { id: string; project: string; host: string; email: string; at: number; role: Role; sender: string | null };
+const INVITE = "id, project, host, email, at, role, sender";
 export type InvitationChange = { action?: unknown; email?: unknown; revision?: unknown };
 
 export class Accounts extends DurableObject<Env> {
@@ -40,6 +43,9 @@ export class Accounts extends DurableObject<Env> {
 			id TEXT PRIMARY KEY, project TEXT NOT NULL, host TEXT NOT NULL, email TEXT NOT NULL,
 			at INTEGER NOT NULL, granted INTEGER NOT NULL DEFAULT 0, UNIQUE (project, email)
 		)`);
+		const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(project_invites)").toArray().map(column => column.name);
+		if (!columns.includes("role")) this.sql.exec("ALTER TABLE project_invites ADD COLUMN role TEXT NOT NULL DEFAULT 'developer'");
+		if (!columns.includes("sender")) this.sql.exec("ALTER TABLE project_invites ADD COLUMN sender TEXT");
 		this.initializeInvitations();
 	}
 
@@ -312,42 +318,47 @@ export class Accounts extends DurableObject<Env> {
 		return this.sql.exec<{ email: string }>("SELECT email FROM users WHERE id = ?", user).toArray()[0]?.email;
 	}
 
-	// `host` owns the project, which the caller has checked. Only the owner of this tiny-harness lets new people in,
-	// so an invitation from anyone else reaches people who already have access.
-	inviteToProject(host: string, project: string, value: unknown): { id: string } | { error: string } {
+	// `host` owns the project and `sender` manages it, which the caller has checked. Only the owner of this tiny-harness
+	// lets new people in, so an invitation from anyone else reaches people who already have access, also when it is to
+	// a project of that owner's.
+	inviteToProject(host: string, project: string, value: unknown, role?: Role, sender = host): { id: string } | { error: string } {
 		const email = addressOf(value);
 		if (!email || email.length > 254) return { error: "Enter one email address." };
-		if (email === this.emailOf(host)) return { error: "You’re already in this project." };
+		if (email === this.emailOf(host)) return { error: sender === host ? "You’re already in this project." : "This person is already in the project." };
 		const [known] = this.sql.exec<{ id: string }>("SELECT id FROM project_invites WHERE project = ? AND email = ?", project, email).toArray();
-		if (known) return known;
+		if (known) {
+			// Inviting someone again can change what they join as. Older clients name no role.
+			if (role) this.sql.exec("UPDATE project_invites SET role = ? WHERE id = ?", role, known.id);
+			return known;
+		}
 		if (this.projectInvites(host, project).length >= 50) return { error: "Up to 50 invitations can wait at a time." };
 		const granted = this.access(email) === "denied";
 		if (granted) {
-			if (!this.isAdmin(host)) return { error: "This person can’t sign in to tiny-harness yet. Ask its owner to invite them first." };
+			if (!this.isAdmin(sender)) return { error: "This person can’t sign in to tiny-harness yet. Ask its owner to invite them first." };
 			if (this.pending(email) || this.deletion(email) || this.generation(email)) return { error: "This person’s access was revoked. Reinvite them in Settings, under Invitations, first." };
 		}
 		const id = crypto.randomUUID();
 		this.ctx.storage.transactionSync(() => {
 			if (granted) {
-				this.record(host, "invite", email);
+				this.record(sender, "invite", email);
 				this.ctx.storage.kv.put("invitations", [...this.grants(), email]);
 			}
-			this.sql.exec("INSERT INTO project_invites (id, project, host, email, at, granted) VALUES (?, ?, ?, ?, ?, ?)", id, project, host, email, Date.now(), Number(granted));
+			this.sql.exec("INSERT INTO project_invites (id, project, host, email, at, granted, role, sender) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, project, host, email, Date.now(), Number(granted), role ?? "developer", sender);
 		});
 		return { id };
 	}
 
 	projectInvites(host: string, project?: string): ProjectInvite[] {
-		return this.sql.exec<ProjectInvite>("SELECT id, project, host, email, at FROM project_invites WHERE host = ? AND (? IS NULL OR project = ?) ORDER BY at", host, project ?? null, project ?? null).toArray();
+		return this.sql.exec<ProjectInvite>(`SELECT ${INVITE} FROM project_invites WHERE host = ? AND (? IS NULL OR project = ?) ORDER BY at`, host, project ?? null, project ?? null).toArray();
 	}
 
 	// The invitations waiting for this account, by its verified address.
 	invitesFor(user: string): ProjectInvite[] {
-		return this.sql.exec<ProjectInvite>("SELECT i.id, i.project, i.host, i.email, i.at FROM project_invites i JOIN users u ON u.email = i.email WHERE u.id = ? ORDER BY i.at", user).toArray();
+		return this.sql.exec<ProjectInvite>(`SELECT ${INVITE} FROM project_invites WHERE email = (SELECT email FROM users WHERE id = ?) ORDER BY at`, user).toArray();
 	}
 
 	projectInvite(id: string): ProjectInvite | undefined {
-		const [invite] = this.sql.exec<ProjectInvite>("SELECT id, project, host, email, at FROM project_invites WHERE id = ?", id).toArray();
+		const [invite] = this.sql.exec<ProjectInvite>(`SELECT ${INVITE} FROM project_invites WHERE id = ?`, id).toArray();
 		// Whoever sent it may have lost access since.
 		const from = invite && this.emailOf(invite.host);
 		return from && this.access(from) !== "denied" ? invite : undefined;
@@ -359,19 +370,19 @@ export class Accounts extends DurableObject<Env> {
 	}
 
 	// Taken back. Access given only for this invitation goes with it, unless the person has signed in since.
-	withdrawInvite(host: string, project: string, id: string): boolean {
+	withdrawInvite(host: string, project: string, id: string, by = host): boolean {
 		const [invite] = this.sql.exec<{ email: string; granted: number }>("SELECT email, granted FROM project_invites WHERE id = ? AND project = ? AND host = ?", id, project, host).toArray();
 		if (!invite) return false;
 		const { email, granted } = invite;
 		this.ctx.storage.transactionSync(() => {
 			this.sql.exec("DELETE FROM project_invites WHERE id = ?", id);
-			if (!granted || !this.isAdmin(host) || this.userOf(email)) return;
+			if (!granted || !(this.isAdmin(host) || this.isAdmin(by)) || this.userOf(email)) return;
 			const [other] = this.sql.exec<{ id: string }>("SELECT id FROM project_invites WHERE email = ? LIMIT 1", email).toArray();
 			if (other) {
 				this.sql.exec("UPDATE project_invites SET granted = 1 WHERE id = ?", other.id);
 				return;
 			}
-			this.remove(host, email);
+			this.remove(by, email);
 			this.ctx.storage.kv.put("invitations", this.grants().filter(entry => entry !== email));
 		});
 		return true;

@@ -3,7 +3,7 @@ import Foundation
 
 struct MacRequest: Equatable {
 	enum Action: String { case enable, dismiss }
-	enum Status { case waiting, enabled, previouslyEnabled, dismissed, unavailable, stale }
+	enum Status { case waiting, enabled, previouslyEnabled, dismissed, unavailable, needsAdmin, stale }
 	let request: String
 	let projectId: String
 	let projectName: String
@@ -34,7 +34,7 @@ extension SessionModel {
 			project.name == info.projectName, !project.archived else { return .unavailable }
 		if project.mac == true { return .enabled }
 		if info.answer == .enable { return .previouslyEnabled }
-		return .waiting
+		return app.manages(project) ? .waiting : .needsAdmin
 	}
 
 	func answer(_ info: MacRequest, action: MacRequest.Action) async {

@@ -1,4 +1,5 @@
 import { callback, scopes } from "./slackApp";
+import { managedHost } from "./sharing";
 import { randomToken, sessionOf, sha256 } from "./signin";
 
 type Config = { SLACK_CLIENT_ID?: string; SLACK_CLIENT_SECRET?: string; SLACK_SIGNING_SECRET?: string };
@@ -21,7 +22,7 @@ export async function slackApi(request: Request, url: URL, env: Env, user: strin
 	const body = method === "GET" ? Object.fromEntries(url.searchParams) : await request.json<Record<string, unknown>>().catch(() => null);
 	if (!body) return json({ error: "Check the Slack settings." }, 400);
 	const { project, team, channel } = body;
-	// Channels belong to the project, so everyone in it can see and change them.
+	// Channels belong to the project, so everyone in it can see them and its admins change them.
 	const known = async (active: boolean) => (await registry.projects()).some(p => p.id === project && !(active && p.archived));
 	if (!path && method === "GET") {
 		if (!await known(false)) return json({ error: "No such project." }, 404);
@@ -70,6 +71,7 @@ export async function slackApi(request: Request, url: URL, env: Env, user: strin
 			if (method === "GET") return json(await workspace.channels(user, url.searchParams.get("cursor") ?? ""));
 			if ((method === "PUT" || method === "DELETE") && typeof project === "string" && typeof channel === "string" && /^[CG][A-Z0-9]+$/.test(channel)) {
 				if (!await known(method === "PUT")) return json({ error: "Choose an active project." }, 404);
+				if (!await managedHost(env, user, project)) return json({ error: "Only an admin can change this project’s channels." }, 403);
 				await workspace.setChannel(user, project, channel, method === "PUT");
 				return json({ ok: true });
 			}

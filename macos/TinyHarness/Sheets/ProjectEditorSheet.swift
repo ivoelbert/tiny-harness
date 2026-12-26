@@ -23,55 +23,12 @@ struct ProjectEditorSheet: View {
 	@FocusState private var naming: Bool
 
 	private var project: Project? { app.projects.first { $0.id == projectId } }
+	// A developer changes only what is their own.
+	private var managed: Bool { project.map(app.manages) ?? true }
 
 	var body: some View {
 		SheetPage(title: projectId == nil ? "New Project" : "Project Settings", lede: projectId == nil ? "Group related sessions and give them their own repository and connections." : nil) {
-			Section {
-				SheetField("Name", text: $name, focus: $naming)
-					.onSubmit(submit)
-					.onChange(of: name) { if name.count > 64 { name = String(name.prefix(64)) } }
-					.accessibilityIdentifier("project-name")
-			}
-			Section {
-				LabeledContent("Repository") {
-					HStack(spacing: 8) {
-						if !repo.isEmpty { Text(repo).lineLimit(1).truncationMode(.middle).help(repo) }
-						Button(repo.isEmpty ? "Choose from GitHub…" : "Change…") { picking = true }
-							.accessibilityIdentifier("choose-repo")
-						if !repo.isEmpty {
-							Button { removeRepo() } label: { Image(systemName: "xmark.circle.fill") }
-								.buttonStyle(.borderless)
-								.help("Remove the repository")
-								.accessibilityLabel("Remove the repository")
-						}
-					}
-				}
-				// The branch of an existing project can change. A new one starts on the repository's default.
-				if projectId != nil && !repo.isEmpty {
-					SheetField("Starting branch", text: $branch)
-						.typedExactly()
-						.onSubmit(submit)
-						.onChange(of: branch) { if branch.count > 200 { branch = String(branch.prefix(200)) } }
-				}
-			} footer: {
-				if repo.isEmpty {
-					SheetNote(text: "Optional. Without one, sessions start in an empty workspace.")
-				} else {
-					SheetNote(text: projectId != nil ? "Changes apply to new sessions only." : "New sessions start on \(branch)\(accountCheckout ? " using your GitHub account" : "").")
-				}
-			}
-			if !offered.isEmpty {
-				Section {
-					ForEach(offered) { service in
-						Toggle(service.title, isOn: Binding { uses.contains(service.name) } set: { on in if on { uses.insert(service.name) } else { uses.remove(service.name) } })
-							.accessibilityIdentifier("uses-\(service.name)")
-					}
-				} header: {
-					Text("Connections")
-				} footer: {
-					SheetNote(text: "Everyone in the project is asked to connect their own account to these.")
-				}
-			}
+			if managed { work }
 			Section {
 				let models = app.newSessionModels
 				Picker(project?.isTeam == true ? "Your default model" : "Default model", selection: $defaultModel) {
@@ -85,22 +42,7 @@ struct ProjectEditorSheet: View {
 			} footer: {
 				SheetNote(text: "For new sessions and Slack. With Last used, Slack picks a connected plan.")
 			}
-			if app.me?.mac == true {
-				Section {
-					Toggle("Allow a cloud Mac", isOn: $mac)
-						.accessibilityIdentifier("project-mac")
-				} footer: {
-					SheetNote(text: Project.macDisclosure)
-				}
-			}
-			Section {
-				Picker("Machine size", selection: $machine) {
-					ForEach(Project.machines, id: \.value) { Text($0.label).tag($0.value) }
-				}
-				.accessibilityIdentifier("project-machine")
-			} footer: {
-				SheetNote(text: "Larger machines cost more. Applies to new sessions and their threads.")
-			}
+			if managed { computers }
 			if let error { Section { SheetError(text: error) } }
 		}
 		.toolbar {
@@ -131,6 +73,76 @@ struct ProjectEditorSheet: View {
 		.onChange(of: project?.mac) { mac = project?.mac == true }
 	}
 
+	// What it is called, where its sessions start and what they use.
+	@ViewBuilder private var work: some View {
+		Section {
+			SheetField("Name", text: $name, focus: $naming)
+				.onSubmit(submit)
+				.onChange(of: name) { if name.count > 64 { name = String(name.prefix(64)) } }
+				.accessibilityIdentifier("project-name")
+		}
+		Section {
+			LabeledContent("Repository") {
+				HStack(spacing: 8) {
+					if !repo.isEmpty { Text(repo).lineLimit(1).truncationMode(.middle).help(repo) }
+					Button(repo.isEmpty ? "Choose from GitHub…" : "Change…") { picking = true }
+						.accessibilityIdentifier("choose-repo")
+					if !repo.isEmpty {
+						Button { removeRepo() } label: { Image(systemName: "xmark.circle.fill") }
+							.buttonStyle(.borderless)
+							.help("Remove the repository")
+							.accessibilityLabel("Remove the repository")
+					}
+				}
+			}
+			// The branch of an existing project can change. A new one starts on the repository's default.
+			if projectId != nil && !repo.isEmpty {
+				SheetField("Starting branch", text: $branch)
+					.typedExactly()
+					.onSubmit(submit)
+					.onChange(of: branch) { if branch.count > 200 { branch = String(branch.prefix(200)) } }
+			}
+		} footer: {
+			if repo.isEmpty {
+				SheetNote(text: "Optional. Without one, sessions start in an empty workspace.")
+			} else {
+				SheetNote(text: projectId != nil ? "Changes apply to new sessions only." : "New sessions start on \(branch)\(accountCheckout ? " using your GitHub account" : "").")
+			}
+		}
+		if !offered.isEmpty {
+			Section {
+				ForEach(offered) { service in
+					Toggle(service.title, isOn: Binding { uses.contains(service.name) } set: { on in if on { uses.insert(service.name) } else { uses.remove(service.name) } })
+						.accessibilityIdentifier("uses-\(service.name)")
+				}
+			} header: {
+				Text("Connections")
+			} footer: {
+				SheetNote(text: "Everyone in the project is asked to connect their own account to these.")
+			}
+		}
+	}
+
+	// Where its sessions run.
+	@ViewBuilder private var computers: some View {
+		if app.me?.mac == true {
+			Section {
+				Toggle("Allow a cloud Mac", isOn: $mac)
+					.accessibilityIdentifier("project-mac")
+			} footer: {
+				SheetNote(text: Project.macDisclosure)
+			}
+		}
+		Section {
+			Picker("Machine size", selection: $machine) {
+				ForEach(Project.machines, id: \.value) { Text($0.label).tag($0.value) }
+			}
+			.accessibilityIdentifier("project-machine")
+		} footer: {
+			SheetNote(text: "Larger machines cost more. Applies to new sessions and their threads.")
+		}
+	}
+
 	private func choose(_ item: Repo, _ account: Bool) {
 		repo = item.repo
 		branch = item.branch
@@ -150,6 +162,7 @@ struct ProjectEditorSheet: View {
 	// it has and shows that answer.
 	private func submit() {
 		guard !saving else { return }
+		if let project, !managed { return finish { try await app.chooseModel(defaultModel, in: project) } }
 		save([
 			"name": name, "repo": repo, "accountCheckout": accountCheckout, "branch": branch.trimmingCharacters(in: .whitespacesAndNewlines),
 			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine, "mac": mac,
@@ -164,14 +177,20 @@ struct ProjectEditorSheet: View {
 	}
 
 	private func save(_ data: [String: Any]) {
-		saving = true
 		let creating = projectId == nil
+		finish {
+			let saved = try await app.saveProject(project, data)
+			// A new project is there to work in: a new session starts in it, with the words already written.
+			if creating { app.fresh(saved.id, carry: true) }
+		}
+	}
+
+	private func finish(_ work: @escaping @MainActor () async throws -> Void) {
+		saving = true
 		Task {
 			do {
-				let saved = try await app.saveProject(project, data)
+				try await work()
 				dismiss()
-				// A new project is there to work in: a new session starts in it, with the words already written.
-				if creating { app.fresh(saved.id, carry: true) }
 			} catch is SignedOut {
 			} catch {
 				self.error = error.localizedDescription

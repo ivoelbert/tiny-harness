@@ -359,7 +359,7 @@ export class Session extends DurableObject<Env> {
 			}
 			let stdin = message.context ? `${message.context}\n${message.text}` : message.text;
 			const access = await this.macAccess();
-			if (access) stdin = (access.enabled ? MAC_PROMPT : MAC_REQUEST_PROMPT) + stdin;
+			if (access?.enabled || access?.admin) stdin = (access.enabled ? MAC_PROMPT : MAC_REQUEST_PROMPT) + stdin;
 			if (message.by && !message.slack) stdin = memberPrompt(message.by.name) + stdin;
 			// Another account's private history never comes along with a fork. Its messages do.
 			const recap = this.kv.get<boolean>("recap") && this.provider() !== "claude";
@@ -1119,7 +1119,7 @@ export class Session extends DurableObject<Env> {
 		const setup = this.kv.get<Setup>("setup");
 		const id = this.kv.get<string>("name");
 		if (!user || !macToken(this.env) || !id || !setup?.scope || setup.reader || !await canWork(this.env, user)) return;
-		return this.env.REGISTRY.getByName(user).macAccess(setup.scope, id);
+		return this.env.REGISTRY.getByName(user).macAccess(setup.scope, id, user);
 	}
 
 	// The agent can ask, but only the signed-in client can answer. A pending card
@@ -1245,6 +1245,7 @@ export class Session extends DurableObject<Env> {
 		if (action === "stop") return await this.stopMac() ? new Response("Mac stopped.\n") : new Response("Couldn’t stop the Mac. Retrying.", { status: 502 });
 		if (!access.enabled) {
 			if (action === "file") return new Response("The Mac isn’t running.", { status: 409 });
+			if (!access.admin) return new Response("Cloud Macs are off in this project and only its admins can allow them. Tell the user to ask one, and continue without a Mac.", { status: 403 });
 			if (this.kv.get("macDismissed") === turn.n) return new Response("The user dismissed the Mac request. Continue without a Mac.", { status: 403 });
 			const { projectId, projectName } = access;
 			const pending = this.kv.get<MacRequest>("macRequest");

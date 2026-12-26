@@ -5,14 +5,14 @@ import { auth } from "@modelcontextprotocol/client";
 import { CATALOG, catalogEntry, ready, type CatalogEntry, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
-import { builderKey, builderName, connectionRegistry, declarable, startingPoint, type Project, type NewSession, type Setup, type Suggestion } from "./projects";
+import { builderKey, builderName, connectionRegistry, declarable, manages, startingPoint, type Project, type NewSession, type Setup, type Suggestion } from "./projects";
 import { PROVIDERS, LEGACY_MODEL, enabled, planFor, plansFor, type Preferences, type Provider } from "./providers";
 import { privateHome } from "./runner";
 import { describe, nextAfter, occurrences, PAST_DATE, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
 import type { SecretChange, SecretInfo, SecretProposal, StoredSecret } from "./secrets";
 import type { Connections } from "./session";
 import { SESSION_MS, addressOf, randomToken, sha256, type Identity } from "./signin";
-import { sharedSessions, type Member, type Person, type SharedSession } from "./sharing";
+import { sharedSessions, type Member, type Person, type Role, type SharedSession } from "./sharing";
 import type { NewThread, ThreadMessage } from "./threads";
 import { TITLE_LENGTH } from "./title";
 import { seal, unseal } from "./vault";
@@ -397,7 +397,9 @@ export class Registry extends DurableObject<Env> {
 			// Only projects that already opted into GitHub keep authenticated checkout on upgrade.
 			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, mac, suggested, members, owner } = JSON.parse(row.settings);
 			const offered = (suggested as Suggestion[] | undefined)?.filter(declarable);
-			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, mac, ...(offered?.length && { suggested: offered }), ...(members?.length && { members }), ...(owner && { owner }) };
+			// Everyone in a project could configure it before there were roles, so members from then are admins.
+			const people = (members as (Omit<Member, "role"> & { role?: Role })[] | undefined)?.map(member => ({ ...member, role: member.role ?? "admin" }));
+			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, mac, ...(offered?.length && { suggested: offered }), ...(people?.length && { members: people }), ...(owner && { owner }) };
 		});
 	}
 
@@ -448,7 +450,21 @@ export class Registry extends DurableObject<Env> {
 		return [{ id: host, name: this.profile()?.name ?? "Owner" }, ...project.members?.map(({ id, name }) => ({ id, name })) ?? []];
 	}
 
-	// Members change what they share. The default model is each person's own.
+	// Asked of the owner's registry, which alone says who may configure a project and manage its people.
+	manages(id: string, host: string, caller: string): boolean {
+		const project = this.projects().find(p => p.id === id && !p.owner);
+		return !!project && (caller === host || !!project.members?.some(m => m.id === caller && m.role === "admin"));
+	}
+
+	// The default model is each person's own, so developers choose theirs too.
+	setDefaultModel(id: string, defaultModel: Project["defaultModel"]): Project | { error: string } {
+		const project = this.projects().find(p => p.id === id);
+		if (!project) return { error: "No such project." };
+		this.storeProject({ ...project, vault: this.projectVault(id), defaultModel });
+		return this.projects().find(p => p.id === id)!;
+	}
+
+	// Admins change what everyone shares. The default model is each person's own.
 	async editProject(user: string, id: string, settings: Omit<Project, "id">): Promise<Project | { error: string }> {
 		if (this.ctx.storage.kv.get("revoked") || this.ctx.storage.kv.get("erased")) return { error: "This account no longer has access." };
 		const mine = this.projects().find(p => p.id === id);
@@ -469,6 +485,7 @@ export class Registry extends DurableObject<Env> {
 
 	async editShared(host: string, by: string, id: string, settings: Omit<Project, "id">): Promise<Project | { error: string }> {
 		if (!this.people(id, host, by).length) return { error: "You’re no longer in this project." };
+		if (!this.manages(id, host, by)) return { error: "Only an admin can change this project’s settings." };
 		const saved = this.writeProject(id, settings);
 		if ("error" in saved) return saved;
 		await this.publishProject(host, id);
@@ -479,7 +496,8 @@ export class Registry extends DurableObject<Env> {
 	private copyFor(host: string, id: string, member: string): Project | undefined {
 		if (!this.people(id, host, member).length) return;
 		const { defaultModel: _model, ...project } = this.projects().find(p => p.id === id)!;
-		return { ...project, owner: { id: host, name: this.profile()?.name ?? "Owner" } };
+		const { name = "Owner", email } = this.profile() ?? {};
+		return { ...project, owner: { id: host, name, email } };
 	}
 
 	// A member who misses an update reads the current settings the next time they list their projects.
@@ -530,12 +548,18 @@ export class Registry extends DurableObject<Env> {
 		await Promise.allSettled([...running.map(s => this.env.SESSION.getByName(s.id).stop()), ...shared.map(s => this.env.SESSION.getByName(s.id).dropGuests())]);
 	}
 
-	async invite(user: string, id: string, email: unknown): Promise<{ id: string } | { error: string }> {
-		const project = this.projects().find(p => p.id === id && !p.owner && !p.archived);
-		if (!project) return { error: "Only the project’s owner can invite people." };
+	async invite(user: string, id: string, email: unknown, role?: Role): Promise<{ id: string } | { error: string }> {
+		const owner = this.projects().find(p => p.id === id)?.owner;
+		return owner ? await this.env.REGISTRY.getByName(owner.id).inviteAs(owner.id, user, id, email, role) : this.inviteAs(user, user, id, email, role);
+	}
+
+	async inviteAs(host: string, by: string, id: string, email: unknown, role?: Role): Promise<{ id: string } | { error: string }> {
+		if (!this.manages(id, host, by)) return { error: "Only an admin can invite people to this project." };
+		const project = this.projects().find(p => p.id === id && !p.archived);
+		if (!project) return { error: "Restore the project to invite people." };
 		if (project.members?.some(m => m.email === addressOf(email))) return { error: "This person is already in the project." };
 		if ((project.members?.length ?? 0) >= 50) return { error: "A project can have up to 50 members." };
-		return this.env.ACCOUNTS.getByName("main").inviteToProject(user, id, email);
+		return this.env.ACCOUNTS.getByName("main").inviteToProject(host, id, email, role, by);
 	}
 
 	// What an invitation says about its project, asked of the owner's registry.
@@ -555,18 +579,38 @@ export class Registry extends DurableObject<Env> {
 		return { joined: true };
 	}
 
-	// The owner removes someone, or a member leaves. Access ends here, before the member's copy is touched.
+	// Admins choose what the others can do. The owner is not a member, so nobody can lock them out.
+	async setRole(user: string, id: string, member: string, role: Role): Promise<{ role: Role } | { error: string }> {
+		const owner = this.projects().find(p => p.id === id)?.owner;
+		return owner ? await this.env.REGISTRY.getByName(owner.id).setRoleAs(owner.id, user, id, member, role) : this.setRoleAs(user, user, id, member, role);
+	}
+
+	async setRoleAs(host: string, by: string, id: string, member: string, role: Role): Promise<{ role: Role } | { error: string }> {
+		if (!this.manages(id, host, by)) return { error: "Only an admin can change roles in this project." };
+		const project = this.projects().find(p => p.id === id)!;
+		if (!project.members?.some(m => m.id === member)) return { error: "That person isn’t in this project." };
+		this.storeProject({ ...project, vault: this.projectVault(id), members: project.members.map(m => m.id === member ? { ...m, role } : m) });
+		await this.publishProject(host, id);
+		return { role };
+	}
+
+	// An admin removes someone, or a member leaves. Access ends here, before the member's copy is touched.
 	async removeMember(user: string, id: string, member: string): Promise<{ removed: true } | { error: string }> {
 		const project = this.projects().find(p => p.id === id);
 		if (project?.owner) {
-			if (member !== user) return { error: `Only ${project.owner.name} can remove people.` };
+			if (member !== user) return await this.env.REGISTRY.getByName(project.owner.id).removeAs(project.owner.id, user, id, member);
 			await this.env.REGISTRY.getByName(project.owner.id).dropMember(project.owner.id, id, user);
 			await this.leaveProject(id, project.owner.id);
 			return { removed: true };
 		}
-		if (!project?.members?.some(m => m.id === member)) return { error: "That person isn’t in this project." };
-		await this.dropMember(user, id, member);
-		await this.env.REGISTRY.getByName(member).leaveProject(id, user);
+		return this.removeAs(user, user, id, member);
+	}
+
+	async removeAs(host: string, by: string, id: string, member: string): Promise<{ removed: true } | { error: string }> {
+		if (!this.manages(id, host, by)) return { error: "Only an admin can remove people from this project." };
+		if (!this.projects().find(p => p.id === id)?.members?.some(m => m.id === member)) return { error: "That person isn’t in this project." };
+		await this.dropMember(host, id, member);
+		await this.env.REGISTRY.getByName(member).leaveProject(id, host);
 		return { removed: true };
 	}
 
@@ -577,14 +621,16 @@ export class Registry extends DurableObject<Env> {
 		await this.publishProject(host, id);
 	}
 
-	// Deleting an account hands a shared project to its longest-standing member. Its secrets move still sealed.
+	// Deleting an account hands a shared project to its longest-standing admin, or member when it has no other admin.
+	// Its secrets move still sealed.
 	private async handOver(user: string, id: string) {
 		const kv = this.ctx.storage.kv;
 		const project = this.projects().find(p => p.id === id);
 		if (!project || kv.get("handed:" + id)) return;
 		if (project.owner) await this.env.REGISTRY.getByName(project.owner.id).dropMember(project.owner.id, id, user);
 		else if (project.members?.length) {
-			const [next, ...members] = project.members;
+			const next = project.members.find(m => m.role === "admin") ?? project.members[0];
+			const members = project.members.filter(m => m !== next);
 			const secrets = Array.from(kv.list<StoredSecret>({ prefix: `secret:${id}:` }), ([, secret]) => secret);
 			await this.env.REGISTRY.getByName(next.id).adoptProject(next.id, { ...project, members, vault: this.projectVault(id) ?? user }, secrets);
 		}
@@ -666,14 +712,15 @@ export class Registry extends DurableObject<Env> {
 		if (project) return { projectId: scope, projectName: project.name };
 	}
 
-	macAccess(project: string, session: string) {
+	// `admin` is whether this person can allow a Mac, so only they are asked to.
+	macAccess(project: string, session: string, user = "") {
 		const row = this.sessionRow(session);
 		if (!row || row.project_id !== project || row.delete_at) return;
 		// Threads and scheduled runs use the project's Mac permission. Neither can ask for it, since nobody may be there to answer.
 		const root = row.parent_id ? this.sessionRow(row.parent_id) : row;
 		const active = this.interactiveProject(project, root && { ...root, schedule_id: null });
 		if (!active || ((row.parent_id || row.schedule_id) && active.mac !== true)) return;
-		return { projectId: project, projectName: active.name, enabled: active.mac === true };
+		return { projectId: project, projectName: active.name, enabled: active.mac === true, admin: manages(active, user) };
 	}
 
 	// A card approves the named project only. Read the current settings so an older
@@ -713,13 +760,14 @@ export class Registry extends DurableObject<Env> {
 
 	secretAccess(project: string, session: string, proposal?: SecretProposal, user = ""): SecretAccess | Promise<SecretAccess> {
 		const secrets = this.secretList(project, user);
-		return "then" in secrets ? secrets.then(list => this.secretCard(project, session, list, proposal)) : this.secretCard(project, session, secrets, proposal);
+		return "then" in secrets ? secrets.then(list => this.secretCard(project, session, list, user, proposal)) : this.secretCard(project, session, secrets, user, proposal);
 	}
 
-	private secretCard(project: string, session: string, secrets: SecretInfo[], proposal?: SecretProposal): SecretAccess {
+	private secretCard(project: string, session: string, secrets: SecretInfo[], user: string, proposal?: SecretProposal): SecretAccess {
 		const active = this.interactiveProject(project, this.sessionRow(session));
 		if (!active) return { error: "Secrets require an interactive session in its original project." };
 		if (!proposal) return { secrets };
+		if (!proposal.ephemeral && !manages(active, user)) return { error: "Only an admin can change this project’s secrets, and this user is a developer in it. Request a temporary value with --ephemeral, or tell the user to ask an admin." };
 		const { name, remove } = proposal;
 		const version = secrets.find(s => s.name === name)?.version ?? null;
 		if (remove && !version) return { error: "No such project secret." };
@@ -757,7 +805,10 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	writeShared(host: string, user: string, project: string, change: SecretChange) {
-		return this.people(project, host, user).length ? this.writeSecret(project, change) : { error: "You’re no longer in this project." };
+		if (!this.people(project, host, user).length) return { error: "You’re no longer in this project." };
+		// A temporary value stays in the person's own session, so it changes nothing for the others.
+		if (change.action !== "ephemeral" && !this.manages(project, host, user)) return { error: "Only an admin can change this project’s secrets." };
+		return this.writeSecret(project, change);
 	}
 
 	private writeSecret(project: string, change: SecretChange): { ok: true } | { error: string } {

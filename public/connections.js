@@ -2,7 +2,7 @@
 // the marks that show a server wherever the page names it.
 import { api } from "./api.js";
 import { openPlan, planHooks } from "./plans.js";
-import { state, hostOf, isTeam, providers, serviceConnected } from "./state.js";
+import { state, hostOf, isTeam, canManage, providers, serviceConnected } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, showPage } from "./ui.js";
 
 export const titleOf = (server) => server.builtin?.title ?? server.title ?? server.name;
@@ -163,7 +163,7 @@ async function signInOrOut(server, button, labels) {
 // A server of the person's own that nobody else in the project is asked to connect yet.
 const declaredIn = (project) => project?.suggested ?? [];
 const declares = (project, server) => declaredIn(project).some((item) => item.name === server.name || item.url === server.url);
-const canDeclare = (project, server) => server.name !== "github" && !project.archived && !declares(project, server) && !!server.url && !/[?#]|\/\/[^/]*@/.test(server.url);
+const canDeclare = (project, server) => canManage(project) && server.name !== "github" && !project.archived && !declares(project, server) && !!server.url && !/[?#]|\/\/[^/]*@/.test(server.url);
 const suggestionOf = (server) => ({ title: titleOf(server), url: server.url });
 
 function row(server, facts, badge, ...actions) {
@@ -256,7 +256,7 @@ function renderServers() {
 	$("mcp-declared").replaceChildren(...(github ? [githubRow(github)] : []), ...declared.map((item) => {
 		const mine = all.find((server) => server.name === item.name);
 		const ready = serviceConnected(mine);
-		const drop = !project.archived && mini("x", `Remove ${item.title} from the project`, (button) => declare(button, declaredIn(project).filter((other) => other !== item)));
+		const drop = !project.archived && canManage(project) && mini("x", `Remove ${item.title} from the project`, (button) => declare(button, declaredIn(project).filter((other) => other !== item)));
 		const connect = ready ? signedOut(mine) : action("Connect", (button) => void connectHere(button, item));
 		return row(mine ?? item, [small(ready && !mine.builtin ? `tiny mcp list ${mine.name}` : domainOf(item.url))], ready ? "Connected" : "", connect, drop);
 	}));
@@ -376,7 +376,7 @@ export function openConnections(notice, project = null, card) {
 	$("mcp-add").hidden = !!card && serversFor(managing).some(s => s.name === card.event.name);
 	$("mcp-add").open = !!card && !$("mcp-add").hidden;
 	$("mcp-token").open = false;
-	$("mcp-declare").hidden = !project || !!card;
+	$("mcp-declare").hidden = !project || !!card || !canManage(project);
 	$("mcp-declare").setAttribute("aria-checked", "true");
 	if (card) {
 		nameTyped = true;

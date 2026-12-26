@@ -1,6 +1,7 @@
 // Both the project sheet and a request in a conversation use the same editor. Only names and
 // versions belong in the list or the transcript. The password field lives outside both.
 import { api } from "./api.js";
+import { canManage } from "./state.js";
 import { $, el, icon, confirmAction, toast } from "./ui.js";
 
 const dialog = $("secrets");
@@ -29,6 +30,7 @@ export function openSecrets(project) {
 
 async function load() {
 	const { id: projectId, name: projectName, archived } = managing;
+	const fixed = archived || !canManage(managing);
 	const request = (loading = api("GET", path(projectId)));
 	list.inert = true;
 	try {
@@ -38,7 +40,7 @@ async function load() {
 			const info = { projectId, projectName, name, version };
 			const row = el("div", "secret-row");
 			row.append(el("code", "grow", name));
-			if (archived) return row;
+			if (fixed) return row;
 			const replace = el("button", "chip", "Replace");
 			replace.setAttribute("aria-label", `Replace ${name}`);
 			replace.onclick = () => edit(info);
@@ -50,10 +52,10 @@ async function load() {
 			row.append(replace, remove);
 			return row;
 		});
-		if (archived) rows.push(el("p", "sheet-lede", "Restore this project to change secrets."));
 		if (!rows.length) rows.push(el("p", "sheet-lede", "No secrets yet."));
+		if (fixed) rows.push(el("p", "sheet-lede", archived ? "Restore this project to change secrets." : "An admin can add and change secrets."));
 		list.replaceChildren(...rows);
-		add.hidden = archived;
+		add.hidden = fixed;
 		add.onclick = () => edit({ projectId, projectName, version: null });
 	} catch (err) {
 		if (!dialog.open || loading !== request) return;

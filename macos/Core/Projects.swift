@@ -47,7 +47,16 @@ extension AppModel {
 		var data = data
 		if me?.mac != true { data["mac"] = nil }
 		if let project, project.defaultModel == (data["defaultModel"] as? String) { data["defaultModel"] = nil }
-		let answer = try await api.call(project == nil ? "POST" : "PUT", project.map { "/projects/\($0.id)" } ?? "/projects", data)
+		return try keep(await api.call(project == nil ? "POST" : "PUT", project.map { "/projects/\($0.id)" } ?? "/projects", data), was: project)
+	}
+
+	// The default model is each person's own, so developers choose theirs too.
+	func chooseModel(_ model: String?, in project: Project) async throws {
+		guard model != project.defaultModel else { return }
+		_ = try keep(await api.call("PATCH", "/projects/\(project.id)", ["defaultModel": model.map { $0 as Any } ?? NSNull()]), was: project)
+	}
+
+	private func keep(_ answer: Data, was project: Project?) throws -> Project {
 		var saved = try JSONDecoder().decode(Project.self, from: answer)
 		if let index = projects.firstIndex(where: { $0.id == saved.id }) {
 			// Only the list of projects and an invitation's answer say who is still invited.
@@ -66,10 +75,29 @@ extension AppModel {
 // ---- The people in a project ----
 
 extension AppModel {
-	// Its owner invites someone by the address they sign in with. The invitation's link is theirs to send.
-	func invite(_ email: String, to project: String) async throws -> ProjectInvite? {
+	// Whether this person configures a project and manages its people. The Worker checks it again.
+	func manages(_ project: Project) -> Bool {
+		project.owner == nil || project.members.contains { $0.id == me?.id && $0.role == .admin }
+	}
+
+	// A role shows at once. A refusal puts back only that person's, as others may have changed meanwhile.
+	func setRole(_ role: Role, of person: Person, in project: String) async throws {
+		func show(_ role: Role?) {
+			guard let index = projects.firstIndex(where: { $0.id == project }),
+				let member = projects[index].members.firstIndex(where: { $0.id == person.id }) else { return }
+			projects[index].members[member].role = role
+		}
+		show(role)
+		do { try await api.call("PUT", "/projects/\(project)/members/\(person.id)", ["role": role.rawValue]) } catch {
+			show(person.role)
+			throw error
+		}
+	}
+
+	// An admin invites someone by the address they sign in with. The invitation's link is theirs to send.
+	func invite(_ email: String, as role: Role = .developer, to project: String) async throws -> ProjectInvite? {
 		let email = email.trimmingCharacters(in: .whitespacesAndNewlines)
-		let answer = try await api.call("POST", "/projects/\(project)/members", ["email": email])
+		let answer = try await api.call("POST", "/projects/\(project)/members", ["email": email, "role": role.rawValue])
 		let saved = try JSONDecoder().decode(Project.self, from: answer)
 		if let index = projects.firstIndex(where: { $0.id == saved.id }) { projects[index] = saved }
 		return saved.invites.first { $0.email == email.lowercased() }
@@ -95,9 +123,9 @@ extension AppModel {
 		me?.invitations.removeAll { $0.id == invitation.id }
 	}
 
-	// The owner removes someone, or a member leaves. Answers whether it happened, because it asks first.
+	// An admin removes someone, or a member leaves. Answers whether it happened, because it asks first.
 	func removePerson(_ person: Person, from project: Project) async throws -> Bool {
-		let leaving = project.owner != nil
+		let leaving = person.id == me?.id
 		let sure = await Platform.confirm(Question(
 			title: leaving ? "Leave \(project.name)?" : "Remove \(person.name)?",
 			message: leaving
@@ -138,7 +166,7 @@ extension AppModel {
 	// Whether a server of this person's can be named for everyone. GitHub needs no naming: a project with a repository
 	// uses it. An address can hold a credential in its user, query, or fragment, which must not reach anyone else.
 	func canDeclare(_ server: Server, in project: Project) -> Bool {
-		guard server.name != "github", !project.archived, let address = URLComponents(string: server.url), address.scheme == "https" else { return false }
+		guard manages(project), server.name != "github", !project.archived, let address = URLComponents(string: server.url), address.scheme == "https" else { return false }
 		return address.user == nil && address.query == nil && address.fragment == nil && !project.suggested.contains { $0.name == server.name || $0.url == server.url }
 	}
 
