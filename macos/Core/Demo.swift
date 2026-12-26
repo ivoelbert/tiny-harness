@@ -39,11 +39,12 @@ actor Demo: Transport {
 	// The person's ID, and the coworker "team" puts in a project of theirs.
 	private static let me = "u-ada"
 	private static let weber: [String: Any] = ["id": "u-max", "name": "Max Weber", "email": "max@example.com", "role": "developer"]
+	private static let jin: [String: Any] = ["id": "u-jin", "name": "Jin Park", "email": "jin.park@example.com"]
 	private static let ada: [String: Any] = ["id": me, "name": "Ada Morgan", "email": "ada@example.com", "role": "developer"]
 	// A project of Jin's that "invited" asks the person to join, and that "joined" has them in.
 	private static func atlas(_ name: String) -> [String: Any] {
 		["id": "p-atlas", "name": name, "archived": false, "repo": "acme/atlas", "branch": "main", "accountCheckout": true,
-		 "owner": ["id": "u-jin", "name": "Jin Park"], "members": [["id": me, "name": "Ada Morgan", "email": "ada@example.com", "role": "admin"]],
+		 "owner": jin, "members": [["id": me, "name": "Ada Morgan", "email": "ada@example.com", "role": "admin"]],
 		 "suggested": [["title": "Slack", "url": "https://mcp.slack.com/mcp", "name": "slack"], ["title": "Linear", "url": "https://mcp.linear.app/mcp", "name": "linear"]]]
 	}
 	private let repos: [[String: Any]]
@@ -155,12 +156,12 @@ actor Demo: Transport {
 				projects[index]["suggested"] = [["title": "PostHog", "url": "https://mcp.posthog.com/mcp", "name": "posthog"], ["title": "Linear", "url": "https://mcp.linear.app/mcp", "name": "linear"]]
 				// "developer" makes it Jin's instead, with the person as a developer in it.
 				if state.contains("developer") {
-					projects[index]["owner"] = ["id": "u-jin", "name": "Jin Park"]
+					projects[index]["owner"] = Self.jin
 					projects[index]["members"] = [Self.ada, Self.weber.merging(["role": "admin"]) { $1 }]
 					projects[index]["invites"] = nil
 				}
 			case "p-site":
-				projects[index]["owner"] = ["id": "u-jin", "name": "Jin Park"]
+				projects[index]["owner"] = Self.jin
 				projects[index]["members"] = [Self.ada]
 			default: break
 			}
@@ -306,7 +307,9 @@ actor Demo: Transport {
 				throw Refusal(message: "This person is already in the project.")
 			}
 			let invites = projects[index]["invites"] as? [[String: Any]] ?? []
-			if !invites.contains(where: { $0["email"] as? String == email }) { projects[index]["invites"] = invites + [["id": id("invite"), "email": email, "role": body["role"] ?? "developer"]] }
+			if let known = invites.firstIndex(where: { $0["email"] as? String == email }) {
+				if let role = body["role"] { projects[index]["invites"] = invites.enumerated().map { $0 == known ? $1.merging(["role": role]) { $1 } : $1 } }
+			} else { projects[index]["invites"] = invites + [["id": id("invite"), "email": email, "role": body["role"] ?? "developer"]] }
 			return projects[index]
 		case ("DELETE", "projects", 4) where at(2) == "invites":
 			let index = try managed(at(1))

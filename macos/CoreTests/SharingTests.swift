@@ -112,6 +112,13 @@ final class SharingTests: XCTestCase {
 		let asDefault = try await app.invite("one@example.com", to: "p-harness")
 		let asAdmin = try await app.invite("two@example.com", as: .admin, to: "p-harness")
 		XCTAssertEqual([asDefault?.role, asAdmin?.role], [.developer, .admin])
+		let again = try await app.invite("one@example.com", as: .admin, to: "p-harness")
+		XCTAssertEqual(again?.id, asDefault?.id, "Inviting someone again keeps their link.")
+		XCTAssertEqual(again?.role, .admin)
+		// A refused change goes back.
+		let stranger = try project(app, "p-site").members[0]
+		do { try await app.setRole(.admin, of: stranger, in: "p-site"); XCTFail("A developer changed a role.") } catch {}
+		XCTAssertEqual(try project(app, "p-site").members[0].role, .developer)
 	}
 
 	func testPeopleAreInvitedAndRemovedByTheOwner() async throws {

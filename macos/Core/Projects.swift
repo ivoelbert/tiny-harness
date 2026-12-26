@@ -80,11 +80,18 @@ extension AppModel {
 		project.owner == nil || project.members.contains { $0.id == me?.id && $0.role == .admin }
 	}
 
+	// A role shows at once. A refusal puts back only that person's, as others may have changed meanwhile.
 	func setRole(_ role: Role, of person: Person, in project: String) async throws {
-		try await api.call("PUT", "/projects/\(project)/members/\(person.id)", ["role": role.rawValue])
-		guard let index = projects.firstIndex(where: { $0.id == project }),
-			let member = projects[index].members.firstIndex(where: { $0.id == person.id }) else { return }
-		projects[index].members[member].role = role
+		func show(_ role: Role?) {
+			guard let index = projects.firstIndex(where: { $0.id == project }),
+				let member = projects[index].members.firstIndex(where: { $0.id == person.id }) else { return }
+			projects[index].members[member].role = role
+		}
+		show(role)
+		do { try await api.call("PUT", "/projects/\(project)/members/\(person.id)", ["role": role.rawValue]) } catch {
+			show(person.role)
+			throw error
+		}
 	}
 
 	// An admin invites someone by the address they sign in with. The invitation's link is theirs to send.

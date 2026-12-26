@@ -17,6 +17,7 @@ enum Role: String, Decodable, CaseIterable, Identifiable {
 	case developer, admin
 	var id: Self { self }
 	var title: String { self == .admin ? "Admin" : "Developer" }
+	var can: String { self == .admin ? "Also manages settings, secrets and people" : "Starts and shares their own sessions" }
 }
 // A service a project uses, which each person connects with an account of their own. `name` is the server's key.
 struct Suggestion: Decodable, Identifiable, Hashable {
