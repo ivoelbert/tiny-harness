@@ -15,6 +15,7 @@ import { MAX_PROMPT_CHARS, localLabel, nextAfter, parseSchedule } from "./schedu
 import { SECRET_LOOKAHEAD, parseSecretProposal } from "./secrets";
 import { canWork } from "./signin";
 import type { Session } from "./session";
+import { parseTool } from "./tools";
 import { MAX_THREAD_PROMPT_CHARS, parseThread, parseThreadMessage, threadChoices, waitSeconds, type NewThread } from "./threads";
 import { fallbackTitle } from "./title";
 
@@ -226,6 +227,29 @@ export class SecretsEgress extends WorkerEntrypoint<Env, { session: string; user
 		if ("error" in result) return reply(409, result);
 		if (proposal) return reply(202, { message: "The user can answer on the card. No change yet. End the turn. Saving can continue the conversation." });
 		return reply(200, { names: result.names, ephemeral: result.ephemeral });
+	}
+}
+
+export const TOOLS_HOST = "tools.internal";
+
+// Reads the project's tools and proposes new ones. Everything in the container can reach this, so a proposal only
+// ever runs on a machine of its own, and the person sees the script before the project's machines run it.
+export class ToolsEgress extends WorkerEntrypoint<Env, { session: string; user: string }> {
+	async fetch(request: Request) {
+		const url = new URL(request.url);
+		const { session: id, user } = this.ctx.props;
+		if (!id || !user || !await canWork(this.env, user) || url.host !== TOOLS_HOST || url.protocol !== "http:") return new Response(null, { status: 404 });
+		const session = this.env.SESSION.get(this.env.SESSION.idFromString(id));
+		if (url.pathname === "/test" && request.method === "GET") return reply(200, await session.toolTest(user));
+		if (url.pathname !== "/" || !["GET", "POST"].includes(request.method)) return new Response(null, { status: 404 });
+		if (request.method === "GET") {
+			const result = await session.projectTools(user);
+			return reply("error" in result ? 409 : 200, result);
+		}
+		const tool = parseTool(await request.json().catch(() => null));
+		if ("error" in tool) return reply(400, tool);
+		const result = await session.proposeTool(user, tool);
+		return reply("error" in result ? 409 : 202, result);
 	}
 }
 

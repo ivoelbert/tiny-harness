@@ -5,6 +5,7 @@ import { MARKS, enabledServers, openConnections, startOAuth, titleOf, toKey } fr
 import { openChannels } from "./channels.js";
 import { openSecrets } from "./secrets.js";
 import { openPeople } from "./people.js";
+import { openTools, toolNames, hooks as toolHooks } from "./tools.js";
 import { originMark, workMark, personMark, runDetail } from "./schedules.js";
 
 export const projectHooks = {};
@@ -159,10 +160,15 @@ function edit(project, name = project?.name ?? "", settings = project) {
 	fillConnections(settings?.suggested);
 	fields.machine.value = settings?.machine ?? defaultMachine;
 	fields.mac.ariaChecked = String(!!settings?.mac);
+	$("project-tools").hidden = !project;
+	toolHooks.changed();
 	selectRepo(project ?? {});
 	form.scrollTop = 0;
 	$("project-editor").showModal();
 }
+
+toolHooks.changed = () => { $("open-tools").querySelector("span").textContent = toolNames(editing); };
+$("open-tools").onclick = () => openTools(editing);
 
 function selectRepo({ repo = "", branch = "main", accountCheckout = false }) {
 	repository = { repo, accountCheckout };
@@ -206,7 +212,7 @@ async function saveProject(project, data) {
 		if (!state.me.mac) delete data.mac;
 		const saved = await api(project ? "PUT" : "POST", project ? `/projects/${project.id}` : "/projects", data);
 		const modelChanged = project?.defaultModel !== saved.defaultModel;
-		if (project) Object.assign(project, { defaultModel: undefined, machine: undefined, mac: undefined, suggested: undefined }, saved);
+		if (project) Object.assign(project, { defaultModel: undefined, machine: undefined, mac: undefined, tools: undefined, suggested: undefined }, saved);
 		else state.projects.push(saved);
 		projectHooks.updated(project ?? saved, modelChanged);
 		if (dialog.open && editing === project) {

@@ -101,6 +101,7 @@ export function classify(event: { type?: unknown; subtype?: unknown }): Disposit
 	if (event.type === "harness.connection" || event.type === "harness.connection_answer") return "skip";
 	if (event.type === "harness.secret" || event.type === "harness.secret_answer") return "skip";
 	if (event.type === "harness.mac" || event.type === "harness.mac_request" || event.type === "harness.mac_answer") return "skip";
+	if (event.type === "harness.tool" || event.type === "harness.tool_answer") return "skip";
 	if (event.type === "stream_event") return "live";
 	// Progress reports. "status" says when Claude Code is summarizing a long conversation, which the page shows.
 	if (event.type === "system" && event.subtype === "status") return "live";

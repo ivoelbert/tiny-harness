@@ -20,6 +20,7 @@ struct ProjectEditorSheet: View {
 	@State private var error: String?
 	@State private var saving = false
 	@State private var picking = false
+	@State private var showingTools = false
 	@FocusState private var naming: Bool
 
 	private var project: Project? { app.projects.first { $0.id == projectId } }
@@ -43,6 +44,7 @@ struct ProjectEditorSheet: View {
 				SheetNote(text: "For new sessions and Slack. With Last used, Slack picks a connected plan.")
 			}
 			if managed { computers }
+			if let project { tools(of: project) }
 			if let error { Section { SheetError(text: error) } }
 		}
 		.toolbar {
@@ -54,6 +56,7 @@ struct ProjectEditorSheet: View {
 				Button(projectId == nil ? "Create" : "Save", action: submit).disabled(saving)
 			}
 		}
+		.sheet(isPresented: $showingTools) { if let projectId { SheetStack { ToolsSheet(projectId: projectId) } } }
 		.sheet(isPresented: $picking) { SheetStack { RepoPicker(search: RepoSearch(app: app), pick: choose) } }
 		.onAppear {
 			if let project {
@@ -140,6 +143,22 @@ struct ProjectEditorSheet: View {
 			.accessibilityIdentifier("project-machine")
 		} footer: {
 			SheetNote(text: "Larger machines cost more. Applies to new sessions and their threads.")
+		}
+	}
+
+	private func tools(of project: Project) -> some View {
+		Section {
+			LabeledContent("Tools") {
+				HStack(spacing: 8) {
+					let names = project.tools.map(\.label).joined(separator: ", ")
+					Text(names.isEmpty ? "None yet" : names).lineLimit(1).truncationMode(.tail).help(names)
+					Button("Show…") { showingTools = true }
+						.fixedSize()
+						.accessibilityLabel("Show tools").accessibilityIdentifier("project-tools")
+				}
+			}
+		} footer: {
+			SheetNote(text: "Installed in every new session.")
 		}
 	}
 

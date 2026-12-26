@@ -465,6 +465,10 @@
 				<option value="standard-4">4 vCPU / 12 GiB</option>
 			</select>
 		</label>
+		<div class="field own" id="project-tools">
+			<span class="field-label" id="project-tools-label">Tools <span class="field-optional">Installed in every new session.</span></span>
+			<button id="open-tools" type="button" aria-haspopup="dialog" aria-describedby="project-tools-label"><span class="grow cut"></span><svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+		</div>
 		<button type="button" name="mac" id="project-mac" role="switch" aria-checked="false" aria-labelledby="project-mac-label" aria-describedby="project-mac-help" hidden>
 			<span class="field">
 				<span class="field-label" id="project-mac-label">Allow a cloud Mac</span>
@@ -490,6 +494,20 @@
 		<button class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
 	</div>
 	<div id="repo-results" class="sheet-body choices"></div>
+</dialog>
+
+<dialog id="tools" class="sheet" aria-labelledby="tools-title">
+	<header class="sheet-head">
+		<div>
+			<h2 id="tools-title"></h2>
+			<p class="sheet-lede">New sessions start with these installed.</p>
+		</div>
+		<button class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+	</header>
+	<div class="sheet-body" tabindex="-1" autofocus>
+		<p id="tools-error" class="banner banner-error" role="alert"></p>
+		<div id="tools-list"></div>
+	</div>
 </dialog>
 
 <dialog id="setup" class="sheet sheet-small" aria-labelledby="setup-title">

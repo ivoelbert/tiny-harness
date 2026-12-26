@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { pack } from "../src/chart.ts";
 import { INSTALL_TINY, TINY } from "../src/tiny.ts";
+import { INSTALL_TOOL, LIST_INSTALLED } from "../src/tools.ts";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
@@ -30,7 +31,7 @@ const hooks = registerHooks({
 const { Accounts } = await import("../src/accounts.ts");
 const { Session } = await import("../src/session.ts");
 const { Registry } = await import("../src/registry.ts");
-const { GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } = await import("../src/egress.ts");
+const { GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress } = await import("../src/egress.ts");
 const { CHECKOUT, GitEgress, GIT_HOST } = await import("../src/checkout.ts");
 const { catalogEntry } = await import("../src/catalog.ts");
 const { default: worker, Spending, Claude, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
@@ -128,7 +129,11 @@ class Machine {
 	log = "";
 	loseReceipt = false;
 	job = "";
-	start(options) { this.running = true; this.options = options; }
+	// Labels of the tools each start installed, and those whose script fails.
+	installs: string[][] = [];
+	failing = new Set<string>();
+	disk: string[] = [];
+	start(options) { this.running = true; this.options = options; this.installs.push([]); }
 	destroy() { this.running = false; }
 	setInactivityTimeout() {}
 	interceptOutboundHttp(host, handler) {
@@ -136,6 +141,7 @@ class Machine {
 		if (host === "mac.internal") this.mac = handler;
 		if (host === "secrets.internal") this.secrets = handler;
 		if (host === "schedules.internal") this.schedules = handler;
+		if (host === "tools.internal") this.tools = handler;
 		if (host === "threads.internal") this.threads = handler;
 		if (host === "mcp.internal") this.mcp = handler;
 	}
@@ -151,6 +157,12 @@ class Machine {
 		}
 		let text = "";
 		if (script === CHECKOUT) this.checkout = [first, from];
+		if (script === LIST_INSTALLED) text = this.disk.join("\n");
+		if (script === INSTALL_TOOL) {
+			assert.ok(await new Response(options.stdin).text());
+			if (this.failing.has(from)) return { output: () => ({ exitCode: 1, stdout: Buffer.from("No such release.\n") }) };
+			this.installs.at(-1).push(from);
+		}
 		if (script.includes("setsid bash")) {
 			this.streamInput = args.includes("--input-format") && args[args.indexOf("--input-format") + 1] === "stream-json";
 			assert.equal(options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, this.streamInput ? "1" : undefined);
@@ -308,7 +320,7 @@ function family(account = "owner") {
 	const contexts = new Map(), sessions = new Map();
 	const ctx = { storage: storage(), waitUntil: (p) => { void p; } };
 	function get(id) {
-		const handlers = { GitEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress };
+		const handlers = { GitEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress };
 		const exports = new Proxy({}, { get: (_, name) => handlers[name] ? options => new handlers[name]({ ...options, waitUntil: ctx.waitUntil }, env) : () => ({}) });
 		if (!contexts.has(id)) contexts.set(id, { ...ctx, id, storage: storage(), container: Object.assign(new Machine(), { cli: new Machine() }), exports, blockConcurrencyWhile: (f) => f() });
 		if (!sessions.has(id)) sessions.set(id, new Session(contexts.get(id), env));
@@ -3288,7 +3300,7 @@ test("tiny installs on clean and restored disks and documents each group without
 	const executable = join(bin, "tiny");
 	const read = (...args) => execFileSync(executable, args, { encoding: "utf8" });
 	const help = read("--help");
-	for (const group of ["job", "mac", "threads", "sessions", "secrets", "schedules", "connect", "mcp", "slack"]) {
+	for (const group of ["job", "mac", "threads", "sessions", "secrets", "tools", "schedules", "connect", "mcp", "slack"]) {
 		assert.ok(help.includes(group));
 		assert.ok(read(group, "--help").includes(`tiny ${group} `));
 	}
@@ -4551,6 +4563,232 @@ test("project builders use Standard 3 by default and only reuse the snapshot at 
 	assert.equal(await builder.projectBase("owner", { ...project, machine: "standard-1" }), undefined);
 });
 
+const bun = { name: "Bun", version: "1.5.0", check: "bun --version", script: "install bun" };
+async function toolSession(repo = "") {
+	const f = family();
+	const project = f.registry.saveProject(null, { name: "Acme", repo, branch: "main", accountCheckout: false, archived: false });
+	const start = async (source?) => {
+		const { session: { id }, setup } = f.registry.create({ projectId: project.id }, source);
+		f.get(id).setOwner("owner", { provider: "claude", setup });
+		await f.get(id).send(message("Build it"), id);
+		return id;
+	};
+	const id = await start();
+	const tools = (path = "/", body?, session = id) => f.machine(session).tools.fetch(new Request(`http://tools.internal${path}`, { method: body ? "POST" : "GET", body: body && JSON.stringify(body) }));
+	const propose = async (tool = bun, failing: string[] = []) => {
+		const response = await tools("/", tool);
+		const answer = await response.json();
+		if (!answer.request) return { status: response.status, ...answer };
+		const tester = `tools:${answer.request}`;
+		f.get(tester);
+		f.machine(tester).failing = new Set(failing);
+		await f.get(tester).alarm();
+		return { status: response.status, tester, ...answer, test: await (await tools("/test")).json() };
+	};
+	const builder = `project:owner:${project.id}:${repo}:false`;
+	const build = async () => {
+		await f.get(builder).projectBase("owner", f.registry.projects()[0]);
+		await f.get(builder).alarm();
+	};
+	const states = () => f.get(builder).toolStates(f.registry.projects()[0].tools.map(tool => tool.id));
+	const cards = () => f.events(id).filter(e => e.type.startsWith("harness.tool"));
+	return { ...f, id, project, start, tools, propose, builder, build, states, cards };
+}
+
+test("an admin answers a tool card, lists the project's tools and removes one over the API", async () => {
+	const { request, get, machine, events } = await personalRunner();
+	const { id: projectId } = await (await request("projects", { name: "Acme" })).json();
+	const { id } = await (await request("sessions", { projectId })).json();
+	await get(id).send(message("Build it"), id);
+	const asked = await machine(id).tools.fetch(new Request("http://tools.internal/", { method: "POST", body: JSON.stringify(bun) }));
+	const { request: card } = await asked.json();
+	await get(`tools:${card}`).alarm();
+	assert.equal(events(id).at(-1).type, "harness.tool");
+
+	assert.equal((await request(`sessions/${id}/tool`, { request: card, action: "replaced" })).status, 400);
+	const added = await request(`sessions/${id}/tool`, { request: card, action: "add" });
+	assert.deepEqual([added.status, await added.json()], [200, { request: card, projectId, action: "add" }]);
+	assert.equal((await request(`sessions/${id}/tool`, { request: card, action: "dismiss" })).status, 409);
+	assert.deepEqual((await (await request("projects")).json())[0].tools, [{ name: "Bun", version: "1.5.0" }]);
+	assert.deepEqual(await (await request(`projects/${projectId}/tools`)).json(), { tools: [{ ...bun, id: card, state: "preparing" }] });
+	assert.deepEqual(await (await request(`projects/${projectId}/tools/${card}`, undefined, "DELETE")).json(), { tools: [] });
+});
+
+test("a proposed tool is tested on a clean machine, and one approval gives it to every new session", async () => {
+	const f = await toolSession();
+	assert.equal((await f.tools("/", { ...bun, version: "latest" })).status, 400);
+	const { status, request, tester, test: tested } = await f.propose();
+	assert.equal(status, 202);
+	assert.equal(tested.state, "passed");
+	// The machine that ran an unapproved script reaches nothing of the person's, and is gone.
+	const clean = f.machine(tester);
+	assert.deepEqual(clean.installs, [["Bun 1.5.0"]]);
+	assert.equal(clean.options.image, "image");
+	assert.deepEqual([clean.running, clean.secrets, clean.mcp, clean.git, clean.github], [false, undefined, undefined, undefined, undefined]);
+	const [card] = f.cards();
+	assert.deepEqual(card, { type: "harness.tool", request, projectId: f.project.id, projectName: "Acme", ...bun });
+	assert.equal(f.registry.projects()[0].tools, undefined);
+
+	const answers = await Promise.all([f.get(f.id).answerTool(request, "add"), f.get(f.id).answerTool(request, "dismiss")]);
+	assert.deepEqual(answers[0], { request, projectId: f.project.id, action: "add" });
+	assert.ok(answers[1].error);
+	assert.deepEqual(f.registry.projects()[0].tools, [{ id: request, ...bun }]);
+	assert.equal(f.machine(f.id).cli.launches.length, 1); // The agent never waited, so nothing resumes it.
+	assert.deepEqual(f.states(), { [request]: { state: "preparing" } });
+	assert.match((await f.propose()).message, /already/);
+
+	// A session that starts before the disk is ready isn't held up, and hears what it lacks.
+	const early = await f.start();
+	assert.equal(f.machine(early).options.image, "image");
+	assert.match(f.machine(early).cli.launches[0], /not on this machine yet.*tiny tools install/);
+	await f.build();
+	assert.deepEqual(f.states(), { [request]: { state: "ready" } });
+	assert.equal(f.machine(f.builder).git, undefined);
+	const { session: { id: later }, setup } = f.registry.create({ projectId: f.project.id });
+	f.get(later).setOwner("owner", { provider: "claude", setup });
+	f.machine(later).disk = [request];
+	await f.get(later).send(message("Go"), later);
+	assert.equal(f.machine(later).options.containerSnapshot.id, "disk");
+	assert.match(f.machine(later).cli.launches[0], /machines come with Bun 1\.5\.0/);
+	await f.finish(later);
+	await f.get(later).send(message("More"), later);
+	assert.doesNotMatch(f.machine(later).cli.launches[1], /Bun/);
+	// Older clients replace a project's settings without knowing its tools, and can't add one.
+	f.registry.saveProject(f.project.id, { ...f.project, name: "Acme 2", tools: [{ id: "x", ...bun, script: "other" }] });
+	assert.deepEqual(f.registry.projects()[0].tools, [{ id: request, ...bun }]);
+});
+
+test("a tool that fails its test shows no card, and the agent reads why", async () => {
+	const f = await toolSession();
+	const { test: tested, tester } = await f.propose(bun, ["Bun 1.5.0"]);
+	assert.equal(tested.state, "failed");
+	assert.match(tested.error, /No such release/);
+	assert.equal(f.machine(tester).running, false);
+	assert.deepEqual(f.cards(), []);
+	assert.equal((await f.propose({ ...bun, script: "fixed" })).test.state, "passed");
+	assert.equal(f.cards().length, 1);
+});
+
+test("a corrected proposal replaces the waiting one, and a dismissed tool isn't offered again that turn", async () => {
+	const f = await toolSession();
+	const first = await f.propose(), second = await f.propose({ ...bun, name: "bun", version: "1.6.0" });
+	assert.deepEqual(f.cards().map(e => e.action ?? e.version), ["1.5.0", "replaced", "1.6.0"]);
+	assert.ok((await f.get(f.id).answerTool(first.request, "add")).error);
+	await f.get(f.id).answerTool(second.request, "dismiss");
+	assert.match((await f.propose()).error, /dismissed/);
+	await f.finish(f.id);
+	await f.get(f.id).send(message("Add Bun after all"), f.id);
+	const third = await f.propose();
+	await f.get(f.id).answerTool(third.request, "add");
+	const update = await f.propose({ ...bun, version: "1.6.0" });
+	assert.equal(f.cards().at(-1).replaces, "1.5.0");
+	await f.get(f.id).answerTool(update.request, "add");
+	assert.deepEqual(f.registry.projects()[0].tools.map(t => t.version), ["1.6.0"]);
+	// A card for a project that was renamed or that this session left adds nothing.
+	const last = await f.propose({ ...bun, name: "Deno" });
+	f.registry.move(f.id, null);
+	assert.match((await f.get(f.id).answerTool(last.request, "add")).error, /changed/);
+	assert.equal(f.registry.projects()[0].tools.length, 1);
+	assert.equal((await f.tools("/", bun)).status, 409);
+});
+
+test("stopping the turn stops the test, and threads and scheduled runs install tools but never offer them", async () => {
+	const f = await toolSession();
+	const { request } = await (await f.tools("/", bun)).json();
+	assert.match((await (await f.tools("/", { ...bun, name: "Deno" })).json()).error, /still being tested/);
+	await f.get(f.id).stop();
+	assert.equal(f.get(f.id).toolTest("owner").state, "none");
+	assert.equal(f.store(`tools:${request}`).get("tools"), undefined);
+	f.get(f.id).toolTested(request);
+	assert.deepEqual(f.cards(), []);
+	for (const source of [{ schedule: "daily", title: "Run" }, { slackThread: "channel", title: "Slack" }]) {
+		const id = await f.start(source);
+		assert.deepEqual((await (await f.tools("/", undefined, id)).json()).tools, []);
+		assert.equal((await f.tools("/", bun, id)).status, 409);
+	}
+});
+
+test("a tool that no longer installs never holds up the project's machines or takes a working copy away", async () => {
+	const f = await toolSession("acme/site");
+	const add = async tool => { const { request } = await f.propose(tool); await f.get(f.id).answerTool(request, "add"); return request; };
+	const one = await add(bun), two = await add({ ...bun, name: "Postgres", version: "17" });
+	f.get(f.builder);
+	f.machine(f.builder).failing.add("Bun 1.5.0");
+	await f.build();
+	// The disk is made again without it, so nothing half-installed stays.
+	assert.deepEqual(f.machine(f.builder).installs, [[], ["Postgres 17"]]);
+	assert.equal(f.machine(f.builder).git.ctx.props.repo, "acme/site");
+	assert.deepEqual(f.states(), { [one]: { state: "failed", error: "No such release." }, [two]: { state: "ready" } });
+	// Tried again later, not for each session.
+	const base = () => f.store(f.builder).get("base"), age = (key, by) => f.store(f.builder).put(key, { ...f.store(f.builder).get(key), at: Date.now() - by });
+	const built = f.store(f.builder).get("build").at;
+	age("build", 3600_000);
+	await f.get(f.builder).projectBase("owner", f.registry.projects()[0]);
+	assert.ok(f.store(f.builder).get("build").at < built);
+	age("base", 7 * 3600_000);
+	f.machine(f.builder).failing.clear();
+	await f.build();
+	assert.deepEqual(base().tools, [one, two]);
+	assert.equal(base().broken, undefined);
+	// A weekly refresh that fails keeps the disk that works.
+	age("base", 8 * 86400_000);
+	age("build", 8 * 86400_000);
+	const { at } = base();
+	f.machine(f.builder).failing.add("Postgres 17");
+	await f.build();
+	assert.equal(base().at, at);
+	assert.deepEqual(f.states(), { [one]: { state: "ready" }, [two]: { state: "ready" } });
+	const { triedAt } = base();
+	await f.get(f.builder).projectBase("owner", f.registry.projects()[0]);
+	assert.equal(base().triedAt, triedAt);
+	// Removing one builds a disk without it.
+	await f.registry.changeTools("owner", f.project.id, { remove: two });
+	await f.build();
+	assert.deepEqual(f.machine(f.builder).installs.at(-1), ["Bun 1.5.0"]);
+});
+
+test("tiny proposes a tool only once it works here, waits for its test and installs what is missing", async t => {
+	const f = await toolSession();
+	const folder = mkdtempSync(join(tmpdir(), "tiny-tools-"));
+	t.after(() => rmSync(folder, { recursive: true, force: true }));
+	const server = createServer(async (req, res) => {
+		const body = req.method === "POST" ? await buffer(req) : undefined;
+		const response = await f.machine(f.id).tools.fetch(new Request(`http://${req.headers.host}${req.url}`, { method: req.method, body }));
+		const text = await response.text();
+		const { request } = JSON.parse(text);
+		if (req.method === "POST" && request) setTimeout(() => f.get(`tools:${request}`).alarm(), 20);
+		res.writeHead(response.status, { "content-type": "application/json" }).end(text);
+	});
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	t.after(() => server.close());
+	const script = TINY.replace("service + '.internal'", `"127.0.0.1:${server.address().port}"`).replace("headers or {}", "{'Host': service + '.internal'}")
+		.replaceAll("/usr/local/share/tiny-tools", `${folder}/installed`).replace("time.sleep(2)", "time.sleep(0.05)");
+	const cli = (args, input = "") => new Promise<any>(resolve => {
+		const proc = execFile("python3", ["-I", "-c", script, ...args], { timeout: 9000 }, (error, stdout, stderr) => resolve({ code: error?.code ?? 0, stdout, stderr }));
+		proc.stdin.end(input);
+	});
+	const file = join(folder, "demo");
+	const propose = () => cli(["tools", "propose", "Demo", "1.0", `test -e ${file}`], `touch ${file}`);
+	assert.match((await propose()).stderr, /Install Demo here first/);
+	assert.deepEqual(f.cards(), []);
+	writeFileSync(file, "");
+	const passed = await propose();
+	assert.equal(passed.code, 0, passed.stderr);
+	assert.match(passed.stdout, /has a card/);
+	const { request } = f.cards()[0];
+	await f.get(f.id).answerTool(request, "add");
+	const [listed] = JSON.parse((await cli(["tools", "list"])).stdout).tools;
+	assert.deepEqual([listed.name, listed.onThisMachine], ["Demo", true]);
+	rmSync(join(folder, "installed"), { recursive: true });
+	rmSync(file);
+	assert.match((await cli(["tools", "install"])).stdout, /Installed Demo 1\.0/);
+	assert.match((await cli(["tools", "install"])).stdout, /has all the tools/);
+	assert.ok(readdirSync(folder).includes("demo"));
+	assert.equal((await cli(["tools", "install", "Other"])).code, 1);
+	assert.equal((await cli(["tools", "propose", "Demo", "1.0", "true"])).code, 2);
+});
+
 test("the original read-only origin survives sleep and project edits without another checkout", async () => {
 	const { get, registry, machine, api, finish } = family();
 	const project = registry.saveProject(null, { name: "Test", repo: "acme/site", branch: "main", accountCheckout: true, archived: false });
@@ -5622,6 +5860,17 @@ test("developers work in a project, and only its admins configure it and manage 
 	assert.equal(two.events(id).some(e => e.type === "harness.mac_request"), false);
 	assert.equal(one.registry.projects()[0].mac, undefined);
 
+	// Tools run on everyone's machines. Their agent offers none, and no route takes one from a client.
+	const tool = { id: "t-1", name: "Bun", version: "1.5.0", check: "bun --version", script: "install bun" };
+	assert.match((await two.get(id).proposeTool(b, tool)).error, /ask an admin/);
+	assert.match((await two.registry.addTool(b, project.id, id, "Glide", tool)).error, /Only an admin/);
+	await one.registry.changeTools(a, project.id, { add: tool });
+	const listed = await body(ben(at("/tools")));
+	assert.deepEqual([listed.tools[0].script, listed.tools[0].state], ["install bun", "preparing"]);
+	assert.deepEqual((await mine()).tools, [{ name: "Bun", version: "1.5.0" }]);
+	await refused(ben(at("/tools/t-1"), undefined, "DELETE"));
+	assert.equal((await ben(at("/tools"), tool)).status, 404);
+
 	// A copy that says otherwise changes nothing: the owner's registry decides.
 	const copy = two.registry.projects()[0];
 	two.registry.storeProject({ ...copy, members: copy.members.map(m => ({ ...m, role: "admin" })) });
@@ -5633,6 +5882,8 @@ test("developers work in a project, and only its admins configure it and manage 
 	assert.equal((await role(ana, b, "admin")).status, 200);
 	assert.equal((await body(ben(at(""), { name: "Glide 2" }, "PUT"))).name, "Glide 2");
 	assert.equal((await secret(ben, "EXTRA")).status, 200);
+	assert.deepEqual(await body(ben(at("/tools/t-1"), undefined, "DELETE")), { tools: [] });
+	assert.equal(one.registry.projects()[0].tools, undefined);
 	// An admin manages people, except the owner, and still can't archive the project or let a new person in.
 	await refused(role(ben, a, "developer"), /isn’t in this project/);
 	await refused(ben(at(`/members/${a}`), undefined, "DELETE"), /isn’t in this project/);

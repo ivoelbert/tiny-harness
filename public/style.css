@@ -175,7 +175,7 @@ input:not([type="checkbox"]), textarea:not(#input), select {
 	box-shadow: var(--edge); font-size: 13.5px; outline: none; transition: box-shadow 0.15s;
 }
 input::placeholder, textarea::placeholder { color: var(--ink-3); opacity: 1; }
-input:not([type="checkbox"]):focus-visible, textarea:not(#input):focus-visible, select:focus-visible, #choose-repo:focus-visible {
+input:not([type="checkbox"]):focus-visible, textarea:not(#input):focus-visible, select:focus-visible, :is(#choose-repo, #open-tools):focus-visible {
 	outline: none; box-shadow: inset 0 0 0 1px var(--blue-mark), 0 0 0 3px color-mix(in srgb, var(--blue-mark) 22%, transparent);
 }
 input[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--danger); }
@@ -761,8 +761,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 .sheet[open] { display: flex; }
 /* At night a dialog is a step lighter than the page, so what lies on it steps up too. */
 .sheet { --field: light-dark(var(--surface), #323130); }
-.sheet :is(input:not([type="checkbox"]), textarea, select, .btn-secondary, #choose-repo) { background-color: var(--field); }
-.sheet .btn-secondary:hover:not(:disabled, [aria-disabled="true"]), .sheet #choose-repo:hover { background-color: light-dark(var(--fill), var(--fill-strong)); }
+.sheet :is(input:not([type="checkbox"]), textarea, select, .btn-secondary, #choose-repo, #open-tools) { background-color: var(--field); }
+.sheet .btn-secondary:hover:not(:disabled, [aria-disabled="true"]), .sheet :is(#choose-repo, #open-tools):hover { background-color: light-dark(var(--fill), var(--fill-strong)); }
 #invitations, #people { width: min(480px, calc(100vw - 32px)); }
 #invitation-list { display: grid; gap: 12px; align-content: start; }
 #invitation-list:has(.loading) { align-content: center; text-align: center; }
@@ -789,8 +789,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 .sheet-body { overflow-y: auto; padding: 4px 24px 24px; outline: none; }
 
 /* Keep the return sheet mounted for focus and scroll, with just one frame and one backdrop visible. */
-:is(#library, #channels, #secrets, #project-editor, #repo-picker, #schedule)[open]:has(~ dialog[open]) { opacity: 0; }
-:is(#library, #channels, #secrets, #project-editor, #repo-picker, #schedule)[open] ~ dialog::backdrop { background: transparent; }
+:is(#library, #channels, #secrets, #project-editor, #repo-picker, #tools, #schedule)[open]:has(~ dialog[open]) { opacity: 0; }
+:is(#library, #channels, #secrets, #project-editor, #repo-picker, #tools, #schedule)[open] ~ dialog::backdrop { background: transparent; }
 #library { width: min(640px, calc(100vw - 24px)); }
 #library.directory .sheet-head { padding-right: 164px; }
 #library.directory .sheet-head .icon-btn { position: absolute; right: 16px; top: 21px; margin: 0; }
@@ -801,7 +801,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 #all-projects .icon { transform: rotate(180deg); }
 /* A project's name is one of the few large words that are ours. */
 .sheet #library-title { margin: 0; font: 700 32px/1.1 var(--display); letter-spacing: -0.035em; overflow-wrap: anywhere; }
-#library-repo, .library-actions, .repo-field, #choose-repo { display: flex; align-items: center; gap: 8px; }
+#library-repo, .library-actions, .repo-field, #choose-repo, #open-tools { display: flex; align-items: center; gap: 8px; }
 #library-repo { margin: 8px 0 0; font-size: 13px; color: var(--ink-2); }
 #library-repo span:last-child { max-width: 35%; }
 .library-actions { padding: 0 24px 16px; gap: 4px; flex-wrap: wrap; }
@@ -823,7 +823,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 #schedule-message summary { min-height: 30px; font-weight: 500; }
 #schedule-message summary:hover { color: var(--ink); }
 #repo-help { overflow-wrap: anywhere; }
-#choose-repo { flex: 1; min-width: 0; height: 34px; padding: 0 10px; border-radius: var(--r-control); box-shadow: var(--edge); font-size: 13.5px; }
+#choose-repo, #open-tools { flex: 1; min-width: 0; height: 34px; padding: 0 10px; border-radius: var(--r-control); box-shadow: var(--edge); font-size: 13.5px; }
 .project-actions { padding: 0 24px 20px; }
 .project-actions .sheet-actions { margin: 0; }
 .project-actions .field-error { margin: 0 0 10px; }
@@ -843,7 +843,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 .pending { animation: fade 0.2s 0.2s both; }
 
 /* Keep the controls in place as lists load and the prompt unfolds. */
-#channels, #secrets, #schedule, #people {
+#channels, #secrets, #tools, #schedule, #people {
 	--top: clamp(24px, (100dvh - 600px) / 2, 14dvh);
 	margin-top: var(--top); max-height: min(780px, calc(100dvh - var(--top) - 24px));
 }
@@ -853,6 +853,28 @@ dialog:not([open])::backdrop { opacity: 0; }
 .secret-row { display: flex; align-items: center; gap: 6px; padding-block: 4px; border-top: var(--hair); }
 .secret-row code { font-size: 12.5px; }
 .secret-row .icon-btn:hover { color: var(--danger); background: var(--danger-soft); }
+/* A project's tools. Each opens onto the script the person approved. */
+#tools { overflow-wrap: anywhere; }
+.tool-row { position: relative; border-top: var(--hair); }
+.tool-row summary { display: flex; align-items: center; gap: 8px; min-height: 44px; padding-right: 40px; list-style: none; cursor: pointer; font-size: 13.5px; }
+.tool-row summary::-webkit-details-marker { display: none; }
+.tool-row summary .icon { flex: none; color: var(--ink-3); transition: transform 0.2s var(--ease); }
+.tool-row [open] summary .icon { transform: rotate(90deg); }
+.tool-name { flex: 1; min-width: 0; font-weight: 500; }
+.tool-state { flex: none; font-size: 12px; color: var(--ink-3); }
+.tool-row.failed .tool-state { color: var(--danger); }
+.tool-row > .icon-btn { position: absolute; top: 6px; right: 0; }
+.tool-row > .icon-btn:hover { color: var(--danger); background: var(--danger-soft); }
+.tool-row details[open] { padding-bottom: 14px; }
+.tool-problem { max-height: 120px; margin: 0 0 10px; overflow-y: auto; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; color: var(--ink-2); }
+.tool-problem:empty { display: none; }
+.tool-script { max-height: 220px; margin: 0; padding: 10px 12px; overflow: auto; border: var(--hair); border-radius: var(--r-control); background: var(--code-bg); font-size: calc(var(--code) - 0.5px); line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.tool-check { margin: 8px 0 0; font-size: 12px; color: var(--ink-3); }
+.tool-request .tool-script { margin-top: 10px; }
+.proposal .tool-check { margin-top: 8px; }
+.tool-request .field-error { margin-top: 6px; overflow-wrap: anywhere; }
+.tool-row + .tools-how { padding-top: 14px; border-top: var(--hair); }
+.sheet-lede + .tools-how { margin-top: 6px; }
 .person-row { display: flex; align-items: center; gap: 12px; min-height: 52px; }
 .person-row .person-mark { width: 30px; height: 30px; margin: 0; font-size: 12.5px; }
 /* The person reading is the blue circle. */

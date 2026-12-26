@@ -31,6 +31,8 @@ actor Demo: Transport {
 	// The projects whose sessions may not use the person's GitHub.
 	private var withoutGithub: Set<String> = []
 	private var secretVersions: [String: [String: String]] = [:]
+	// Each project's tools as its settings list them.
+	private var tools: [String: [[String: Any]]] = [:]
 	private let channels: [[String: Any]]
 	// The demo's one Slack workspace, with its channel IDs by project. Nil until Tiny is installed.
 	private var slack: [String: Set<String>]?
@@ -123,6 +125,15 @@ actor Demo: Transport {
 		if state.contains("mac") || state.contains("mac-enabled"), let index = projects.firstIndex(where: { $0["id"] as? String == "p-harness" }) {
 			projects[index]["mac"] = true
 		}
+		if !empty && state.contains("tools") {
+			sessions.insert(["id": "s-tools", "title": "Move the build to Bun", "projectId": "p-harness", "updatedAt": Date().timeIntervalSince1970 * 1000], at: 0)
+			tools["p-harness"] = [
+				["id": "tool-postgres", "name": "Postgres", "version": "17", "script": "apt-get update\napt-get install -y postgresql-17", "check": "psql --version", "state": "ready"],
+				["id": "tool-protoc", "name": "Protobuf compiler", "version": "31.1", "script": "curl -fsSL https://example.com/protoc-31.1.zip -o protoc.zip\nunzip -q protoc.zip -d /usr/local",
+				 "check": "protoc --version", "state": "failed", "error": "The install script exited with 22.\ncurl: (22) The requested URL returned error: 404"],
+			]
+			if let index = projects.firstIndex(where: { $0["id"] as? String == "p-harness" }) { projects[index]["tools"] = tools["p-harness"].map(Self.names) }
+		}
 		servers = read("mcp.json") as? [[String: Any]] ?? []
 		if state.contains("no-github"), let index = servers.firstIndex(where: { $0["name"] as? String == "github" }) { servers[index]["oauth"] = ["signedIn": false] }
 		if state.contains("joined") { projects.append(Self.atlas("Atlas")) }
@@ -195,6 +206,7 @@ actor Demo: Transport {
 		}
 	}
 
+	private static func names(_ tools: [[String: Any]]) -> [[String: Any]] { tools.map { $0.filter { ["name", "version"].contains($0.key) } } }
 	private static func mine(_ row: [String: Any]) -> Bool { row["owner"] == nil }
 
 	// The browser sheet's part: every sign-in ends at once, the way it does when the person finishes it.
@@ -341,6 +353,17 @@ actor Demo: Transport {
 			let versions = secretVersions[at(1)!] ?? [:]
 			return ["secrets": versions.keys.sorted().map { ["name": $0, "version": versions[$0]!] }]
 		case ("POST", "projects", 3) where at(2) == "secrets": return try changeSecret(at(1)!, body)
+		case ("GET", "projects", 3) where at(2) == "tools":
+			let listed = tools[at(1)!] ?? []
+			// A machine that was being prepared is ready the next time someone looks.
+			tools[at(1)!] = listed.map { $0["state"] as? String == "preparing" ? $0.merging(["state": "ready"]) { $1 } : $0 }
+			return ["tools": listed]
+		case ("DELETE", "projects", 4) where at(2) == "tools":
+			let index = try managed(at(1))
+			let left = (tools[at(1)!] ?? []).filter { $0["id"] as? String != at(3) }
+			tools[at(1)!] = left
+			projects[index]["tools"] = Self.names(left)
+			return ["tools": left]
 		case ("GET", "repositories", 1): return try repositories(page: Int(query["page"] ?? "") ?? 1, search: query["q"] ?? "")
 
 		case ("GET", "sessions", 1):
@@ -411,6 +434,22 @@ actor Demo: Transport {
 			if action == "enable" { projects[index]["mac"] = true }
 			let answer = ["request": request, "projectId": info.projectId, "action": action]
 			emit(id, answer.merging(["type": "harness.mac_answer"]) { $1 })
+			return answer
+		case ("POST", "sessions", 3) where at(2) == "tool":
+			let id = at(1)!
+			guard let request = body["request"] as? String, let action = body["action"] as? String, action == "add" || action == "dismiss",
+				let event = log(id).last(where: { $0.event["request"] as? String == request })?.event, let info = ToolProposal(event),
+				!log(id).contains(where: { $0.event["type"] as? String == "harness.tool_answer" && $0.event["request"] as? String == request }) else {
+				throw Refusal(message: "This proposal is no longer waiting.", status: 409)
+			}
+			let index = try managed(info.projectId)
+			if action == "add" {
+				let others = (tools[info.projectId] ?? []).filter { $0["name"] as? String != info.name }
+				tools[info.projectId] = others + [["id": request, "name": info.name, "version": info.version, "script": info.script, "check": info.check, "state": "preparing"]]
+				projects[index]["tools"] = Self.names(tools[info.projectId]!)
+			}
+			let answer = ["request": request, "projectId": info.projectId, "action": action]
+			emit(id, answer.merging(["type": "harness.tool_answer"]) { $1 })
 			return answer
 		case ("DELETE", "sessions", 3) where at(2) == "mac":
 			guard at(1) == "s-flaky", state.remove("mac") != nil else { throw none }
@@ -628,7 +667,7 @@ actor Demo: Transport {
 		sessions[0]["title"] = "Fork of \(row["title"] as? String ?? "Untitled session")"
 		choices[id] = choices[source]
 		let omitted = ["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer",
-			"harness.connection", "harness.connection_answer", "harness.secret", "harness.secret_answer", "harness.mac_request", "harness.mac_answer"]
+			"harness.connection", "harness.connection_answer", "harness.secret", "harness.secret_answer", "harness.mac_request", "harness.mac_answer", "harness.tool", "harness.tool_answer"]
 		logs[id] = history[...end].filter { !omitted.contains($0.event["type"] as? String ?? "") }
 		return sessions[0]
 	}
@@ -899,7 +938,7 @@ actor Demo: Transport {
 			"defaultModel": body["defaultModel"] ?? index.flatMap { projects[$0]["defaultModel"] } ?? NSNull(),
 		]
 		saved["mac"] = body["mac"]
-		for key in ["owner", "members", "invites", "suggested"] { saved[key] = index.flatMap { projects[$0][key] } }
+		for key in ["owner", "members", "invites", "suggested", "tools"] { saved[key] = index.flatMap { projects[$0][key] } }
 		if let suggested = body["suggested"] as? [[String: String]] {
 			saved["suggested"] = suggested.map { $0.merging(["name": MCP.key($0["title"] ?? "")]) { $1 } }
 		}

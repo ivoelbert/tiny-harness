@@ -140,6 +140,7 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
   - `ready.js` holds the card of what a new session still needs.
   - `join.js` holds invitations, on the sign-in page and in the app.
   - `people.js` holds who is in a project and who is invited.
+  - `tools.js` holds the tools a project installs, and the card of a proposed tool.
   - `plans.js` connects AI providers and shows each plan’s usage.
   - `settings.js` holds Settings, and `microphones.js` the microphone chosen there.
   - `ui.js` has the small shared pieces.

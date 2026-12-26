@@ -281,6 +281,8 @@ struct Project: Decodable, Identifiable, Hashable {
 	// Who is invited and has not answered yet. Only admins see them.
 	var invites: [ProjectInvite] = []
 	var suggested: [Suggestion] = []
+	// What its new sessions have installed (Tools.swift).
+	var tools: [ToolName] = []
 	// Whether anyone else is in it, which is when sharing something with it means anything.
 	var isTeam: Bool { owner != nil || !members.isEmpty }
 
@@ -299,9 +301,10 @@ struct Project: Decodable, Identifiable, Hashable {
 		members = try c.decodeIfPresent([Person].self, forKey: .members) ?? []
 		invites = try c.decodeIfPresent([ProjectInvite].self, forKey: .invites) ?? []
 		suggested = try c.decodeIfPresent([Suggestion].self, forKey: .suggested) ?? []
+		tools = try c.decodeIfPresent([ToolName].self, forKey: .tools) ?? []
 	}
 
-	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, defaultModel, machine, mac, accountCheckout, owner, members, invites, suggested }
+	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, defaultModel, machine, mac, accountCheckout, owner, members, invites, suggested, tools }
 }
 struct ProviderInfo: Decodable, Identifiable { let id: String; let title: String }
 // An MCP server as GET /api/mcp lists it (McpServerInfo in src/mcp.ts). `name` is the key the agent calls it by.

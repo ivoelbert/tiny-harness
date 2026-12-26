@@ -25,6 +25,7 @@ enum Sheet: Hashable, Identifiable {
 	// One project's Slack channels, optionally opening a workspace's picker.
 	case channels(String, team: String? = nil)
 	case secrets(String, adding: Bool = false)
+	case tools(String)
 	case billing
 	case invitations
 	// Creating a project (nil) or one project's settings.
