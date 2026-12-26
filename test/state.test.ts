@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PROVIDERS } from "../src/providers.ts";
-import { state, beginTurn, sessionListing, originOf, readyToSend, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows } from "../public/state.js";
+import { state, beginTurn, sessionListing, originOf, readyToSend, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows, avatarPath } from "../public/state.js";
 
 const claude = PROVIDERS.find(plan => plan.id === "claude")!;
 const gemini = PROVIDERS.find(plan => plan.id === "gemini")!;
@@ -25,6 +25,14 @@ test("confirming a send keeps the clock from Send, while a new turn starts its o
 	const replay = { ready: false, startedAt: 100 };
 	assert.equal(beginTurn(replay, { text: "Look" }), false);
 	assert.equal(replay.startedAt, -1);
+});
+
+test("each account's photo has its own address, so a browser never shows the last person's", () => {
+	const avatar = "https://lh3.googleusercontent.com/a/one=s96-c?x=1&y=2";
+	const path = avatarPath({ avatar });
+	assert.equal(new URL(path, "https://h.example").searchParams.get("of"), avatar);
+	assert.equal(avatarPath({ avatar }), path);
+	assert.notEqual(avatarPath({ avatar: "https://lh3.googleusercontent.com/a/two=s96-c" }), path);
 });
 
 test("the sidebar keeps projects and sessions in place across replies and refreshes", () => {
