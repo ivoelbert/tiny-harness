@@ -7,15 +7,18 @@ struct InvitationsSheet: View {
 	@State private var email = ""
 	@State private var error: String?
 	@State private var busy = false
+	// The address in the field is on its way, so its button says so. A change to a row leaves the field as it is.
+	@State private var inviting = false
 	@State private var slow = false
 	@State private var copied = false
 
 	private func request(_ action: String? = nil, address: String = "") {
 		guard !busy else { return }
 		busy = true
+		inviting = action == "invite" && address == email
 		error = nil
 		Task {
-			defer { busy = false }
+			defer { busy = false; inviting = false }
 			do {
 				if let action, let list {
 					self.list = try await app.api.changeInvitation(action, email: address, revision: list.revision)
@@ -63,14 +66,8 @@ struct InvitationsSheet: View {
 		SheetPage(title: "Invitations") {
 			if list != nil {
 				Section {
-					HStack {
-						TextField("Email address", text: $email)
-							.typedExactly()
-							.textContentType(.emailAddress)
-							.onSubmit { if !email.isEmpty { request("invite", address: email) } }
-						Button("Invite") { request("invite", address: email) }
-							.buttonStyle(.borderless)
-							.disabled(email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+					SheetEmail(email: $email, action: "Invite", busy: inviting) {
+						request("invite", address: email)
 					}
 				} footer: {
 					HStack {

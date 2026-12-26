@@ -11,7 +11,6 @@ struct PeopleSheet: View {
 	@State private var removing = false
 
 	private var project: Project? { app.projects.first { $0.id == projectId } }
-	private var ready: Bool { !adding && !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
 	var body: some View {
 		SheetPage(
@@ -31,18 +30,8 @@ struct PeopleSheet: View {
 				.disabled(removing)
 				if project.owner == nil && !project.archived {
 					Section {
-						HStack {
-							TextField("Email address", text: $email, prompt: Text("Email address"))
-								.labelsHidden()
-								.typedExactly()
-								.textContentType(.emailAddress)
-								.onSubmit(add)
-								.onChange(of: email) { error = nil }
-								.accessibilityIdentifier("person-email")
-							Button(action: add) { BusyLabel(title: "Add", busy: adding) }
-								.disabled(!ready)
-								.accessibilityIdentifier("add-person")
-						}
+						SheetEmail(email: $email, action: "Add", busy: adding, add: add)
+							.onChange(of: email) { error = nil }
 					} footer: {
 						SheetNote(text: "The address they sign in to tiny-harness with.")
 					}
@@ -76,7 +65,7 @@ struct PeopleSheet: View {
 	}
 
 	private func add() {
-		guard ready else { return }
+		guard !adding else { return }
 		adding = true
 		error = nil
 		Task {

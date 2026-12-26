@@ -143,6 +143,54 @@ struct SheetField: View {
 	}
 }
 
+// An email address to add to a list, with the button that adds it. A form's own field shows its name as a label and
+// leaves the place to type unmarked, so on the Mac this one has the system's border. On the iPhone the card around the
+// row is the field, as it is everywhere there.
+struct SheetEmail: View {
+	@Binding var email: String
+	// What the button says, such as Invite.
+	let action: String
+	let busy: Bool
+	let add: () -> Void
+	@FocusState private var typing: Bool
+
+	private var ready: Bool { !busy && !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+	var body: some View {
+		#if os(macOS)
+		row
+			// The keyboard starts in the field and returns to it for the next address.
+			.onAppear { typing = true }
+			.onChange(of: busy) { if !busy { typing = true } }
+		#else
+		row
+		#endif
+	}
+
+	private var row: some View {
+		HStack(spacing: 8) {
+			field
+				.typedExactly()
+				.textContentType(.emailAddress)
+				.focused($typing)
+				.onSubmit { if ready { add() } }
+			Button { if ready { add() } } label: { BusyLabel(title: action, busy: busy) }
+				.buttonStyle(.bordered)
+				.disabled(!ready)
+				.fixedSize()
+		}
+	}
+
+	private var field: some View {
+		let field = TextField("Email address", text: $email, prompt: Text(verbatim: "name@example.com")).labelsHidden()
+		#if os(macOS)
+		return field.textFieldStyle(.roundedBorder)
+		#else
+		return field.keyboardType(.emailAddress).submitLabel(.done)
+		#endif
+	}
+}
+
 extension View {
 	// The desktop needs the same room while the Mac starts as once it is ready.
 	func desktopFrame() -> some View {
