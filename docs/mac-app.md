@@ -15,7 +15,7 @@ The first Mac app drew everything itself: its own title bar, sidebar, dialogs, m
 | Alerts | `NSAlert` attached to the window | Every question before something that cannot be undone, and every failure of something the person asked for. |
 | Menus | The menu bar, context menus, and toolbar menus | Everything in the window is also in the menu bar, with its shortcut. |
 | Popovers | The system popover | It places itself, points at its control, and closes on Esc or a click elsewhere. What is inside it is paper. |
-| Settings | A Settings scene, opened with ⌘, | Appearance, the microphone, and the way to what the account holds: AI Providers, Connections, Spending, and Invitations. The iPhone shows the same settings in a sheet. |
+| Settings | A Settings scene, opened with ⌘, | Appearance, the microphone, and the way to what the account holds: AI Providers, Connections, Spending, and Invitations. Each opens over Settings, and closing it returns there. The iPhone shows the same settings in a sheet. |
 
 Nothing in this table takes a custom font, color, corner, or button style. If a system control looks wrong next to the paper, the answer is not to restyle it.
 

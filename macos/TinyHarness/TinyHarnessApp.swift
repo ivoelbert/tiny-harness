@@ -251,18 +251,16 @@ struct RootView: View {
 	}
 }
 
-// The app's settings window (⌘,). What the account holds opens in the main window.
+// The app's settings window (⌘,). What the account holds opens over it, and closing that returns here.
 struct PreferencesView: View {
 	@Environment(AppModel.self) private var app
+	@State private var detail: Sheet?
 
 	var body: some View {
 		Form {
 			DeviceSettings()
 			if app.phase == .signedIn {
-				AccountSettings { sheet in
-					app.sheet = sheet
-					NSApp.windows.first { $0.identifier?.rawValue == "main" }?.makeKeyAndOrderFront(nil)
-				}
+				AccountSettings { detail = $0 }
 			}
 			Section {
 				LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Updater.build))")
@@ -271,5 +269,21 @@ struct PreferencesView: View {
 		.formStyle(.grouped)
 		.frame(width: 440)
 		.fixedSize(horizontal: false, vertical: true)
+		.sheet(item: $detail) { SheetView(sheet: $0) }
+		// Signing out closes the main window's sheet in AppModel. This one belongs to the account too.
+		.onChange(of: app.phase) { if app.phase != .signedIn { detail = nil } }
+		.onReceive(NotificationCenter.default.publisher(for: NSWindow.didResizeNotification)) { note in
+			if let sheet = note.object as? NSWindow { keepOnScreen(sheet) }
+		}
+	}
+
+	// The system fits a sheet on the screen only as it opens. One that grows later, such as Spending once it has loaded,
+	// could put its buttons behind the Dock, because this window is small and can stand anywhere. So the window moves up.
+	private func keepOnScreen(_ sheet: NSWindow) {
+		guard var window = sheet.sheetParent else { return }
+		while let parent = window.sheetParent { window = parent }
+		guard window.identifier?.rawValue != "main", let screen = window.screen else { return }
+		let hidden = screen.visibleFrame.minY - sheet.frame.minY
+		if hidden > 0 { window.setFrameOrigin(NSPoint(x: window.frame.minX, y: window.frame.minY + hidden)) }
 	}
 }

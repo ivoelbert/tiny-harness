@@ -11,7 +11,7 @@ import UIKit
 #endif
 import SwiftUI
 
-// The sheet over the window, one at a time (Sheet in Core/AppModel.swift).
+// What a Sheet of Core/AppModel.swift shows, over the main window, over Settings, or over another sheet.
 struct SheetView: View {
 	@Environment(AppModel.self) private var app
 	let sheet: Sheet
