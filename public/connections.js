@@ -165,10 +165,6 @@ const declaredIn = (project) => project?.suggested ?? [];
 const declares = (project, server) => declaredIn(project).some((item) => item.name === server.name || item.url === server.url);
 const canDeclare = (project, server) => server.name !== "github" && !project.archived && !declares(project, server) && !!server.url && !/[?#]|\/\/[^/]*@/.test(server.url);
 const suggestionOf = (server) => ({ title: titleOf(server), url: server.url });
-export async function undeclared(project) {
-	if (!byProject.has(project.id)) await loadServers(project.id);
-	return serversFor(project.id).filter((server) => serviceConnected(server) && canDeclare(project, server));
-}
 
 function row(server, facts, badge, ...actions) {
 	const item = el("li");
@@ -304,7 +300,6 @@ export async function declareIn(project, suggested) {
 	if (managing === project.id && $("mcp").open) renderServers();
 	serverHooks.changed();
 }
-export const declareOwn = (project, servers) => declareIn(project, [...declaredIn(project), ...servers.map(suggestionOf)]);
 
 async function declare(button, suggested) {
 	clearMessages();

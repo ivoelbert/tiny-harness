@@ -13,7 +13,6 @@ struct PeopleSheet: View {
 	// The invitation whose link was copied last, and the one the note under the field is about.
 	@State private var copied: String?
 	@State private var sent: ProjectInvite?
-	@State private var declaring = false
 
 	private var project: Project? { app.projects.first { $0.id == projectId } }
 
@@ -41,19 +40,6 @@ struct PeopleSheet: View {
 					} footer: {
 						SheetNote(text: sent.map { "Link copied. Send it to \($0.email). Only that address can join with it." } ?? "Use the address they sign in with. You get a link to send them.")
 					}
-					let own = app.mcp.servers(for: projectId).filter { $0.connected && app.canDeclare($0, in: project) }
-					if !own.isEmpty {
-						Section {
-							LabeledContent {
-								Button { declare(own, in: project) } label: { BusyLabel(title: "Add to Project", busy: declaring) }
-									.disabled(declaring)
-									.accessibilityIdentifier("declare")
-							} label: {
-								Text("Does everyone need \(own.map(\.shownTitle).formatted(.list(type: .and)))?")
-								Text("If so, anyone you invite is asked to connect their own account.")
-							}
-						}
-					}
 				}
 			}
 			if let error { Section { SheetError(text: error) } }
@@ -61,7 +47,6 @@ struct PeopleSheet: View {
 		.toolbar {
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}
-		.task { await app.mcp.ensure(projectId) }
 		// Leaving, or being removed, takes the sheet along.
 		.onChange(of: project == nil) { _, gone in if gone { dismiss() } }
 	}
@@ -118,15 +103,6 @@ struct PeopleSheet: View {
 				try await app.takeBack(invite, from: projectId)
 				if sent == invite { sent = nil }
 			} catch is SignedOut {} catch { self.error = error.localizedDescription }
-		}
-	}
-
-	private func declare(_ servers: [Server], in project: Project) {
-		declaring = true
-		error = nil
-		Task {
-			defer { declaring = false }
-			do { try await app.declare(servers, in: project) } catch is SignedOut {} catch { self.error = error.localizedDescription }
 		}
 	}
 
