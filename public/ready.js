@@ -80,7 +80,6 @@ export function renderReady() {
 		}
 		card.append(head);
 	}
-	const next = rows.find((row) => row.done === false);
 	for (const row of rows) {
 		const node = el("div", "ready-step");
 		node.dataset.step = row.name;
@@ -92,7 +91,7 @@ export function renderReady() {
 		node.append(mark, text);
 		if (row.done) node.append(el("span", "badge badge-ok", "Connected"));
 		else if (row.done === false) {
-			const button = el("button", `btn ${row === next ? "btn-primary" : "btn-secondary"}`, row.action);
+			const button = el("button", "btn btn-secondary", row.action);
 			button.type = "button";
 			if (row.title !== row.action) button.setAttribute("aria-label", row.title.startsWith(row.action) ? row.title : `${row.action} ${row.title}`);
 			button.onclick = () => void open(button, row);
