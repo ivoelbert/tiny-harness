@@ -286,7 +286,7 @@ private struct ConnectCard: View {
 					.font(.ui(12.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
 			}
 			Spacer(minLength: 0)
-			Button(action) { app.sheet = plan.map(Sheet.plan) ?? .plans }.buttonStyle(.paper(.act))
+			Button(action) { if let plan { app.sheet = .plan(plan) } else { app.showSettings(.plans) } }.buttonStyle(.paper(.act))
 		}
 		.padding(16).card()
 		.accessibilityIdentifier("connect-card")

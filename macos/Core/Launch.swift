@@ -38,13 +38,13 @@ enum Launch {
 		default: break
 		}
 		switch env["TH_DEMO_SHEET"] {
-		case "plans": app.sheet = .plans
-		case "preferences": app.sheet = .preferences
+		case "plans": app.showSettings(.plans)
+		case "preferences": app.showSettings()
 		case "settings": app.sheet = .settings
 		case "mac": if app.me?.mac == true, app.shown == "s-flaky" { app.sheet = .mac }
 		case "connections": app.sheet = .connections(nil)
-		case "invitations": if app.me?.admin == true { app.sheet = .invitations }
-		case "billing": if app.me?.billing == true { app.sheet = .billing }
+		case "invitations": if app.me?.admin == true { app.showSettings(.invitations) }
+		case "billing": if app.me?.billing == true { app.showSettings(.billing) }
 		case "project-connections": app.sheet = .connections(project)
 		case "channels": if let project { app.sheet = .channels(project) }
 		case "picker": if let project { app.sheet = .channels(project, team: "T1") }

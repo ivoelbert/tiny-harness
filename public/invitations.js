@@ -1,5 +1,5 @@
 import { api } from "./api.js";
-import { $, el, icon, confirmAction } from "./ui.js";
+import { $, el, icon, confirmAction, showPage } from "./ui.js";
 
 export function openInvitations() {
 	const dialog = $("invitations");
@@ -14,7 +14,7 @@ export function openInvitations() {
 	input.maxLength = 254;
 	const loading = el("p", "sheet-lede loading", "Loading invitations…");
 	body.replaceChildren(loading, notice);
-	if (!dialog.open) dialog.showModal();
+	if (!dialog.open) showPage(dialog);
 	void request();
 
 	async function request(change) {
@@ -83,7 +83,7 @@ export function openInvitations() {
 				if (pending) return submit("retry", email);
 				if (state === "revoked") return submit("invite", email);
 				const ok = await confirmAction({
-					title: active ? "revoke access?" : "cancel invitation?",
+					title: active ? "Revoke access?" : "Cancel invitation?",
 					text: email + (active ? " will be signed out on all devices. Work will stop and schedules will turn off. Saved work stays." : " will lose access."),
 					ok: active ? "Revoke" : "Cancel invitation",
 				});

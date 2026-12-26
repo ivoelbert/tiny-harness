@@ -6,9 +6,9 @@ import { dictation } from "./dictation.js";
 import { api, onSignedOut, startup, loadSessions } from "./api.js";
 import { state, listed, hostOf, isTeam, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey, startingModel, avatarPath } from "./state.js";
 import { openInvitations } from "./invitations.js";
-import { $, el, icon, toast, confirmAction, anchorPopover, titleText, plural } from "./ui.js";
+import { $, el, icon, toast, confirmAction, anchorPopover, titleText, plural, showPage, closeDialogs } from "./ui.js";
 import { openSettings } from "./settings.js";
-import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
+import { openPlan, openPlans, planHooks, renderPlan, renderPlans } from "./plans.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
@@ -115,7 +115,7 @@ function showSignIn(reason = "") {
 	state.current = blankSession(null);
 	opened.clear();
 	blanks.clear();
-	for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+	closeDialogs();
 	stopTimer();
 	state.me = null;
 	$("app").hidden = true;
@@ -247,6 +247,7 @@ function resumeConnections() {
 		sessionStorage.removeItem("mcpScope");
 		if (!project && resumePicker()) return;
 		if (project) showProjects(project);
+		else if (sessionStorage.getItem("mcpSettings")) openSettings();
 		openConnections(notice, project);
 	}
 }
@@ -317,10 +318,10 @@ $("account-menu").addEventListener("click", (event) => {
 	if (item.dataset.action === "settings") openSettings();
 	else if (item.dataset.action === "signout") void signOut();
 });
-// Each opens over Settings, and closing it returns there.
+// Each is a page of Settings, and Back returns.
 $("settings").addEventListener("click", (event) => {
 	const action = event.target.closest("[data-action]")?.dataset.action;
-	if (action === "plans") $("plans").showModal();
+	if (action === "plans") openPlans();
 	else if (action === "connections") openConnections();
 	else if (action === "spending") void openSpending();
 	else if (action === "invitations") openInvitations();
@@ -434,7 +435,7 @@ async function openSpending() {
 	const body = $("billing");
 	const loading = el("p", "sheet-lede loading", "Loading spending…");
 	body.replaceChildren(loading);
-	if (!dialog.open) dialog.showModal();
+	if (!dialog.open) showPage(dialog);
 	try {
 		const bill = await api("GET", "/billing/cloudflare");
 		if (!dialog.open || !loading.isConnected) return;
@@ -529,14 +530,14 @@ function openLocation() {
 	openSession(listed(id)?.id ?? null, { projectId: project?.id });
 }
 window.addEventListener("popstate", () => {
-	for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+	closeDialogs();
 	if (!$("app").hidden) openLocation();
 });
 
 // Schedules take the open session's place. The session stays as it is underneath, and opening any session comes back.
 function showCalendar(project, push = true) {
 	voice.cancel();
-	for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+	closeDialogs();
 	state.view = "schedules";
 	$("app").classList.add("schedules");
 	$("app").classList.remove("menu-open");

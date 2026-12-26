@@ -4,7 +4,6 @@ import SwiftUI
 struct PlansSheet: View {
 	@Environment(AppModel.self) private var app
 	@Environment(\.dismiss) private var dismiss
-	@State private var detail: Sheet?
 
 	var body: some View {
 		SheetPage(title: "AI Providers", lede: "Use your plans across all your devices.") {
@@ -14,31 +13,32 @@ struct PlansSheet: View {
 					let state = app.me?[plan]?.state
 					let name = app.planName(plan)
 					let action = state == "connected" ? "Manage" : state == "ended" ? "Reconnect" : "Connect"
-					HStack(spacing: 12) {
-						Image(plan.rawValue).resizable().scaledToFit().frame(width: 24, height: 24).accessibilityHidden(true)
-						VStack(alignment: .leading, spacing: 2) {
-							Text(name).fontWeight(.medium)
-							Group {
-								switch state {
-								case "connected": Text("\(Image(systemName: "checkmark.circle.fill")) Connected").foregroundStyle(.tint)
-								case "ended": Text("\(Image(systemName: "exclamationmark.square.fill")) Connection ended").foregroundStyle(.red)
-								default: Text("Not connected").foregroundStyle(.secondary)
+					NavigationLink(value: Sheet.plan(plan)) {
+						HStack(spacing: 12) {
+							Image(plan.rawValue).resizable().scaledToFit().frame(width: 24, height: 24).accessibilityHidden(true)
+							VStack(alignment: .leading, spacing: 2) {
+								Text(name).fontWeight(.medium)
+								Group {
+									switch state {
+									case "connected": Text("\(Image(systemName: "checkmark.circle.fill")) Connected").foregroundStyle(.tint)
+									case "ended": Text("\(Image(systemName: "exclamationmark.square.fill")) Connection ended").foregroundStyle(.red)
+									default: Text("Not connected").foregroundStyle(.secondary)
+									}
 								}
+								.font(.subheadline)
 							}
-							.font(.subheadline)
+							Spacer(minLength: 0)
+							Text(action).foregroundStyle(.secondary)
 						}
-						Spacer(minLength: 0)
-						Button("\(action)…") { detail = .plan(plan) }
-							.accessibilityLabel("\(action) \(name)")
+						.padding(.vertical, 2)
 					}
-					.padding(.vertical, 2)
+					.accessibilityIdentifier("plan-\(plan.rawValue)")
 				}
 			}
 		}
-		.toolbar {
+		.sheetBar {
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}
-		.sheet(item: $detail) { SheetView(sheet: $0) }
 	}
 }
 
@@ -103,8 +103,9 @@ private struct CodexSteps: View {
 			} footer: {
 				SheetNote(text: "Return here within 10 minutes. We’ll check for approval automatically. If prompted, enable device code login in ChatGPT’s security settings.", symbol: "lock")
 			}
+			if ended { PageActions { DisconnectPlan(plan: .codex) } }
 		}
-		.toolbar {
+		.sheetBar {
 			if ended {
 				ToolbarItem(placement: .sheetAside) { DisconnectPlan(plan: .codex) }
 			}
@@ -156,8 +157,9 @@ private struct ClaudeSteps: View {
 			} footer: {
 				SheetNote(text: "Return here within 10 minutes. Paste only the one-time code from claude.ai.", symbol: "lock")
 			}
+			if ended { PageActions { DisconnectPlan(plan: .claude).disabled(connect.preparing || connect.sending) } }
 		}
-		.toolbar {
+		.sheetBar {
 			if ended {
 				ToolbarItem(placement: .sheetAside) { DisconnectPlan(plan: .claude).disabled(connect.preparing || connect.sending) }
 			}
@@ -215,19 +217,26 @@ private struct ConnectSteps: View {
 			} footer: {
 				SheetNote(text: "Paste the code here within 10 minutes. We pass it to Antigravity on your private machine. Your password stays with Google.", symbol: "lock")
 			}
+			PageActions {
+				if ended { DisconnectPlan(plan: connect.plan).disabled(connect.preparing || connect.sending) }
+				submit
+			}
 		}
-		.toolbar {
+		.sheetBar {
 			if ended {
 				ToolbarItem(placement: .sheetAside) { DisconnectPlan(plan: connect.plan).disabled(connect.preparing || connect.sending) }
 			}
 			ToolbarItem(placement: .cancellationAction) { Button("Not Now") { dismiss() } }
-			ToolbarItem(placement: .confirmationAction) {
-				Button { Task { await connect.submit() } } label: { BusyLabel(title: "Connect", busy: connect.slow) }
-					.disabled(connect.sending || connect.code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-			}
+			ToolbarItem(placement: .confirmationAction) { submit }
 		}
 		// Preparing a replacement Antigravity home discards its history. Wait for an explicit request.
 		.task { if !ended { await connect.prepare() } }
+	}
+
+	private var submit: some View {
+		Button { Task { await connect.submit() } } label: { BusyLabel(title: "Connect", busy: connect.slow) }
+			.keyboardShortcut(.defaultAction)
+			.disabled(connect.sending || connect.code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 	}
 }
 
@@ -235,6 +244,7 @@ private struct ConnectSteps: View {
 private struct ConnectedPlan: View {
 	@Environment(AppModel.self) private var app
 	@Environment(\.dismiss) private var dismiss
+	@Environment(\.isPage) private var isPage
 	let plan: Plan
 
 	private func day(_ ms: Double?) -> String {
@@ -249,7 +259,7 @@ private struct ConnectedPlan: View {
 		case .gemini: "Antigravity uses your plan’s allowance and won’t spend extra credits."
 		case .codex: "Sessions and their threads share your ChatGPT allowance."
 		}
-		SheetPage(title: "\(name) Is Connected", lede: lede) {
+		SheetPage(title: isPage ? name : "\(name) Is Connected", lede: lede) {
 			if let usage = app.usage[plan], !usage.isEmpty {
 				Section("Usage") {
 					ForEach(usage, id: \.name) { window in
@@ -269,8 +279,9 @@ private struct ConnectedPlan: View {
 				LabeledContent("Connected", value: day(app.me?[plan]?.connectedAt))
 				if let expiry = app.me?[plan]?.expiresAt { LabeledContent("Good until", value: day(expiry)) }
 			}
+			PageActions { DisconnectPlan(plan: plan) }
 		}
-		.toolbar {
+		.sheetBar {
 			ToolbarItem(placement: .sheetAside) { DisconnectPlan(plan: plan) }
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}

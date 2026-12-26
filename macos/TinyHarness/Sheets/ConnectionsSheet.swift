@@ -5,6 +5,7 @@ import SwiftUI
 struct ConnectionsSheet: View {
 	@Environment(AppModel.self) private var app
 	@Environment(\.dismiss) private var dismiss
+	@Environment(\.isPage) private var isPage
 	let projectId: String?
 	var target: String? = nil
 	var completed: (() -> Void)? = nil
@@ -18,6 +19,11 @@ struct ConnectionsSheet: View {
 	@State private var form = ServerForm()
 	@State private var saving = false
 	@State private var incomplete = false
+	@State private var presence = Presence()
+
+	// Whether the sheet is still open, for work that ends after it closed. It can also be a page of
+	// Settings, or the sheet of a card in a session, so AppModel.sheet does not say.
+	private final class Presence { var open = true }
 
 	private var project: Project? { app.projects.first { $0.id == projectId } }
 	private var servers: [Server] {
@@ -26,7 +32,7 @@ struct ConnectionsSheet: View {
 
 	var body: some View {
 		SheetPage(
-			title: project.map { "\($0.name) Connections" } ?? "Account Connections",
+			title: project.map { "\($0.name) Connections" } ?? (isPage ? "Connections" : "Account Connections"),
 			lede: project == nil
 				? "Sessions without a project use these services. Your GitHub account also lets you pick and clone repositories."
 				: project?.isTeam == true
@@ -57,9 +63,11 @@ struct ConnectionsSheet: View {
 				}
 			}
 		}
-		.toolbar {
+		.sheetBar {
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}
+		.onAppear { presence.open = true }
+		.onDisappear { presence.open = false }
 		.task(id: projectId) {
 			await load()
 			if let target, servers.isEmpty { form.name = target; adding = true }
@@ -147,7 +155,7 @@ struct ConnectionsSheet: View {
 		error = nil
 		busy = name
 		Task {
-			do { try await app.suggest(suggested, in: project) } catch { failed(error, scope: project.id) }
+			do { try await app.suggest(suggested, in: project) } catch { failed(error) }
 			busy = nil
 		}
 	}
@@ -223,9 +231,9 @@ struct ConnectionsSheet: View {
 	}
 
 	// A failure shows in this sheet while it is still the one open, and in an alert once it has closed.
-	private func failed(_ error: Error, scope: String?) {
+	private func failed(_ error: Error) {
 		if error is SignedOut || error is WebSheet.Cancelled { return }
-		if app.sheet == .connections(scope) { self.error = error.localizedDescription } else { app.report(error) }
+		if presence.open { self.error = error.localizedDescription } else { app.report(error) }
 	}
 
 	private func act(_ server: Server, signIn: Bool) {
@@ -238,7 +246,7 @@ struct ConnectionsSheet: View {
 					try await app.mcp.signIn(server.name, project: scope)
 					if target == server.name { completed?() }
 				} else { try await app.mcp.signOut(server.name, project: scope) }
-			} catch { failed(error, scope: scope) }
+			} catch { failed(error) }
 			if signIn { opening = nil } else { busy = nil }
 		}
 	}
@@ -250,7 +258,7 @@ struct ConnectionsSheet: View {
 			guard sure else { return }
 			error = nil
 			busy = server.name
-			do { try await app.mcp.remove(server.name, project: scope) } catch { failed(error, scope: scope) }
+			do { try await app.mcp.remove(server.name, project: scope) } catch { failed(error) }
 			busy = nil
 		}
 	}
@@ -305,7 +313,7 @@ struct ConnectionsSheet: View {
 				form = ServerForm()
 				adding = false
 				if !entry.headers.isEmpty { completed?() }
-			} catch { failed(error, scope: scope) }
+			} catch { failed(error) }
 			saving = false
 		}
 	}

@@ -132,7 +132,7 @@ struct BillingSheet: View {
 					}
 			}
 		}
-		.toolbar {
+		.sheetBar {
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}
 	}

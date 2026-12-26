@@ -86,5 +86,6 @@ export function openSettings() {
 		renderMicrophones();
 		void refreshMicrophones();
 	}
+	$("settings").classList.remove("covered");
 	$("settings").showModal();
 }

@@ -13,11 +13,16 @@ import SwiftUI
 
 // The sheet over the window, one at a time (Sheet in Core/AppModel.swift).
 struct SheetView: View {
+	let sheet: Sheet
+	var body: some View { SheetStack { SheetContent(sheet: sheet) } }
+}
+
+private struct SheetContent: View {
 	@Environment(AppModel.self) private var app
 	let sheet: Sheet
 
 	var body: some View {
-		SheetStack {
+		Group {
 			switch sheet {
 			case .plans: PlansSheet()
 			case .plan(let plan): PlanSheet(plan: plan)
@@ -47,13 +52,64 @@ struct SheetStack<Content: View>: View {
 		#if os(macOS)
 		content()
 		#else
-		NavigationStack { content() }
+		NavigationStack { content().leadsToPages() }
 		#endif
+	}
+}
+
+extension EnvironmentValues {
+	// Whether a sheet's content is a page of something else: the Mac's Settings window, or a sheet it was pushed in.
+	// A page has a way back, so it leaves out the sheet's bar.
+	@Entry var isPage = false
+}
+
+extension View {
+	// Lets the rows of a stack go to pages with `NavigationLink(value:)` and a Sheet, so nothing in Settings opens a
+	// sheet over a sheet.
+	func leadsToPages() -> some View {
+		navigationDestination(for: Sheet.self) { sheet in
+			SheetContent(sheet: sheet).environment(\.isPage, true)
+				#if os(macOS)
+				// The Settings window has a Back button of its own.
+				.navigationBarBackButtonHidden()
+				#endif
+		}
+	}
+
+	// The buttons of a sheet that can also be a page, which has none. What a page still needs is in its PageActions.
+	func sheetBar<Bar: ToolbarContent>(@ToolbarContentBuilder _ bar: () -> Bar) -> some View {
+		modifier(SheetBar(bar: bar()))
+	}
+}
+
+private struct SheetBar<Bar: ToolbarContent>: ViewModifier {
+	@Environment(\.isPage) private var isPage
+	let bar: Bar
+	func body(content: Content) -> some View {
+		if isPage { content } else { content.toolbar { bar } }
+	}
+}
+
+// What a page can do besides going back, at the end of its form. As a sheet, the same content has these in its bar.
+struct PageActions<Content: View>: View {
+	@Environment(\.isPage) private var isPage
+	@ViewBuilder let content: () -> Content
+
+	var body: some View {
+		if isPage {
+			#if os(macOS)
+			// Under the last group and without a box, as System Settings places them.
+			Section {} footer: { HStack { Spacer(); content() } }
+			#else
+			Section { content() }
+			#endif
+		}
 	}
 }
 
 struct SheetPage<Content: View>: View {
 	@Environment(\.dismiss) private var dismiss
+	@Environment(\.isPage) private var isPage
 	let title: String
 	var lede: String?
 	var width: CGFloat = 460
@@ -68,6 +124,24 @@ struct SheetPage<Content: View>: View {
 	}
 
 	var body: some View {
+		if isPage { page } else { sheet }
+	}
+
+	// The window has the page's name and the way back, and keeps its size from page to page.
+	private var page: some View {
+		Form { content() }
+			.formStyle(.grouped)
+			.safeAreaBar(edge: .top, spacing: 0) {
+				if let lede {
+					Text(lede).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+						.frame(maxWidth: .infinity, alignment: .leading)
+						.padding(.horizontal, 30).padding(.top, 8)
+				}
+			}
+			.navigationTitle(title)
+	}
+
+	private var sheet: some View {
 		VStack(alignment: .leading, spacing: 0) {
 			VStack(alignment: .leading, spacing: 4) {
 				Text(title).font(.title2.weight(.semibold)).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)

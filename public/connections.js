@@ -3,7 +3,7 @@
 import { api } from "./api.js";
 import { openPlan, planHooks } from "./plans.js";
 import { state, hostOf, isTeam, providers } from "./state.js";
-import { $, el, icon, toast, confirmAction, anchorPopover } from "./ui.js";
+import { $, el, icon, toast, confirmAction, anchorPopover, showPage } from "./ui.js";
 
 export const titleOf = (server) => server.builtin?.title ?? server.title ?? server.name;
 
@@ -118,6 +118,9 @@ export async function startOAuth(button, name, scope, picker, card) {
 	else sessionStorage.removeItem("mcpCard");
 	sessionStorage.setItem("mcpScope", scope ?? "");
 	sessionStorage.setItem("mcpReturn", location.pathname);
+	// Coming back shows Connections where the person left it.
+	if ($("settings").open) sessionStorage.setItem("mcpSettings", "1");
+	else sessionStorage.removeItem("mcpSettings");
 	if (picker) sessionStorage.setItem("repoReturn", JSON.stringify(picker));
 	else sessionStorage.removeItem("repoReturn");
 	location.assign(url);
@@ -313,12 +316,12 @@ export function openConnections(notice, project = null, card) {
 		nameInput.value = card.event.name;
 		showAddress();
 	}
-	$("mcp-title").textContent = project ? `${project.name} · connections` : "Account connections";
+	$("mcp-title").textContent = project ? `${project.name} · connections` : $("settings").open ? "Connections" : "Account connections";
 	$("mcp-description").textContent = project ? isTeam(project) ? "Sessions you start in this project can use these services. Your accounts are yours alone." : "New sessions in this project can use these services. Connect a different account in each project." : "Sessions without a project use these services. Your GitHub account also lets you pick and clone repositories.";
 	renderServers();
 	clearMessages();
 	if (notice) say($("mcp-notice"), notice, "check");
-	$("mcp").showModal();
+	showPage($("mcp"));
 	if (project && !byProject.has(managing)) {
 		$("mcp-list").append(el("li", "pending", "Loading connections…"));
 		void loadServers(managing).catch((error) => {

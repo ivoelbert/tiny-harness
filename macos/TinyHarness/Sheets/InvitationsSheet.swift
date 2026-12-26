@@ -116,7 +116,7 @@ struct InvitationsSheet: View {
 		}
 		.disabled(busy)
 		.onAppear { request() }
-		.toolbar {
+		.sheetBar {
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}
 	}

@@ -51,6 +51,7 @@ These are the places where the system shows its character. Keep them, and keep t
 ## Geometry
 
 - **Corners are rounded by role**, from the `--r-*` tokens: the composer 20 pixels, a message 18, a card 12, and a control 8. A menu has 14 and a dialog 16. A thing inside another has the smaller corner. The person's message keeps one square corner, the one it is spoken from.
+- **Settings is one dialog.** Its pages, such as AI providers and then Claude, take exactly its frame (`showPage` in `ui.js`). Back and Esc return a page, and the X closes all of Settings. Only a confirmation stands on top. The same panels opened from a session are dialogs of their own.
 - **An edge is a hairline** in `--line` or `--edge`, never black. Areas are divided by tone and space first: the sidebar is a shade off the ground, group labels stand alone above their rows, and content fades out under the header instead of meeting a line.
 - **Rows answer the pointer with a quiet fill** (`--fill`), and what is open or pressed has the stronger one (`--fill-strong`). A row never turns black, yellow, or blue.
 - **Shadows are soft and only under what floats**: the composer, menus, and dialogs (`--shadow-*`).
