@@ -24,8 +24,8 @@ enum Launch {
 	}
 
 	// Where the demo starts, so any state can be looked at without clicking to it: TH_DEMO_PLACE is schedules,
-	// projects, or project, and TH_DEMO_SHEET is plans, claude, gemini, codex, preferences, settings, connections, billing, invitations, project-connections,
-	// channels, picker, people, shared-schedule, secrets, new-secret, project, new-project, schedule, or new-schedule.
+	// projects, project, or joined, and TH_DEMO_SHEET is plans, claude, gemini, codex, preferences, settings, connections, billing, invitations, project-connections,
+	// channels, picker, people, join, shared-schedule, secrets, new-secret, project, new-project, schedule, or new-schedule.
 	static func arrange(_ app: AppModel) {
 		#if DEBUG
 		let env = ProcessInfo.processInfo.environment
@@ -35,6 +35,8 @@ enum Launch {
 		case "schedules": app.showSchedules()
 		case "projects": app.show(.projects)
 		case "project": if let project { app.show(.project(project)) }
+		// A new session in the project "joined" adds, as someone sees it who has just joined.
+		case "joined": app.fresh("p-atlas", carry: false)
 		default: break
 		}
 		switch env["TH_DEMO_SHEET"] {
@@ -46,10 +48,12 @@ enum Launch {
 		case "invitations": if app.me?.admin == true { app.showSettings(.invitations) }
 		case "billing": if app.me?.billing == true { app.showSettings(.billing) }
 		case "project-connections": app.sheet = .connections(project)
+		case "joined-connections": app.sheet = .connections("p-atlas")
 		case "channels": if let project { app.sheet = .channels(project) }
 		case "picker": if let project { app.sheet = .channels(project, team: "T1") }
 		case "secrets": if let project { app.sheet = .secrets(project) }
 		case "people": if let project { app.sheet = .people(project) }
+		case "join": app.sheet = app.me?.invitations.first.map(Sheet.join)
 		case "shared-schedule": app.sheet = .schedule("sch-max")
 		case "new-secret": if let project { app.sheet = .secrets(project, adding: true) }
 		case "project": app.sheet = .projectEditor(project)

@@ -115,6 +115,25 @@ struct Sidebar: View {
 				.help(waiting == 0 ? "Schedules" : waiting == 1 ? "1 proposed schedule waits for you" : "\(waiting) proposed schedules wait for you")
 				.tag(SideItem.schedules)
 		}
+		if let invitations = app.me?.invitations, !invitations.isEmpty {
+			Section("Invitations") {
+				ForEach(invitations) { invitation in
+					HStack(spacing: 8) {
+						VStack(alignment: .leading, spacing: 1) {
+							Text(invitation.project).lineLimit(1)
+							Text("\(invitation.by) invited you").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+						}
+						Spacer(minLength: 0)
+						Button("Join") { app.sheet = .join(invitation) }
+							.controlSize(.small)
+							.accessibilityLabel("Join \(invitation.project)")
+							.accessibilityIdentifier("invitation-\(invitation.id)")
+					}
+					.padding(.vertical, 3)
+					.selectionDisabled()
+				}
+			}
+		}
 		let (groups, archived) = app.listing
 		ForEach(groups) { group in
 			Section {

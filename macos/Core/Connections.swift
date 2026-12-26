@@ -112,12 +112,46 @@ final class MCP {
 		}
 		let finished = try await app.api.object("POST", "/oauth/finish\(Self.query(project))", ["query": query])
 		try? await load(project)
+		await githubChanged(name, project)
 		return finished["title"] as? String ?? finished["server"] as? String ?? name
 	}
 
 	func signOut(_ name: String, project: String?) async throws {
 		try await app.api.call("POST", "/mcp/\(name)/signout\(Self.query(project))")
 		try await load(project)
+		await githubChanged(name, project)
+	}
+
+	// GitHub is one connection for the person, which every project shows.
+	private func githubChanged(_ name: String, _ project: String?) async {
+		guard name == "github" else { return }
+		let scopes: [String?] = [nil] + Array(byProject.keys)
+		for scope in scopes where scope != project { try? await load(scope) }
+	}
+
+	// Whether sessions in a project may use the person's GitHub.
+	func useGithub(_ use: Bool, in project: String) async throws {
+		try await app.api.call("PUT", "/mcp/github\(Self.query(project))", ["use": use])
+		try await load(project)
+	}
+
+	// A service without a sign-in to open, which needs this person's own token.
+	struct NeedsToken: LocalizedError {
+		let service: Suggestion
+		var errorDescription: String? { "\(service.title) has no sign-in to open. If it uses a token, add yours." }
+	}
+
+	// Connects a service the project uses with this person's own account.
+	func connect(_ service: Suggestion, project: String) async throws {
+		let mine = { [self] in byProject[project]?.first { $0.name == service.name } }
+		let builtin = mine()?.builtin != nil
+		if !builtin && mine()?.url != service.url { try await save(title: service.title, url: service.url, headers: [:], tools: nil, project: project) }
+		do { try await signIn(service.name, project: project) } catch is SignedOut { throw SignedOut() } catch is WebSheet.Cancelled { throw WebSheet.Cancelled() } catch {
+			try? await load(project)
+			if mine()?.connected == true { return }
+			if builtin { throw error }
+			throw NeedsToken(service: service)
+		}
 	}
 
 	func remove(_ name: String, project: String?) async throws {
@@ -287,7 +321,7 @@ extension MCP {
 	nonisolated static func facts(_ server: Server) -> String {
 		let signIn: String
 		if server.oauth.signedIn { signIn = "Signed in through \(host(server.oauth.issuer))" }
-		else if server.headerNames.isEmpty { signIn = "Not signed in" }
+		else if server.headerNames.isEmpty { signIn = server.oauth.open == true ? "No sign-in needed" : "Not signed in" }
 		else { signIn = "Token in \(server.headerNames.joined(separator: ", "))" }
 		let tools = server.tools.map { "Tools: \($0.joined(separator: ", "))" } ?? "All tools"
 		return "\(signIn) · \(tools)"

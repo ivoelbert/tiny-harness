@@ -12,7 +12,7 @@ let DEFAULT_SERVER = URL(string: "https://tiny-harness.ivo-elbert1.workers.dev")
 struct Profile: Decodable { var name: String; var email: String; var avatar: String? }
 // Someone in a shared project (src/sharing.ts). Only a project's members come with an address.
 struct Person: Decodable, Identifiable, Hashable { let id: String; let name: String; var email: String? }
-// A connection a project suggests, which each person makes with an account of their own. `name` is the server's key.
+// A service a project uses, which each person connects with an account of their own. `name` is the server's key.
 struct Suggestion: Decodable, Identifiable, Hashable {
 	let title: String
 	let url: String
@@ -20,6 +20,9 @@ struct Suggestion: Decodable, Identifiable, Hashable {
 	var id: String { name }
 	var json: [String: Any] { ["title": title, "url": url] }
 }
+// Someone's invitation to a project, as it waits for them, and one its owner is waiting on.
+struct ProjectInvitation: Decodable, Identifiable, Hashable { let id: String; let project: String; let by: String }
+struct ProjectInvite: Decodable, Identifiable, Hashable { let id: String; let email: String }
 
 // The sign-in flows this client knows. The Worker supplies the offers, in order, and everything about their models.
 enum Plan: String, CodingKey { case claude, gemini, codex }
@@ -53,8 +56,10 @@ struct Me: Decodable {
 	let admin: Bool?
 	let billing: Bool?
 	let mac: Bool?
+	// The projects this person was asked to join and has not answered yet.
+	var invitations: [ProjectInvitation]
 
-	private enum CodingKeys: CodingKey { case id, profile, providers, billing, mac, admin }
+	private enum CodingKeys: CodingKey { case id, profile, providers, billing, mac, admin, invitations }
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)
 		id = try c.decodeIfPresent(String.self, forKey: .id)
@@ -62,6 +67,7 @@ struct Me: Decodable {
 		admin = try c.decodeIfPresent(Bool.self, forKey: .admin)
 		billing = try c.decodeIfPresent(Bool.self, forKey: .billing)
 		mac = try c.decodeIfPresent(Bool.self, forKey: .mac)
+		invitations = try c.decodeIfPresent([ProjectInvitation].self, forKey: .invitations) ?? []
 		let catalog = try c.decodeIfPresent([ModelProvider].self, forKey: .providers) ?? []
 		// A null connection offers sign-in. A missing key or an unfamiliar sign-in flow does not.
 		let plans = try decoder.container(keyedBy: Plan.self)
@@ -262,6 +268,8 @@ struct Project: Decodable, Identifiable, Hashable {
 	// Whose project it is when it is someone else's, and the people its owner added.
 	var owner: Person?
 	var members: [Person] = []
+	// Who the owner invited and is still waiting on. Only the owner sees them.
+	var invites: [ProjectInvite] = []
 	var suggested: [Suggestion] = []
 	// Whether anyone else is in it, which is when sharing something with it means anything.
 	var isTeam: Bool { owner != nil || !members.isEmpty }
@@ -279,16 +287,21 @@ struct Project: Decodable, Identifiable, Hashable {
 		accountCheckout = try c.decodeIfPresent(Bool.self, forKey: .accountCheckout) ?? false
 		owner = try c.decodeIfPresent(Person.self, forKey: .owner)
 		members = try c.decodeIfPresent([Person].self, forKey: .members) ?? []
+		invites = try c.decodeIfPresent([ProjectInvite].self, forKey: .invites) ?? []
 		suggested = try c.decodeIfPresent([Suggestion].self, forKey: .suggested) ?? []
 	}
 
-	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, defaultModel, machine, mac, accountCheckout, owner, members, suggested }
+	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, defaultModel, machine, mac, accountCheckout, owner, members, invites, suggested }
 }
 struct ProviderInfo: Decodable, Identifiable { let id: String; let title: String }
 // An MCP server as GET /api/mcp lists it (McpServerInfo in src/mcp.ts). `name` is the key the agent calls it by.
 struct Server: Decodable, Identifiable, Equatable {
 	struct Builtin: Decodable, Equatable { let title: String; var ready = true }
-	struct OAuth: Decodable, Equatable { var signedIn = false; var issuer: String? }
+	// `open` is set once the server has answered without any sign-in.
+	struct OAuth: Decodable, Equatable { var signedIn = false; var issuer: String?; var open: Bool? }
+	// Only on GitHub in a project, where being signed in says whether the project may use it. The person has one GitHub
+	// connection. A separate one is a sign-in from before that, as someone else on GitHub.
+	enum Account: String, Decodable { case connected, separate }
 	let name: String
 	let title: String?
 	var url = ""
@@ -297,9 +310,12 @@ struct Server: Decodable, Identifiable, Equatable {
 	var oauth = OAuth()
 	let builtin: Builtin?
 	let requiresOAuth: Bool
+	var account: Account?
 	var id: String { name }
 	var shownTitle: String { builtin?.title ?? title ?? name }
 	var usable: Bool { (builtin == nil && !requiresOAuth) || oauth.signedIn }
+	// Whether this person has done what the server asks for: signed in, given a token, or nothing when it asks nothing.
+	var connected: Bool { oauth.signedIn || !headerNames.isEmpty || oauth.open == true }
 
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -311,9 +327,10 @@ struct Server: Decodable, Identifiable, Equatable {
 		oauth = try c.decodeIfPresent(OAuth.self, forKey: .oauth) ?? OAuth()
 		requiresOAuth = try c.decodeIfPresent(Bool.self, forKey: .requiresOAuth) ?? false
 		builtin = try c.decodeIfPresent(Builtin.self, forKey: .builtin)
+		account = try c.decodeIfPresent(Account.self, forKey: .account)
 	}
 
-	private enum CodingKeys: String, CodingKey { case name, title, url, headerNames, tools, oauth, builtin, requiresOAuth }
+	private enum CodingKeys: String, CodingKey { case name, title, url, headerNames, tools, oauth, builtin, requiresOAuth, account }
 }
 
 struct APIError: LocalizedError {

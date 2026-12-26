@@ -20,8 +20,8 @@ enum Sheet: Hashable, Identifiable {
 	// The open session's starting point, or its settings once it ran.
 	case settings
 	case mac
-	// MCP connections for the account (nil) or one project.
-	case connections(String?)
+	// MCP connections for the account (nil) or one project, optionally opening the form for a service's token.
+	case connections(String?, token: Suggestion? = nil)
 	// One project's Slack channels, optionally opening a workspace's picker.
 	case channels(String, team: String? = nil)
 	case secrets(String, adding: Bool = false)
@@ -31,6 +31,8 @@ enum Sheet: Hashable, Identifiable {
 	case projectEditor(String?)
 	// Who shares one project.
 	case people(String)
+	// An invitation to a project, which waits for an answer.
+	case join(ProjectInvitation)
 	// One schedule with its runs, and the form for a new schedule.
 	case schedule(String)
 	case scheduleEditor
@@ -64,6 +66,9 @@ final class AppModel {
 	private(set) var usage: [Plan: [(name: String, percent: Int)]] = [:]
 	// The session whose name is being edited in the list.
 	var renaming: String?
+	// What the person put off connecting, by project, with "" for sessions without one (Ready.swift).
+	var later: [String: [String]] = [:]
+	var laterKey: String { "later:\(me?.id ?? "")" }
 	// Sessions and threads waiting for the Worker to keep, archive or restore them.
 	private(set) var filing: Set<String> = []
 
@@ -269,6 +274,7 @@ final class AppModel {
 			async let schedules = try? self.schedules.list(alone: true)
 			(self.me, self.sessions, self.projects, self.servers) = try await (me, sessions, projects, servers)
 			self.schedules.set(await schedules ?? [])
+			later = defaults.dictionary(forKey: laterKey) as? [String: [String]] ?? [:]
 		} catch is SignedOut {
 			return
 		} catch {

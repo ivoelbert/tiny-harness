@@ -652,6 +652,7 @@ private struct ConnectionsChip: View {
 		let usable = mcp.usable(for: session)
 		let on = mcp.enabled(for: session)
 		let source = app.projects.first { $0.id == mcp.scope(of: session) }
+		let postponed = session.sending ? [] : app.postponed(for: session)
 		if !usable.isEmpty && !mcp.isLoading(session) {
 			let label = Self.label(on: on, usable: usable)
 			Button { open.toggle() } label: {
@@ -676,7 +677,7 @@ private struct ConnectionsChip: View {
 			}
 			.help(on.isEmpty ? "The agent can use no connections in this session" : "The agent can use \(on.map(\.shownTitle).joined(separator: ", ")) in this session")
 			.accessibilityIdentifier("connections")
-		} else if let source, mcp.byProject[source.id] != nil, usable.isEmpty, session.id == nil, !session.sending {
+		} else if let source, mcp.byProject[source.id] != nil, usable.isEmpty, session.id == nil, !session.sending, postponed.isEmpty, app.waiting(for: session).isEmpty {
 			Button { app.sheet = .connections(source.id) } label: {
 				HStack(spacing: 6) {
 					Icon(name: "plug", size: 16)
@@ -684,6 +685,22 @@ private struct ConnectionsChip: View {
 				}
 			}
 			.buttonStyle(.chip(tone: Th.ink2))
+		}
+		// What the person put off on the welcome's card, which this brings back.
+		if let first = postponed.first {
+			let label = postponed.count == 1 ? "Connect \(app.title(of: first))" : "\(postponed.count) to connect"
+			Button { app.putOff([], for: session) } label: {
+				HStack(spacing: 6) {
+					Icon(name: "plug", size: 16)
+					ViewThatFits(in: .horizontal) {
+						Text(label)
+						Text("Connect")
+					}
+				}
+			}
+			.buttonStyle(.chip(tone: Th.ink2))
+			.accessibilityLabel(label)
+			.accessibilityIdentifier("ready-chip")
 		}
 	}
 

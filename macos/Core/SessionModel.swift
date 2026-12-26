@@ -211,6 +211,8 @@ final class SessionModel {
 	var host: Person? { app?.sessions.first { $0.id == id }?.owner }
 	var provider: ModelProvider? { app?.provider(for: model) }
 	var plan: Plan? { provider?.plan }
+	// Nothing has been said yet, so the welcome shows.
+	var welcoming: Bool { items.isEmpty && !sending && !started }
 	var planUnavailable: Bool { plan == nil }
 	var connected: Bool {
 		guard let plan else { return false }
@@ -783,6 +785,7 @@ final class SessionModel {
 		if host == nil {
 			guard let plan else { return }
 			guard connected else { app.sheet = .plan(plan); return }
+			if id == nil { guard await app.hasRepository(for: self), !sending else { return } }
 		}
 		if !draftImages.isEmpty && provider?.images != true { return app.report("This model doesn’t accept images. Remove the images or choose another model.") }
 		let followupId = running ? UUID().uuidString : nil

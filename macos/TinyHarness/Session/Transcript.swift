@@ -31,7 +31,7 @@ struct TranscriptView: View {
 					.environment(app))
 			})
 		}
-		if session.items.isEmpty && !session.sending && !session.started { add(Extra.welcome, nil, guess: 400) { WelcomeView(session: session) } }
+		if session.welcoming { add(Extra.welcome, nil, guess: 400) { WelcomeView(session: session) } }
 		for item in session.items {
 			let first = rows.isEmpty
 			add(item.id, item, guess: Self.guess(item)) { ItemView(item: item, first: first, session: session, preview: $preview) { preview = Pictures.file($0) } }
@@ -56,7 +56,7 @@ struct TranscriptView: View {
 	var body: some View {
 		ZStack {
 			if session.ready {
-				TranscriptList(rows: rows, unfolded: session.unfolded, toEnd: toEnd, start: session.readingAt) { place, away in
+				TranscriptList(rows: rows, unfolded: session.unfolded, toEnd: toEnd, start: session.readingAt ?? (session.welcoming ? (Extra.welcome, 0) : nil)) { place, away in
 					session.readingAt = place
 					if far != away { far = away }
 				}
@@ -136,6 +136,8 @@ struct TranscriptView: View {
 
 	// History lays out over a few passes, so the jump to the end repeats once the layout has settled.
 	private func toBottom() {
+		// The welcome is read from its top, also when what it holds is taller than the screen.
+		if session.welcoming { reading.following = false; return }
 		reading.following = true
 		position.scrollTo(edge: .bottom)
 		Task {
@@ -172,7 +174,7 @@ struct TranscriptView: View {
 			// proportion to the whole transcript, and a long session stuttered (docs/mac-app.md, "Performance").
 			LazyVStack(alignment: .leading, spacing: 0) {
 				if session.ready {
-					if session.items.isEmpty && !session.sending && !session.started { WelcomeView(session: session) }
+					if session.welcoming { WelcomeView(session: session) }
 					ForEach(session.items) { item in
 						ItemView(item: item, first: item.id == session.items.first?.id, session: session, preview: $preview) { preview = Pictures.file($0) }
 							.equatable()
@@ -213,7 +215,7 @@ struct TranscriptView: View {
 			if far != away { far = away }
 		}
 		.background { Growth(session: session) { if reading.following { position.scrollTo(edge: .bottom) } } }
-		.defaultScrollAnchor(.bottom, for: .initialOffset)
+		.defaultScrollAnchor(session.welcoming ? .top : .bottom, for: .initialOffset)
 		.onChange(of: session.ready) { toBottom() }
 		.onAppear {
 			if let left = session.readingAt, session.ready { restore(left, in: proxy) } else { toBottom() }

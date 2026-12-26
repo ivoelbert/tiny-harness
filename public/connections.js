@@ -145,6 +145,8 @@ async function signInOrOut(server, button, labels) {
 		if (signedIn) {
 			await api("POST", `/mcp/${server.name}/signout${pathFor(scope)}`);
 			await loadServers(scope);
+			// GitHub is one connection, which every project shows.
+			if (server.name === "github") for (const other of [undefined, ...byProject.keys()]) if (other !== scope) await loadServers(other).catch(() => {});
 			if (scope === managing) say($("mcp-notice"), `${titleOf(server)} disconnected`, "check");
 		} else {
 			// The Worker answers with the provider's sign-in page. The provider sends the browser back to /oauth/callback.

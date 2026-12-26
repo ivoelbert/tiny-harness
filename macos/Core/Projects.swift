@@ -48,8 +48,12 @@ extension AppModel {
 		if me?.mac != true { data["mac"] = nil }
 		if let project, project.defaultModel == (data["defaultModel"] as? String) { data["defaultModel"] = nil }
 		let answer = try await api.call(project == nil ? "POST" : "PUT", project.map { "/projects/\($0.id)" } ?? "/projects", data)
-		let saved = try JSONDecoder().decode(Project.self, from: answer)
-		if let index = projects.firstIndex(where: { $0.id == saved.id }) { projects[index] = saved } else { projects.append(saved) }
+		var saved = try JSONDecoder().decode(Project.self, from: answer)
+		if let index = projects.firstIndex(where: { $0.id == saved.id }) {
+			// Only the list of projects and an invitation's answer say who is still invited.
+			saved.invites = projects[index].invites
+			projects[index] = saved
+		} else { projects.append(saved) }
 		// The new session being written in this project starts where the project now does, as the page's
 		// projectHooks.updated does. An archived project takes no new sessions, so the window leaves it.
 		projectSaved(saved, modelChanged: project?.defaultModel != saved.defaultModel)
@@ -62,11 +66,33 @@ extension AppModel {
 // ---- The people in a project ----
 
 extension AppModel {
-	// Its owner adds someone who already uses this tiny-harness, by the address they sign in with.
-	func addPerson(_ email: String, to project: String) async throws {
-		let answer = try await api.call("POST", "/projects/\(project)/members", ["email": email.trimmingCharacters(in: .whitespacesAndNewlines)])
+	// Its owner invites someone by the address they sign in with. The invitation's link is theirs to send.
+	func invite(_ email: String, to project: String) async throws -> ProjectInvite? {
+		let email = email.trimmingCharacters(in: .whitespacesAndNewlines)
+		let answer = try await api.call("POST", "/projects/\(project)/members", ["email": email])
 		let saved = try JSONDecoder().decode(Project.self, from: answer)
 		if let index = projects.firstIndex(where: { $0.id == saved.id }) { projects[index] = saved }
+		return saved.invites.first { $0.email == email.lowercased() }
+	}
+
+	func invitationLink(_ invite: ProjectInvite) -> String { URL(string: "/join/\(invite.id)", relativeTo: api.base)!.absoluteString }
+
+	func takeBack(_ invite: ProjectInvite, from project: String) async throws {
+		try await api.call("DELETE", "/projects/\(project)/invites/\(invite.id)")
+		if let index = projects.firstIndex(where: { $0.id == project }) { projects[index].invites.removeAll { $0.id == invite.id } }
+	}
+
+	// Joining opens a new session in the project, which shows what is left to connect there.
+	func join(_ invitation: ProjectInvitation) async throws {
+		let joined = try await api.object("POST", "/invitation/\(invitation.id)")
+		me?.invitations.removeAll { $0.id == invitation.id }
+		projects = try await api.get("/projects")
+		if let project = joined["project"] as? String { fresh(project, carry: false) }
+	}
+
+	func decline(_ invitation: ProjectInvitation) async throws {
+		try await api.call("DELETE", "/invitation/\(invitation.id)")
+		me?.invitations.removeAll { $0.id == invitation.id }
 	}
 
 	// The owner removes someone, or a member leaves. Answers whether it happened, because it asks first.
@@ -101,12 +127,30 @@ extension AppModel {
 		await refresh()
 	}
 
-	// Suggests connections to everyone in a project. Each person's default model is their own, so it stays out.
+	// Names the services a project uses, which everyone in it is asked to connect. Each person's default model is their own, so it stays out.
 	func suggest(_ suggested: [Suggestion], in project: Project) async throws {
 		var fields = project.fields
 		fields["defaultModel"] = nil
 		fields["suggested"] = suggested.map(\.json)
 		_ = try await saveProject(project, fields)
+	}
+
+	// Whether a server of this person's can be named for everyone. GitHub needs no naming: a project with a repository
+	// uses it. An address can hold a credential in its user, query, or fragment, which must not reach anyone else.
+	func canDeclare(_ server: Server, in project: Project) -> Bool {
+		guard server.name != "github", !project.archived, let address = URLComponents(string: server.url), address.scheme == "https" else { return false }
+		return address.user == nil && address.query == nil && address.fragment == nil && !project.suggested.contains { $0.name == server.name || $0.url == server.url }
+	}
+
+	func declare(_ servers: [Server], in project: Project) async throws {
+		try await suggest(project.suggested + servers.map { Suggestion(title: $0.shownTitle, url: $0.url, name: $0.name) }, in: project)
+	}
+
+	// What a project's settings offer: its own services, the built-in ones, and those of the person's other projects.
+	func offered(for project: Project?) -> [Suggestion] {
+		let builtin = servers.filter { $0.builtin?.ready == true && $0.name != "github" }.map { Suggestion(title: $0.shownTitle, url: $0.url, name: $0.name) }
+		var seen: Set<String> = []
+		return ((project?.suggested ?? []) + builtin + projects.filter { !$0.archived }.flatMap(\.suggested)).filter { seen.insert($0.name).inserted }
 	}
 }
 

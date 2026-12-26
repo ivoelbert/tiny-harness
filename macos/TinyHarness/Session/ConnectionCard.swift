@@ -85,7 +85,9 @@ struct ConnectionCard: View {
 						try await app.mcp.load(card.projectId)
 						guard session.canAnswer(card) else { return }
 						let server = app.mcp.servers(for: card.projectId).first { $0.name == card.name }
-						if server?.oauth.signedIn != true && server?.headerNames.isEmpty != false {
+						if let project = card.projectId, server?.account == .connected, server?.oauth.signedIn != true {
+							try await app.mcp.useGithub(true, in: project)
+						} else if server?.oauth.signedIn != true && server?.headerNames.isEmpty != false {
 							guard server?.builtin != nil else { showing = true; return }
 							try await app.mcp.signIn(card.name, project: card.projectId)
 						}

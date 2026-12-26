@@ -12,6 +12,7 @@ The first Mac app drew everything itself: its own title bar, sidebar, dialogs, m
 | The sidebar | `NavigationSplitView` with a source `List` | Selection, arrow keys, disclosure of threads, context menus, and the translucent material are the system's. |
 | The toolbar | System toolbar items | Back and Forward, and each place's own items. New Session is the sidebar's first row, as on the page, and joins the toolbar beside Back and Forward only while the sidebar is hidden. The window's title is the name of what it shows, and the subtitle is where that is. |
 | Sheets | A grouped `Form` of system controls in the system font | Return presses the confirming button and Esc closes. A sheet never grows past its window; its form scrolls instead. |
+| Invitations | A section of the sidebar, above the sessions, with a small Join button on each row, and a sheet that asks | They wait where the person already looks. An invitation’s link opens the page, where the person signs in and joins. |
 | Alerts | `NSAlert` attached to the window | Every question before something that cannot be undone, and every failure of something the person asked for. |
 | Menus | The menu bar, context menus, and toolbar menus | Everything in the window is also in the menu bar, with its shortcut. |
 | Popovers | The system popover | It places itself, points at its control, and closes on Esc or a click elsewhere. What is inside it is paper. |

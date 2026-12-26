@@ -28,6 +28,21 @@ struct Home: View {
 
 	@ViewBuilder private var places: some View {
 		let waiting = app.schedules.waitingCount
+		if let invitations = app.me?.invitations, !invitations.isEmpty {
+			Section("Invitations") {
+				ForEach(invitations) { invitation in
+					GoRow(chevron: false) { app.sheet = .join(invitation) } title: {
+						VStack(alignment: .leading, spacing: 2) {
+							Text(invitation.project).fontWeight(.medium)
+							Text("\(invitation.by) invited you").font(.subheadline).foregroundStyle(.secondary)
+						}
+					} detail: {
+						Text("Join").fontWeight(.semibold).foregroundStyle(.tint)
+					}
+					.accessibilityIdentifier("invitation-\(invitation.id)")
+				}
+			}
+		}
 		// Sessions run on the person's plan, so the list says first when none is connected.
 		if app.connectedPlans.isEmpty && !app.plans.isEmpty {
 			let only = app.plans.count == 1 ? app.plans.first : nil
