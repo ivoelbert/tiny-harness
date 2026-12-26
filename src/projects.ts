@@ -11,7 +11,8 @@ export const MACHINES = {
 };
 export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; defaultModel?: Preferences["model"] | null; machine?: keyof typeof MACHINES; mac?: boolean;
 	suggested?: Suggestion[]; members?: Member[]; owner?: Person };
-// An MCP server the project's members are likely to need. Everyone connects their own account to it.
+// A service the project uses. Everyone connects their own account to it. GitHub needs no entry: a project with a
+// repository uses it.
 export type Suggestion = { name: string; title: string; url: string };
 // Sessions created before project connections have no scope and use their original account grants.
 export type Setup = Pick<Project, "repo" | "branch" | "accountCheckout" | "machine"> & { scope?: string; connections: string[]; instructions?: string; reader?: string };
@@ -26,6 +27,12 @@ export function validBranch(branch: unknown): branch is string {
 		&& branch.split("/").every((part) => part && !part.startsWith(".") && !part.endsWith(".lock"));
 }
 
+// A built-in service is declared as itself, never as another address under its name.
+export function declarable({ name, url }: Pick<Suggestion, "name" | "url">) {
+	const entry = catalogEntry(name);
+	return !entry || (entry.mcp !== false && entry.url === url);
+}
+
 // An address can carry a credential in its user, query or fragment. Those never reach the other members.
 export function parseSuggestions(input: unknown): Suggestion[] | undefined {
 	if (!Array.isArray(input) || input.length > 30) return;
@@ -35,7 +42,7 @@ export function parseSuggestions(input: unknown): Suggestion[] | undefined {
 		const { title, url } = (item ?? {}) as Partial<Suggestion>;
 		if (typeof title !== "string" || title.length > 64 || typeof url !== "string" || url.length > 2000 || !URL.canParse(url)) return;
 		const name = toKey(title), address = new URL(url);
-		if (!validName(name) || catalogEntry(name) || seen.has(name) || address.protocol !== "https:" || address.username || address.password || address.search || address.hash) return;
+		if (!validName(name) || !declarable({ name, url: address.href }) || seen.has(name) || address.protocol !== "https:" || address.username || address.password || address.search || address.hash) return;
 		seen.add(name);
 		list.push({ name, title, url: address.href });
 	}
@@ -52,7 +59,7 @@ export function parseProject(input: unknown, plans: Plans = PUBLIC_PLANS): Omit<
 	if (defaultModel != null && !planFor(defaultModel, plans)) return { error: "Choose an available default model." };
 	if (machine !== undefined && (typeof machine !== "string" || !Object.hasOwn(MACHINES, machine))) return { error: "Choose a machine size." };
 	const connections = suggested === undefined ? undefined : parseSuggestions(suggested);
-	if (suggested !== undefined && !connections) return { error: "Suggest connections with an HTTPS address that contains no sign-in, query or fragment, and a name no built-in service has." };
+	if (suggested !== undefined && !connections) return { error: "Choose connections with an HTTPS address that contains no sign-in, query or fragment, and a name no built-in service has." };
 	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout, ...(defaultModel !== undefined && { defaultModel }), ...(machine && { machine }), ...(mac !== undefined && { mac }), ...(connections && { suggested: connections }) };
 }
 

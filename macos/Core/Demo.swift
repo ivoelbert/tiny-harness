@@ -28,17 +28,23 @@ actor Demo: Transport {
 	private var projects: [[String: Any]]
 	private var servers: [[String: Any]]
 	private var projectServers: [String: [[String: Any]]] = [:]
+	// The projects whose sessions may not use the person's GitHub.
+	private var withoutGithub: Set<String> = []
 	private var secretVersions: [String: [String: String]] = [:]
 	private let channels: [[String: Any]]
 	// The demo's one Slack workspace, with its channel IDs by project. Nil until Tiny is installed.
 	private var slack: [String: Set<String>]?
 	private var schedules: [[String: Any]]
 	private var gathered: Bool
-	// The person's ID, and the two coworkers "team" brings along: one in a project of the person's, and one whose
-	// project they joined.
+	// The person's ID, and the coworker "team" puts in a project of theirs.
 	private static let me = "u-ada"
 	private static let weber: [String: Any] = ["id": "u-max", "name": "Max Weber", "email": "max@example.com"]
-	private static let park: [String: Any] = ["id": "u-jin", "name": "Jin Park", "email": "jin@example.com"]
+	// A project of Jin's that "invited" asks the person to join, and that "joined" has them in.
+	private static func atlas(_ name: String) -> [String: Any] {
+		["id": "p-atlas", "name": name, "archived": false, "repo": "acme/atlas", "branch": "main", "accountCheckout": true,
+		 "owner": ["id": "u-jin", "name": "Jin Park"], "members": [["id": me, "name": "Ada Morgan", "email": "ada@example.com"]],
+		 "suggested": [["title": "Slack", "url": "https://mcp.slack.com/mcp", "name": "slack"], ["title": "Linear", "url": "https://mcp.linear.app/mcp", "name": "linear"]]]
+	}
 	private let repos: [[String: Any]]
 	private let dir: URL
 	private var logs: [String: [(seq: Int, event: [String: Any])]] = [:]
@@ -72,6 +78,9 @@ actor Demo: Transport {
 		me["providers"] = offered
 		catalog = (try? JSONDecoder().decode([ModelProvider].self, from: JSONSerialization.data(withJSONObject: offered))) ?? []
 		me["admin"] = !state.contains("guest")
+		if state.contains("invited") {
+			me["invitations"] = [["id": "i-atlas", "project": "Atlas", "by": "Jin Park"], ["id": "i-long", "project": "Website redesign and marketing", "by": "Max Weber"]]
+		}
 		if state.contains("guest") || state.contains("no-billing") { me["billing"] = false }
 		let macRequest = !state.isDisjoint(with: ["mac-request", "mac-enabled", "mac-dismissed"])
 		if state.contains("mac") || macRequest { me["mac"] = true }
@@ -113,6 +122,8 @@ actor Demo: Transport {
 			projects[index]["mac"] = true
 		}
 		servers = read("mcp.json") as? [[String: Any]] ?? []
+		if state.contains("no-github"), let index = servers.firstIndex(where: { $0["name"] as? String == "github" }) { servers[index]["oauth"] = ["signedIn": false] }
+		if state.contains("joined") { projects.append(Self.atlas("Atlas")) }
 		channels = read("channels.json") as? [[String: Any]] ?? []
 		if !empty && !state.contains("slack-empty") && !state.contains("slack-disabled") { slack = ["p-harness": ["C2", "C4"]] }
 		// A schedule keeps its times where the person is, so the calendar reads the same on any machine.
@@ -139,6 +150,7 @@ actor Demo: Transport {
 			switch projects[index]["id"] as? String {
 			case "p-harness":
 				projects[index]["members"] = [Self.weber]
+				projects[index]["invites"] = [["id": "i-jin", "email": "jin@example.com"]]
 				projects[index]["suggested"] = [["title": "PostHog", "url": "https://mcp.posthog.com/mcp", "name": "posthog"], ["title": "Linear", "url": "https://mcp.linear.app/mcp", "name": "linear"]]
 			case "p-site":
 				projects[index]["owner"] = ["id": "u-jin", "name": "Jin Park"]
@@ -270,13 +282,25 @@ actor Demo: Transport {
 		case ("PUT", "projects", 2): return try save(project: at(1), body)
 		case ("POST", "projects", 3) where at(2) == "members":
 			guard let index = projects.firstIndex(where: { $0["id"] as? String == at(1) && $0["owner"] == nil }) else { throw none }
-			let email = body["email"] as? String ?? ""
-			guard let person = [Self.weber, Self.park].first(where: { $0["email"] as? String == email }) else {
-				throw Refusal(message: "Nobody here signs in with \(email). Invite them first.")
+			let email = (body["email"] as? String ?? "").lowercased()
+			guard email.contains("@") else { throw Refusal(message: "Enter one email address.") }
+			if (projects[index]["members"] as? [[String: Any]] ?? []).contains(where: { $0["email"] as? String == email }) {
+				throw Refusal(message: "This person is already in the project.")
 			}
-			let others = (projects[index]["members"] as? [[String: Any]] ?? []).filter { $0["email"] as? String != email }
-			projects[index]["members"] = others + [person]
+			let invites = projects[index]["invites"] as? [[String: Any]] ?? []
+			if !invites.contains(where: { $0["email"] as? String == email }) { projects[index]["invites"] = invites + [["id": id("invite"), "email": email]] }
 			return projects[index]
+		case ("DELETE", "projects", 4) where at(2) == "invites":
+			guard let index = projects.firstIndex(where: { $0["id"] as? String == at(1) }) else { throw none }
+			projects[index]["invites"] = (projects[index]["invites"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != at(3) }
+			return ["withdrawn": true]
+		case ("POST", "invitation", 2), ("DELETE", "invitation", 2):
+			let waiting = me["invitations"] as? [[String: Any]] ?? []
+			guard let invitation = waiting.first(where: { $0["id"] as? String == at(1) }) else { throw Refusal(message: "This invitation has ended. Ask for a new one.") }
+			me["invitations"] = waiting.filter { $0["id"] as? String != at(1) }
+			if method == "DELETE" { return ["dismissed": true] }
+			projects.append(Self.atlas(invitation["project"] as? String ?? ""))
+			return ["project": "p-atlas"]
 		case ("DELETE", "projects", 4) where at(2) == "members":
 			guard let index = projects.firstIndex(where: { $0["id"] as? String == at(1) }) else { throw none }
 			if at(3) == Self.me {
@@ -391,18 +415,24 @@ actor Demo: Transport {
 		case (_, "slack", _): return try slackAnswer(method, at(1), query, body)
 		case ("GET", "mcp", 1): return list(project)
 		case ("POST", "mcp", 3) where at(2) == "signin":
+			// Tokens takes a token, so it has no sign-in to open.
+			if at(1) == "tokens" { throw Refusal(message: "The sign-in could not start: the server does not use OAuth.") }
 			_ = try server(at(1)!, project)
 			return ["url": "https://demo.invalid/oauth?server=\(at(1)!)"]
 		case ("POST", "oauth", 2) where at(1) == "finish":
 			let state = URLComponents(string: "?\(body["query"] as? String ?? "")")?.queryItems?.first { $0.name == "state" }?.value ?? ""
 			let name = String(state.split(separator: ".").first ?? "")
 			let found = try server(name, project)
-			change(name, project) { $0["oauth"] = ["signedIn": true, "issuer": "https://\(name).example"] }
+			if name == "github", let project { withoutGithub.remove(project) }
+			change(name, name == "github" ? nil : project) { $0["oauth"] = ["signedIn": true, "issuer": "https://\(name).example"] }
 			return ["server": name, "title": (found["builtin"] as? [String: Any])?["title"] ?? found["title"] ?? name]
 		case ("POST", "mcp", 3) where at(2) == "signout":
 			_ = try server(at(1)!, project)
 			change(at(1)!, project) { $0["oauth"] = ["signedIn": false] }
 			return [:] as [String: Any]
+		case ("PUT", "mcp", 2) where at(1) == "github" && project != nil:
+			if body["use"] as? Bool == true { withoutGithub.remove(project!) } else { withoutGithub.insert(project!) }
+			return body
 		case ("DELETE", "mcp", 2):
 			_ = try server(at(1)!, project)
 			if let project { projectServers[project] = list(project).filter { $0["name"] as? String != at(1) } } else { servers.removeAll { $0["name"] as? String == at(1) } }
@@ -835,7 +865,7 @@ actor Demo: Transport {
 			"defaultModel": body["defaultModel"] ?? index.flatMap { projects[$0]["defaultModel"] } ?? NSNull(),
 		]
 		saved["mac"] = body["mac"]
-		for key in ["owner", "members", "suggested"] { saved[key] = index.flatMap { projects[$0][key] } }
+		for key in ["owner", "members", "invites", "suggested"] { saved[key] = index.flatMap { projects[$0][key] } }
 		if let suggested = body["suggested"] as? [[String: String]] {
 			saved["suggested"] = suggested.map { $0.merging(["name": MCP.key($0["title"] ?? "")]) { $1 } }
 		}
@@ -901,9 +931,19 @@ actor Demo: Transport {
 		server["builtin"] == nil || server["builtin"] is NSNull || (server["oauth"] as? [String: Any])?["signedIn"] as? Bool == true
 	}
 
-	// A project starts with the catalog's servers, none of them signed in.
+	// A project starts with the catalog's servers, and only GitHub signed in, where the person connected it.
 	private func list(_ project: String?) -> [[String: Any]] {
 		guard let project else { return servers }
+		return own(project).map { server in
+			guard server["name"] as? String == "github", var mine = servers.first(where: { $0["name"] as? String == "github" }) else { return server }
+			// GitHub is the person's one connection, which a project may use or not.
+			if (mine["oauth"] as? [String: Any])?["signedIn"] as? Bool == true { mine["account"] = "connected" }
+			if withoutGithub.contains(project) { mine["oauth"] = ["signedIn": false] }
+			return mine
+		}
+	}
+
+	private func own(_ project: String) -> [[String: Any]] {
 		if let own = projectServers[project] { return own }
 		let own = servers.filter { !($0["builtin"] == nil || $0["builtin"] is NSNull) }.map { server in
 			var server = server

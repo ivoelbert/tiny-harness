@@ -14,6 +14,9 @@ struct ProjectEditorSheet: View {
 	@State private var defaultModel: String?
 	@State private var machine = Project.defaultMachine
 	@State private var mac = false
+	// The services on offer, and the names of those the project uses.
+	@State private var offered: [Suggestion] = []
+	@State private var uses: Set<String> = []
 	@State private var error: String?
 	@State private var saving = false
 	@State private var picking = false
@@ -55,6 +58,18 @@ struct ProjectEditorSheet: View {
 					SheetNote(text: "Optional. Without one, sessions start in an empty workspace.")
 				} else {
 					SheetNote(text: projectId != nil ? "Changes apply to new sessions only." : "New sessions start on \(branch)\(accountCheckout ? " using your GitHub account" : "").")
+				}
+			}
+			if !offered.isEmpty {
+				Section {
+					ForEach(offered) { service in
+						Toggle(service.title, isOn: Binding { uses.contains(service.name) } set: { on in if on { uses.insert(service.name) } else { uses.remove(service.name) } })
+							.accessibilityIdentifier("uses-\(service.name)")
+					}
+				} header: {
+					Text("Connections")
+				} footer: {
+					SheetNote(text: "Everyone in the project is asked to connect their own account to these.")
 				}
 			}
 			Section {
@@ -108,6 +123,8 @@ struct ProjectEditorSheet: View {
 				machine = project.machine
 				mac = project.mac == true
 			}
+			offered = app.offered(for: project)
+			uses = Set(project?.suggested.map(\.name) ?? [])
 			// Leave room for the settings below the name when editing on iPhone.
 			naming = project == nil || !Th.phone
 		}
@@ -136,6 +153,7 @@ struct ProjectEditorSheet: View {
 		save([
 			"name": name, "repo": repo, "accountCheckout": accountCheckout, "branch": branch.trimmingCharacters(in: .whitespacesAndNewlines),
 			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine, "mac": mac,
+			"suggested": offered.filter { uses.contains($0.name) }.map(\.json),
 		])
 	}
 

@@ -5,6 +5,8 @@ import type { CleanupReport } from "./snapshots";
 import { addressOf, invitations, type Identity } from "./signin";
 
 export type DeletionRequest = { email?: unknown; user?: unknown; confirm?: unknown };
+// An invitation to one project, for whoever proves they own its address. Its ID is what a link carries.
+export type ProjectInvite = { id: string; project: string; host: string; email: string; at: number };
 export type InvitationChange = { action?: unknown; email?: unknown; revision?: unknown };
 
 export class Accounts extends DurableObject<Env> {
@@ -33,6 +35,11 @@ export class Accounts extends DurableObject<Env> {
 			email TEXT NOT NULL, at INTEGER NOT NULL, completed_at INTEGER
 		)`);
 		this.sql.exec("CREATE INDEX IF NOT EXISTS changes_by_address ON access_log(email, id)");
+		// `granted` marks an invitation that also let a new address in, so taking it back takes that back too.
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS project_invites (
+			id TEXT PRIMARY KEY, project TEXT NOT NULL, host TEXT NOT NULL, email TEXT NOT NULL,
+			at INTEGER NOT NULL, granted INTEGER NOT NULL DEFAULT 0, UNIQUE (project, email)
+		)`);
 		this.initializeInvitations();
 	}
 
@@ -102,8 +109,9 @@ export class Accounts extends DurableObject<Env> {
 	}
 
 	private remove(actor: string, email: string) {
-		const known = this.sql.exec("SELECT 1 FROM users WHERE email = ?", email).toArray().length;
-		this.record(actor, known ? "revoke" : "cancel", email);
+		this.record(actor, this.userOf(email) ? "revoke" : "cancel", email);
+		// Letting someone back in later must not revive what they were invited to before.
+		this.sql.exec("DELETE FROM project_invites WHERE email = ?", email);
 	}
 
 	private pending(email: string) {
@@ -215,6 +223,7 @@ export class Accounts extends DurableObject<Env> {
 			const remaining = this.grants().filter(entry => entry !== email);
 			this.ctx.storage.transactionSync(() => {
 				this.ctx.storage.kv.put("invitations", remaining);
+				this.sql.exec("DELETE FROM project_invites WHERE email = ? OR host = ?", email, user);
 				this.record("operator", "delete", email);
 			});
 			deletion = this.deletion(email)!;
@@ -293,12 +302,79 @@ export class Accounts extends DurableObject<Env> {
 		return this.ctx.storage.kv.get<CleanupReport>("snapshotCleanup");
 	}
 
-	// Someone with access who has signed in at least once, for adding them to a project by address.
-	personOf(value: string): { id: string; email: string } | undefined {
+	// ---- Invitations to a project ----
+
+	private userOf(email: string) {
+		return this.sql.exec<{ id: string }>("SELECT id FROM users WHERE email = ?", email).toArray()[0]?.id;
+	}
+
+	private emailOf(user: string) {
+		return this.sql.exec<{ email: string }>("SELECT email FROM users WHERE id = ?", user).toArray()[0]?.email;
+	}
+
+	// `host` owns the project, which the caller has checked. Only the owner of this tiny-harness lets new people in,
+	// so an invitation from anyone else reaches people who already have access.
+	inviteToProject(host: string, project: string, value: unknown): { id: string } | { error: string } {
 		const email = addressOf(value);
-		if (!email || this.access(email) === "denied") return;
-		const [user] = this.sql.exec<{ id: string }>("SELECT id FROM users WHERE email = ?", email).toArray();
-		return user && { id: user.id, email };
+		if (!email || email.length > 254) return { error: "Enter one email address." };
+		if (email === this.emailOf(host)) return { error: "You’re already in this project." };
+		const [known] = this.sql.exec<{ id: string }>("SELECT id FROM project_invites WHERE project = ? AND email = ?", project, email).toArray();
+		if (known) return known;
+		if (this.projectInvites(host, project).length >= 50) return { error: "Up to 50 invitations can wait at a time." };
+		const granted = this.access(email) === "denied";
+		if (granted) {
+			if (!this.isAdmin(host)) return { error: "This person can’t sign in to tiny-harness yet. Ask its owner to invite them first." };
+			if (this.pending(email) || this.deletion(email) || this.generation(email)) return { error: "This person’s access was revoked. Reinvite them in Settings, under Invitations, first." };
+		}
+		const id = crypto.randomUUID();
+		this.ctx.storage.transactionSync(() => {
+			if (granted) {
+				this.record(host, "invite", email);
+				this.ctx.storage.kv.put("invitations", [...this.grants(), email]);
+			}
+			this.sql.exec("INSERT INTO project_invites (id, project, host, email, at, granted) VALUES (?, ?, ?, ?, ?, ?)", id, project, host, email, Date.now(), Number(granted));
+		});
+		return { id };
+	}
+
+	projectInvites(host: string, project?: string): ProjectInvite[] {
+		return this.sql.exec<ProjectInvite>("SELECT id, project, host, email, at FROM project_invites WHERE host = ? AND (? IS NULL OR project = ?) ORDER BY at", host, project ?? null, project ?? null).toArray();
+	}
+
+	// The invitations waiting for this account, by its verified address.
+	invitesFor(user: string): ProjectInvite[] {
+		return this.sql.exec<ProjectInvite>("SELECT i.id, i.project, i.host, i.email, i.at FROM project_invites i JOIN users u ON u.email = i.email WHERE u.id = ? ORDER BY i.at", user).toArray();
+	}
+
+	projectInvite(id: string): ProjectInvite | undefined {
+		const [invite] = this.sql.exec<ProjectInvite>("SELECT id, project, host, email, at FROM project_invites WHERE id = ?", id).toArray();
+		// Whoever sent it may have lost access since.
+		const from = invite && this.emailOf(invite.host);
+		return from && this.access(from) !== "denied" ? invite : undefined;
+	}
+
+	// Answered, by the person it is for.
+	settleInvite(user: string, id: string): boolean {
+		return this.invitesFor(user).some(invite => invite.id === id) && this.sql.exec("DELETE FROM project_invites WHERE id = ?", id).rowsWritten > 0;
+	}
+
+	// Taken back. Access given only for this invitation goes with it, unless the person has signed in since.
+	withdrawInvite(host: string, project: string, id: string): boolean {
+		const [invite] = this.sql.exec<{ email: string; granted: number }>("SELECT email, granted FROM project_invites WHERE id = ? AND project = ? AND host = ?", id, project, host).toArray();
+		if (!invite) return false;
+		const { email, granted } = invite;
+		this.ctx.storage.transactionSync(() => {
+			this.sql.exec("DELETE FROM project_invites WHERE id = ?", id);
+			if (!granted || !this.isAdmin(host) || this.userOf(email)) return;
+			const [other] = this.sql.exec<{ id: string }>("SELECT id FROM project_invites WHERE email = ? LIMIT 1", email).toArray();
+			if (other) {
+				this.sql.exec("UPDATE project_invites SET granted = 1 WHERE id = ?", other.id);
+				return;
+			}
+			this.remove(host, email);
+			this.ctx.storage.kv.put("invitations", this.grants().filter(entry => entry !== email));
+		});
+		return true;
 	}
 
 	// Every account, for the snapshot cleanup, which must know every session's current snapshot.

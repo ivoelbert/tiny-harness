@@ -1,14 +1,17 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { canWork } from "./signin.ts";
 import { appsOf, catalogEntry } from "./catalog.ts";
+import { connectionRegistry } from "./projects.ts";
 
 export const GIT_HOST = "git.internal";
 
-// The token of a registry's built-in GitHub connection, when it is signed in and not limited to some tools.
-// The repository picker and checkout use the account's; they do not grant the agent GitHub or use the
-// person's sign-in to the page. GitHubEgress uses the session's, only when the session may use GitHub.
-export async function githubToken(env: Env, registryName: string) {
-	const registry = env.REGISTRY.getByName(registryName);
+// The token of the person's GitHub connection, when it is signed in and not limited to some tools. The repository
+// picker and checkout name no project; they do not grant the agent GitHub or use the person's sign-in to the page.
+// GitHubEgress names the session's, and gets a token only while that project may use GitHub.
+export async function githubToken(env: Env, user: string, project?: string) {
+	const source = project ? await env.REGISTRY.getByName(user).githubSource(user, project) : "account";
+	if (!source) return;
+	const registry = env.REGISTRY.getByName(source === "project" ? connectionRegistry(user, project) : user);
 	const server = await registry.mcpOpen("github");
 	if (server?.signedIn && server.url === catalogEntry("github")?.url && server.tools === null) {
 		return registry.oauthToken("github", appsOf(env));
@@ -32,7 +35,7 @@ export async function repositories(env: Env, user: string, page: number, search:
 	}
 	try {
 		const response = await fetch(url, { headers, redirect: "manual", cache: "no-store" });
-		if (response.status === 401) return { error: "Reconnect GitHub in account connections." };
+		if (response.status === 401) return { error: "Reconnect GitHub in Settings, under Connections." };
 		if (!response.ok) return { error: "GitHub couldn’t list repositories. Try again shortly." };
 		const rows = search ? (await response.json<{ items: Repository[] }>()).items : await response.json<Repository[]>();
 		return {

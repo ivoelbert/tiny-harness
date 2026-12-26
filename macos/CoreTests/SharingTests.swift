@@ -79,15 +79,19 @@ final class SharingTests: XCTestCase {
 		XCTAssertEqual(reported.count, 1)
 	}
 
-	func testPeopleAreAddedAndRemovedByTheOwner() async throws {
+	func testPeopleAreInvitedAndRemovedByTheOwner() async throws {
 		let app = await TestApp.make(["team"])
 		XCTAssertFalse(try project(app, "p-notes").isTeam)
-		try await app.addPerson(" jin@example.com ", to: "p-notes")
-		XCTAssertEqual(try project(app, "p-notes").members.map(\.name), ["Jin Park"])
-		do {
-			try await app.addPerson("nobody@example.com", to: "p-notes")
-			XCTFail("An address nobody signs in with was added.")
-		} catch { XCTAssertTrue(error.localizedDescription.contains("Invite")) }
+		let sent = try await app.invite(" Jin@example.com ", to: "p-notes")
+		let invite = try XCTUnwrap(sent)
+		XCTAssertEqual(invite.email, "jin@example.com")
+		XCTAssertTrue(app.invitationLink(invite).hasSuffix("/join/\(invite.id)"))
+		XCTAssertFalse(try project(app, "p-notes").isTeam, "Nobody is in a project before they answer.")
+		try await app.suggest([], in: project(app, "p-notes"))
+		XCTAssertEqual(try project(app, "p-notes").invites, [invite], "Saving settings keeps who is invited.")
+		try await app.takeBack(invite, from: "p-notes")
+		await app.refresh()
+		XCTAssertTrue(try project(app, "p-notes").invites.isEmpty)
 
 		let harness = try project(app, "p-harness")
 		app.open("s-max")

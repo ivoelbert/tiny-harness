@@ -1,6 +1,7 @@
 // Who can reach what in a shared project. A project lives in its owner's registry, which alone says who its
 // members are. Members' registries hold a copy of its settings. Sessions stay in their creator's registry and
 // run on the creator's plan and connections, whoever writes in them.
+import type { ProjectInvite } from "./accounts";
 import type { Project } from "./projects";
 import type { ScheduleInfo, SessionInfo } from "./registry";
 import type { RunInfo } from "./schedules";
@@ -8,6 +9,8 @@ import type { RunInfo } from "./schedules";
 export type Person = { id: string; name: string };
 export type Member = Person & { email: string };
 export type SharedSession = SessionInfo & { owner: Person };
+// What the person invited sees before they answer.
+export type Invitation = { id: string; project: string; by: string };
 export type Access = { role: "owner" } | { role: "member"; owner: Person; projectId: string };
 
 // The people this account shares projects with, checked with each project's owner on every use, so a stale
@@ -65,4 +68,44 @@ export async function sharedCalendar(env: Env, user: string, from: number, to: n
 	}
 	calendar.runs.sort((a, b) => a.at - b.at);
 	return calendar;
+}
+
+// ---- Invitations ----
+
+// Someone's invitations as they stand now: a renamed project has its new name, and one that is gone has none.
+async function describeInvite(env: Env, invite: ProjectInvite): Promise<Invitation | undefined> {
+	const about = await env.REGISTRY.getByName(invite.host).invitedTo(invite.project);
+	return about && { id: invite.id, ...about };
+}
+
+export async function invitationsFor(env: Env, user: string): Promise<Invitation[]> {
+	const invites = await env.ACCOUNTS.getByName("main").invitesFor(user);
+	const found = await Promise.allSettled(invites.map(invite => describeInvite(env, invite)));
+	return found.flatMap(result => result.status === "fulfilled" && result.value ? [result.value] : []);
+}
+
+// Enough of the address to recognize one's own. A link can end up in front of other people.
+export const hintOf = (email: string) => email.replace(/^(.{1,2}).*@/, "$1…@");
+
+// What a link says before anyone signs in. It joins nobody: only the invited address can answer.
+export async function openInvitation(env: Env, id: string) {
+	const invite = await env.ACCOUNTS.getByName("main").projectInvite(id);
+	const about = invite && await describeInvite(env, invite);
+	return about && { ...about, email: hintOf(invite.email) };
+}
+
+export async function acceptInvitation(env: Env, user: string, id: string): Promise<{ project: string } | { error: string }> {
+	const directory = env.ACCOUNTS.getByName("main");
+	const mine = (await directory.invitesFor(user)).some(invite => invite.id === id);
+	const invite = await directory.projectInvite(id);
+	if (!invite) return { error: "This invitation has ended. Ask for a new one." };
+	if (!mine) return { error: `This invitation is for ${hintOf(invite.email)}. Sign in with that address to join.` };
+	const profile = await env.REGISTRY.getByName(user).profile();
+	const added = await env.REGISTRY.getByName(invite.host).addMember(invite.host, invite.project, { id: user, name: profile?.name || invite.email, email: invite.email });
+	if ("error" in added) return added;
+	const copy = await env.REGISTRY.getByName(invite.host).readShared(invite.host, invite.project, user);
+	if (copy) await env.REGISTRY.getByName(user).joinProject(copy);
+	// Joining first means a lost reply leaves an invitation that can be answered again, never a missing member.
+	await directory.settleInvite(user, id);
+	return { project: invite.project };
 }

@@ -1026,7 +1026,7 @@ async function slackFixture(t, native = false) {
 		const claude = name => people.get(name).claude;
 		for (const p of people.values()) Object.assign(p.env, {
 			ACCOUNTS: env.ACCOUNTS, SLACK: env.SLACK, MCP_KEY: env.MCP_KEY,
-			REGISTRY: { getByName: name => people.get(name)?.registry ?? { mcpUsable: () => [] } },
+			REGISTRY: { getByName: name => people.get(name)?.registry ?? { mcpList: () => [], signedInTo: () => false } },
 			SESSION: { get: find, getByName: find, idFromString: String },
 			CLAUDE: { getByName: claude, get: claude, idFromString: String, idFromName: String },
 		});
@@ -1124,7 +1124,7 @@ test("Slack coworkers share a project's channels, and a thread stays one session
 	const channels = async (send, project) => (await send(`?project=${project.id}`)).json();
 	assert.equal((await mate.send(`?project=${one.id}`)).status, 404);
 	for (const method of ["PUT", "DELETE"]) assert.equal((await mate.send("/channels", { project: one.id, team: "T1", channel: "C1" }, method)).status, 404);
-	await registry.addMember(user, one.id, "person@example.org");
+	assert.deepEqual(await registry.addMember(user, one.id, { id: mate.user, name: "Mate", email: "person@example.org" }), { joined: true });
 	assert.equal((await channels(mate.send, one)).workspaces[0].channels.length, 1);
 
 	await mention("2.0", "Check the PR");
@@ -1440,11 +1440,14 @@ test("Slack questions use the project's branch and stop when the project is arch
 test("Slack questions use only the selected project's GitHub and MCP connections", async t => {
 	const { env, user, one, link, tick, mention, registry, sessions, machine } = await slackFixture(t);
 	const project = {
-		mcpUsable: () => ["github", "tracker"],
+		// Connected in this project before GitHub became the account's.
+		signedInTo: name => name === "github",
+		mcpList: () => ["github", "tracker"].map(name => ({ name, builtin: null, oauth: { signedIn: true } })),
 		mcpOpen: name => name === "github" ? { url: catalogEntry(name).url, signedIn: true, tools: null } : { url: "https://tracker.example/mcp", headers: {}, tools: ["search"] },
 		oauthToken: () => "fixture-project",
 	};
 	env.REGISTRY.getByName = name => name === `${user}:${one.id}` ? project : registry;
+	registry.ctx.storage.kv.put("github:" + one.id, "before");
 	await registry.mcpPut("personal", "Personal", { url: "https://example.org/mcp", headers: {}, tools: null });
 	await link(one);
 	const runs = async m => (await (await m.github.fetch(new Request("https://api.github.com/repos/acme/site/actions/runs"))).json()).privateRuns;
@@ -3403,7 +3406,7 @@ test("the user can have the agent run an approved schedule now, and nothing else
 
 test("a schedule run from chat cannot use a connection its session lacks", async t => {
 	const { registry, get, machine, start, projectId } = projectFamily();
-	t.mock.method(Registry.prototype, "mcpUsable", async () => ["github", "tracker"]);
+	t.mock.method(Registry.prototype, "usableIn", async () => ["github", "tracker"]);
 	const settings = { ...daily, model: "opus", effort: "high", on: true, timezone: "UTC" };
 	const { id, next } = await registry.scheduleSave("owner", null, { ...settings, projectId });
 	const caller = await start();
@@ -5228,14 +5231,14 @@ test("a fresh registry offers the built-in servers and a migrated MCP server kee
 	assert.equal(saved.url, url);
 	assert.deepEqual(saved.tools, ["query"]);
 	assert.equal(connected.oauth.signedIn, true);
-	assert.deepEqual(await registry.mcpUsable({}), ["slack"]);
+	assert.deepEqual(await registry.usableIn("", undefined, {}), ["slack"]);
 	await registry.oauthSignOut("slack");
 	await registry.mcpRemove("posthog");
 	registry = new Registry(ctx, env);
-	assert.deepEqual(await registry.mcpUsable({}), []);
+	assert.deepEqual(await registry.usableIn("", undefined, {}), []);
 	assert.deepEqual((await registry.mcpList({})).map(s => s.name), ["github", "slack"]);
 	await registry.mcpPut("slack", "Slack", { url, headers: {}, tools: null });
-	assert.deepEqual(await new Registry(ctx, env).mcpUsable({}), ["slack"]);
+	assert.deepEqual(await new Registry(ctx, env).usableIn("", undefined, {}), ["slack"]);
 });
 
 // Slack's own answers: a 401 that names its metadata, and metadata that offers no way for a client to register itself.
@@ -5268,7 +5271,7 @@ test("Slack signs in through the deployment's app, including one saved while it 
 	const listed = async () => (await registry.mcpList(apps)).filter(s => s.name === "slack");
 	await registry.mcpPut("slack", "slack", { url: slack.url, headers: {}, tools: null });
 	assert.deepEqual((await listed()).map(s => s.builtin), [{ title: "Slack", ready: true }]);
-	assert.deepEqual(await registry.mcpUsable(apps), []);
+	assert.deepEqual(await registry.usableIn("", undefined, apps), []);
 	assert.match((await registry.oauthStart("slack", origin, {})).error, /unavailable/);
 	const started = new URL((await registry.oauthStart("slack", origin, apps, true)).url);
 	assert.equal(started.origin + started.pathname, "https://slack.com/oauth/v2_user/authorize");
@@ -5278,7 +5281,7 @@ test("Slack signs in through the deployment's app, including one saved while it 
 	const query = new URLSearchParams({ code: "code", state: started.searchParams.get("state") });
 	assert.deepEqual(await registry.oauthFinish(query.toString(), apps), { server: "slack", title: "Slack" });
 	assert.equal(calls[0].get("client_secret"), "app-secret");
-	assert.deepEqual(await registry.mcpUsable(apps), ["slack"]);
+	assert.deepEqual(await registry.usableIn("", undefined, apps), ["slack"]);
 	assert.equal(await registry.oauthToken("slack", apps), "xoxp-example");
 });
 
@@ -5291,7 +5294,7 @@ test("a person's own server saved as Slack keeps its address, token and tool lim
 		await registry.mcpPut("slack", "Slack", own);
 		const listed = async () => (await registry.mcpList(apps)).filter(s => s.name === "slack");
 		assert.deepEqual((await listed()).map(s => s.builtin), [null]);
-		assert.deepEqual(await registry.mcpUsable(apps), ["slack"]);
+		assert.deepEqual(await registry.usableIn("", undefined, apps), ["slack"]);
 		// A sign-in never replaces it, and the app's credentials go to Slack's address alone.
 		const started = await registry.oauthStart("slack", "https://harness.example", apps);
 		if (own.url === url) assert.equal(new URL(started.url).searchParams.get("client_id"), "app-id");
@@ -5492,20 +5495,24 @@ async function team() {
 	};
 	const ana = await client(a, one, "Ana", "a@example.org"), ben = await client(b, two, "Ben", "b@example.org");
 	const project = await (await ana("projects", { name: "Glide" })).json();
-	const join = () => ana(`projects/${project.id}/members`, { email: "b@example.org" });
+	const invite = (email = "b@example.org") => ana(`projects/${project.id}/members`, { email });
+	const join = async () => {
+		const { invites } = await (await invite()).json();
+		return ben(`invitation/${invites.at(-1).id}`, {});
+	};
 	const start = async (as = ana) => (await (await as("sessions", { projectId: project.id, connections: [] })).json()).id;
 	const share = (id, shared = true) => ana(`sessions/${id}`, { shared }, "PATCH");
-	return { a, b, one, two, ana, ben, project, join, start, share, connections };
+	return { a, b, one, two, ana, ben, project, invite, join, start, share, connections, directory, shared };
 }
 const body = async response => (await response).json();
 
 test("a shared project has one set of settings, personal default models, and owner-only membership", async () => {
-	const { b, one, two, ana, ben, project, join } = await team();
+	const { b, one, two, ana, ben, project, invite, join } = await team();
 	assert.deepEqual(await body(ben("projects")), []);
 	assert.equal((await ana(`projects/${project.id}/members`, { email: "nobody@example.org" })).status, 409);
 	assert.equal((await ben(`projects/${project.id}/members`, { email: "b@example.org" })).status, 409);
-	assert.equal((await join()).status, 201);
-	assert.equal((await join()).status, 201);
+	assert.equal((await join()).status, 200);
+	assert.match((await body(invite())).error, /already in the project/);
 	const [theirs] = await body(ben("projects"));
 	assert.equal(theirs.owner.name, "Ana");
 	assert.deepEqual(theirs.members.map(m => m.name), ["Ben"]);
@@ -5522,11 +5529,15 @@ test("a shared project has one set of settings, personal default models, and own
 	for (const url of ["https://x.example/mcp?key=1", "https://u:p@x.example/", "http://x.example/"]) {
 		assert.equal((await edit(ana, { suggested: [{ title: "X", url }] })).status, 400);
 	}
-	// Slack was suggested before it was built in. Its own Connect button replaces that, and it can't be suggested again.
+	// A built-in service is declared as itself. GitHub comes with the repository.
 	const slack = { title: "Slack", url: "https://mcp.slack.com/mcp" };
-	assert.equal((await edit(ana, { suggested: [slack] })).status, 400);
+	assert.deepEqual((await body(edit(ana, { suggested: [...suggested, slack] }))).suggested.map(s => s.name), ["posthog", "slack"]);
+	for (const wrong of [{ ...slack, url: "https://slack.example/mcp" }, { title: "GitHub", url: catalogEntry("github").url }]) {
+		assert.equal((await edit(ana, { suggested: [wrong] })).status, 400);
+	}
+	// One saved under Slack's name for another address, before it was built in, stays gone.
 	const stored = () => JSON.parse(one.registry.sql.exec("SELECT settings FROM projects WHERE id = ?", project.id).toArray()[0].settings);
-	one.registry.sql.exec("UPDATE projects SET settings = ? WHERE id = ?", JSON.stringify({ ...stored(), suggested: [...stored().suggested, { ...slack, name: "slack" }] }), project.id);
+	one.registry.sql.exec("UPDATE projects SET settings = ? WHERE id = ?", JSON.stringify({ ...stored(), suggested: [{ ...suggested[0], name: "posthog" }, { ...slack, url: "https://slack.example/mcp", name: "slack" }] }), project.id);
 	assert.deepEqual((await body(ana("projects")))[0].suggested.map(s => s.name), ["posthog"]);
 	assert.equal((await edit(ben, { archived: true })).status, 409);
 	assert.equal((await ben(`projects/${project.id}/members/someone`, undefined, "DELETE")).status, 409);
@@ -5538,6 +5549,132 @@ test("a shared project has one set of settings, personal default models, and own
 	assert.equal((await edit(ben, { name: "Mine now" })).status, 409);
 	assert.deepEqual(await body(ben("projects")), []);
 	assert.equal(one.registry.projects()[0].name, "Glide");
+});
+
+test("a project invitation joins only the address it is for, once, and shows wherever its link or account is opened", async () => {
+	const { b, two, ana, ben, project, invite, directory, shared } = await team();
+	const look = async id => { const r = await worker.fetch(new Request("https://h.example/auth/invitation/" + id), two.env, {}); return { status: r.status, ...await r.json() }; };
+	const { invites: [sent] } = await body(invite(" B@example.org "));
+	assert.equal(sent.email, "b@example.org");
+	// Asking again gives the same link instead of a second invitation.
+	assert.deepEqual((await body(invite())).invites, [sent]);
+	assert.deepEqual((await body(ana("projects")))[0].invites, [sent]);
+	assert.deepEqual(await body(ben("projects")), []);
+	// The link names the project, and only hints at the address.
+	assert.deepEqual(await look(sent.id), { status: 200, id: sent.id, project: "Glide", by: "Ana", email: "b…@example.org" });
+	assert.equal((await look(crypto.randomUUID())).status, 404);
+	assert.deepEqual((await body(ben("me"))).invitations, [{ id: sent.id, project: "Glide", by: "Ana" }]);
+	assert.deepEqual((await body(ana("me"))).invitations, []);
+	// Someone else who has the link can neither join with it nor use it up.
+	const wrong = await ana(`invitation/${sent.id}`, {});
+	assert.equal(wrong.status, 409);
+	assert.match((await wrong.json()).error, /for b…@example\.org/);
+	await ana(`invitation/${sent.id}`, undefined, "DELETE");
+	assert.deepEqual(await body(ben(`invitation/${sent.id}`, {})), { project: project.id });
+	assert.equal((await body(ben("projects")))[0].owner.name, "Ana");
+	const [mine] = await body(ana("projects"));
+	assert.deepEqual([mine.members.map(m => m.id), mine.invites], [[b], undefined]);
+	assert.equal((await ben(`invitation/${sent.id}`, {})).status, 409);
+	assert.equal((await look(sent.id)).status, 404);
+	// Declined and withdrawn ones are over too, and so are all of them once access is revoked.
+	await ana(`projects/${project.id}/members/${b}`, undefined, "DELETE");
+	const [declined] = (await body(invite())).invites;
+	await ben(`invitation/${declined.id}`, undefined, "DELETE");
+	const [withdrawn] = (await body(invite())).invites;
+	assert.equal((await ben(`projects/${project.id}/invites/${withdrawn.id}`, undefined, "DELETE")).status, 409);
+	assert.equal((await ana(`projects/${project.id}/invites/${withdrawn.id}`, undefined, "DELETE")).status, 200);
+	for (const { id } of [declined, withdrawn]) assert.equal((await ben(`invitation/${id}`, {})).status, 409);
+	await invite();
+	directory.setOwner("a@example.org");
+	await directory.changeInvitation(shared.ACCOUNTS.getByName("main").signIn({ provider: "google", subject: "a@example.org", email: "a@example.org" }).user, { action: "revoke", email: "b@example.org", revision: directory.revision() });
+	assert.deepEqual((await body(ana("projects")))[0].invites, undefined);
+});
+
+test("only the deployment's owner lets a new person in by inviting them to a project, and taking it back undoes that", async () => {
+	const { ana, project, invite, directory, a } = await team();
+	const email = "new@example.org";
+	assert.match((await body(invite(email))).error, /Ask its owner/);
+	assert.equal(directory.access(email), "denied");
+	directory.setOwner("a@example.org");
+	const [sent] = (await body(invite(email))).invites;
+	assert.equal(directory.access(email), "invited");
+	const other = await body(ana("projects", { name: "Second" }));
+	const [second] = (await body(ana(`projects/${other.id}/members`, { email }))).invites;
+	const withdraw = (id, invitation) => ana(`projects/${id}/invites/${invitation}`, undefined, "DELETE");
+	await withdraw(project.id, sent.id);
+	assert.equal(directory.access(email), "invited");
+	await withdraw(other.id, second.id);
+	assert.equal(directory.access(email), "denied");
+	// Someone who signed in keeps the access they had, and a revoked person needs a deliberate reinvitation.
+	const [third] = (await body(invite(email))).invites;
+	assert.ok(directory.signIn({ provider: "google", subject: "new", email }).user);
+	await withdraw(project.id, third.id);
+	assert.equal(directory.access(email), "invited");
+	directory.reconcile = async () => {};
+	await directory.changeInvitation(a, { action: "revoke", email, revision: directory.revision() });
+	assert.match((await body(invite(email))).error, /was revoked/);
+	assert.equal(directory.access(email), "denied");
+});
+
+test("GitHub is one connection per person, and projects from before keep exactly the access they had", async t => {
+	const { a, one, ana, project, connections, shared } = await team();
+	const { seal } = await import("../src/vault.ts");
+	const { githubToken } = await import("../src/checkout.ts");
+	const signIn = async (registry, token) => {
+		await registry.mcpPut("github", "GitHub", { url: catalogEntry("github").url, headers: {}, tools: null });
+		registry.sql.exec("UPDATE mcp_oauth SET sealed=? WHERE name='github'", await seal(shared.MCP_KEY, "oauth:github", JSON.stringify({ clients: {}, tokens: { issuer: "https://github.com", access_token: token } })));
+	};
+	const logins = { mine: 1, "mine-again": 1, work: 2 };
+	let online = true;
+	t.mock.method(globalThis, "fetch", async (url, init) => {
+		assert.equal(url, "https://api.github.com/user");
+		if (!online) throw new Error("offline");
+		return Response.json({ id: logins[init.headers.authorization.slice(7)] });
+	});
+	const make = async name => (await body(ana("projects", { name }))).id;
+	const never = project.id, same = await make("Same"), work = await make("Work"), alone = await make("Alone");
+	const scoped = id => shared.REGISTRY.getByName(`${a}:${id}`);
+	await signIn(scoped(same), "mine-again");
+	await signIn(scoped(work), "work");
+	// The upgrade runs once, for the projects there are.
+	const kv = one.registry.ctx.storage.kv;
+	kv.delete("githubChoices");
+	const upgraded = new Registry(one.registry.ctx, one.env);
+	for (const id of [never, same, work, alone]) assert.equal(kv.get("github:" + id), "before");
+	const github = async id => (await body(ana(`mcp?project=${id}`))).find(s => s.name === "github");
+	// Without an account connection, a project's own sign-in goes on working.
+	assert.equal(await githubToken(one.env, a, same), "mine-again");
+	assert.equal(await githubToken(one.env, a, never), undefined);
+	await signIn(one.registry, "mine");
+	// Connecting the account opens no project that had no access.
+	assert.equal(await githubToken(one.env, a, never), undefined);
+	assert.deepEqual([(await github(never)).account, (await github(never)).oauth.signedIn], ["connected", false]);
+	online = false;
+	assert.equal(await githubToken(one.env, a, same), "mine-again");
+	online = true;
+	assert.equal(await githubToken(one.env, a, same), "mine");
+	assert.equal(await scoped(same).signedInTo("github"), false);
+	// Another person on GitHub is never swapped for this one.
+	assert.equal(await githubToken(one.env, a, work), "work");
+	assert.equal((await github(work)).account, "separate");
+	// New projects use the account's, until switched off. The answer survives a restart and the account stays connected.
+	const fresh = await make("Fresh");
+	assert.equal(await githubToken(one.env, a, fresh), "mine");
+	const session = await body(ana("sessions", { projectId: fresh }));
+	assert.deepEqual(session.setup.connections, ["github"]);
+	assert.equal((await ana(`mcp/github?project=${fresh}`, { use: false }, "PUT")).status, 200);
+	new Registry(one.registry.ctx, one.env);
+	assert.equal(await githubToken(one.env, a, fresh), undefined);
+	assert.equal(await githubToken(one.env, a), "mine");
+	// Older apps say the same thing with their Disconnect button.
+	await ana(`mcp/github?project=${fresh}`, { use: true }, "PUT");
+	await ana(`mcp/github/signout?project=${fresh}`, {});
+	assert.equal((await github(fresh)).oauth.signedIn, false);
+	await ana(`mcp/github?project=${work}`, { use: true }, "PUT");
+	assert.equal(await githubToken(one.env, a, work), "mine");
+	assert.equal(await scoped(work).signedInTo("github"), false);
+	assert.deepEqual(upgraded.projects().length, 5);
+	assert.ok(connections.size);
 });
 
 test("a session is private until its owner shares it, then members read, write, stop and fork it on the owner's plan", async () => {

@@ -1,5 +1,5 @@
-// MCP connections for the account (a nil project) or for one project: the built-in services with one button each,
-// the person's own servers, and a form that adds one. Core/Connections.swift holds the servers and the form's rules.
+// MCP connections for the account (a nil project) or for one project: what the project uses, with one button each, the
+// person's own servers, and a form that adds one. Core/Connections.swift holds the servers and the form's rules.
 import SwiftUI
 
 struct ConnectionsSheet: View {
@@ -9,6 +9,8 @@ struct ConnectionsSheet: View {
 	let projectId: String?
 	var target: String? = nil
 	var completed: (() -> Void)? = nil
+	// A service without a sign-in, whose form opens for this person's token.
+	var token: Suggestion? = nil
 
 	@State private var error: String?
 	@State private var loading = false
@@ -24,31 +26,50 @@ struct ConnectionsSheet: View {
 	// Whether the sheet is still open, for work that ends after it closed. It can also be a page of
 	// Settings, or the sheet of a card in a session, so AppModel.sheet does not say.
 	private final class Presence { var open = true }
+	// Whether a new server is for everyone in the project.
+	@State private var everyone = true
 
 	private var project: Project? { app.projects.first { $0.id == projectId } }
 	private var servers: [Server] {
 		app.mcp.servers(for: projectId).filter { (target == nil || $0.name == target) && ($0.builtin?.ready != false || $0.oauth.signedIn) }
+	}
+	// What the project itself uses: GitHub, and the services it names. A card's sheet is about one server alone.
+	private var github: Server? { target == nil && project != nil ? servers.first { $0.name == "github" } : nil }
+	private var declared: [Suggestion] {
+		guard target == nil, let project else { return [] }
+		return project.suggested.filter { item in servers.contains { $0.name == item.name } || !app.mcp.servers(for: projectId).contains { $0.name == item.name } }
+	}
+	private var rest: [Server] {
+		let shown = Set(declared.map(\.name))
+		return servers.filter { $0.name != github?.name && !shown.contains($0.name) }
 	}
 
 	var body: some View {
 		SheetPage(
 			title: project.map { "\($0.name) Connections" } ?? (isPage ? "Connections" : "Account Connections"),
 			lede: project == nil
-				? "Sessions without a project use these services. Your GitHub account also lets you pick and clone repositories."
+				? "GitHub works in all your projects. The others are for sessions without a project."
 				: project?.isTeam == true
-				? "Sessions you start in this project can use these services. Your accounts are yours alone."
-				: "New sessions in this project can use these services. Connect a different account in each project.",
+				? "New sessions you start here can use these. Everyone connects their own accounts."
+				: "New sessions here can use these. Anyone you invite connects their own accounts.",
 			width: 560
 		) {
 			if let error { Section { SheetError(text: error) } }
-			Section {
-				ForEach(servers) { row($0) }
-				if servers.isEmpty && target == nil {
-					if loading { ProgressView().controlSize(.small).frame(maxWidth: .infinity) } else { Text("No connections yet.").foregroundStyle(.secondary) }
+			if let project, github != nil || !declared.isEmpty {
+				Section("This Project Uses") {
+					if let github { githubRow(github, in: project) }
+					ForEach(declared) { declaredRow($0, in: project) }
 				}
 			}
-			if target == nil, !adding, let project, !project.suggested.isEmpty {
-				Section("Suggested in This Project") { ForEach(project.suggested) { suggestion($0, in: project) } }
+			if project == nil || target != nil || !rest.isEmpty || loading {
+				Section {
+					ForEach(rest) { row($0) }
+					if rest.isEmpty && target == nil {
+						if loading { ProgressView().controlSize(.small).frame(maxWidth: .infinity) } else { Text("No connections yet.").foregroundStyle(.secondary) }
+					}
+				} header: {
+					if project != nil, target == nil, !rest.isEmpty { Text(rest.contains(where: \.connected) ? "Only You" : "Also Available") }
+				}
 			}
 			// Adding a server is a button that turns into its form, so the whole of it can be clicked.
 			if adding {
@@ -69,6 +90,10 @@ struct ConnectionsSheet: View {
 		.onAppear { presence.open = true }
 		.onDisappear { presence.open = false }
 		.task(id: projectId) {
+			if let token {
+				fill(token)
+				error = MCP.NeedsToken(service: token).localizedDescription
+			}
 			await load()
 			if let target, servers.isEmpty { form.name = target; adding = true }
 		}
@@ -96,7 +121,7 @@ struct ConnectionsSheet: View {
 					// Blue, because connecting it is what the person did. Beside the name where both fit, and under it on
 					// a phone, so neither is ever broken across lines.
 					let name = Text(server.shownTitle).fontWeight(.medium).lineLimit(1)
-					let connected = Label("Connected", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.tint).labelStyle(.titleAndIcon).fixedSize()
+					let connected = connectedLabel
 					if server.oauth.signedIn {
 						ViewThatFits(in: .horizontal) {
 							HStack(spacing: 8) { name; connected }
@@ -122,69 +147,113 @@ struct ConnectionsSheet: View {
 		.accessibilityIdentifier("server-\(server.name)")
 	}
 
-	// A connection everyone in the project is offered, which each person makes with their own account.
-	private func suggestion(_ item: Suggestion, in project: Project) -> some View {
+	// GitHub is the person's one connection. A project only says whether its sessions may use it.
+	private func githubRow(_ server: Server, in project: Project) -> some View {
 		HStack(spacing: 12) {
-			ServerMark(name: item.name, title: item.title, size: 32)
+			ServerMark(name: server.name, title: server.shownTitle, size: 32)
 			VStack(alignment: .leading, spacing: 2) {
-				Text(item.title).fontWeight(.medium).lineLimit(1)
-				Text(MCP.host(item.url)).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(item.url)
+				Text(server.shownTitle).fontWeight(.medium)
+				Text(server.account == .separate ? "Signed in just for this project"
+					: server.account == nil ? "Clone, push and open pull requests as you, in every project"
+					: server.oauth.signedIn ? "New sessions here push and open pull requests as you" : "Sessions here can’t push or open pull requests")
+					.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 			}
 			Spacer(minLength: 8)
-			if app.mcp.servers(for: projectId).contains(where: { $0.name == item.name }) {
-				Text("Added").foregroundStyle(.secondary)
-			} else {
-				Button(opening == item.name ? "Opening…" : "Connect") { connect(item) }
-					.disabled(opening != nil || busy != nil)
-					.accessibilityLabel("Connect \(item.title)")
-			}
-			if !project.archived {
-				Button { suggest(project.suggested.filter { $0 != item }, in: project, from: item.name) } label: { Image(systemName: "xmark") }
-					.buttonStyle(.borderless)
-					.disabled(busy != nil)
-					.help("Stop suggesting \(item.title)")
-					.accessibilityLabel("Stop suggesting \(item.title)")
+			switch server.account {
+			case nil: actions(server)
+			case .separate:
+				let mine = app.servers.first { $0.name == "github" }?.oauth.signedIn == true
+				Button(mine ? "Use Your Account" : "Disconnect") { use(mine, in: project) }.disabled(busy != nil)
+			case .connected:
+				Toggle("Let sessions in this project use GitHub as you", isOn: Binding { server.oauth.signedIn } set: { use($0, in: project) })
+					.labelsHidden().toggleStyle(.switch).disabled(busy != nil)
+					.accessibilityIdentifier("project-github")
 			}
 		}
 		.padding(.vertical, 2)
 		.accessibilityElement(children: .contain)
-		.accessibilityIdentifier("suggested-\(item.name)")
+		.accessibilityIdentifier("server-github")
 	}
 
-	private func suggest(_ suggested: [Suggestion], in project: Project, from name: String) {
+	private func use(_ on: Bool, in project: Project) {
 		error = nil
-		busy = name
+		busy = "github"
 		Task {
-			do { try await app.suggest(suggested, in: project) } catch { failed(error) }
+			do { try await app.mcp.useGithub(on, in: project.id) } catch { failed(error) }
 			busy = nil
 		}
 	}
 
-	// A server without OAuth needs this person's own token, so a failed sign-in opens the form with the rest filled in.
-	private func connect(_ item: Suggestion) {
+	// A service everyone in the project is asked for, which each person connects with their own account.
+	private func declaredRow(_ item: Suggestion, in project: Project) -> some View {
+		let mine = servers.first { $0.name == item.name }
+		let connected = mine?.connected == true
+		return HStack(spacing: 12) {
+			ServerMark(name: item.name, title: item.title, size: 32)
+			VStack(alignment: .leading, spacing: 2) {
+				Text(item.title).fontWeight(.medium).lineLimit(1)
+				if connected { connectedLabel } else {
+					Text(MCP.host(item.url)).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(item.url)
+				}
+			}
+			Spacer(minLength: 8)
+			if connected, let mine {
+				// Disconnecting forgets the person's own credential. The project goes on asking for it.
+				Button("Disconnect") { act(mine, signIn: false) }
+					.disabled(busy != nil)
+					.accessibilityLabel("Disconnect \(item.title)")
+			} else {
+				Button(opening == item.name ? "Opening…" : "Connect") { connect(item, in: project) }
+					.disabled(opening != nil || busy != nil)
+					.accessibilityLabel("Connect \(item.title)")
+			}
+			if !project.archived {
+				Button { change(item.name) { try await app.suggest(project.suggested.filter { $0 != item }, in: project) } } label: { Image(systemName: "xmark") }
+					.buttonStyle(.borderless)
+					.disabled(busy != nil)
+					.help("Remove \(item.title) from the project")
+					.accessibilityLabel("Remove \(item.title) from the project")
+			}
+		}
+		.padding(.vertical, 2)
+		.accessibilityElement(children: .contain)
+		.accessibilityIdentifier("declared-\(item.name)")
+	}
+
+	private var connectedLabel: some View {
+		Label("Connected", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.tint).labelStyle(.titleAndIcon).fixedSize()
+	}
+
+	// Changes what the project uses, for everyone in it.
+	private func change(_ name: String, _ work: @escaping @MainActor () async throws -> Void) {
 		let scope = projectId
 		error = nil
-		opening = item.name
+		busy = name
 		Task {
-			do {
-				try await app.mcp.save(title: item.title, url: item.url, headers: [:], tools: nil, project: scope)
-				try await app.mcp.signIn(item.name, project: scope)
-			} catch is SignedOut {} catch is WebSheet.Cancelled {} catch {
-				form = ServerForm()
-				form.url = item.url
-				form.name = item.title
-				form.token = true
-				adding = true
-				self.error = "\(error.localizedDescription) If \(item.title) uses a token, add yours below."
-			}
-			opening = nil
+			do { try await work() } catch { failed(error) }
+			busy = nil
 		}
 	}
 
-	// Whether a server of the person's own can be suggested to the project: it is the project's, and not suggested yet.
-	private func suggestable(_ server: Server) -> Project? {
-		guard target == nil, server.builtin == nil, let project, project.isTeam, !project.archived, !project.suggested.contains(where: { $0.name == server.name }) else { return nil }
-		return project
+	private func fill(_ item: Suggestion) {
+		form = ServerForm()
+		form.url = item.url
+		form.name = item.title
+		form.token = true
+		adding = true
+	}
+
+	// A server without OAuth needs this person's own token, so a failed sign-in opens the form with the rest filled in.
+	private func connect(_ item: Suggestion, in project: Project) {
+		error = nil
+		opening = item.name
+		Task {
+			do { try await app.mcp.connect(item, project: project.id) } catch {
+				if error is MCP.NeedsToken { fill(item) }
+				failed(error)
+			}
+			opening = nil
+		}
 	}
 
 	// What a server's row says under its name, a fact to a line.
@@ -207,21 +276,22 @@ struct ConnectionsSheet: View {
 	@ViewBuilder private func actions(_ server: Server) -> some View {
 		let builtin = server.builtin != nil
 		let opens = opening == server.name
+		if target == nil, server.connected, let project, app.canDeclare(server, in: project) {
+			Button("Add to Project") { change(server.name) { try await app.declare([server], in: project) } }
+				.disabled(busy != nil)
+				.help("Ask everyone in \(project.name) to connect their own account to \(server.shownTitle)")
+				.accessibilityLabel("Add \(server.shownTitle) to the project")
+		}
 		if server.oauth.signedIn {
 			Button(builtin ? "Disconnect" : "Sign Out") { act(server, signIn: false) }
 				.disabled(busy == server.name)
-		} else {
+		} else if builtin || target != nil || !server.connected {
 			Button(opens ? "Opening…" : builtin ? "Connect" : "Sign In") { act(server, signIn: true) }
 				.disabled(busy == server.name || opening != nil || server.builtin?.ready == false)
 		}
 		if !builtin && target != nil {
 			if !server.requiresOAuth { Button("Use without OAuth") { completed?() }.disabled(opening != nil) }
 		} else if !builtin {
-			if let project = suggestable(server) {
-				Button("Suggest") { suggest(project.suggested + [Suggestion(title: server.shownTitle, url: server.url, name: server.name)], in: project, from: server.name) }
-					.disabled(busy != nil)
-					.help("Suggest \(server.shownTitle) to everyone in \(project.name). Each person connects their own account.")
-			}
 			Button(role: .destructive) { remove(server) } label: { Image(systemName: "trash") }
 				.buttonStyle(.borderless)
 				.disabled(busy == server.name)
@@ -245,6 +315,8 @@ struct ConnectionsSheet: View {
 				if signIn {
 					try await app.mcp.signIn(server.name, project: scope)
 					if target == server.name { completed?() }
+				} else if server.builtin == nil, project?.suggested.contains(where: { $0.name == server.name }) == true {
+					try await app.mcp.remove(server.name, project: scope)
 				} else { try await app.mcp.signOut(server.name, project: scope) }
 			} catch { failed(error) }
 			if signIn { opening = nil } else { busy = nil }
@@ -283,6 +355,13 @@ struct ConnectionsSheet: View {
 			SheetField("Header", text: $form.header).typedExactly()
 			SecureField("Value", text: $form.value, prompt: Text("Bearer …")).onSubmit(save)
 		}
+		if project != nil, target == nil, !declared.contains(where: { $0.name == MCP.key(form.name) }) {
+			Toggle(isOn: $everyone) {
+				Text("Everyone in this project uses it")
+				Text("They’re asked to connect their own account. Your token is never shared.")
+			}
+			.accessibilityIdentifier("server-everyone")
+		}
 		if incomplete && form.entry == nil { SheetError(text: "Enter the server’s URL and a name for it.") }
 		LabeledContent {
 			Button("Cancel") {
@@ -310,6 +389,9 @@ struct ConnectionsSheet: View {
 		Task {
 			do {
 				try await app.mcp.save(title: entry.title, url: entry.url, headers: entry.headers, tools: entry.tools, project: scope)
+				if everyone, target == nil, let project, let saved = app.mcp.servers(for: scope).first(where: { $0.name == MCP.key(entry.title) }), app.canDeclare(saved, in: project) {
+					try await app.declare([saved], in: project)
+				}
 				form = ServerForm()
 				adding = false
 				if !entry.headers.isEmpty { completed?() }

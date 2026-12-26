@@ -1,7 +1,7 @@
 import { api } from "./api.js";
 import { state, listed, hostOf, isTeam, archivedBy, hasDraft, modelText, planFor } from "./state.js";
 import { $, el, icon, plural, toast, titleText, fillModels } from "./ui.js";
-import { enabledServers, openConnections, startOAuth, titleOf } from "./connections.js";
+import { MARKS, enabledServers, openConnections, startOAuth, titleOf, toKey } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { openSecrets } from "./secrets.js";
 import { openPeople } from "./people.js";
@@ -122,7 +122,24 @@ const projectSettings = () => ({
 	defaultModel: fields.defaultModel.value || null,
 	machine: fields.machine.value,
 	mac: state.me.mac ? fields.mac.ariaChecked === "true" : undefined,
+	suggested: [...$("project-connections").children].filter((chip) => chip.ariaPressed === "true").map(({ dataset }) => ({ title: dataset.title, url: dataset.url })),
 });
+// The built-in services, this project's, and those of the person's other projects, each once.
+function fillConnections(chosen = []) {
+	const known = new Map(chosen.map((item) => [toKey(item.title), item]));
+	for (const server of state.servers ?? []) if (server.builtin?.ready && server.name !== "github" && !known.has(server.name)) known.set(server.name, { title: server.builtin.title, url: server.url });
+	for (const project of state.projects) for (const item of project.archived ? [] : project.suggested ?? []) if (!known.has(item.name)) known.set(item.name, item);
+	$("project-uses").hidden = !known.size;
+	$("project-connections").replaceChildren(...[...known].map(([name, { title, url }]) => {
+		const chip = el("button", "chip choice");
+		chip.type = "button";
+		Object.assign(chip.dataset, { title, url });
+		chip.ariaPressed = String(chosen.some((item) => item.title === title));
+		chip.append(MARKS[name] ? icon(MARKS[name]) : icon("plug"), el("span", "cut", title));
+		chip.onclick = () => { chip.ariaPressed = String(chip.ariaPressed !== "true"); };
+		return chip;
+	}));
+}
 fields.mac.onclick = () => { fields.mac.ariaChecked = String(fields.mac.ariaChecked !== "true"); };
 let editing, repository;
 export function refreshProjectModels(model = fields.defaultModel.value) {
@@ -137,6 +154,7 @@ function edit(project, name = project?.name ?? "", settings = project) {
 	$("archive").hidden = !project || !!project.owner;
 	fields.name.value = name;
 	refreshProjectModels(settings?.defaultModel ?? "");
+	fillConnections(settings?.suggested);
 	fields.machine.value = settings?.machine ?? defaultMachine;
 	fields.mac.ariaChecked = String(!!settings?.mac);
 	selectRepo(project ?? {});
@@ -169,12 +187,17 @@ async function saveProject(project, data) {
 		if (!state.me.mac) delete data.mac;
 		const saved = await api(project ? "PUT" : "POST", project ? `/projects/${project.id}` : "/projects", data);
 		const modelChanged = project?.defaultModel !== saved.defaultModel;
-		if (project) Object.assign(project, { defaultModel: undefined, machine: undefined, mac: undefined }, saved);
+		if (project) Object.assign(project, { defaultModel: undefined, machine: undefined, mac: undefined, suggested: undefined }, saved);
 		else state.projects.push(saved);
 		projectHooks.updated(project ?? saved, modelChanged);
 		if (dialog.open && editing === project) {
 			dialog.close();
-			if (!library.open && !project) return projectHooks.fresh(saved.id, changing);
+			// A new project opens ready to work in, with what it still needs connected.
+			if (!project) {
+				const carry = changing && !library.open;
+				library.close();
+				return projectHooks.fresh(saved.id, carry);
+			}
 		}
 		if (library.open && browsing === project) showProjects(saved.archived ? null : project ?? saved);
 	} catch (error) {

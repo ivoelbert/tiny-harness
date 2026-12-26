@@ -36,6 +36,8 @@ export type OAuthRecord = {
 	// What the server said about its authorization server when the sign-in started. The code is exchanged
 	// only there, and so is a refresh token.
 	discovery?: OAuthDiscoveryState;
+	// The server answered without a credential, so there is nothing to sign in to.
+	open?: true;
 	// A sign-in the owner started and has not finished.
 	pending?: { state: string; verifier?: string; createdAt: number };
 };
@@ -191,13 +193,14 @@ export const guardedFetch: FetchLike = async (input, init) => {
 
 // Asks the server, without any credential, how it wants to be signed in to. A server that requires OAuth
 // answers 401 and names its metadata document and the scope it needs.
-export async function challengeOf(serverUrl: string): Promise<{ resourceMetadataUrl?: URL; scope?: string }> {
+export async function challengeOf(serverUrl: string): Promise<{ resourceMetadataUrl?: URL; scope?: string; open?: true }> {
 	try {
 		const response = await guardedFetch(serverUrl, {
 			method: "POST",
 			headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
 			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
 		});
+		if (response.ok) return { open: true };
 		if (response.status !== 401) return {};
 		const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response);
 		return { ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}), ...(scope ? { scope } : {}) };

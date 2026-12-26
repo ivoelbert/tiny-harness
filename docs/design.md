@@ -35,6 +35,8 @@ These are the places where the system shows its character. Keep them, and keep t
 - **A running turn is one shape changing.** It goes from triangle to square to circle and back, next to what the agent is doing and a timer. The marks by the title, in the list, and beside the timer share one clock (`.morph`). The polygons are generated with matching points so they melt into each other; regenerate them rather than editing them by hand.
 - **Effort is a stair of five steps**, lit up to the one chosen, with the chosen step in red.
 - **The welcome is a small poster** of the three shapes on a bar. It composes itself once when it appears.
+- **The welcome says what is missing, once, in one card** (`#ready`, `ReadyCard`): the plan, GitHub, and the services the project uses, with how many are done. The next one to connect is the red button and the others are plain. What a session can’t do without has no “Not now”. Put away, the card becomes a chip in the composer, so it can be found again and never nags.
+- **An invitation is in front until it is answered**: a card on the welcome, a row over the sessions, and a dot on the button that opens the sidebar on a phone. Its link opens the sign-in page with the project’s name as the headline.
 - **Sign-in is half poster**: the shapes at large scale, cut by the edge of the page.
 - **What the agent did is one quiet line of words.** Open it, and a shape heads each step: a black square is a command, a blue circle a call to a service, a yellow triangle a thread, and a red square a step that failed.
 
@@ -113,6 +115,8 @@ Every session is listed in its project, in the order they started, whoever start
 
 - **Sharing shows only where it means something**: in a project with other people. Alone in a project, nobody sees the words.
 - **Private is the default and the switch is in plain sight.** Share sits in a session's header, with what it means under the switch. A schedule has the same switch on its card, in its sheet and in its form.
+- **An invitation is asked once.** Choosing an account on an invitation’s sign-in page is the yes. Inside the app, the dialog says what people in a project share before they join.
+- **People keeps who is still invited** in the same list, with an outlined initial, their link and a way to take it back.
 - **What only the owner can do is left out for others**, not greyed out. A card that waits for the owner says who can answer it.
 
 ## Motion
@@ -130,8 +134,10 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
 - `public/app.js` ties the page together: sign-in, the account, the session list, and the composer. The other modules each own one part:
   - `transcript.js` draws a session's events, with `markdown.js` for replies, `message.js` for what people sent, and `code.js` for the colors in code.
   - `schedules.js` draws the calendar, a schedule and its runs, and the card of a proposed schedule.
-  - `connections.js` holds MCP servers, and those a project suggests.
-  - `people.js` holds who is in a project.
+  - `connections.js` holds MCP servers, and those a project uses.
+  - `ready.js` holds the card of what a new session still needs.
+  - `join.js` holds invitations, on the sign-in page and in the app.
+  - `people.js` holds who is in a project and who is invited.
   - `plans.js` connects AI providers and shows each plan’s usage.
   - `settings.js` holds Settings, and `microphones.js` the microphone chosen there.
   - `ui.js` has the small shared pieces.

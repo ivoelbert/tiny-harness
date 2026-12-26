@@ -5,14 +5,14 @@ import { auth } from "@modelcontextprotocol/client";
 import { CATALOG, catalogEntry, ready, type CatalogEntry, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
-import { builderKey, builderName, connectionRegistry, startingPoint, type Project, type NewSession, type Setup, type Suggestion } from "./projects";
+import { builderKey, builderName, connectionRegistry, declarable, startingPoint, type Project, type NewSession, type Setup, type Suggestion } from "./projects";
 import { PROVIDERS, LEGACY_MODEL, enabled, planFor, plansFor, type Preferences, type Provider } from "./providers";
 import { privateHome } from "./runner";
 import { describe, nextAfter, occurrences, PAST_DATE, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
 import type { SecretChange, SecretInfo, SecretProposal, StoredSecret } from "./secrets";
 import type { Connections } from "./session";
-import { SESSION_MS, randomToken, sha256, type Identity } from "./signin";
-import { sharedSessions, type Person, type SharedSession } from "./sharing";
+import { SESSION_MS, addressOf, randomToken, sha256, type Identity } from "./signin";
+import { sharedSessions, type Member, type Person, type SharedSession } from "./sharing";
 import type { NewThread, ThreadMessage } from "./threads";
 import { TITLE_LENGTH } from "./title";
 import { seal, unseal } from "./vault";
@@ -161,6 +161,12 @@ export class Registry extends DurableObject<Env> {
 				created_at INTEGER NOT NULL
 			)`,
 		);
+		// GitHub was once connected in each project by itself. Projects from then keep exactly the access they had.
+		if (!ctx.storage.kv.get("githubChoices")) {
+			for (const { id } of this.sql.exec<{ id: string }>("SELECT id FROM projects").toArray()) ctx.storage.kv.put("github:" + id, "before");
+			for (const [key] of ctx.storage.kv.list({ prefix: "left:" })) ctx.storage.kv.put("github:" + key.slice(5), "before");
+			ctx.storage.kv.put("githubChoices", true);
+		}
 	}
 
 	// ---- The account ----
@@ -390,8 +396,7 @@ export class Registry extends DurableObject<Env> {
 		return this.sql.exec<{ settings: string }>("SELECT settings FROM projects ORDER BY rowid").toArray().map((row) => {
 			// Only projects that already opted into GitHub keep authenticated checkout on upgrade.
 			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, mac, suggested, members, owner } = JSON.parse(row.settings);
-			// A service that became built-in has its own Connect button, so an earlier suggestion of it is over.
-			const offered = (suggested as Suggestion[] | undefined)?.filter((item) => !catalogEntry(item.name));
+			const offered = (suggested as Suggestion[] | undefined)?.filter(declarable);
 			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, mac, ...(offered?.length && { suggested: offered }), ...(members?.length && { members }), ...(owner && { owner }) };
 		});
 	}
@@ -525,18 +530,29 @@ export class Registry extends DurableObject<Env> {
 		await Promise.allSettled([...running.map(s => this.env.SESSION.getByName(s.id).stop()), ...shared.map(s => this.env.SESSION.getByName(s.id).dropGuests())]);
 	}
 
-	async addMember(user: string, id: string, email: string): Promise<Project | { error: string }> {
+	async invite(user: string, id: string, email: unknown): Promise<{ id: string } | { error: string }> {
 		const project = this.projects().find(p => p.id === id && !p.owner && !p.archived);
-		if (!project) return { error: "Only the project’s owner can add people." };
-		const member = await this.env.ACCOUNTS.getByName("main").personOf(email);
-		if (!member) return { error: "Nobody signed in to tiny-harness with that address. Invite them first and ask them to sign in once." };
-		if (member.id === user) return { error: "You’re already in this project." };
-		const name = (await this.env.REGISTRY.getByName(member.id).profile())?.name || member.email;
-		const members = this.projects().find(p => p.id === id)?.members ?? [];
-		if (members.length >= 50) return { error: "A project can have up to 50 members." };
-		this.storeProject({ ...this.projects().find(p => p.id === id)!, vault: this.projectVault(id), members: [...members.filter(m => m.id !== member.id), { ...member, name }] });
-		await this.publishProject(user, id);
-		return this.projects().find(p => p.id === id)!;
+		if (!project) return { error: "Only the project’s owner can invite people." };
+		if (project.members?.some(m => m.email === addressOf(email))) return { error: "This person is already in the project." };
+		if ((project.members?.length ?? 0) >= 50) return { error: "A project can have up to 50 members." };
+		return this.env.ACCOUNTS.getByName("main").inviteToProject(user, id, email);
+	}
+
+	// What an invitation says about its project, asked of the owner's registry.
+	invitedTo(id: string): { project: string; by: string } | undefined {
+		const project = this.projects().find(p => p.id === id && !p.owner && !p.archived);
+		return project && { project: project.name, by: this.profile()?.name ?? "The owner" };
+	}
+
+	// Asked by an invited person's own request, once their address matched the invitation.
+	async addMember(host: string, id: string, member: Member): Promise<{ joined: true } | { error: string }> {
+		const project = this.projects().find(p => p.id === id && !p.owner && !p.archived);
+		if (!project || member.id === host) return { error: "This invitation has ended." };
+		const members = project.members ?? [];
+		if (members.length >= 50) return { error: "This project is full. Ask its owner to make room." };
+		this.storeProject({ ...project, vault: this.projectVault(id), members: [...members.filter(m => m.id !== member.id), member] });
+		await this.publishProject(host, id);
+		return { joined: true };
 	}
 
 	// The owner removes someone, or a member leaves. Access ends here, before the member's copy is touched.
@@ -841,7 +857,7 @@ export class Registry extends DurableObject<Env> {
 		if (!project) return { error: "Restore the project to fork this session." };
 		const { provider, error } = await this.requirePlan(user, model);
 		if (!provider) return { error };
-		const connections = await this.env.REGISTRY.getByName(connectionRegistry(user, project.id)).mcpUsable({});
+		const connections = await this.usableIn(user, project.id, {});
 		const id = crypto.randomUUID();
 		const name = this.profile()?.name ?? "Owner";
 		try {
@@ -1312,7 +1328,7 @@ export class Registry extends DurableObject<Env> {
 				return run;
 			}
 			// Which connections are usable does not depend on the deployment's OAuth apps, so none are passed.
-			const connections = projectId ? await this.env.REGISTRY.getByName(connectionRegistry(user, projectId)).mcpUsable({}) : undefined;
+			const connections = projectId ? await this.usableIn(user, projectId, {}) : undefined;
 			if (epoch !== this.ctx.storage.kv.get("accessEpoch")) {
 				failed("This account lost access.", null);
 				return run;
@@ -1381,9 +1397,69 @@ export class Registry extends DurableObject<Env> {
 
 	// ---- MCP servers ----
 
+	// Everything below is one registry's own servers. A project's are in a registry of their own, except GitHub, which
+	// is the person's one connection, so ask the account's registry what a project has.
+	async connectionsIn(user: string, scope: string | undefined, apps: OAuthApps): Promise<McpServerInfo[]> {
+		if (!scope) return this.mcpList(apps);
+		const [theirs, source] = await Promise.all([this.env.REGISTRY.getByName(connectionRegistry(user, scope)).mcpList(apps), this.githubSource(user, scope)]);
+		const connected = await this.signedInTo("github");
+		return Promise.all(theirs.map(async (server) => {
+			if (server.name !== "github" || source === "project") return server.name === "github" ? { ...server, account: "separate" as const } : server;
+			const mine = (await this.mcpList(apps)).find(({ name }) => name === "github")!;
+			return { ...mine, account: connected ? "connected" as const : null, oauth: source ? mine.oauth : { signedIn: false, issuer: null } };
+		}));
+	}
+
 	// The servers a session can use: the user's own, and the built-in ones the user connected.
-	async mcpUsable(apps: OAuthApps): Promise<string[]> {
-		return (await this.mcpList(apps)).filter((server) => (!server.builtin && !server.requiresOAuth) || server.oauth.signedIn).map((server) => server.name);
+	async usableIn(user: string, scope: string | undefined, apps: OAuthApps): Promise<string[]> {
+		return (await this.connectionsIn(user, scope, apps)).filter((server) => (!server.builtin && !server.requiresOAuth) || server.oauth.signedIn).map((server) => server.name);
+	}
+
+	async signedInTo(name: string): Promise<boolean> {
+		return Boolean((await this.oauthLoad(name, {}))?.record.tokens);
+	}
+
+	// ---- GitHub, the person's one connection ----
+
+	// Where a project's GitHub access comes from, or undefined when it has none. A project says yes unless the person
+	// switched GitHub off there. "before" and "separate" are projects with a sign-in of their own.
+	async githubSource(user: string, project: string): Promise<"account" | "project" | undefined> {
+		const kv = this.ctx.storage.kv, key = "github:" + project;
+		const choice = kv.get<boolean | "before" | "separate">(key) ?? true;
+		if (typeof choice === "boolean") return choice && await this.signedInTo("github") ? "account" : undefined;
+		const old = this.env.REGISTRY.getByName(connectionRegistry(user, project));
+		const settle = async (use: boolean | "separate") => {
+			// The person may have answered for themselves in the meantime.
+			if (kv.get(key) !== choice) return false;
+			kv.put(key, use);
+			if (use === true) await old.mcpRemove("github");
+			return true;
+		};
+		if (!await old.signedInTo("github")) return await settle(false) ? undefined : this.githubSource(user, project);
+		if (choice === "before" && await this.signedInTo("github")) {
+			const [mine, theirs] = await Promise.all([this.githubLogin(), old.githubLogin()]);
+			// Without both answers the project keeps working as it did, and is asked again next time.
+			if (mine && theirs && !await settle(mine === theirs ? true : "separate")) return this.githubSource(user, project);
+			if (mine && mine === theirs) return "account";
+		}
+		return "project";
+	}
+
+	// Who this registry's GitHub connection signs in as.
+	async githubLogin(): Promise<number | undefined> {
+		const token = await this.oauthToken("github", {});
+		const response = token && await fetch("https://api.github.com/user", {
+			headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "tiny-harness" }, redirect: "manual", signal: AbortSignal.timeout(5000),
+		}).catch(() => undefined);
+		const id = response && response.ok && (await response.json<{ id?: unknown }>().catch(() => null))?.id;
+		return typeof id === "number" ? id : undefined;
+	}
+
+	// Whether sessions in a project may use GitHub. Either answer retires a sign-in the project had of its own.
+	async useGithub(user: string, project: string, use: boolean): Promise<void> {
+		const before = typeof this.ctx.storage.kv.get("github:" + project) === "string";
+		this.ctx.storage.kv.put("github:" + project, use);
+		if (before) await this.env.REGISTRY.getByName(connectionRegistry(user, project)).mcpRemove("github");
 	}
 
 	// The built-in servers, whether or not anyone connected them, then the user's own servers by name.
@@ -1391,7 +1467,8 @@ export class Registry extends DurableObject<Env> {
 		const rows = this.sql.exec<McpRow>("SELECT name, title, url, header_names, tools, requires_oauth FROM mcp_servers ORDER BY name").toArray();
 		const stored = await Promise.all(
 			rows.map(async (row) => {
-				const tokens = (await this.oauthLoad(row.name, apps))?.record.tokens;
+				const record = (await this.oauthLoad(row.name, apps))?.record;
+				const tokens = record?.tokens;
 				return {
 					name: row.name,
 					title: row.title ?? row.name,
@@ -1399,7 +1476,7 @@ export class Registry extends DurableObject<Env> {
 					url: row.url,
 					headerNames: JSON.parse(row.header_names) as string[],
 					tools: row.tools === null ? null : (JSON.parse(row.tools) as string[]),
-					oauth: { signedIn: Boolean(tokens), issuer: tokens?.issuer ?? null },
+					oauth: { signedIn: Boolean(tokens), issuer: tokens?.issuer ?? null, ...(record?.open && { open: true as const }) },
 				};
 			}),
 		);
@@ -1455,7 +1532,7 @@ export class Registry extends DurableObject<Env> {
 	// `origin` is the harness's own public address, where the provider sends the browser back to.
 	// `native` is set when the Mac app
 	// started the sign-in, so its state sends the provider's answer on to the app (newState() in oauth.ts).
-	async oauthStart(name: string, origin: string, apps: OAuthApps, native = false): Promise<{ url: string } | { error: string }> {
+	async oauthStart(name: string, origin: string, apps: OAuthApps, native = false): Promise<{ url: string } | { error: string; open?: true }> {
 		return this.exclusive(name, async () => {
 			const entry = catalogEntry(name);
 			if (entry && !this.replaced(entry)) {
@@ -1477,10 +1554,12 @@ export class Registry extends DurableObject<Env> {
 			const provider = new StoredProvider(name, record, { app: loaded.app, interactive: true, native });
 			try {
 				const challenge = await challengeOf(loaded.url);
+				if (challenge.open) record.open = true;
+				else delete record.open;
 				const scope = loaded.scope ?? challenge.scope;
 				await auth(provider, { serverUrl: loaded.url, fetchFn: guardedFetch, ...(scope ? { scope } : {}), ...(challenge.resourceMetadataUrl ? { resourceMetadataUrl: challenge.resourceMetadataUrl } : {}) });
 			} catch (error) {
-				return { error: `The sign-in could not start: ${describeFailure(error)}.` };
+				return { error: `The sign-in could not start: ${describeFailure(error)}.`, ...(record.open && { open: true as const }) };
 			} finally {
 				await this.oauthSave(name, record);
 			}

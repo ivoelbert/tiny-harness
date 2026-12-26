@@ -206,6 +206,10 @@ struct WelcomeView: View {
 
 	var body: some View {
 		let project = app.projects.first { $0.id == session.projectId }
+		let invitations = project == nil ? app.me?.invitations ?? [] : []
+		// The whole list shows while anything on it waits, so what is done stays in sight.
+		let ready = app.waiting(for: session).isEmpty ? [] : app.readySteps(for: session)
+		let size = Th.phone ? 0.72 : ready.count > 1 ? 0.8 : 1.0
 		VStack(alignment: .leading, spacing: 0) {
 			ZStack(alignment: .topLeading) {
 				Circle().fill(Th.blue).frame(width: 116, height: 116)
@@ -221,10 +225,11 @@ struct WelcomeView: View {
 					.animation(Th.easeOut(0.7).delay(0.2), value: composed)
 			}
 			.frame(width: 264, height: 132, alignment: .topLeading)
-			// A phone's poster is smaller, as the page's is when it is narrow, and so is its heading.
-			.scaleEffect(Th.phone ? 0.72 : 1, anchor: .topLeading)
-			.frame(width: 264 * (Th.phone ? 0.72 : 1), height: 132 * (Th.phone ? 0.72 : 1), alignment: .topLeading)
-			.padding(.bottom, 36)
+			// A phone's poster is smaller, as the page's is when it is narrow, and so is its heading. A list of what to
+			// connect takes some of the poster's room too, so it fits in the window.
+			.scaleEffect(size, anchor: .topLeading)
+			.frame(width: 264 * size, height: 132 * size, alignment: .topLeading)
+			.padding(.bottom, ready.count > 1 ? 24 : 36)
 			.accessibilityHidden(true)
 
 			Headline(text: project?.name ?? "what should we work on?", size: Th.phone ? 34 : 46, tracking: -0.04)
@@ -252,13 +257,12 @@ struct WelcomeView: View {
 				Text("This project is archived. Restore it to start sessions here.").font(.ui(13)).foregroundStyle(Th.ink2).padding(.top, 4)
 			} else if session.planUnavailable && !session.models.isEmpty {
 				Text("\(session.modelName) is no longer available. Choose another model to send this draft.").font(.ui(13)).foregroundStyle(Th.ink2).padding(.top, 4)
-			} else if let plan = session.plan, !session.connected {
-				// Offer the whole list on first use, but take a deliberate model choice straight to its own plan.
-				let choosing = session.id == nil && app.plans.count > 1 && app.connectedPlans.isEmpty && !session.hasDraft && !session.choseModel && project?.defaultModel != session.model
-				ConnectCard(plan: choosing ? nil : plan).padding(.top, repo ? 0 : 16)
+			} else {
+				ForEach(invitations) { InvitationCard(invitation: $0, first: $0 == invitations.first).padding(.top, $0 == invitations.first ? 16 : 8) }
+				if !ready.isEmpty { ReadyCard(session: session, steps: ready).padding(.top, repo ? 0 : 16) }
 			}
 		}
-		.padding(.top, Th.phone ? 12 : 72).padding(.bottom, 24)
+		.padding(.top, Th.phone ? 12 : ready.count > 1 ? 8 : 72).padding(.bottom, 24)
 		.onAppear { composed = true }
 	}
 }
@@ -266,29 +270,5 @@ struct WelcomeView: View {
 private extension View {
 	func compose(_ composed: Bool, from: CGSize, delay: Double) -> some View {
 		opacity(composed ? 1 : 0).offset(composed ? .zero : from).animation(Th.easeOut(0.7).delay(delay), value: composed)
-	}
-}
-
-// A new session can connect the selected model's plan without losing the draft.
-private struct ConnectCard: View {
-	@Environment(AppModel.self) private var app
-	let plan: Plan?
-
-	var body: some View {
-		let name = plan.map { app.planName($0) } ?? "a plan"
-		let ended = plan.flatMap { app.me?[$0]?.state } == "ended"
-		let action = ended ? "Reconnect" : "Connect"
-		HStack(spacing: 14) {
-			Icon(name: "spark").foregroundStyle(Th.white).frame(width: 36, height: 36).background(Th.red, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
-			VStack(alignment: .leading, spacing: 2) {
-				Text("\(action) \(name)").font(.ui(14, .semibold))
-				Text(ended ? "Your connection ended. Sign in again to keep working." : "Use your own plan to run sessions on all your devices.")
-					.font(.ui(12.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
-			}
-			Spacer(minLength: 0)
-			Button(action) { if let plan { app.sheet = .plan(plan) } else { app.showSettings(.plans) } }.buttonStyle(.paper(.act))
-		}
-		.padding(16).card()
-		.accessibilityIdentifier("connect-card")
 	}
 }

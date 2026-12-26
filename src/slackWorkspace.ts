@@ -5,7 +5,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { appsOf } from "./catalog";
 import { chartLink } from "./chart";
-import { connectionRegistry, type Project } from "./projects";
+import { type Project } from "./projects";
 import { LEGACY_MODEL, type Preferences } from "./providers";
 import type { SessionInfo } from "./registry";
 import type { PostedChart } from "./session";
@@ -456,7 +456,7 @@ export class Slack extends DurableObject<Env> {
 			}
 			const slackThread = `https://app.slack.com/client/${current.id}/${channel}/thread/${channel}-${root}`;
 			if (!session) {
-				const connections = await this.env.REGISTRY.getByName(connectionRegistry(user, project.id)).mcpUsable(appsOf(this.env));
+				const connections = await registry.usableIn(user, project.id, appsOf(this.env));
 				if (!active()) return;
 				const created = await registry.create({ projectId: project.id, connections, ...choice }, { slackThread, title: fallbackTitle(request.text), shared: !dm });
 				if (!created) return done();
