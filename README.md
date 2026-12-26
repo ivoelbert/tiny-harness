@@ -40,6 +40,8 @@ The fork starts its own project machine when you send a message. Queued messages
 
 New sessions default to **2 vCPUs and 8 GiB of memory** (Standard 3). Choose a different **Machine size** in project settings for new sessions and their threads. Larger machines cost more.
 
+**To install a tool in every new session, ask the agent**, for example “This project needs Bun”. [How project tools work](#project-tools).
+
 Ask Claude, Codex or Gemini to build an app in Xcode or open it in Simulator. If the deployment owner has configured cloud Macs, the agent can ask for project access in the conversation. Choose **Enable and continue** on the Mac access card, or turn on **Allow a cloud Mac** in project settings ahead of time. A **Mac** button appears when the agent starts the Mac. Open its desktop from the web, Mac or iPhone. **Stop Mac** deletes it immediately. Closing the desktop leaves it available for five idle minutes. [Setup and limits](docs/mac.md).
 
 **GitHub is one connection for your account.** Connect it once and it works in every project. To keep a project’s sessions from pushing or opening pull requests, switch GitHub off in the project’s **Connections**, or in a single session. Projects from before this change keep the access they had: those where GitHub wasn’t connected stay without it until you switch it on, and those signed in as a different GitHub user keep that sign-in.
@@ -60,6 +62,7 @@ Until they answer, the invitation stays in **People**, where you can copy its li
 | Connect their own plan, GitHub, Slack and services, and choose their own default model | Yes | Yes |
 | Share a temporary secret with one of their own sessions | Yes | Yes |
 | Change the project’s name, repository, branch, connections, machine size and cloud Mac access | No | Yes |
+| Add and remove project tools | No | Yes |
 | Add, replace or delete project secrets, and choose Slack channels | No | Yes |
 | Invite and remove people, and change roles | No | Yes |
 
@@ -94,6 +97,22 @@ Choose the access each task needs. For example, a team can investigate a failing
 [Amp’s GitHub integration](https://ampcode.com/docs/integrations/github) also lets an agent act across the repositories its connection can reach. Amp uses a GitHub App with a choice of all or selected repositories and gives Git and `gh` short-lived tokens. The current tiny-harness OAuth connection lacks that installation-level repository selector.
 
 [Amp’s secret handling](https://ampcode.com/docs/orbs/handling-secrets) and tiny-harness both let project code read secret values and mask them in shell output. Amp supports temporary OIDC identities and writes configured secrets to a private environment file in the orb. Here the harness passes values directly to eligible shell commands. A temporary value limits how long the harness supplies it. The issuing service controls when the credential itself expires.
+
+## Project tools
+
+Every machine starts with the same tools, such as Node, Git and Python. When a project needs another, such as Bun or Postgres, ask the agent for it. The agent can also offer one after installing it for a task.
+
+1. The agent installs the tool in its own session and writes a script that does the same.
+2. The harness runs that script on a clean machine and checks the tool in a new shell. If either fails, the agent gets the output and no card appears.
+3. The card shows the version, the whole script and the check. Choose **Add to project** or **Dismiss**.
+
+The harness then prepares a machine with the tool in the background. New sessions, schedules and Slack threads in the project start from it, for everyone in the project. Sessions that already exist keep what they have.
+
+**Tools** in project settings lists what is installed, with each script. Remove one there. To change a version, ask the agent, and answer the new card. A project can have up to 20 tools, and all of them together have eight minutes to install. Schedules, Slack sessions and threads use the project’s tools but can’t propose one.
+
+**A tool never stops a session from starting.** While a machine is being prepared, or if a tool can no longer be installed, sessions start without it and the agent knows which one is missing. It can run `tiny tools install` when the task needs it. The list then says **Couldn’t install** with the reason, and the harness tries again after six hours.
+
+Scripts run without project secrets or connections, and can’t depend on the repository. For packages the repository itself declares, such as `node_modules`, let the agent install them in the session.
 
 ## Project secrets
 
@@ -154,6 +173,7 @@ tiny mac run 'xcodebuild -version'
 tiny threads --help
 tiny sessions search 'snapshot cleanup'
 tiny secrets list
+tiny tools list
 tiny schedules list
 tiny connect list
 tiny mcp list
@@ -191,6 +211,8 @@ The agent runs arbitrary commands with open internet access. The Worker keeps pl
 - **Cloud Mac**: interactive sessions, scheduled runs and their threads can each start a separately billed Mac in their original, opted-in project. Slack sessions cannot. Namespace receives the synced files. The Worker verifies the guest's restricted permissions before syncing and keeps the Namespace token out of both machines and the desktop viewer. Don't put secrets in synced files or sign in on the remote desktop.
 
 - **Project secrets** (`src/secrets.ts`): the Worker derives a key per account and project from `MCP_KEY` with HKDF-SHA-256 and encrypts each value with AES-256-GCM, authenticating its name and version. The registry stores project ciphertext and metadata. Temporary values are also bound to the session ID and stored encrypted in the Session until sleep. The settings API never returns a value. The Session checks the project and version for each command and passes values as environment variables only to that command.
+
+- **Project tools** (`src/tools.ts`): the agent can only propose an install script. An admin sees the whole script on the card, and nothing is added until they approve it. The approved text is the text that runs, but a script can download other code, so read where it downloads from. The script runs as root with internet access, on a machine without project secrets or connections. What it installs is then part of every later session in the project, including coworkers’, and can use whatever that session can.
 
 - **Claude Code** runs unmodified in `Dockerfile.claude`. The stock CLI handles authentication, storage, refresh and inference. The Worker passes through a temporary ttyd terminal, checks CLI status locally by exit code and stores a private snapshot ID. It has no Claude token store, OAuth exchange or model gateway. Restricted mode on turns and titles confines file mentions, and turns allow only the current workspace MCP tool. See the [transition notes](docs/claude.md) for trust boundaries and operator responsibilities.
 - **GitHub**: `gh` and `git` in the container talk to `github.com`, `api.github.com` and `uploads.github.com` as usual, and the Worker intercepts that HTTPS (`GitHubEgress`). When the project and the session may use the person's GitHub connection, the handler adds its token and forwards the request to the same host; otherwise it forwards it with no credential. The container holds only a placeholder `GH_TOKEN`, and it trusts the certificate authority Cloudflare makes for each container to sign that intercepted HTTPS. Redirects go back to the container, so the token never reaches another host. GitHub is not offered as an MCP server: `gh` reaches the whole API, and the sign-in only borrows the OAuth setup of GitHub's MCP server.
@@ -408,6 +430,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `POST /api/projects/<id>/members`, `PUT /api/projects/<id>/members/<member>`, `DELETE /api/projects/<id>/members/<member>` | Admins only: invite someone by `email` with a `role`, which is `developer` unless given, change a member’s `role`, or remove a member by ID. A member can delete their own ID to leave |
 | `DELETE /api/projects/<id>/invites/<invite>` | Owner only: take back an invitation |
 | `GET /api/projects/<id>/secrets`, `POST /api/projects/<id>/secrets` | List names and versions, save or delete a secret, or answer a request with `action: "ephemeral"` or `"dismiss"`. Supply the version you saw, or `null` to create. |
+| `GET /api/projects/<id>/tools`, `DELETE /api/projects/<id>/tools/<tool>` | List the project’s tools with their scripts and a `state` of `ready`, `preparing` or `failed`, or remove one (admins only). Projects themselves name only each tool’s `name` and `version` |
 | `GET /api/repositories?page=1` | List your GitHub repositories. Add `&q=<name>` to search public repositories instead |
 | `GET /api/sessions`, `POST /api/sessions` | List sessions, or create one with an optional `projectId`. Supply `connections` to choose a subset of the project's services. The list leaves out the sessions of scheduled runs unless you add `?runs=1`. `?shared=1` lists coworkers’ shared sessions instead, each with its `owner` |
 | `GET /api/sessions/<id>`, `DELETE /api/sessions/<id>` | A session's state; delete it with its container |
@@ -418,6 +441,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `DELETE /api/sessions/<id>/queue/<message>` | Remove a queued message by its `harness.queued` event's `id` |
 | `POST /api/sessions/<id>/stop` | Stop the running turn or wait and cancel pending messages |
 | `POST /api/sessions/<id>/connection` | Answer a pending connection card with its `request` and `action` of `use` or `dismiss`. The server checks connection status and scope before granting access |
+| `POST /api/sessions/<id>/tool` | Answer a `harness.tool` card with its `request` and an `action` of `add` or `dismiss`. Adding takes a project admin. Answers 409 when the card is no longer waiting |
 | `POST /api/sessions/<id>/mac/access` | Answer a `harness.mac_request` with its `request` and an `action` of `enable` or `dismiss`. Enabling grants project access. With `resume: true`, the agent can continue and start a Mac. |
 | `DELETE /api/sessions/<id>/mac` | Stop the cloud Mac independently of the turn |
 | `POST /api/sessions/<id>/mac/desktop`, `GET /api/sessions/<id>/mac/socket`, `POST /api/sessions/<id>/mac/heartbeat` | Connect to the running Mac, proxy its WebSocket and keep it awake while visible |

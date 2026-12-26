@@ -25,7 +25,7 @@ enum Launch {
 
 	// Where the demo starts, so any state can be looked at without clicking to it: TH_DEMO_PLACE is schedules,
 	// projects, project, or joined, and TH_DEMO_SHEET is plans, claude, gemini, codex, preferences, settings, connections, billing, invitations, project-connections,
-	// channels, picker, people, join, shared-schedule, secrets, new-secret, project, new-project, schedule, or new-schedule.
+	// channels, picker, people, join, shared-schedule, secrets, new-secret, tools, project, new-project, schedule, or new-schedule.
 	static func arrange(_ app: AppModel) {
 		#if DEBUG
 		let env = ProcessInfo.processInfo.environment
@@ -52,6 +52,7 @@ enum Launch {
 		case "channels": if let project { app.sheet = .channels(project) }
 		case "picker": if let project { app.sheet = .channels(project, team: "T1") }
 		case "secrets": if let project { app.sheet = .secrets(project) }
+		case "tools": if let project { app.sheet = .tools(project) }
 		case "people": if let project { app.sheet = .people(project) }
 		case "join": app.sheet = app.me?.invitations.first.map(Sheet.join)
 		case "shared-schedule": app.sheet = .schedule("sch-max")

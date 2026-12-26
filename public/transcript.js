@@ -10,6 +10,7 @@ import { connectionCard, settleConnection, sessionServers, titleOf, MARKS } from
 import { showProposal, settleProposal } from "./schedules.js";
 import { secretCard, settleSecret } from "./secrets.js";
 import { macRequestCard, settleMacRequest } from "./projects.js";
+import { toolCard, settleTool } from "./tools.js";
 
 // What the rest of the page does when the transcript learns something; app.js sets them.
 export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {}, threads: () => {}, openThread: () => {}, fork: () => {} };
@@ -760,6 +761,14 @@ export function show(event, live) {
 		}
 		case "harness.mac_answer":
 			settleMacRequest(current, event, live);
+			break;
+		case "harness.tool": {
+			const card = toolCard(current, event);
+			if (card) append(current.log, card);
+			break;
+		}
+		case "harness.tool_answer":
+			settleTool(current, event, live);
 			break;
 		case "harness.title":
 			hooks.title(event.title);

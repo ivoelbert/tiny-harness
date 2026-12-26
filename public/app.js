@@ -13,6 +13,7 @@ import { openSettings } from "./settings.js";
 import { openPlan, openPlans, planHooks, renderPlan, renderPlans } from "./plans.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { openChannels } from "./channels.js";
+import { refreshToolCards } from "./tools.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
 import { peopleHooks } from "./people.js";
 import { scheduleHooks, setSchedules, openCalendar, calendarPath, originMark, workMark, personMark, originText, runTime, timezone, refreshScheduleModels } from "./schedules.js";
@@ -1434,6 +1435,7 @@ function renderModelMenu() {
 	const host = hostOf();
 	const hidden = current.id ? (!selected && !host) || !!archivedBy(listed(current.id)) : !!project?.archived || (!models.length && !hasDraft(current));
 	refreshMacRequests();
+	refreshToolCards();
 	voice.available(!hidden && providers().some(connected));
 	if ($("composer").hidden !== hidden) {
 		$("composer").hidden = hidden;

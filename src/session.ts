@@ -7,7 +7,7 @@ import { DurableObject } from "cloudflare:workers";
 import { capabilities, connectionTarget, type ConnectionRequest, type Target } from "./connect";
 import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
 import { history, indexConversation, match } from "./conversations";
-import { GITHUB_HOSTS, MAC_HOST, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST } from "./egress";
+import { GITHUB_HOSTS, MAC_HOST, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST, TOOLS_HOST } from "./egress";
 import { LineReader, shellCall, shellResult, turnOutput, type Line } from "./events";
 import { Media, references, turnBytes } from "./media";
 import { MCP_HOST } from "./mcp";
@@ -24,6 +24,7 @@ import { privateHome } from "./runner";
 import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal, type StoredSecret } from "./secrets";
 import { accessTo, type Person } from "./sharing";
 import { replyOf, type ThreadReply } from "./threads";
+import { INSTALL_TOOL, LIST_INSTALLED, TOOLS_MS, labelOf, recipe, sameTool, toolsPrompt, type Tool, type ToolCard, type ToolProposal, type ToolState } from "./tools";
 
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
 // `by` is set when someone else in the project wrote it, never for the session's owner.
@@ -42,9 +43,14 @@ export type Origin = "schedule" | "thread";
 
 // Builders share the container image with sessions, but have their own machines, no session owner,
 // and no entry in the registry's session list. They never run an agent or restore a user's disk.
-type Source = Pick<Project, "id" | "repo" | "accountCheckout" | "machine">;
+type Source = Pick<Project, "id" | "repo" | "accountCheckout" | "machine" | "tools">;
 type Build = { user: string; source: Source; image: string; at: number };
-type Base = { snapshot: string; image: string; at: number; machine: keyof typeof MACHINES };
+// `tools` are the ones on the disk and `broken` those that failed to install, by ID. A disk kept from before a tool
+// broke has it in both. `triedAt` is when a build last tried to replace it.
+type Base = { snapshot: string; image: string; at: number; machine: keyof typeof MACHINES; tools?: string[]; broken?: Record<string, string>; triedAt?: number };
+// A clean machine trying a proposed tool with the others in its project. The last one is the proposed one.
+type ToolRun = { user: string; session: string; request: string; machine: keyof typeof MACHINES; tools: Tool[] };
+type ToolTest = ToolCard & { at: number; turn: number; error?: string; passed?: true };
 type BaseRequest = { maintenance?: boolean; failed?: string };
 const DAY_MS = 86_400_000;
 type ForkPoint = { turn: number; seq: number; disk: string; until: number };
@@ -53,8 +59,12 @@ export type Guest = Person & { owner: Person; provider: Provider; setup: { scope
 type HistoryRow = { seq: number; at: number; json: string };
 
 export function projectBase(env: Env, user: string, source: Source, options?: BaseRequest) {
-	const { id, repo, accountCheckout, machine } = source;
-	return env.SESSION.getByName(builderName(user, builderKey(source))).projectBase(user, { id, repo, accountCheckout, machine }, options);
+	const { id, repo, accountCheckout, machine, tools } = source;
+	return env.SESSION.getByName(builderName(user, builderKey(source))).projectBase(user, { id, repo, accountCheckout, machine, tools }, options);
+}
+
+export function projectTools(env: Env, user: string, source: Source & { tools?: Tool[] }): Promise<Record<string, ToolState>> {
+	return env.SESSION.getByName(builderName(user, builderKey(source))).toolStates((source.tools ?? []).map(tool => tool.id));
 }
 
 const DEFAULT_MACHINE = "standard-3";
@@ -207,7 +217,7 @@ export class Session extends DurableObject<Env> {
 			const n = (this.kv.get<number>("turns") ?? 0) + 1;
 			const setup = this.kv.get<Setup>("setup");
 			// If the first machine stopped before its first snapshot, the replacement needs a checkout too.
-			if (setup?.repo && (n === 1 || (!this.container.running && !this.snapshotId()))) {
+			if ((setup?.repo || setup?.scope) && (n === 1 || (!this.container.running && !this.snapshotId()))) {
 				if (n === 1 && message.branch) {
 					setup.branch = message.branch;
 					this.kv.put("setup", setup);
@@ -218,7 +228,7 @@ export class Session extends DurableObject<Env> {
 					if (this.container.running) await this.container.destroy();
 					if (spendingRefusal(error)) return { accepted: false, reason: error.message };
 					this.problem("checkout", error);
-					return { accepted: false, code: "checkout", reason: `Couldn’t start the workspace for ${setup.repo} on ${setup.branch}. Try again.` };
+					return { accepted: false, code: "checkout", reason: setup.repo ? `Couldn’t start the workspace for ${setup.repo} on ${setup.branch}. Try again.` : "Couldn’t start the workspace. Try again." };
 				}
 			}
 			return this.start(message, id, n);
@@ -369,6 +379,7 @@ export class Session extends DurableObject<Env> {
 			if (installed.exitCode !== 0) throw new Error("Couldn’t install the session commands.");
 			const input = this.runnerInput(stdin, images);
 			const claude = this.provider() === "claude";
+			if (n === 1 && setup?.scope && !setup.reader) input.text = await this.describeTools(id, setup.scope) + input.text;
 			if (claude && !this.kv.get("privateFrom")) this.kv.put("privateFrom", n);
 			const context = claude ? { ...MACHINES[this.machine()], instructions: setup?.instructions, previous: n > 1 ? this.recentText(n) : undefined } : undefined;
 			const error = await this.runner().launch({ session: id, key: turn.runnerKey!, user: this.owner()! },
@@ -419,7 +430,7 @@ export class Session extends DurableObject<Env> {
 		}
 		// An old session can be the last reference to an earlier checkout, even after a move.
 		const setup = this.kv.get<Setup>("setup");
-		if (setup?.scope && setup.repo) return builderKey({ ...setup, id: setup.scope });
+		if (setup?.scope) return builderKey({ ...setup, id: setup.scope });
 	}
 
 	private async revokeWorkspace() {
@@ -435,6 +446,7 @@ export class Session extends DurableObject<Env> {
 		if (!turn || (runnerKey && turn.runnerKey !== runnerKey)) return { stopping: false };
 		turn.stopping = true;
 		this.kv.put("turn", turn);
+		this.cancelToolTest();
 		if (this.macBusy) this.ctx.waitUntil(this.stopMac());
 		await this.exclusive(() => this.turn === turn ? this.settle() : Promise.resolve());
 		return { stopping: true };
@@ -533,7 +545,7 @@ export class Session extends DurableObject<Env> {
 		for (const { seq, at, json } of rows) {
 			const event = JSON.parse(json);
 			// A fork owns neither the original queue nor its name or actionable proposals.
-			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.connection", "harness.connection_answer", "harness.secret", "harness.secret_answer", "harness.mac", "harness.mac_request", "harness.mac_answer"].includes(event.type)) continue;
+			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.connection", "harness.connection_answer", "harness.secret", "harness.secret_answer", "harness.mac", "harness.mac_request", "harness.mac_answer", "harness.tool", "harness.tool_answer"].includes(event.type)) continue;
 			if (event.type === "harness.turn_end") delete event.continuing;
 			if (guest) {
 				// Only the source can restore the state behind an earlier reply.
@@ -757,6 +769,122 @@ export class Session extends DurableObject<Env> {
 		if (resume && (action === "save" || action === "ephemeral") && cards.length === 1) {
 			await this.continueCard(this.kv.get<number>("turns")!, "Automatic message: the user shared the secret you asked for. Continue without displaying its value.");
 		}
+	}
+
+	// ---- The project's tools ----
+
+	private async toolAccess(user: string) {
+		const setup = this.kv.get<Setup>("setup"), id = this.kv.get<string>("name");
+		if (user !== this.owner() || !id || !setup?.scope || setup.reader) return;
+		const access = await this.env.REGISTRY.getByName(user).toolAccess(setup.scope, id, user);
+		return access && { ...access, projectId: setup.scope };
+	}
+
+	// Forks and restored disks bring their tools along, so ask the machine itself.
+	private async describeTools(id: string, scope: string): Promise<string> {
+		const access = await this.env.REGISTRY.getByName(this.owner()!).toolAccess(scope, id);
+		if (!access?.tools.length) return "";
+		return toolsPrompt(access.tools, (await this.run(LIST_INSTALLED, [])).text.split("\n"));
+	}
+
+	async projectTools(user: string) {
+		const access = await this.toolAccess(user);
+		return access ? { project: access.projectName, tools: access.tools } : { error: "Tools belong to a project. Install what this session needs yourself." };
+	}
+
+	// The card appears only once a clean machine has installed the tool, so nobody approves a script that fails.
+	async proposeTool(user: string, proposal: ToolProposal): Promise<{ message: string; request?: string } | { error: string }> {
+		const turn = this.turn;
+		const unavailable = { error: "Only a conversation in its original project can propose a tool. Install it here if you need it." };
+		const active = () => this.turn === turn && !!turn && !turn.stopping && !turn.waiting && !turn.runnerDone;
+		if (!turn || !active()) return unavailable;
+		const access = await this.toolAccess(user);
+		if (!access || access.admin === undefined || !active()) return unavailable;
+		if (!access.admin) return { error: "Only an admin can add tools to this project, and this user is a developer in it. Keep using the tool here, and tell the user to ask an admin." };
+		const secrets = await this.commandSecrets(user, turn);
+		const text = JSON.stringify(proposal);
+		if (scrubOutput(text, secrets) !== text) return { error: "Keep secret values out of the proposal." };
+		const reason = await checkSpending(this.env);
+		if (reason) return { error: reason };
+		if (!active()) return unavailable;
+		const { projectId, projectName, tools, machine = DEFAULT_MACHINE } = access;
+		const before = tools.find(tool => sameTool(tool, proposal));
+		if (before && before.version === proposal.version && before.script === proposal.script && before.check === proposal.check) return { message: `${labelOf(before)} is already in this project.` };
+		if (this.kv.get(`tool-dismissed:${proposal.name.toLowerCase()}`) === turn.n) return { error: "The user dismissed this tool. Continue without adding it." };
+		if (this.testingTool()) return { error: "Another tool is still being tested. Run tiny tools wait." };
+		if ([...this.kv.list({ prefix: "tool-card:" })].length >= 10) return { error: "Too many tools are waiting for an answer." };
+		const request = crypto.randomUUID();
+		const tool = { ...proposal, id: request };
+		this.kv.put<ToolTest>("toolTest", { request, projectId, projectName, tool, replaces: before?.version, at: Date.now(), turn: turn.n });
+		try {
+			await this.toolMachine(request).testTools({ user, session: this.ctx.id.toString(), request, machine, tools: [...tools.filter(other => other !== before), tool] });
+		} catch (error) {
+			this.problem("tool test", error);
+			this.kv.delete("toolTest");
+			return { error: "Couldn’t start a machine to test this. Try again." };
+		}
+		return { message: "Testing on a clean machine.", request };
+	}
+
+	private toolMachine(request: string) { return this.env.SESSION.getByName(`tools:${request}`); }
+
+	// A test that never answers, such as after a failed deploy, stops blocking the next one.
+	private testingTool() {
+		const test = this.kv.get<ToolTest>("toolTest");
+		return test && !test.passed && !test.error && Date.now() - test.at < TOOLS_MS + 4 * 60_000 ? test : undefined;
+	}
+
+	private cancelToolTest() {
+		const test = this.testingTool();
+		if (!test) return;
+		this.kv.delete("toolTest");
+		this.ctx.waitUntil(this.toolMachine(test.request).cancelTools().catch(error => this.problem("tool test", error)));
+	}
+
+	toolTest(user: string): { state: "none" | "testing" | "passed" | "failed"; name?: string; request?: string; error?: string } {
+		const test = user === this.owner() ? this.kv.get<ToolTest>("toolTest") : undefined;
+		if (!test) return { state: "none" };
+		const { request, passed, error } = test;
+		return { state: passed ? "passed" : error ? "failed" : this.testingTool() ? "testing" : "failed", name: labelOf(test.tool), request, error: error ?? (passed || this.testingTool() ? undefined : "The test machine stopped. Propose the tool again.") };
+	}
+
+	// Called by the clean machine. Stopping the turn meanwhile withdrew the proposal.
+	toolTested(request: string, error?: string) {
+		const test = this.kv.get<ToolTest>("toolTest");
+		if (test?.request !== request || !this.owner()) return;
+		if (error) return void this.kv.put<ToolTest>("toolTest", { ...test, error });
+		this.kv.put<ToolTest>("toolTest", { ...test, passed: true });
+		// A corrected proposal takes the place of the one still waiting.
+		for (const [key, card] of this.kv.list<ToolCard>({ prefix: "tool-card:" })) {
+			if (sameTool(card.tool, test.tool)) this.settleTool(key, card, "replaced");
+		}
+		const { projectId, projectName, tool, replaces } = test;
+		this.kv.put<ToolCard>(`tool-card:${request}`, { request, projectId, projectName, tool, replaces });
+		const { id: _id, ...shown } = tool;
+		this.append({ type: "harness.tool", request, projectId, projectName, ...shown, replaces });
+	}
+
+	private settleTool(key: string, { request, projectId }: ToolCard, action: "add" | "dismiss" | "replaced") {
+		this.kv.delete(key);
+		const answer = { request, projectId, action };
+		this.append({ type: "harness.tool_answer", ...answer });
+		return answer;
+	}
+
+	// The script that runs is the one stored here with the card, never one the client sends back. The agent has gone
+	// on working, so an answer starts no turn.
+	async answerTool(request: string, action: "add" | "dismiss") {
+		return this.exclusive(async () => {
+			const user = this.owner(), id = this.kv.get<string>("name"), key = `tool-card:${request}`;
+			const card = this.kv.get<ToolCard>(key);
+			if (!card || !user || !id) return { error: "This request is no longer pending." };
+			if (action === "add") {
+				const project = await this.env.REGISTRY.getByName(user).addTool(user, card.projectId, id, card.projectName, card.tool);
+				if ("error" in project) return project;
+				this.ctx.waitUntil(projectBase(this.env, user, project).catch(error => this.problem("project base", error)));
+			} else if (this.turn) this.kv.put(`tool-dismissed:${card.tool.name.toLowerCase()}`, this.turn.n);
+			return this.settleTool(key, card, action);
+		});
 	}
 
 	// Called by the schedules gateway when the agent proposes a schedule or a change to one, so the conversation
@@ -1359,6 +1487,7 @@ export class Session extends DurableObject<Env> {
 			const owner = this.owner() ?? this.kv.get<Build>("build")?.user;
 			if (account && owner && account !== owner) throw new Error("Session owner mismatch.");
 			if (!await this.stopMac()) throw new Error("Mac shutdown is incomplete. Retry deletion.");
+			this.cancelToolTest();
 			for (const command of this.commands) command.abort();
 			// Account deletion clears the entire private home. Never start it just to remove a conversation.
 			if (!account && this.owner() && this.kv.get("name")) await this.runner().forget(this.kv.get<string>("name"));
@@ -1421,6 +1550,8 @@ export class Session extends DurableObject<Env> {
 	async alarm(): Promise<void> {
 		const build = this.kv.get<Build>("build");
 		if (build) return this.exclusive(() => this.prebuild(build));
+		const tools = this.kv.get<ToolRun>("tools");
+		if (tools) return this.testToolRun(tools);
 		// An alarm that throws is retried only a few times, so this one never throws and always decides its successor.
 		try {
 			const user = this.owner();
@@ -1704,12 +1835,15 @@ export class Session extends DurableObject<Env> {
 		// Older bases lack a machine field and may contain the result of a project script.
 		const machine = source.machine ?? DEFAULT_MACHINE;
 		const current = base && !failed && base.machine === machine && base.image === image && now - base.at < 29 * DAY_MS ? base : undefined;
-		if (current && now - current.at < 7 * DAY_MS) return current.snapshot;
+		// A disk from before the tools changed still starts a session at once, which then hears what it lacks.
+		const wanted = recipe((source.tools ?? []).map(tool => tool.id));
+		const broken = Object.keys(current?.broken ?? {});
+		if (current && recipe([...current.tools ?? [], ...broken]) === wanted && now - (current.triedAt ?? current.at) < (broken.length ? DAY_MS / 4 : 7 * DAY_MS)) return current.snapshot;
 
 		// Coalesce parallel requests and back off after a failed clone.
 		const last = this.kv.get<Build>("build");
 		if (last && options.maintenance) return current?.snapshot;
-		if (last && !failed && last.image === image && (last.source.machine ?? DEFAULT_MACHINE) === machine && now - last.at < 10 * 60_000) return current?.snapshot;
+		if (last && !failed && last.image === image && (last.source.machine ?? DEFAULT_MACHINE) === machine && recipe((last.source.tools ?? []).map(tool => tool.id)) === wanted && now - last.at < 10 * 60_000) return current?.snapshot;
 		if (!await canWork(this.env, user)) return current?.snapshot;
 		this.kv.put<Build>("build", { user, source, image, at: now });
 		await this.ctx.storage.setAlarm(now);
@@ -1729,13 +1863,25 @@ export class Session extends DurableObject<Env> {
 			const project = (await this.env.REGISTRY.getByName(user).projects()).find((p) => p.id === source.id);
 			const machine = source.machine ?? DEFAULT_MACHINE;
 			if (!project || project.archived || project.repo !== source.repo || project.accountCheckout !== source.accountCheckout || (project.machine ?? DEFAULT_MACHINE) !== machine) return;
-			if (this.container.running) await this.container.destroy();
-			await this.ensureContainer(undefined, machine);
-			await this.container.interceptOutboundHttp(GIT_HOST, this.ctx.exports.GitEgress({ props: { user, repo: source.repo, github: source.accountCheckout } }));
-			const result = await this.run(PREBUILD, [source.repo], { cwd: "/workspace", timeoutMs: 300_000, signal: stop.signal });
-			if (result.exitCode !== 0) throw new Error(`Clone exited with ${result.exitCode}`);
+			const wanted = source.tools ?? [];
+			const ids = (tools?: Tool[]) => recipe((tools ?? []).map(tool => tool.id));
+			if (ids(project.tools) !== ids(wanted)) return;
+			const { broken } = await this.provision(wanted, machine, stop.signal);
+			const previous = this.kv.get<Base>("base");
+			// A download that has since gone away must not take a working tool from the project's machines.
+			if (Object.keys(broken).length && previous && previous.machine === machine && previous.image === build.image
+				&& ids(wanted) === recipe(previous.tools ?? []) && Date.now() - previous.at < 28 * DAY_MS) {
+				this.kv.put<Base>("base", { ...previous, broken, triedAt: Date.now() });
+				return;
+			}
+			if (source.repo) {
+				await this.container.interceptOutboundHttp(GIT_HOST, this.ctx.exports.GitEgress({ props: { user, repo: source.repo, github: source.accountCheckout } }));
+				const result = await this.run(PREBUILD, [source.repo], { cwd: "/workspace", timeoutMs: 300_000, signal: stop.signal });
+				if (result.exitCode !== 0) throw new Error(`Clone exited with ${result.exitCode}`);
+			}
 			const snapshot = await this.container.snapshotContainer({ name: `tiny-harness-project-${Date.now()}` });
-			this.kv.put<Base>("base", { at: Date.now(), image: this.container.images.base, snapshot: snapshot.id, machine });
+			const tools = wanted.map(tool => tool.id).filter(id => !(id in broken));
+			this.kv.put<Base>("base", { at: Date.now(), image: this.container.images.base, snapshot: snapshot.id, machine, ...(wanted.length && { tools }), ...(Object.keys(broken).length && { broken }) });
 			console.log({ prebuild: source.id, ms: Date.now() - build.at, bytes: snapshot.size });
 		} catch (error) {
 			this.problem("prebuild", error);
@@ -1743,6 +1889,73 @@ export class Session extends DurableObject<Env> {
 			clearInterval(check);
 			if (this.container.running) await this.container.destroy();
 		}
+	}
+
+	// Leaves a running machine with every tool that installs. One that fails is left out of a fresh start, so no
+	// half-installed package stays behind for the others or for the sessions that use this disk.
+	private async provision(tools: Tool[], machine: keyof typeof MACHINES, signal: AbortSignal) {
+		const until = Date.now() + TOOLS_MS;
+		const broken: Record<string, string> = {};
+		for (;;) {
+			if (this.container.running) await this.container.destroy();
+			await this.ensureContainer(undefined, machine);
+			const failed = await this.installTools(tools.filter(tool => !(tool.id in broken)), until, signal);
+			if (!failed) return { broken };
+			broken[failed.id] = failed.error;
+		}
+	}
+
+	private async installTools(tools: Tool[], until: number, signal: AbortSignal) {
+		for (const tool of tools) {
+			const seconds = Math.min(300, Math.floor((until - Date.now()) / 1000));
+			if (seconds < 5) return { id: tool.id, error: "The project’s tools together took longer than eight minutes to install." };
+			const result = await this.run(INSTALL_TOOL, [tool.id, labelOf(tool), tool.check, String(seconds), "clean"], { stdin: tool.script, timeoutMs: (seconds + 45) * 1000, signal });
+			if (signal.aborted) throw new Error("Paid work is paused.");
+			if (result.exitCode !== 0) return { id: tool.id, error: result.text.trim().slice(0, 2200) || `The install exited with ${result.exitCode}.` };
+		}
+	}
+
+	// What the project's settings say about each tool on this account's machines.
+	toolStates(ids: string[]): Record<string, ToolState> {
+		const saved = this.kv.get<Base>("base");
+		const base = saved?.image === this.container.images.base ? saved : undefined;
+		return Object.fromEntries(ids.map(id => [id, base?.tools?.includes(id) ? { state: "ready" }
+			: base?.broken?.[id] ? { state: "failed", error: base.broken[id] } : { state: "preparing" }]));
+	}
+
+	// ---- Testing a proposed tool, in an object of its own that ends with the test ----
+
+	async testTools(run: ToolRun) {
+		this.kv.put<ToolRun>("tools", run);
+		await this.ctx.storage.setAlarm(Date.now());
+	}
+
+	async cancelTools() {
+		this.kv.delete("tools");
+		if (this.container.running) await this.container.destroy();
+		await this.erase();
+	}
+
+	private async testToolRun(run: ToolRun): Promise<void> {
+		const { user, request, tools, machine } = run;
+		const stop = new AbortController();
+		const check = setInterval(async () => {
+			if (await checkSpending(this.env)) stop.abort();
+		}, TURN_TICK_MS);
+		let error: string | undefined;
+		try {
+			if (!await canWork(this.env, user)) error = "This account no longer has access.";
+			else error = (await this.provision(tools, machine, stop.signal)).broken[tools.at(-1)!.id];
+		} catch (cause) {
+			this.problem("tool test", cause);
+			error = "The test machine stopped before the tool was installed. Try again.";
+		} finally {
+			clearInterval(check);
+			if (this.container.running) await this.container.destroy();
+		}
+		if (!this.kv.get("tools")) return; // Cancelled.
+		await this.env.SESSION.get(this.env.SESSION.idFromString(run.session)).toolTested(request, error);
+		await this.erase();
 	}
 
 	// ---- Container ----
@@ -1753,8 +1966,10 @@ export class Session extends DurableObject<Env> {
 	}
 
 	private async checkout(user: string, { repo, branch, scope, accountCheckout }: Setup): Promise<void> {
-		if (scope && !this.container.running && !this.snapshotId()) {
-			const source = { id: scope, repo, accountCheckout, machine: this.machine() };
+		const fresh = scope && !this.container.running && !this.snapshotId();
+		const tools = fresh ? (await this.env.REGISTRY.getByName(user).projects()).find(p => p.id === scope)?.tools : undefined;
+		if (fresh && (repo || tools?.length)) {
+			const source = { id: scope, repo, accountCheckout, machine: this.machine(), tools };
 			let base: string | undefined;
 			try {
 				base = await projectBase(this.env, user, source);
@@ -1766,6 +1981,7 @@ export class Session extends DurableObject<Env> {
 				if (base) this.ctx.waitUntil(projectBase(this.env, user, source, { failed: base }));
 			}
 		}
+		if (!repo) return;
 		await this.ensureContainer();
 		// Legacy sessions without a project grant read through the regular GitHub connection.
 		const result = await this.run(CHECKOUT, scope ? [repo, branch] : [repo, branch, "account"], { cwd: "/workspace" });
@@ -1784,6 +2000,7 @@ export class Session extends DurableObject<Env> {
 		const props = { session: this.ctx.id.toString(), user };
 		await this.container.interceptOutboundHttp(MAC_HOST, this.ctx.exports.MacEgress({ props }));
 		await this.container.interceptOutboundHttp(SECRETS_HOST, this.ctx.exports.SecretsEgress({ props }));
+		await this.container.interceptOutboundHttp(TOOLS_HOST, this.ctx.exports.ToolsEgress({ props }));
 		await this.container.interceptOutboundHttp(SCHEDULES_HOST, this.ctx.exports.SchedulesEgress({ props }));
 		await this.container.interceptOutboundHttp(THREADS_HOST, this.ctx.exports.ThreadsEgress({ props }));
 		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props }));

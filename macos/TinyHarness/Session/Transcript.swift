@@ -49,6 +49,7 @@ struct TranscriptView: View {
 		case .user: lines * Th.messageLine + 70
 		case .steps, .thought: 44
 		case .proposal, .secret, .connection, .macRequest: 200
+		case .tool: 280
 		default: 40
 		}
 	}
@@ -355,6 +356,10 @@ private struct ItemView: View, Equatable {
 		case .macRequest:
 			if let info = item.macRequest {
 				MacRequestCard(info: info, session: session).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)
+			}
+		case .tool:
+			if let info = item.tool {
+				ToolCard(info: info, session: session).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)
 			}
 		case .end, .stopped:
 			// How long the turn took, or a red square when it was stopped.

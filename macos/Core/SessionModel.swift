@@ -56,7 +56,7 @@ struct Step: Identifiable, Equatable {
 
 // Items and what they hold are Equatable so the transcript can tell which rows changed and draw only those.
 struct Item: Identifiable, Equatable {
-	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal, secret, macRequest, connection }
+	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal, secret, macRequest, connection, tool }
 	let id: Int
 	var kind: Kind
 	var files: [ReplyFile] = []
@@ -74,6 +74,7 @@ struct Item: Identifiable, Equatable {
 	var secret: SecretRequest?
 	var connection: ConnectionRequest?
 	var macRequest: MacRequest?
+	var tool: ToolProposal?
 	// Messages between a session and a thread are not the person's, so they are not set in their blue.
 	var fromAgent = false
 	// The model and effort it went out with. When the message before it had the same, they go without saying.
@@ -480,6 +481,13 @@ final class SessionModel {
 			items.append(item)
 		case "harness.mac_answer":
 			settleMac(event, live: ready && !replay)
+		case "harness.tool":
+			guard let info = ToolProposal(event), !items.contains(where: { $0.tool?.request == info.request }) else { break }
+			var item = make(.tool)
+			item.tool = info
+			items.append(item)
+		case "harness.tool_answer":
+			settleTool(event, live: ready && !replay)
 		case "harness.notice":
 			items.append(make(.note, text: event["message"] as? String ?? ""))
 		case "harness.turn_end":

@@ -15,6 +15,7 @@ import { SESSION_MS, addressOf, randomToken, sha256, type Identity } from "./sig
 import { sharedSessions, type Member, type Person, type Role, type SharedSession } from "./sharing";
 import type { NewThread, ThreadMessage } from "./threads";
 import { TITLE_LENGTH } from "./title";
+import { MAX_TOOLS, sameTool, type Tool } from "./tools";
 import { seal, unseal } from "./vault";
 
 // `scheduleId` names the schedule that started a session. `run` is true until the person writes in it, keeps it or
@@ -282,7 +283,7 @@ export class Registry extends DurableObject<Env> {
 		// Stop all builders before destroying any private home. A previous checkout may
 		// still be used by an older session, including after the project is archived.
 		const projects = this.projects();
-		const builders = new Set(projects.filter(p => p.repo).map(builderKey));
+		const builders = new Set(projects.map(builderKey));
 		for (const [key] of kv.list({ prefix: "builder:" })) builders.add(key.slice("builder:".length));
 		for (const key of builders) await this.env.SESSION.getByName(builderName(user, key)).erase(user);
 		for (const team of this.slackTeams()) await this.env.SLACK.getByName(team).disconnect(user, projects.filter(p => !p.owner && !p.members?.length).map(p => p.id));
@@ -395,11 +396,11 @@ export class Registry extends DurableObject<Env> {
 		if (this.ctx.storage.kv.get("erased")) return [];
 		return this.sql.exec<{ settings: string }>("SELECT settings FROM projects ORDER BY rowid").toArray().map((row) => {
 			// Only projects that already opted into GitHub keep authenticated checkout on upgrade.
-			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, mac, suggested, members, owner } = JSON.parse(row.settings);
+			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, mac, tools, suggested, members, owner } = JSON.parse(row.settings);
 			const offered = (suggested as Suggestion[] | undefined)?.filter(declarable);
 			// Everyone in a project could configure it before there were roles, so members from then are admins.
 			const people = (members as (Omit<Member, "role"> & { role?: Role })[] | undefined)?.map(member => ({ ...member, role: member.role ?? "admin" }));
-			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, mac, ...(offered?.length && { suggested: offered }), ...(people?.length && { members: people }), ...(owner && { owner }) };
+			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, mac, ...(tools?.length && { tools }), ...(offered?.length && { suggested: offered }), ...(people?.length && { members: people }), ...(owner && { owner }) };
 		});
 	}
 
@@ -408,7 +409,7 @@ export class Registry extends DurableObject<Env> {
 		return this.writeProject(id, settings);
 	}
 
-	private writeProject(id: string | null, { owner: _owner, members: _members, ...settings }: Omit<Project, "id">): Project | { error: string } {
+	private writeProject(id: string | null, { owner: _owner, members: _members, tools: _tools, ...settings }: Omit<Project, "id">): Project | { error: string } {
 		const projects = this.projects();
 		if (id && !projects.some((project) => project.id === id)) return { error: "No such project." };
 		const others = projects.filter((project) => project.id !== id);
@@ -416,11 +417,11 @@ export class Registry extends DurableObject<Env> {
 		if (settings.name !== projects.find(p => p.id === id)?.name && others.some((project) => project.name.toLowerCase() === settings.name.toLowerCase())) return { error: "You already have a project with that name." };
 		// Older clients omit newer settings even when changing only a project's name.
 		const previous = projects.find((p) => p.id === id);
-		if (previous?.repo && (previous.repo !== settings.repo || previous.accountCheckout !== settings.accountCheckout)) {
+		if (previous && (previous.repo !== settings.repo || previous.accountCheckout !== settings.accountCheckout)) {
 			this.ctx.storage.kv.put("builder:" + builderKey(previous), true);
 		}
 		const project = { defaultModel: previous?.defaultModel, machine: previous?.machine, mac: previous?.mac, suggested: previous?.suggested, ...settings,
-			members: previous?.members, vault: id ? this.projectVault(id) : undefined, id: id ?? crypto.randomUUID() };
+			members: previous?.members, tools: previous?.tools, vault: id ? this.projectVault(id) : undefined, id: id ?? crypto.randomUUID() };
 		this.sql.exec("INSERT INTO projects VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings", project.id, JSON.stringify(project));
 		return project;
 	}
@@ -492,6 +493,40 @@ export class Registry extends DurableObject<Env> {
 		return this.copyFor(host, id, by)!;
 	}
 
+	// Only a card's answer adds a tool, and only an admin gives it. A tool of the same name takes the old one's place.
+	addTool(user: string, project: string, session: string, name: string, tool: Tool): Promise<Project | { error: string }> | { error: string } {
+		const active = this.interactiveProject(project, this.sessionRow(session));
+		if (active?.name !== name) return { error: "This project changed. Ask the agent to propose the tool again." };
+		return this.changeTools(user, project, { add: tool });
+	}
+
+	async changeTools(user: string, id: string, change: { add: Tool } | { remove: string }): Promise<Project | { error: string }> {
+		const mine = this.projects().find(p => p.id === id);
+		if (!mine) return { error: "No such project." };
+		const saved = await (mine.owner ? this.env.REGISTRY.getByName(mine.owner.id).changeToolsAs(mine.owner.id, user, id, change) : this.changeToolsAs(user, user, id, change));
+		if ("error" in saved) return saved;
+		if (mine.owner) this.joinProject(saved);
+		return this.projects().find(p => p.id === id)!;
+	}
+
+	async changeToolsAs(host: string, by: string, id: string, change: { add: Tool } | { remove: string }): Promise<Project | { error: string }> {
+		if (this.ctx.storage.kv.get("revoked") || this.ctx.storage.kv.get("erased")) return { error: "This account no longer has access." };
+		if (!this.manages(id, host, by)) return { error: "Only an admin can change this project’s tools." };
+		const project = this.activeProject(id);
+		if (!project) return { error: "Restore the project to change its tools." };
+		let tools = project.tools ?? [];
+		if ("remove" in change) tools = tools.filter(tool => tool.id !== change.remove);
+		else {
+			const { add } = change;
+			const at = tools.findIndex(tool => sameTool(tool, add));
+			tools = at < 0 ? [...tools, add] : tools.with(at, add);
+			if (tools.length > MAX_TOOLS) return { error: `A project can have up to ${MAX_TOOLS} tools.` };
+		}
+		this.storeProject({ ...project, vault: this.projectVault(id), tools });
+		await this.publishProject(host, id);
+		return by === host ? this.projects().find(p => p.id === id)! : this.copyFor(host, id, by)!;
+	}
+
 	// What a member's registry holds. Leaves out the owner's default model.
 	private copyFor(host: string, id: string, member: string): Project | undefined {
 		if (!this.people(id, host, member).length) return;
@@ -524,7 +559,7 @@ export class Registry extends DurableObject<Env> {
 		if (this.ctx.storage.kv.get("erased")) return;
 		const previous = this.projects().find(p => p.id === project.id);
 		if (previous && !previous.owner) return;
-		if (previous?.repo && (previous.repo !== project.repo || previous.accountCheckout !== project.accountCheckout)) this.ctx.storage.kv.put("builder:" + builderKey(previous), true);
+		if (previous && (previous.repo !== project.repo || previous.accountCheckout !== project.accountCheckout)) this.ctx.storage.kv.put("builder:" + builderKey(previous), true);
 		this.storeProject({ ...project, defaultModel: previous?.defaultModel });
 	}
 
@@ -536,7 +571,7 @@ export class Registry extends DurableObject<Env> {
 		const shared = this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE project_id = ? AND shared = 1", id).toArray();
 		// Account deletion still has to find what this person kept for the project.
 		this.ctx.storage.kv.put("left:" + id, true);
-		if (project.repo) this.ctx.storage.kv.put("builder:" + builderKey(project), true);
+		this.ctx.storage.kv.put("builder:" + builderKey(project), true);
 		this.ctx.storage.transactionSync(() => {
 			this.sql.exec("UPDATE sessions SET project_id = NULL, shared = 0 WHERE project_id = ?", id);
 			this.sql.exec("UPDATE schedules SET next = NULL, settings = json_set(settings, '$.on', json('false'), '$.projectId', NULL, '$.shared', json('false')) WHERE json_extract(settings, '$.projectId') = ?", id);
@@ -721,6 +756,15 @@ export class Registry extends DurableObject<Env> {
 		const active = this.interactiveProject(project, root && { ...root, schedule_id: null });
 		if (!active || ((row.parent_id || row.schedule_id) && active.mac !== true)) return;
 		return { projectId: project, projectName: active.name, enabled: active.mac === true, admin: manages(active, user) };
+	}
+
+	// Every session of a project can install its tools. `admin` is set where the agent may also propose one: in a
+	// conversation someone reads. It says whether this person could answer the card.
+	toolAccess(project: string, session: string, user = ""): { projectName: string; tools: Tool[]; machine?: Project["machine"]; admin?: boolean } | undefined {
+		const row = this.sessionRow(session);
+		const active = row?.project_id === project && !row.delete_at ? this.activeProject(project) : undefined;
+		if (!active) return;
+		return { projectName: active.name, tools: active.tools ?? [], machine: active.machine, admin: this.interactiveProject(project, row) && manages(active, user) };
 	}
 
 	// A card approves the named project only. Read the current settings so an older

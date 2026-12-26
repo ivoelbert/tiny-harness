@@ -2,6 +2,7 @@ import { catalogEntry } from "./catalog.ts";
 import { toKey, validName } from "./mcp.ts";
 import { PUBLIC_PLANS, planFor, preferences, type Plans, type Preferences } from "./providers.ts";
 import type { Member, Person, Role } from "./sharing.ts";
+import type { Tool } from "./tools.ts";
 
 export const MACHINES = {
 	"standard-1": { cpu: 0.5, memory: 4 },
@@ -10,7 +11,7 @@ export const MACHINES = {
 	"standard-4": { cpu: 4, memory: 12 },
 };
 export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; defaultModel?: Preferences["model"] | null; machine?: keyof typeof MACHINES; mac?: boolean;
-	suggested?: Suggestion[]; members?: Member[]; owner?: Person & { email?: string } };
+	tools?: Tool[]; suggested?: Suggestion[]; members?: Member[]; owner?: Person & { email?: string } };
 // Whether this person may configure a project, by their own copy of it. A change is checked with its owner's registry.
 export const manages = (project: Pick<Project, "owner" | "members">, user: string) =>
 	!project.owner || project.members?.find(member => member.id === user)?.role === "admin";
@@ -77,6 +78,15 @@ export function parseSession(input: unknown, plans: Plans = PUBLIC_PLANS): NewSe
 	if (off !== undefined && (projectId || !serverNames(off))) return;
 	return { projectId, model, effort, branch, connections, off };
 }
+
+// Install scripts have a page of their own. Every other answer about a project only names its tools.
+export function withoutScripts<T extends object>(project: T) {
+	const { tools, ...rest } = project as T & { tools?: Tool[] };
+	return { ...rest, ...(tools && { tools: tools.map(({ name, version }) => ({ name, version })) }) };
+}
+
+// Whether new sessions start from a disk made for the project, rather than from the shared image.
+export const prebuilt = ({ repo, tools }: Pick<Project, "repo" | "tools">) => !!repo || !!tools?.length;
 
 // Moving a session changes its filing, never which project's connections its machine can use.
 export function startingPoint(project: Project, options: NewSession): Setup {

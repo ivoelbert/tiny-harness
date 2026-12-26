@@ -12,12 +12,12 @@ import { macToken } from "./mac";
 import { readNamespaceUsage } from "./namespaceUsage";
 import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument, serverOfState } from "./oauth";
-import { connectionRegistry, parseProject, parseSession, serverNames, validBranch, validRole, type Project } from "./projects";
+import { connectionRegistry, parseProject, parseSession, prebuilt, serverNames, validBranch, validRole, withoutScripts, type Project } from "./projects";
 import { PROVIDERS as MODEL_PROVIDERS, LEGACY_MODEL, enabled, modelChoices, planFor, plansFor, preferences, sessionPreferences, type Preferences } from "./providers";
 import { parseSchedule, validTimezone } from "./schedules";
 import { secretChange } from "./secrets";
 import { acceptInvitation, accessTo, invitationsFor, managedHost, openInvitation, sharedCalendar, sharedRuns, sharedSchedules, sharedSessions, waitingInvites, type Access } from "./sharing";
-import { projectBase, type Message, type Session } from "./session";
+import { projectBase, projectTools, type Message, type Session } from "./session";
 import { slackApi, slackNative, slackWebhook } from "./slack";
 import {
 	PROVIDERS,
@@ -45,7 +45,7 @@ import { TITLE_LENGTH, nameFor } from "./title";
 export { Spending } from "./spending";
 export { Accounts } from "./accounts";
 export { GitEgress } from "./checkout";
-export { GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress } from "./egress";
+export { GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress } from "./egress";
 export { Claude, Codex, Gemini, WorkspaceEgress } from "./runner";
 export { Registry } from "./registry";
 export { Session } from "./session";
@@ -102,7 +102,7 @@ function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | 
 }
 
 async function prepareProjects(env: Env, user: string, projects: Project[], maintenance = false) {
-	let active = projects.filter((p) => p.repo && !p.archived);
+	let active = projects.filter((p) => prebuilt(p) && !p.archived);
 	// A clone that needs the person's GitHub waits for it. Failing first would hold back the one that works.
 	if (!maintenance && active.some((p) => p.accountCheckout) && !await env.REGISTRY.getByName(user).signedInTo("github")) active = active.filter((p) => !p.accountCheckout);
 	return Promise.all(active.map((project) => projectBase(env, user, project, { maintenance })));
@@ -640,6 +640,16 @@ export default {
 			}
 			return json(result);
 		}
+		// Tools only come from the card in a conversation (answerTool), so there is no route that adds one.
+		if (collection === "projects" && id && action === "tools" && (extra ? method === "DELETE" : method === "GET")) {
+			const project = extra ? await registry.changeTools(user, id, { remove: extra }) : (await registry.projects()).find(item => item.id === id);
+			if (!project) return json({ error: "No such project." }, 404);
+			if ("error" in project) return json(project, 409);
+			const tools = project.tools ?? [];
+			const states = tools.length ? await projectTools(env, user, project) : {};
+			ctx.waitUntil(prepareProjects(env, user, [project]));
+			return json({ tools: tools.map(tool => ({ ...tool, ...states[tool.id] })) });
+		}
 		if (collection === "projects" && id && action === "members") {
 			if (!extra && method === "POST") {
 				const { email, role } = (await request.json().catch(() => null) ?? {}) as { email?: unknown; role?: unknown };
@@ -647,7 +657,7 @@ export default {
 				const invited = await registry.invite(user, id, email, role);
 				if ("error" in invited) return json(invited, 409);
 				const project = (await registry.projects()).find(item => item.id === id)!;
-				return json({ ...project, invites: await env.ACCOUNTS.getByName("main").projectInvites(project.owner?.id ?? user, id) }, 201);
+				return json({ ...withoutScripts(project), invites: await env.ACCOUNTS.getByName("main").projectInvites(project.owner?.id ?? user, id) }, 201);
 			}
 			if (extra && method === "PUT") {
 				const { role } = (await request.json().catch(() => null) ?? {}) as { role?: unknown };
@@ -672,7 +682,7 @@ export default {
 				const projects = await registry.refreshShared(user);
 				const invites = await waitingInvites(env, user, projects);
 				ctx.waitUntil(prepareProjects(env, user, projects));
-				return json(projects.map(project => {
+				return json(projects.map(withoutScripts).map(project => {
 					const waiting = invites.filter(invite => invite.project === project.id);
 					return waiting.length ? { ...project, invites: waiting } : project;
 				}));
@@ -682,7 +692,7 @@ export default {
 				const { defaultModel } = (await request.json().catch(() => null) ?? {}) as Partial<Project>;
 				if (defaultModel === undefined || (defaultModel !== null && !planFor(defaultModel, plans))) return json({ error: "Choose an available default model." }, 400);
 				const project = await registry.setDefaultModel(id, defaultModel);
-				return json(project, "error" in project ? 409 : 200);
+				return json(withoutScripts(project), "error" in project ? 409 : 200);
 			}
 			if ((!id && method === "POST") || (id && method === "PUT")) {
 				const data = parseProject(await request.json().catch(() => null), plans);
@@ -690,7 +700,7 @@ export default {
 				if (data.mac && !macToken(env)) return json({ error: "Mac access is unavailable." }, 403);
 				const project = id ? await registry.editProject(user, id, data) : await registry.saveProject(null, data);
 				if (!("error" in project)) ctx.waitUntil(prepareProjects(env, user, [project]));
-				return json(project, "error" in project ? 409 : id ? 200 : 201);
+				return json(withoutScripts(project), "error" in project ? 409 : id ? 200 : 201);
 			}
 		}
 		// Schedules. The person's own schedules and changes take effect at once. What the agent proposes through
@@ -789,6 +799,13 @@ export default {
 			const { request: card, action: answer } = await request.json<Record<string, unknown>>().catch(() => null) ?? {};
 			if (typeof card !== "string" || (answer !== "use" && answer !== "dismiss")) return json({ error: "Choose Use or Dismiss." }, 400);
 			const result = await session.answerConnection(card, answer);
+			return json(result, "error" in result ? 409 : 200);
+		}
+
+		if (action === "tool" && method === "POST" && !extra) {
+			const { request: card, action: answer } = await request.json<Record<string, unknown>>().catch(() => null) ?? {};
+			if (typeof card !== "string" || (answer !== "add" && answer !== "dismiss")) return json({ error: "Choose Add or Dismiss." }, 400);
+			const result = await session.answerTool(card, answer);
 			return json(result, "error" in result ? 409 : 200);
 		}
 

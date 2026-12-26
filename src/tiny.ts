@@ -1,6 +1,7 @@
 import { MAC_IDLE_MINUTES } from "./mac.ts";
 import { JOBS } from "./jobs.ts";
 import { MAC_CLI } from "./macCli.ts";
+import { TOOLS_CLI } from "./toolsCli.ts";
 
 // One self-contained script, including on a disk restored from an older image.
 // The gateways decide what this turn can do. No credentials or account state here.
@@ -12,6 +13,7 @@ from urllib.parse import quote, urlencode
 
 ${JOBS}
 ${MAC_CLI}
+${TOOLS_CLI}
 
 groups = {
     'job': 'Run background commands and check their results',
@@ -20,6 +22,7 @@ groups = {
     'threads': 'Delegate work and collect replies or files',
     'sessions': 'Read your other sessions, ask questions and coordinate',
     'secrets': 'List variable names and request changes on a secure card',
+    'tools': 'Install the project\'s tools and offer one for every new session',
     'schedules': 'Inspect or run schedules and propose changes for approval',
     'connect': 'List or request AI providers, GitHub and MCP servers',
     'mcp': 'Discover and call connected tools',
@@ -108,6 +111,24 @@ tiny secrets remove SERVICE_KEY 'Retire this key'
 
 Use --ephemeral for one-off access until this workspace sleeps. Never send a
 value. Only propose removal on explicit request. End the turn. Saving can resume work.""",
+    'tools': """tiny tools list                      Show the project's tools and what is here
+tiny tools install [NAME]            Install one, or all this machine lacks
+tiny tools propose Bun 1.5.0 'bun --version' <<'SH'
+curl -fsSL https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o bun.zip
+unzip -q bun.zip && install -m 755 bun-linux-x64/bun /usr/local/bin/bun
+SH
+tiny tools wait                      Keep waiting for a test (exit 124)
+
+Propose NAME VERSION CHECK with the install script on stdin, once it works here.
+A clean machine tests it, then the user sees a card with the script. Adding it
+puts the tool on every new session's machine. A name the project already has
+replaces that tool. Finish your work without waiting for the answer.
+Scripts run as root under bash -e in an empty folder, without secrets, GitHub
+access or the repository. Pin the version, and put commands in /usr/local/bin:
+no profile is read. Running services don't survive, so start those per session.
+Use tiny job start for an install that takes over a minute.
+Leave out what the repository installs itself, such as node_modules.
+Only an admin can remove a tool, under Tools in the project.""",
     'schedules': """tiny schedules list                       Check timezone and model choices
 tiny schedules get ID                     Inspect prompt and latest runs
 tiny schedules run ID                     Start an approved schedule now
@@ -324,6 +345,8 @@ def main(args):
         return chart_command(rest)
     if group == 'mac':
         return mac_command(rest)
+    if group == 'tools':
+        return tools_command(rest)
     return service_command(args)
 
 try:
