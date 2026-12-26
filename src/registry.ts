@@ -496,7 +496,8 @@ export class Registry extends DurableObject<Env> {
 	private copyFor(host: string, id: string, member: string): Project | undefined {
 		if (!this.people(id, host, member).length) return;
 		const { defaultModel: _model, ...project } = this.projects().find(p => p.id === id)!;
-		return { ...project, owner: { id: host, name: this.profile()?.name ?? "Owner" } };
+		const { name = "Owner", email } = this.profile() ?? {};
+		return { ...project, owner: { id: host, name, email } };
 	}
 
 	// A member who misses an update reads the current settings the next time they list their projects.

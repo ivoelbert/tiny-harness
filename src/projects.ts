@@ -10,7 +10,7 @@ export const MACHINES = {
 	"standard-4": { cpu: 4, memory: 12 },
 };
 export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; defaultModel?: Preferences["model"] | null; machine?: keyof typeof MACHINES; mac?: boolean;
-	suggested?: Suggestion[]; members?: Member[]; owner?: Person };
+	suggested?: Suggestion[]; members?: Member[]; owner?: Person & { email?: string } };
 // Whether this person may configure a project, by their own copy of it. A change is checked with its owner's registry.
 export const manages = (project: Pick<Project, "owner" | "members">, user: string) =>
 	!project.owner || project.members?.find(member => member.id === user)?.role === "admin";
