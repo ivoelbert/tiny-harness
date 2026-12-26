@@ -45,6 +45,10 @@ typeset -A states=(
 	joined-later "TH_DEMO_STATE=empty,joined TH_DEMO_PLACE=joined"
 	joined-connections "TH_DEMO_STATE=empty,joined,no-github TH_DEMO_PLACE=joined TH_DEMO_SHEET=joined-connections"
 	people "TH_DEMO_STATE=team TH_DEMO_PLACE=project TH_DEMO_SHEET=people"
+	developer-people "TH_DEMO_STATE=team,developer TH_DEMO_PLACE=project TH_DEMO_SHEET=people"
+	developer-project "TH_DEMO_STATE=team,developer TH_DEMO_PLACE=project TH_DEMO_SHEET=project"
+	developer-secrets "TH_DEMO_STATE=team,developer TH_DEMO_PLACE=project TH_DEMO_SHEET=secrets"
+	developer-picker "TH_DEMO_STATE=team,developer TH_DEMO_PLACE=project TH_DEMO_SHEET=picker"
 	project "TH_DEMO_PLACE=project"
 	secrets "TH_DEMO_PLACE=project TH_DEMO_SHEET=secrets"
 	secrets-empty "TH_DEMO_PLACE=project TH_DEMO_SHEET=secrets TH_DEMO_STATE=secrets-empty"
@@ -65,7 +69,7 @@ typeset -A states=(
 	newschedule "TH_DEMO_SHEET=new-schedule"
 	newproject "TH_DEMO_SHEET=new-project"
 )
-order=(signin plans claude gemini codex chatgpt reconnect connected empty home ephemeral archived session mac mac-sheet mac-project mac-request mac-enabled mac-dismissed long steps working schedules projects project team team-project team-schedules team-schedule team-connections invited join joined joined-later joined-connections people secrets secrets-empty new-secret secret-request channels picker slack-empty slack-disabled connections invitations billing namespace-failed pending failed preferences settings newschedule newproject)
+order=(signin plans claude gemini codex chatgpt reconnect connected empty home ephemeral archived session mac mac-sheet mac-project mac-request mac-enabled mac-dismissed long steps working schedules projects project team team-project team-schedules team-schedule team-connections invited join joined joined-later joined-connections people developer-people developer-project developer-secrets developer-picker secrets secrets-empty new-secret secret-request channels picker slack-empty slack-disabled connections invitations billing namespace-failed pending failed preferences settings newschedule newproject)
 app=$1
 [[ $app == phone || $app == mac ]] || { echo "usage: macos/shots.sh phone|mac [state ...], where a state is one of: $order"; exit 1; }
 shift

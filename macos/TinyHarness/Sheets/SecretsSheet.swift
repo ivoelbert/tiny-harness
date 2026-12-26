@@ -15,6 +15,7 @@ struct SecretsSheet: View {
 
 	private var project: Project? { app.projects.first { $0.id == projectId } }
 	private var active: Bool { project?.archived == false }
+	private var editable: Bool { active && project.map(app.manages) == true }
 
 	var body: some View {
 		SheetPage(title: "\(project?.name ?? "Project") Secrets", lede: secretNotice, width: 520) {
@@ -28,16 +29,16 @@ struct SecretsSheet: View {
 				Section {
 					if secrets.isEmpty { Text("No secrets yet.").foregroundStyle(.secondary) }
 					ForEach(secrets) { secret in
-						if active {
+						if editable {
 							ViewThatFits(in: .horizontal) {
 								HStack(spacing: 12) { name(secret); Spacer(minLength: 0); actions(secret) }
 								VStack(alignment: .leading, spacing: 8) { name(secret); actions(secret) }
 							}
 						} else { name(secret) }
 					}
-					if active { Button("Add Secret…", action: add).accessibilityIdentifier("add-secret") }
+					if editable { Button("Add Secret…", action: add).accessibilityIdentifier("add-secret") }
 				} footer: {
-					SheetNote(text: active ? "You can replace a value, but you can’t view it here after saving." : "Restore the project to change secrets.")
+					SheetNote(text: !active ? "Restore the project to change secrets." : editable ? "You can replace a value, but you can’t view it here after saving." : "An admin can add and change secrets.")
 				}
 				.disabled(busy)
 			} else if error == nil { SheetProgress(title: "Loading secrets…") }
@@ -56,7 +57,7 @@ struct SecretsSheet: View {
 		.task {
 			guard secrets == nil else { return }
 			await load()
-			if adding, secrets != nil { add() }
+			if adding, editable, secrets != nil { add() }
 		}
 	}
 

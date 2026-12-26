@@ -207,7 +207,7 @@ struct ConnectionsSheet: View {
 					.disabled(opening != nil || busy != nil)
 					.accessibilityLabel("Connect \(item.title)")
 			}
-			if !project.archived {
+			if !project.archived && app.manages(project) {
 				Button { change(item.name) { try await app.suggest(project.suggested.filter { $0 != item }, in: project) } } label: { Image(systemName: "xmark") }
 					.buttonStyle(.borderless)
 					.disabled(busy != nil)
@@ -355,7 +355,7 @@ struct ConnectionsSheet: View {
 			SheetField("Header", text: $form.header).typedExactly()
 			SecureField("Value", text: $form.value, prompt: Text("Bearer …")).onSubmit(save)
 		}
-		if project != nil, target == nil, !declared.contains(where: { $0.name == MCP.key(form.name) }) {
+		if let project, app.manages(project), target == nil, !declared.contains(where: { $0.name == MCP.key(form.name) }) {
 			Toggle(isOn: $everyone) {
 				Text("Everyone in this project uses it")
 				Text("They’re asked to connect their own account. Your token is never shared.")

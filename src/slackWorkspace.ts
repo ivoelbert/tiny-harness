@@ -5,11 +5,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { appsOf } from "./catalog";
 import { chartLink } from "./chart";
-import { type Project } from "./projects";
+import { manages, type Project } from "./projects";
 import { LEGACY_MODEL, type Preferences } from "./providers";
 import type { SessionInfo } from "./registry";
 import type { PostedChart } from "./session";
-import type { Person } from "./sharing";
+import { managedHost, type Person } from "./sharing";
 import { fallbackTitle } from "./title";
 import { seal, unseal } from "./vault";
 
@@ -394,7 +394,8 @@ export class Slack extends DurableObject<Env> {
 			const linked = this.projects(channel).filter(id => all.some(p => p.id === id));
 			const setup = !dm && !linked.length;
 			if (request.invite && !setup) return done();
-			const choices = dm || setup ? projects : projects.filter(p => linked.includes(p.id));
+			// Connecting a channel configures the project, so it takes an admin.
+			const choices = dm ? projects : setup ? projects.filter(p => manages(p, user)) : projects.filter(p => linked.includes(p.id));
 			const saved = this.pin(thread);
 			// Taking over an ended thread keeps its project only for someone who is in it.
 			const pin = saved?.user === user || choices.some(p => p.id === saved?.project) ? saved : undefined;
@@ -407,7 +408,8 @@ export class Slack extends DurableObject<Env> {
 			const project = chosen ? choices.find(p => p.id === chosen) : setup ? undefined : choices.length === 1 ? choices[0] : namedProject(choices, request.text);
 			if (!project || (setup && !request.connect)) {
 				if (chosen || !choices.length) {
-					await post("That project isn’t available. Open Channels in an active project to connect it.", true);
+					await post(setup && !chosen && projects.length ? "This channel isn’t connected to a project you’re in. Ask a project admin to connect it under Channels."
+						: "That project isn’t available. Open Channels in an active project to connect it.", true);
 					return done();
 				}
 				const text = setup ? "Which project should I connect here? Its members can see the sessions, and anyone can mention me in a thread you start to request changes on your behalf." : "Which project should I use for this thread?";
@@ -418,7 +420,13 @@ export class Slack extends DurableObject<Env> {
 				}] }]);
 				return;
 			}
-			if (setup) await this.setChannel(user, project.id, channel, true);
+			if (setup) {
+				if (!await managedHost(this.env, user, project.id)) {
+					await post(`Only an admin of ${escape(project.name)} can connect a channel to it.`, true);
+					return done();
+				}
+				await this.setChannel(user, project.id, channel, true);
+			}
 			if (!active()) return;
 			if (request.invite || !request.text) {
 				await post(`I’m ready to help with ${escape(project.name)}. Mention @Tiny with a question or a task.`, true);

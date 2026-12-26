@@ -79,6 +79,48 @@ final class SharingTests: XCTestCase {
 		XCTAssertEqual(reported.count, 1)
 	}
 
+	func testAdminsConfigureAProjectAndDevelopersOnlyWorkInIt() async throws {
+		let app = await TestApp.make(["team", "developer"])
+		let harness = try project(app, "p-harness")
+		XCTAssertFalse(app.manages(harness))
+		XCTAssertTrue(app.manages(try project(app, "p-notes")), "The owner of a project always manages it.")
+		func refused(_ work: () async throws -> Void) async {
+			do { try await work(); XCTFail("A developer changed the project.") } catch {}
+		}
+		await refused { _ = try await app.saveProject(harness, harness.fields.merging(["name": "Mine"]) { $1 }) }
+		await refused { try await app.changeSecret(ProjectSecret(name: "TOKEN", version: nil), in: "p-harness", action: .save, value: "x") }
+		await refused { _ = try await app.invite("new@example.com", to: "p-harness") }
+		await refused { try await app.setRole(.admin, of: harness.members[0], in: "p-harness") }
+		try await app.mcp.load("p-harness")
+		XCTAssertFalse(app.mcp.servers(for: "p-harness").contains { app.canDeclare($0, in: harness) })
+		// The default model is each person's own.
+		try await app.chooseModel("sonnet", in: harness)
+		XCTAssertEqual(try project(app, "p-harness").defaultModel, "sonnet")
+		try await app.chooseModel(nil, in: project(app, "p-harness"))
+		XCTAssertNil(try project(app, "p-harness").defaultModel)
+		XCTAssertEqual(try project(app, "p-harness").name, harness.name)
+	}
+
+	func testAnAdminChoosesWhatOthersCanDo() async throws {
+		let app = await TestApp.make(["team"])
+		let max = try project(app, "p-harness").members[0]
+		XCTAssertEqual(max.role, .developer)
+		try await app.setRole(.admin, of: max, in: "p-harness")
+		XCTAssertEqual(try project(app, "p-harness").members[0].role, .admin)
+		await app.refresh()
+		XCTAssertEqual(try project(app, "p-harness").members[0].role, .admin)
+		let asDefault = try await app.invite("one@example.com", to: "p-harness")
+		let asAdmin = try await app.invite("two@example.com", as: .admin, to: "p-harness")
+		XCTAssertEqual([asDefault?.role, asAdmin?.role], [.developer, .admin])
+		let again = try await app.invite("one@example.com", as: .admin, to: "p-harness")
+		XCTAssertEqual(again?.id, asDefault?.id, "Inviting someone again keeps their link.")
+		XCTAssertEqual(again?.role, .admin)
+		// A refused change goes back.
+		let stranger = try project(app, "p-site").members[0]
+		do { try await app.setRole(.admin, of: stranger, in: "p-site"); XCTFail("A developer changed a role.") } catch {}
+		XCTAssertEqual(try project(app, "p-site").members[0].role, .developer)
+	}
+
 	func testPeopleAreInvitedAndRemovedByTheOwner() async throws {
 		let app = await TestApp.make(["team"])
 		XCTAssertFalse(try project(app, "p-notes").isTeam)

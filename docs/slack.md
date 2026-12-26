@@ -1,6 +1,6 @@
 # Connect Tiny to Slack
 
-Open **Projects → your project → Channels → Add to Slack** on the web, Mac or iPhone. Approve Tiny once, then turn on the channels where you want to use it. For a private channel, invite @Tiny in Slack first. For another project, choose the same workspace and turn on its channels. A project’s channels belong to everyone in it. Everyone who wants to start sessions from Slack connects once from their own tiny-harness account. They share one bot, and the approval only tells Tiny which Slack member they are. If your workspace restricts apps, an admin may need to approve Tiny. You can also invite Tiny to a channel and choose a project in Slack.
+Open **Projects → your project → Channels → Add to Slack** on the web, Mac or iPhone. Approve Tiny once, then turn on the channels where you want to use it. For a private channel, invite @Tiny in Slack first. For another project, choose the same workspace and turn on its channels. A project’s channels belong to everyone in it, and its admins choose them. Everyone who wants to start sessions from Slack connects once from their own tiny-harness account. They share one bot, and the approval only tells Tiny which Slack member they are. If your workspace restricts apps, an admin may need to approve Tiny. You can also invite Tiny to a channel and choose a project in Slack.
 
 If Channels says Slack needs setup, the person running tiny-harness must [enable Tiny](#enable-tiny-once-per-deployment) first. You do not need a Slack MCP connection.
 

@@ -1255,6 +1255,33 @@ test("a workspace connected before coworkers could join keeps its owner, channel
 	assert.equal((await (await send(`?project=${two.id}`)).json()).workspaces[0].channels.length, 1);
 });
 
+test("a developer uses a project's Slack channels, and only an admin connects them", async t => {
+	const { one, user, tick, send, link, mention, pick, posts, registry, coworker } = await slackFixture(t);
+	const mate = await coworker();
+	await mate.connect();
+	await registry.addMember(user, one.id, { id: mate.user, name: "Mate", email: "person@example.org", role: "developer" });
+	const channels = async () => (await (await mate.send(`?project=${one.id}`)).json()).workspaces[0].channels.length;
+	const change = method => mate.send("/channels", { project: one.id, team: "T1", channel: "C1" }, method);
+	assert.equal((await change("PUT")).status, 403);
+	// Tiny asks which project to connect a new channel to. It offers only those this person manages.
+	await mention("2.0", "Check the PR", { user: "U3" });
+	await tick();
+	assert.deepEqual(posts.at(-1).blocks[1].elements[0].options.map(o => o.value), [mate.project.id]);
+	await pick("2.0", one, "U3");
+	await tick();
+	assert.match(posts.at(-1).text ?? "", /isn’t available/);
+	assert.equal(await channels(), 0);
+	await link(one);
+	assert.equal(await channels(), 1);
+	assert.equal((await change("DELETE")).status, 403);
+	await mention("3.0", "Check the PR", { user: "U3", thread_ts: "3.0" });
+	await tick();
+	assert.equal(mate.sessions()[0].projectId, one.id);
+	await registry.setRole(user, one.id, mate.user, "admin");
+	assert.equal((await change("DELETE")).status, 200);
+	assert.equal((await (await send(`?project=${one.id}`)).json()).workspaces[0].channels.length, 0);
+});
+
 test("Slack invites link a project without starting work; DMs can use another project until disconnect", async t => {
 	const { one, two, tick, send, posts, sessions, finish, mention, pick, history, statuses } = await slackFixture(t);
 	assert.deepEqual(await (await send("/channels?team=T1")).json(), { channels: [{ id: "C1", name: "bugs", private: true }], next: "more" });
@@ -5495,9 +5522,9 @@ async function team() {
 	};
 	const ana = await client(a, one, "Ana", "a@example.org"), ben = await client(b, two, "Ben", "b@example.org");
 	const project = await (await ana("projects", { name: "Glide" })).json();
-	const invite = (email = "b@example.org") => ana(`projects/${project.id}/members`, { email });
-	const join = async () => {
-		const { invites } = await (await invite()).json();
+	const invite = (email = "b@example.org", role?) => ana(`projects/${project.id}/members`, { email, role });
+	const join = async (role?) => {
+		const { invites } = await (await invite(undefined, role)).json();
 		return ben(`invitation/${invites.at(-1).id}`, {});
 	};
 	const start = async (as = ana) => (await (await as("sessions", { projectId: project.id, connections: [] })).json()).id;
@@ -5506,12 +5533,12 @@ async function team() {
 }
 const body = async response => (await response).json();
 
-test("a shared project has one set of settings, personal default models, and owner-only membership", async () => {
+test("a shared project has one set of settings its admins change, and personal default models", async () => {
 	const { b, one, two, ana, ben, project, invite, join } = await team();
 	assert.deepEqual(await body(ben("projects")), []);
 	assert.equal((await ana(`projects/${project.id}/members`, { email: "nobody@example.org" })).status, 409);
 	assert.equal((await ben(`projects/${project.id}/members`, { email: "b@example.org" })).status, 409);
-	assert.equal((await join()).status, 200);
+	assert.equal((await join("admin")).status, 200);
 	assert.match((await body(invite())).error, /already in the project/);
 	const [theirs] = await body(ben("projects"));
 	assert.equal(theirs.owner.name, "Ana");
@@ -5549,6 +5576,112 @@ test("a shared project has one set of settings, personal default models, and own
 	assert.equal((await edit(ben, { name: "Mine now" })).status, 409);
 	assert.deepEqual(await body(ben("projects")), []);
 	assert.equal(one.registry.projects()[0].name, "Glide");
+});
+
+test("developers work in a project, and only its admins configure it and manage its people", async () => {
+	const { a, b, one, two, ana, ben, project, join, invite, start, directory } = await team();
+	const at = path => `projects/${project.id}${path}`;
+	const refused = async (response, words = /Only an admin/) => { const r = await response; assert.ok([403, 409].includes(r.status)); assert.match((await r.json()).error, words); };
+	const role = (as, member, value) => as(at(`/members/${member}`), { role: value }, "PUT");
+	const secret = (as, name, version = null) => as(at("/secrets"), { action: "save", name, value: "v", version });
+	assert.equal((await invite(undefined, "owner")).status, 400);
+	await secret(ana, "TOKEN");
+	await join();
+	const mine = async () => (await body(ben("projects")))[0];
+	assert.equal((await mine()).members[0].role, "developer");
+
+	// Everything the project shares is an admin's to change, whatever the client sends.
+	await refused(ben(at(""), { name: "Mine" }, "PUT"));
+	await refused(ben(at(""), { name: "Glide", suggested: [{ title: "X", url: "https://x.example/mcp" }] }, "PUT"));
+	await refused(secret(ben, "EXTRA"));
+	const [{ version }] = (await body(ben(at("/secrets")))).secrets;
+	await refused(ben(at("/secrets"), { action: "delete", name: "TOKEN", version }));
+	await refused(ben(at("/members"), { email: "a@example.org" }));
+	await refused(role(ben, b, "admin"));
+	assert.equal(one.registry.projects()[0].name, "Glide");
+	assert.deepEqual((await body(ana(at("/secrets")))).secrets.map(s => s.name), ["TOKEN"]);
+	// Their own sessions, connections and default model stay theirs.
+	assert.equal((await body(ben(at(""), { defaultModel: "sonnet" }, "PATCH"))).defaultModel, "sonnet");
+	assert.equal((await ben(at(""), { defaultModel: "nope" }, "PATCH")).status, 400);
+	assert.equal((await mine()).defaultModel, "sonnet");
+	assert.equal((await body(ana("projects")))[0].defaultModel, undefined);
+	assert.equal((await ben(`mcp/linear-x?project=${project.id}`, { url: "https://linear.example/mcp", headers: {}, tools: null }, "PUT")).status, 200);
+	const id = await start(ben);
+	assert.equal((await ben(`sessions/${id}/messages`, { text: "Go", model: "opus", effort: "high" })).status, 202);
+	// Their agent learns who can help instead of showing a card nobody can answer. A temporary value is their own.
+	const propose = proposal => two.registry.secretAccess(project.id, id, { name: "EXTRA", reason: "Test", remove: false, ...proposal }, b);
+	assert.match((await propose({})).error, /ask an admin/);
+	const { card } = await propose({ ephemeral: true });
+	assert.equal(card.name, "EXTRA");
+	assert.equal(two.registry.macAccess(project.id, id, b).admin, false);
+	assert.equal(await two.registry.enableMac(project.id, id, "Glide", b), false);
+	two.env.NAMESPACE_TOKEN ??= "fixture";
+	const asked = await two.get(id).macCommand(b, "request");
+	assert.equal(asked.status, 403);
+	assert.match(await asked.text(), /only its admins can allow them/);
+	assert.equal(two.events(id).some(e => e.type === "harness.mac_request"), false);
+	assert.equal(one.registry.projects()[0].mac, undefined);
+
+	// A copy that says otherwise changes nothing: the owner's registry decides.
+	const copy = two.registry.projects()[0];
+	two.registry.storeProject({ ...copy, members: copy.members.map(m => ({ ...m, role: "admin" })) });
+	await refused(ben(at(""), { name: "Mine" }, "PUT"));
+	await refused(secret(ben, "EXTRA"));
+	assert.equal((await mine()).members[0].role, "developer");
+
+	assert.equal((await role(ana, b, "boss")).status, 400);
+	assert.equal((await role(ana, b, "admin")).status, 200);
+	assert.equal((await body(ben(at(""), { name: "Glide 2" }, "PUT"))).name, "Glide 2");
+	assert.equal((await secret(ben, "EXTRA")).status, 200);
+	// An admin manages people, except the owner, and still can't archive the project or let a new person in.
+	await refused(role(ben, a, "developer"), /isn’t in this project/);
+	await refused(ben(at(`/members/${a}`), undefined, "DELETE"), /isn’t in this project/);
+	await refused(ben(at(""), { name: "Glide 2", archived: true }, "PUT"), /Only Ana/);
+	directory.setOwner("a@example.org");
+	await refused(ben(at("/members"), { email: "new@example.org" }), /Ask its owner/);
+	assert.equal(directory.access("new@example.org"), "denied");
+	directory.ctx.storage.kv.put("invitations", ["a@example.org", "b@example.org", "c@example.org"]);
+	const [sent] = (await body(ben(at("/members"), { email: "c@example.org", role: "admin" }))).invites;
+	assert.deepEqual([sent.role, (await mine()).invites, (await body(ana("projects")))[0].invites], ["admin", [sent], [sent]]);
+	assert.deepEqual(await body(worker.fetch(new Request("https://h.example/auth/invitation/" + sent.id), one.env, {})), { id: sent.id, project: "Glide 2", by: "Ben", email: "c…@example.org" });
+	// Asking again keeps the link and can change the role.
+	assert.deepEqual((await body(ben(at("/members"), { email: "c@example.org", role: "developer" }))).invites, [{ ...sent, role: "developer" }]);
+
+	// Losing the role ends it at once.
+	await role(ana, b, "developer");
+	await refused(ben(at(`/invites/${sent.id}`), undefined, "DELETE"));
+	assert.equal((await mine()).invites, undefined);
+	await refused(ben(at(""), { name: "Mine" }, "PUT"));
+	assert.equal((await ana(at(`/invites/${sent.id}`), undefined, "DELETE")).status, 200);
+	assert.equal((await ben(at(`/members/${b}`), undefined, "DELETE")).status, 200);
+});
+
+test("members from before roles stay admins, and an account's project passes to an admin first", async () => {
+	const { a, b, one, two, ana, ben, project, join } = await team();
+	await join();
+	const sql = one.registry.sql;
+	const stored = () => JSON.parse(sql.exec("SELECT settings FROM projects WHERE id = ?", project.id).toArray()[0].settings);
+	const write = members => sql.exec("UPDATE projects SET settings = ? WHERE id = ?", JSON.stringify({ ...stored(), members }), project.id);
+	const { role: _role, ...before } = stored().members[0];
+	write([before]);
+	assert.equal((await body(ben("projects")))[0].members[0].role, "admin");
+	assert.equal((await ben(`projects/${project.id}`, { name: "Renamed" }, "PUT")).status, 200);
+	// Once someone chooses a role it stays, also after the registry starts again.
+	await ana(`projects/${project.id}/members/${b}`, { role: "developer" }, "PUT");
+	assert.equal(new Registry(one.registry.ctx, one.env).projects()[0].members[0].role, "developer");
+	// An invitation sent before roles joins its reader as a developer.
+	const store = storage();
+	store.sql.exec("CREATE TABLE project_invites (id TEXT PRIMARY KEY, project TEXT NOT NULL, host TEXT NOT NULL, email TEXT NOT NULL, at INTEGER NOT NULL, granted INTEGER NOT NULL DEFAULT 0, UNIQUE (project, email))");
+	store.sql.exec("INSERT INTO project_invites (id, project, host, email, at) VALUES ('i', 'p', 'h', 'x@example.org', 1)");
+	for (let start = 0; start < 2; start++) {
+		const [{ role, sender }] = new Accounts({ storage: store }, one.env).projectInvites("h");
+		assert.deepEqual([role, sender], ["developer", null]);
+	}
+	write([{ id: "dev", name: "Dev", email: "d@example.org", role: "developer" }, { ...before, role: "admin" }]);
+	two.registry.publishProject = async () => {};
+	await one.registry.handOver(a, project.id);
+	const [adopted] = two.registry.projects();
+	assert.deepEqual([adopted.owner, adopted.members.map(m => m.id)], [undefined, ["dev"]]);
 });
 
 test("a project invitation joins only the address it is for, once, and shows wherever its link or account is opened", async () => {
@@ -5798,7 +5931,7 @@ test("members use the project's secrets, which stay sealed when the project chan
 	const put = (as, name, value, version = null) => as(`projects/${project.id}/secrets`, { action: "save", name, value, version });
 	assert.equal((await put(ana, "TOKEN", "one")).status, 200);
 	assert.equal((await ben(`projects/${project.id}/secrets`)).status, 404);
-	await join();
+	await join("admin");
 	assert.equal((await put(ben, "EXTRA", "two")).status, 200);
 	const { secrets } = await body(ben(`projects/${project.id}/secrets`));
 	assert.deepEqual(secrets.map(s => s.name).sort(), ["EXTRA", "TOKEN"]);

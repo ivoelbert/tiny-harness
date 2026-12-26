@@ -38,13 +38,15 @@ struct OriginMark: View {
 struct PersonMark: View {
 	let person: Person?
 	var size: CGFloat = 14
+	// Blue is the person reading. Everyone else is grey.
+	var mine = false
 
 	var body: some View {
 		if let person {
 			Text(person.name.prefix(1).uppercased())
-				.font(.system(size: size * 0.6, weight: .semibold)).foregroundStyle(.secondary)
+				.font(.system(size: size * 0.6, weight: .semibold)).foregroundStyle(mine ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
 				.frame(width: size, height: size)
-				.background(.quaternary, in: Circle())
+				.background(mine ? AnyShapeStyle(Th.blue) : AnyShapeStyle(.quaternary), in: Circle())
 				.help(person.name)
 				.accessibilityLabel("\(person.name)’s")
 		}

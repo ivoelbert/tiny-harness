@@ -25,7 +25,7 @@ Only an interactive parent session can request access. Scheduled runs and thread
 
 ## What the agent can do
 
-- `tiny mac request` asks for access without uploading files or starting a Mac. A blocked `tiny mac run` also shows the card. Only the signed-in project owner can approve the named project. **Dismiss** keeps access off and suppresses further requests that turn.
+- `tiny mac request` asks for access without uploading files or starting a Mac. A blocked `tiny mac run` also shows the card. Only a signed-in admin of the named project can approve it, so a developer’s agent gets no card and says to ask an admin. **Dismiss** keeps access off and suppresses further requests that turn.
 - `tiny mac run 'command'` starts the Mac on demand. Before each command, it mirrors `/workspace` to `~/workspace` and runs zsh there in the logged-in user's desktop session. XCTest needs that session to reach the test manager. Edit files on Linux. The next sync removes Mac-only files in the mirror, so keep derived data and build outputs in `/tmp` or elsewhere outside it.
 - Sync includes tracked files and nonignored new files, up to 32 MiB compressed. It skips symlinks, Git metadata, `.amp`, `.env`, `.env.*` and `node_modules`. Namespace receives those project files and commands. Keep credentials out of them. This integration does not install signing material or forward provider or project environment variables.
 - One command runs at a time. For long builds use `tiny job start` and `tiny job wait` from Linux. Each Mac command request has a 15-minute timeout and returns the last 100,000 bytes of each output stream and the exit status.

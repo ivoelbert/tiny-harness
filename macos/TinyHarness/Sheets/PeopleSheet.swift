@@ -1,5 +1,5 @@
-// The people in a project. Its owner invites and removes them, and anyone else can leave. Core/Projects.swift asks
-// before removing anyone.
+// The people in a project and what each can do. Admins manage them, and anyone but the owner can leave.
+// Core/Projects.swift asks before removing anyone.
 import SwiftUI
 
 struct PeopleSheet: View {
@@ -7,6 +7,7 @@ struct PeopleSheet: View {
 	@Environment(\.dismiss) private var dismiss
 	let projectId: String
 	@State private var email = ""
+	@State private var joining = Role.developer
 	@State private var error: String?
 	@State private var adding = false
 	@State private var removing = false
@@ -17,32 +18,38 @@ struct PeopleSheet: View {
 	private var project: Project? { app.projects.first { $0.id == projectId } }
 
 	var body: some View {
-		SheetPage(
-			title: project.map { "\($0.name) People" } ?? "People",
-			lede: "Everyone here shares this project’s settings, secrets and Slack channels. Sessions and schedules stay private until you share them. Plans and connections are always personal."
-		) {
+		SheetPage(title: project.map { "\($0.name) People" } ?? "People", lede: "Sessions and schedules stay private until you share them.") {
 			if let project {
-				Section {
-					let me = Person(id: app.me?.id ?? "", name: app.me?.profile?.name ?? "Owner")
-					row(project.owner ?? me, detail: "Owner", in: project, removable: false)
-					ForEach(project.members) { person in
-						row(person, detail: person.email ?? "", in: project, removable: project.owner == nil || person.id == me.id)
-					}
-					ForEach(project.invites) { waiting($0) }
-				} footer: {
-					if let owner = project.owner { SheetNote(text: "Ask \(owner.name) to invite someone.") }
-				}
-				.disabled(removing)
-				if project.owner == nil && !project.archived {
+				let managed = app.manages(project)
+				if managed && !project.archived {
 					Section {
 						SheetEmail(email: $email, action: "Invite", busy: adding, add: add)
 							.onChange(of: email) { error = nil }
+						LabeledContent("Invite as") { RoleMenu(role: joining, about: "Invite as") { joining = $0 } }
 					} footer: {
-						SheetNote(text: sent.map { "Link copied. Send it to \($0.email). Only that address can join with it." } ?? "Use the address they sign in with. You get a link to send them.")
+						// One line holds what inviting does, what just happened, or what went wrong, so the list stays put.
+						if let error { SheetError(text: error).font(.callout) }
+						else { SheetNote(text: sent.map { "Link copied. Send it to \($0.email)." } ?? "You get a link to send. Only that address can use it.") }
 					}
 				}
+				Section {
+					let me = Person(id: app.me?.id ?? "", name: app.me?.profile?.name ?? "Owner", email: app.me?.profile?.email)
+					row(project.owner ?? me, managed: managed)
+					ForEach(project.members) { row($0, managed: managed) }
+					ForEach(project.invites) { waiting($0) }
+				}
+				.disabled(removing)
+				if project.owner != nil, let mine = project.members.first(where: { $0.id == app.me?.id }) {
+					Section {
+						Button("Leave Project…", role: .destructive) { remove(mine, from: project) }
+							.disabled(removing)
+							.accessibilityIdentifier("leave-project")
+					} footer: {
+						if !managed { SheetNote(text: "Admins invite people and set up the project.") }
+					}
+				}
+				if let error, !managed || project.archived { Section { SheetError(text: error) } }
 			}
-			if let error { Section { SheetError(text: error) } }
 		}
 		.toolbar {
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
@@ -51,19 +58,21 @@ struct PeopleSheet: View {
 		.onChange(of: project == nil) { _, gone in if gone { dismiss() } }
 	}
 
-	private func row(_ person: Person, detail: String, in project: Project, removable: Bool) -> some View {
-		HStack(spacing: 12) {
-			PersonMark(person: person, size: 28).accessibilityHidden(true)
+	private func row(_ person: Person, managed: Bool) -> some View {
+		let mine = person.id == app.me?.id
+		return HStack(spacing: 12) {
+			PersonMark(person: person, size: 28, mine: mine).accessibilityHidden(true)
 			VStack(alignment: .leading, spacing: 1) {
-				Text(person.id == app.me?.id ? "\(person.name) (you)" : person.name).lineLimit(1)
-				Text(verbatim: detail).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+				Text("\(person.name)\(Text(mine ? "  you" : "").font(.callout).foregroundStyle(.secondary))").lineLimit(1)
+				if let email = person.email { Text(verbatim: email).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
 			}
 			Spacer(minLength: 8)
-			if removable {
-				let leaving = project.owner != nil
-				Button(leaving ? "Leave…" : "Remove…", role: .destructive) { remove(person, from: project) }
-					.fixedSize()
-					.accessibilityLabel(leaving ? "Leave \(project.name)" : "Remove \(person.name)")
+			// Nobody changes their own role, so an admin can't lose it by a slip.
+			if let role = person.role, managed, !mine {
+				RoleMenu(role: role, about: "Role of \(person.name)", out: "Remove from Project…", remove: { project.map { remove(person, from: $0) } }) { setRole($0, of: person) }
+					.accessibilityIdentifier("role-\(person.id)")
+			} else {
+				Text(person.role?.title ?? "Owner").foregroundStyle(.secondary).fixedSize()
 			}
 		}
 		.accessibilityElement(children: .contain)
@@ -75,16 +84,16 @@ struct PeopleSheet: View {
 			Image(systemName: "envelope").foregroundStyle(.secondary).frame(width: 28).accessibilityHidden(true)
 			VStack(alignment: .leading, spacing: 1) {
 				Text(verbatim: invite.email).lineLimit(1).truncationMode(.middle)
-				Text("Invited").font(.callout).foregroundStyle(.secondary)
+				HStack(spacing: 4) {
+					Text("Invited ·").foregroundStyle(.secondary)
+					Button(copied == invite.id ? "Copied" : "Copy Link") { copy(invite) }
+						.sheetLink()
+						.accessibilityLabel("Copy the invitation link for \(invite.email)")
+				}
+				.font(.callout)
 			}
 			Spacer(minLength: 8)
-			Button(copied == invite.id ? "Copied" : "Copy Link") { copy(invite) }
-				.fixedSize()
-				.accessibilityLabel("Copy the invitation link for \(invite.email)")
-			Button { takeBack(invite) } label: { Image(systemName: "xmark") }
-				.buttonStyle(.borderless)
-				.help("Take back the invitation")
-				.accessibilityLabel("Take back the invitation for \(invite.email)")
+			RoleMenu(role: invite.role ?? .developer, about: "Role of \(invite.email)", out: "Take Back Invitation", remove: { takeBack(invite) }) { change(invite, to: $0) }
 		}
 		.accessibilityElement(children: .contain)
 	}
@@ -113,10 +122,25 @@ struct PeopleSheet: View {
 		Task {
 			defer { adding = false }
 			do {
-				sent = try await app.invite(email, to: projectId)
+				sent = try await app.invite(email, as: joining, to: projectId)
 				if let sent { copy(sent) }
 				email = ""
 			} catch is SignedOut {} catch { self.error = error.localizedDescription }
+		}
+	}
+
+	private func setRole(_ role: Role, of person: Person) {
+		error = nil
+		Task {
+			do { try await app.setRole(role, of: person, in: projectId) } catch is SignedOut {} catch { self.error = error.localizedDescription }
+		}
+	}
+
+	// Inviting the same address again keeps its link and changes what they join as.
+	private func change(_ invite: ProjectInvite, to role: Role) {
+		error = nil
+		Task {
+			do { _ = try await app.invite(invite.email, as: role, to: projectId) } catch is SignedOut {} catch { self.error = error.localizedDescription }
 		}
 	}
 
@@ -127,5 +151,39 @@ struct PeopleSheet: View {
 			defer { removing = false }
 			do { _ = try await app.removePerson(person, from: project) } catch is SignedOut {} catch { self.error = error.localizedDescription }
 		}
+	}
+}
+
+// Someone's role, as a menu that says what each role can do and holds the way to take the person out.
+private struct RoleMenu: View {
+	let role: Role
+	let about: String
+	var out: String?
+	var remove: () -> Void = {}
+	let choose: (Role) -> Void
+
+	var body: some View {
+		Menu {
+			ForEach(Role.allCases) { option in
+				Toggle(isOn: Binding { option == role } set: { _ in if option != role { choose(option) } }) {
+					Text(option.title)
+					Text(option.can)
+				}
+			}
+			if let out {
+				Divider()
+				Button(out, role: .destructive, action: remove)
+			}
+		} label: {
+			HStack(spacing: 4) {
+				Text(role.title)
+				Image(systemName: "chevron.down").imageScale(.small).fontWeight(.medium)
+			}
+			.foregroundStyle(.secondary)
+		}
+		.menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden)
+		.fixedSize()
+		.accessibilityLabel(about)
+		.accessibilityValue(role.title)
 	}
 }
