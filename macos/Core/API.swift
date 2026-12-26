@@ -25,7 +25,10 @@ struct ProjectInvitation: Decodable, Identifiable, Hashable { let id: String; le
 struct ProjectInvite: Decodable, Identifiable, Hashable { let id: String; let email: String }
 
 // The sign-in flows this client knows. The Worker supplies the offers, in order, and everything about their models.
-enum Plan: String, CodingKey { case claude, gemini, codex }
+enum Plan: String, CodingKey, Identifiable {
+	case claude, gemini, codex
+	var id: Self { self }
+}
 
 struct ModelOption: Decodable {
 	let value: String

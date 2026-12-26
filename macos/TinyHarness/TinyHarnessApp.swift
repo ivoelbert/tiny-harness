@@ -12,8 +12,8 @@ struct TinyHarnessApp: App {
 	@NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 	@State private var app: AppModel
 	@State private var shell: Shell
-	// The pages open in Settings while its window has the keyboard.
-	@FocusedValue(\.settings) private var settings
+	// Whether the Settings window has the keyboard.
+	@FocusedValue(\.inSettings) private var inSettings
 
 	init() {
 		Fonts.register()
@@ -62,13 +62,13 @@ struct TinyHarnessApp: App {
 					.disabled(!signedIn)
 			}
 			CommandGroup(after: .sidebar) {
-				// In Settings, Back is the window's own.
-				Button("Back") { if settings != nil { _ = shell.settings.popLast() } else { app.goBack() } }
+				// These move the main window, so not while Settings is in front of it.
+				Button("Back") { app.goBack() }
 					.keyboardShortcut("[")
-					.disabled(settings.map(\.isEmpty) ?? !app.canGoBack)
+					.disabled(inSettings == true || !app.canGoBack)
 				Button("Forward") { app.goForward() }
 					.keyboardShortcut("]")
-					.disabled(settings != nil || !app.canGoForward)
+					.disabled(inSettings == true || !app.canGoForward)
 				Divider()
 				Button("Projects") { app.show(.projects) }
 					.keyboardShortcut("p", modifiers: [.command, .shift])
@@ -140,8 +140,8 @@ final class Shell {
 	var finding = 0
 	var writing = 0
 	var dictationRequest = 0
-	// The pages open in the Settings window over its first, and requests to bring that window up.
-	var settings: [Sheet] = []
+	// The page chosen in the Settings window, whose first is `.preferences`, and requests to bring that window up.
+	var settings: Sheet = .preferences
 	private(set) var settingsRequest = 0
 	@ObservationIgnored private let defaults: UserDefaults
 
@@ -156,7 +156,7 @@ final class Shell {
 	}
 
 	func showSettings(_ page: Sheet?) {
-		settings = page.map { [$0] } ?? []
+		settings = page ?? .preferences
 		settingsRequest += 1
 	}
 
@@ -265,52 +265,75 @@ struct RootView: View {
 	}
 }
 
-// The app's settings window (⌘,). A row goes to its page, and Back returns, as in System Settings. The window keeps one
-// size, so nothing moves from page to page, and closing it goes back to the first page.
+// The app's settings window (⌘,): its pages in a sidebar, as in System Settings, each one click from any other. The
+// window keeps one size, so nothing moves from page to page.
 struct PreferencesView: View {
 	@Environment(AppModel.self) private var app
 	@Environment(Shell.self) private var shell
 
 	var body: some View {
-		@Bindable var shell = shell
-		NavigationStack(path: $shell.settings) {
-			SheetPage(title: "Settings") {
-				DeviceSettings()
-				if app.phase == .signedIn { AccountSettings() }
-				Section {
-					LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Updater.build))")
+		NavigationSplitView(columnVisibility: .constant(.all)) {
+			List(selection: Binding<Sheet?> { shell.settings } set: { if let page = $0 { shell.settings = page } }) {
+				Label("General", systemImage: "gearshape").tag(Sheet.preferences)
+				if app.phase == .signedIn {
+					Label("AI Providers", systemImage: "sparkles").tag(Sheet.plans)
+					Label("Connections", systemImage: "powerplug").tag(Sheet.connections(nil))
+					if app.me?.billing == true { Label("Spending", systemImage: "creditcard").tag(Sheet.billing) }
+					if app.me?.admin == true { Label("Invitations", systemImage: "envelope").tag(Sheet.invitations) }
 				}
 			}
-			.environment(\.isPage, true)
-			.leadsToPages()
+			.accessibilityIdentifier("settings-pages")
+			// The pages are always in view.
+			.toolbar(removing: .sidebarToggle)
+			.navigationSplitViewColumnWidth(min: 190, ideal: 190, max: 190)
+		} detail: {
+			Group {
+				if shell.settings == .preferences { general } else { SettingsPage(sheet: shell.settings).id(shell.settings) }
+			}
+			// The page's own size, or the split view asks each page for its least width, where a line of text is taller
+			// than the window.
+			.frame(width: 540, height: 480)
+			.navigationSplitViewColumnWidth(540)
+			// An empty toolbar gives the page's name its place.
+			.toolbar { ToolbarSpacer(.flexible) }
 		}
-		// Always there, so the toolbar has one height and nothing moves when a page opens.
-		.toolbar {
-			ToolbarItem(placement: .navigation) {
-				Button { _ = shell.settings.popLast() } label: { Label("Back", systemImage: "chevron.left") }
-					.disabled(shell.settings.isEmpty)
-					.help("Back")
+		.background(SidebarWindow())
+		.frame(width: 730, height: 480)
+		.focusedSceneValue(\.inSettings, true)
+		// The other pages belong to the account.
+		.onChange(of: app.phase) { if app.phase != .signedIn { shell.settings = .preferences } }
+		.onDisappear { shell.settings = .preferences }
+	}
+
+	private var general: some View {
+		SheetPage(title: "General") {
+			DeviceSettings()
+			if app.phase == .signedIn, let profile = app.me?.profile {
+				Section("Account") { LabeledContent(profile.name, value: profile.email) }
+			}
+			Section {
+				LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Updater.build))")
 			}
 		}
-		.background(UnifiedToolbar())
-		.frame(width: 560, height: 500)
-		.focusedSceneValue(\.settings, shell.settings)
-		// The pages belong to the account.
-		.onChange(of: app.phase) { if app.phase != .signedIn { shell.settings = [] } }
-		.onDisappear { shell.settings = [] }
+		.environment(\.isPage, true)
 	}
 }
 
-// The Mac centers a Settings window's toolbar under its title, as for a row of tabs, and `.windowToolbarStyle` does not
-// change that. This puts Back beside the title.
-private struct UnifiedToolbar: NSViewRepresentable {
+// A Settings window is made for a row of tabs: its title is centered, its content starts under the title bar, and
+// `.windowToolbarStyle` changes neither. This gives it the frame of a window with a sidebar, which runs up behind the
+// window's buttons, with the page's name over the page.
+private struct SidebarWindow: NSViewRepresentable {
 	final class Probe: NSView {
-		override func viewDidMoveToWindow() { window?.toolbarStyle = .unified }
+		override func viewDidMoveToWindow() {
+			guard let window else { return }
+			window.styleMask.insert(.fullSizeContentView)
+			window.toolbarStyle = .unified
+		}
 	}
 	func makeNSView(context: Context) -> Probe { Probe() }
 	func updateNSView(_ view: Probe, context: Context) {}
 }
 
 extension FocusedValues {
-	@Entry var settings: [Sheet]?
+	@Entry var inSettings: Bool?
 }

@@ -14,7 +14,14 @@ import SwiftUI
 // The sheet over the window, one at a time (Sheet in Core/AppModel.swift).
 struct SheetView: View {
 	let sheet: Sheet
-	var body: some View { SheetStack { SheetContent(sheet: sheet) } }
+	// A sheet opened from a page is still a sheet, with its own way out.
+	var body: some View { SheetStack { SheetContent(sheet: sheet) }.environment(\.isPage, false) }
+}
+
+// The same content as a page of Settings.
+struct SettingsPage: View {
+	let sheet: Sheet
+	var body: some View { SheetContent(sheet: sheet).environment(\.isPage, true) }
 }
 
 private struct SheetContent: View {
@@ -59,8 +66,8 @@ struct SheetStack<Content: View>: View {
 }
 
 extension EnvironmentValues {
-	// Whether a sheet's content is a page of something else: the Mac's Settings window, or a sheet it was pushed in.
-	// A page has a way back, so it leaves out the sheet's bar.
+	// Whether a sheet's content is a page of something else: the Mac's Settings window, or an iPhone's sheet it was
+	// pushed in. A page is left by going elsewhere, so it leaves out the sheet's bar.
 	@Entry var isPage = false
 }
 
@@ -68,13 +75,7 @@ extension View {
 	// Lets the rows of a stack go to pages with `NavigationLink(value:)` and a Sheet, so nothing in Settings opens a
 	// sheet over a sheet.
 	func leadsToPages() -> some View {
-		navigationDestination(for: Sheet.self) { sheet in
-			SheetContent(sheet: sheet).environment(\.isPage, true)
-				#if os(macOS)
-				// The Settings window has a Back button of its own.
-				.navigationBarBackButtonHidden()
-				#endif
-		}
+		navigationDestination(for: Sheet.self) { SettingsPage(sheet: $0) }
 	}
 
 	// The buttons of a sheet that can also be a page, which has none. What a page still needs is in its PageActions.
@@ -91,20 +92,14 @@ private struct SheetBar<Bar: ToolbarContent>: ViewModifier {
 	}
 }
 
-// What a page can do besides going back, at the end of its form. As a sheet, the same content has these in its bar.
+// What an iPhone's page can do besides going back, at the end of its form. As a sheet, the same content has these in
+// its bar. The Mac's pages have none.
 struct PageActions<Content: View>: View {
 	@Environment(\.isPage) private var isPage
 	@ViewBuilder let content: () -> Content
 
 	var body: some View {
-		if isPage {
-			#if os(macOS)
-			// Under the last group and without a box, as System Settings places them.
-			Section {} footer: { HStack { Spacer(); content() } }
-			#else
-			Section { content() }
-			#endif
-		}
+		if isPage { Section { content() } }
 	}
 }
 
@@ -117,6 +112,8 @@ struct SheetPage<Content: View>: View {
 	@ViewBuilder let content: () -> Content
 
 	#if os(macOS)
+	@State private var scrolled = false
+
 	// A sheet is as tall as what it holds, up to the room its window has. Past that the form scrolls, and the heading
 	// and the buttons stay in view.
 	private var room: CGFloat {
@@ -128,18 +125,19 @@ struct SheetPage<Content: View>: View {
 		if isPage { page } else { sheet }
 	}
 
-	// The window has the page's name and the way back, and keeps its size from page to page.
+	// The window has the page's name, and keeps its size from page to page.
 	private var page: some View {
-		Form { content() }
-			.formStyle(.grouped)
-			.safeAreaBar(edge: .top, spacing: 0) {
-				if let lede {
-					Text(lede).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-						.frame(maxWidth: .infinity, alignment: .leading)
-						.padding(.horizontal, 30).padding(.top, 8)
-				}
+		Form {
+			if let lede {
+				Section {} header: { Text(lede).font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 			}
-			.navigationTitle(title)
+			content()
+		}
+		.formStyle(.grouped)
+		.navigationTitle(title)
+		// The toolbar's background ends in a line, which only makes sense over words that have scrolled under it.
+		.onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 1 } action: { scrolled = $1 }
+		.toolbarBackgroundVisibility(scrolled ? .visible : .hidden, for: .windowToolbar)
 	}
 
 	private var sheet: some View {

@@ -4,42 +4,109 @@ import SwiftUI
 struct PlansSheet: View {
 	@Environment(AppModel.self) private var app
 	@Environment(\.dismiss) private var dismiss
+	// The plan being connected, on the Mac.
+	@State private var connecting: Plan?
 
 	var body: some View {
 		SheetPage(title: "AI Providers", lede: "Use your plans across all your devices.") {
-			Section {
-				if app.plans.isEmpty { Text("No AI providers are available for this account.").foregroundStyle(.secondary) }
-				ForEach(app.plans, id: \.self) { plan in
-					let state = app.me?[plan]?.state
-					let name = app.planName(plan)
-					let action = state == "connected" ? "Manage" : state == "ended" ? "Reconnect" : "Connect"
-					NavigationLink(value: Sheet.plan(plan)) {
-						HStack(spacing: 12) {
-							Image(plan.rawValue).resizable().scaledToFit().frame(width: 24, height: 24).accessibilityHidden(true)
-							VStack(alignment: .leading, spacing: 2) {
-								Text(name).fontWeight(.medium)
-								Group {
-									switch state {
-									case "connected": Text("\(Image(systemName: "checkmark.circle.fill")) Connected").foregroundStyle(.tint)
-									case "ended": Text("\(Image(systemName: "exclamationmark.square.fill")) Connection ended").foregroundStyle(.red)
-									default: Text("Not connected").foregroundStyle(.secondary)
-									}
-								}
-								.font(.subheadline)
+			if app.plans.isEmpty { Section { Text("No AI providers are available for this account.").foregroundStyle(.secondary) } }
+			// A phone goes on to a page for each plan. The Mac's window has room for all of them here.
+			if Th.phone {
+				Section {
+					ForEach(app.plans, id: \.self) { plan in
+						NavigationLink(value: Sheet.plan(plan)) {
+							HStack {
+								ProviderLabel(plan: plan)
+								Spacer(minLength: 0)
+								Text(app.me?[plan]?.state == "connected" ? "Manage" : connect(plan)).foregroundStyle(.secondary)
 							}
-							Spacer(minLength: 0)
-							Text(action).foregroundStyle(.secondary)
 						}
-						.padding(.vertical, 2)
+						.accessibilityIdentifier("plan-\(plan.rawValue)")
 					}
-					.accessibilityIdentifier("plan-\(plan.rawValue)")
+				}
+			} else {
+				ForEach(app.plans, id: \.self) { plan in
+					Section {
+						HStack {
+							ProviderLabel(plan: plan, dated: true)
+							Spacer(minLength: 0)
+							if app.me?[plan]?.state == "connected" {
+								Button("Disconnect…") { Task { await app.disconnect(plan) } }
+									.accessibilityLabel("Disconnect \(app.planName(plan))")
+							} else {
+								Button("\(connect(plan))…") { connecting = plan }
+									.accessibilityLabel("\(connect(plan)) \(app.planName(plan))")
+							}
+						}
+						.accessibilityElement(children: .contain)
+						.accessibilityIdentifier("plan-\(plan.rawValue)")
+						if app.me?[plan]?.state == "connected" { PlanUsage(plan: plan) }
+					}
 				}
 			}
 		}
 		.sheetBar {
 			ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
 		}
+		.sheet(item: $connecting) { SheetView(sheet: .plan($0)) }
+		// The page shows the plan once it is connected, so its sheet has nothing left to say.
+		.onChange(of: connecting.flatMap { app.me?[$0]?.state }) { _, state in if state == "connected" { connecting = nil } }
 	}
+
+	private func connect(_ plan: Plan) -> String { app.me?[plan]?.state == "ended" ? "Reconnect" : "Connect" }
+}
+
+// A provider's mark and name, and whether its plan is connected, with the dates where nothing else says them.
+private struct ProviderLabel: View {
+	@Environment(AppModel.self) private var app
+	let plan: Plan
+	var dated = false
+
+	private var connected: String {
+		guard dated, let info = app.me?[plan], let since = info.connectedAt else { return "Connected" }
+		return "Connected \(day(since))" + (info.expiresAt.map { ", good until \(day($0))" } ?? "")
+	}
+
+	var body: some View {
+		HStack(spacing: 12) {
+			Image(plan.rawValue).resizable().scaledToFit().frame(width: 24, height: 24).accessibilityHidden(true)
+			VStack(alignment: .leading, spacing: 2) {
+				Text(app.planName(plan)).fontWeight(.medium)
+				Group {
+					switch app.me?[plan]?.state {
+					case "connected": Text("\(Image(systemName: "checkmark.circle.fill")) \(connected)").foregroundStyle(.tint)
+					case "ended": Text("\(Image(systemName: "exclamationmark.square.fill")) Connection ended").foregroundStyle(.red)
+					default: Text("Not connected").foregroundStyle(.secondary)
+					}
+				}
+				.font(.subheadline)
+			}
+		}
+		.padding(.vertical, 2)
+	}
+}
+
+// How much of a plan's limits is used, a limit to a row.
+private struct PlanUsage: View {
+	@Environment(AppModel.self) private var app
+	let plan: Plan
+
+	var body: some View {
+		ForEach(app.usage[plan] ?? [], id: \.name) { window in
+			ProgressView(value: Double(min(100, window.percent)), total: 100) {
+				Text(window.name)
+			} currentValueLabel: {
+				Text("\(window.percent)% used").foregroundStyle(window.percent >= 95 ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+			}
+			// A limit nearly reached is red, because it is about to stop the work.
+			.tint(window.percent >= 75 ? .red : .accentColor)
+			.accessibilityLabel("\(window.name), \(window.percent)% used")
+		}
+	}
+}
+
+private func day(_ ms: Double) -> String {
+	Date(timeIntervalSince1970: ms / 1000).formatted(.dateTime.month(.wide).day().year())
 }
 
 // Close only this plan, whether it came from AI Providers or directly from the composer.
@@ -247,11 +314,6 @@ private struct ConnectedPlan: View {
 	@Environment(\.isPage) private var isPage
 	let plan: Plan
 
-	private func day(_ ms: Double?) -> String {
-		guard let ms else { return "" }
-		return Date(timeIntervalSince1970: ms / 1000).formatted(.dateTime.month(.wide).day().year())
-	}
-
 	var body: some View {
 		let name = app.planName(plan)
 		let lede = switch plan {
@@ -260,23 +322,10 @@ private struct ConnectedPlan: View {
 		case .codex: "Sessions and their threads share your ChatGPT allowance."
 		}
 		SheetPage(title: isPage ? name : "\(name) Is Connected", lede: lede) {
-			if let usage = app.usage[plan], !usage.isEmpty {
-				Section("Usage") {
-					ForEach(usage, id: \.name) { window in
-						ProgressView(value: Double(min(100, window.percent)), total: 100) {
-							Text(window.name)
-						} currentValueLabel: {
-							Text("\(window.percent)% used").foregroundStyle(window.percent >= 95 ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-						}
-						// A limit nearly reached is red, because it is about to stop the work.
-						.tint(window.percent >= 75 ? .red : .accentColor)
-						.accessibilityLabel("\(window.name), \(window.percent)% used")
-					}
-				}
-			}
+			if app.usage[plan]?.isEmpty == false { Section("Usage") { PlanUsage(plan: plan) } }
 			Section {
 				LabeledContent("Plan", value: plan == .gemini ? "Google AI Pro or Ultra" : "Your \(name) plan")
-				LabeledContent("Connected", value: day(app.me?[plan]?.connectedAt))
+				if let since = app.me?[plan]?.connectedAt { LabeledContent("Connected", value: day(since)) }
 				if let expiry = app.me?[plan]?.expiresAt { LabeledContent("Good until", value: day(expiry)) }
 			}
 			PageActions { DisconnectPlan(plan: plan) }
