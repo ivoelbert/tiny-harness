@@ -2,7 +2,7 @@
 // runs, the form that makes or changes one, and the card that asks the person about a schedule the agent proposed.
 // The Worker works out when runs happen (src/schedules.ts), so the page only draws what it is told.
 import { api, loadSchedules as fetchSchedules } from "./api.js";
-import { state, isTeam, originOf, startingModel, effortsFor, chosenEffort, modelText, planFor, connected } from "./state.js";
+import { state, isTeam, originOf, workOf, startingModel, effortsFor, chosenEffort, modelText, planFor, connected } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, duration, fillModels } from "./ui.js";
 import { openPlan } from "./plans.js";
 
@@ -35,10 +35,22 @@ const projectName = (id) => (id ? state.projects.find((project) => project.id ==
 export const runDetail = (session) => [whenText(session.createdAt), projectName(session.projectId)].filter(Boolean).join(" · ");
 // Runs of one schedule share a name, so the list tells them apart by the time today and by the day before that.
 export const runTime = (ms) => dayKey(new Date(ms)) === dayKey(new Date()) ? clock(ms) : new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-// The start of a session's row, which is kept for the running shape, so the name stays where it is as work comes and goes.
-export function workMark(busy) {
+// The start of a session's row says one thing: a yellow triangle for work under way, a blue dot for an answer nobody
+// read, or nothing. Its place is always kept, so the name stays where it is.
+export function workMark(work) {
 	const mark = el("span", "work-mark");
-	if (busy) mark.append(el("span", "morph small"));
+	if (!work) return mark;
+	mark.append(el("span", work === "working" ? "tip" : "dot"));
+	mark.setAttribute("role", "img");
+	mark.setAttribute("aria-label", work === "working" ? "Working" : "Unread");
+	return mark;
+}
+export function muteMark({ muted }) {
+	if (!muted) return null;
+	const mark = el("span", "origin-mark");
+	mark.setAttribute("role", "img");
+	mark.setAttribute("aria-label", mark.title = "Muted");
+	mark.append(icon("mute"));
 	return mark;
 }
 export function originMark(session) {
@@ -50,8 +62,15 @@ export function originMark(session) {
 	mark.append(icon(origin === "slack" ? "slack" : "calendar"));
 	return mark;
 }
-// Whose session or schedule a row is, when it is a coworker's.
-export function personMark({ owner }) {
+// Who can see a row, which ends it: a coworker's initial on theirs, and people on one's own that is shared.
+export function personMark({ owner, shared, projectId }) {
+	if (!owner && shared && isTeam(state.projects.find((project) => project.id === projectId))) {
+		const mark = el("span", "origin-mark shared-mark");
+		mark.setAttribute("role", "img");
+		mark.setAttribute("aria-label", mark.title = `Shared with ${projectName(projectId)}`);
+		mark.append(icon("people"));
+		return mark;
+	}
 	if (!owner) return null;
 	const mark = el("span", "person-mark", owner.name.slice(0, 1).toUpperCase());
 	mark.setAttribute("role", "img");

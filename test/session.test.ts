@@ -6350,3 +6350,101 @@ test("an agent in a shared session sees only shared schedules, and can propose o
 	assert.equal((await ana(`schedules/${schedule}/start`, { proposal: proposal.id, shared: false })).status, 200);
 	assert.equal(one.registry.schedules().find(s => s.id === schedule).settings.shared, false);
 });
+
+const dots = registry => registry.list().filter(s => s.unread).map(s => s.id);
+
+test("work turns unread for whoever asked for it, and what an agent asked of a thread is news only in its session", async () => {
+	const { root, registry, get, api, finish } = await personalRunner();
+	const ask = async (id, text = "Go") => get(id).send(message(text), id);
+	assert.deepEqual(dots(registry), [], "what was there before the upgrade counts as read");
+	await ask(root);
+	const child = await (await api(root, "", { name: "Solver", prompt: "Solve it" })).json();
+	const other = await (await api(root, "", { name: "Art", prompt: "Draw it" })).json();
+	await api(root, "wake", { mode: "all" });
+	await finish(root, result("Waiting"));
+	await finish(child.id, result("Solved"));
+	await finish(other.id, result("Drawn"));
+	assert.deepEqual(dots(registry), [], "the parent still works on their results");
+	await get(root).alarm();
+	await finish(root, result("All done"));
+	assert.deepEqual(dots(registry), [root]);
+	assert.equal("answeredAt" in registry.list()[0], false);
+	registry.mark(root, { unread: false });
+	assert.deepEqual(dots(registry), []);
+
+	// The person's own words in a thread make its answer theirs, and the agent's next ones hand it back.
+	await ask(child.id);
+	await finish(child.id, result("Again"));
+	assert.deepEqual(dots(registry), [child.id]);
+	registry.mark(child.id, { unread: false });
+	registry.mark(child.id, { unread: true });
+	assert.deepEqual(dots(registry), [child.id], "a dot can be put back");
+	registry.mark(child.id, { unread: false });
+
+	// With its session no longer waiting, a thread's end shows there, once the last one is done.
+	await ask(root);
+	const late = [];
+	for (const name of ["One", "Two"]) late.push((await (await api(root, "", { name, prompt: "Go" })).json()).id);
+	await finish(root, result("They go on alone"));
+	registry.mark(root, { unread: false });
+	await new Promise(r => setTimeout(r, 2));
+	await finish(late[0], result("One"));
+	assert.deepEqual(dots(registry), []);
+	await finish(late[1], result("Two"));
+	assert.deepEqual(dots(registry), [root]);
+	registry.mark(root, { unread: false });
+
+	await ask(root);
+	await get(root).stop();
+	await finish(root, "", "143");
+	assert.deepEqual(dots(registry), [], "nobody has to read what was stopped");
+});
+
+test("a muted session stays quiet and nothing missed returns, and muting a run covers its schedule until someone writes in it", async () => {
+	const { root, registry, get, finish } = await personalRunner();
+	const ask = async id => { await get(id).send(message("Go"), id); await finish(id, result("Done")); };
+	const row = id => registry.list().find(s => s.id === id);
+	await ask(root);
+	registry.mark(root, { muted: true });
+	await ask(root);
+	assert.deepEqual([row(root).muted, row(root).unread], [true, undefined]);
+	registry.mark(root, { muted: false });
+	assert.deepEqual([row(root).muted, row(root).unread], [undefined, undefined]);
+	await ask(root);
+	assert.equal(row(root).unread, true);
+
+	const run = () => registry.create({ projectId: null, model: "opus", effort: "high" }, { schedule: "nightly", title: "Nightly" }).session.id;
+	const first = run(), second = run();
+	registry.mark(first, { unread: true });
+	registry.mark(second, { muted: true });
+	assert.deepEqual([row(first), row(second), row(run())].map(s => [s.muted, s.unread]), Array(3).fill([true, undefined]));
+	registry.touch(first);
+	assert.equal(row(first).muted, undefined, "a run someone writes in is a conversation of its own");
+	registry.mark(second, { muted: false });
+	assert.equal(row(second).muted, undefined);
+	registry.mark(root, { unread: true });
+	await registry.erase(root);
+	assert.equal(registry.sql.exec("SELECT 1 FROM marks WHERE id = ?", root).toArray().length, 0);
+});
+
+test("people in a project each have their own unread and muted sessions, and only for work they asked for", async () => {
+	const { one, ana, ben, join, start, share } = await team();
+	await join();
+	const id = await start();
+	const mine = async () => (await body(ana("sessions?runs=1")))[0], theirs = async () => (await body(ben("sessions?shared=1")))[0];
+	const say = async as => {
+		assert.equal((await as(`sessions/${id}/messages`, { text: "Go", model: "opus", effort: "high" })).status, 202);
+		await one.finish(id, result("Done"));
+	};
+	assert.equal((await ben(`sessions/${id}/mark`, { muted: true }, "PUT")).status, 404, "a private session is out of reach");
+	await share(id);
+	await say(ana);
+	assert.deepEqual([(await mine()).unread, (await theirs()).unread], [true, undefined]);
+	await ana(`sessions/${id}/mark`, { unread: false }, "PUT");
+	await say(ben);
+	assert.deepEqual([(await mine()).unread, (await theirs()).unread], [undefined, true]);
+	assert.equal("answeredAt" in await theirs(), false);
+	await ben(`sessions/${id}/mark`, { muted: true }, "PUT");
+	assert.deepEqual([(await mine()).muted, (await theirs()).muted, (await theirs()).unread], [undefined, true, undefined]);
+	for (const wrong of [{}, { unread: 1 }, { unread: true, muted: true }]) assert.equal((await ana(`sessions/${id}/mark`, wrong, "PUT")).status, 400);
+});

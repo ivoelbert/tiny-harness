@@ -37,7 +37,7 @@ Each place in the window's main column is paper (`.onPaper()`): the session with
 
 Controls on paper are ours, and they are real buttons. Each takes a style from `macos/TinyHarness/Design/Controls.swift`, which gives it hover, a press that shows at once, and a disabled look. The system draws the keyboard's focus ring around them and offers them to VoiceOver, because they are `Button`s and `Toggle`s underneath.
 
-Three marks of ours appear in the system's chrome, because each carries its meaning there: the morphing shape on a session at work in the sidebar, the person's blue avatar at its foot, and the pictures of the services in Connections.
+Three marks of ours appear in the system's chrome, because each carries its meaning there: the mark that starts a session's row in the sidebar, the person's blue avatar at its foot, and the pictures of the services in Connections.
 
 ## Where the Mac differs from the page
 

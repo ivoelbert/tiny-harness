@@ -15,6 +15,14 @@ struct SessionActions: View {
 		let archive = app.archive(for: row.id)
 		// A coworker's session is theirs to rename, file and archive.
 		let mine = row.owner == nil
+		// What a person read or muted is theirs, whoever's session it is.
+		if archive == nil {
+			if !row.running && !row.muted {
+				Button(row.unread ? "Mark as Read" : "Mark as Unread") { Task { await app.setUnread(row.id, !row.unread) } }
+			}
+			Button("\(row.muted ? "Unmute" : "Mute") \(row.mutesSchedule ? "Schedule" : thread ? "Thread" : "Session")") { Task { await app.setMuted(row.id, !row.muted) } }
+			Divider()
+		}
 		if !mine {
 			EmptyView()
 		} else if let archive {

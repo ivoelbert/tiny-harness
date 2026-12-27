@@ -32,7 +32,7 @@ How to apply it:
 These are the places where the system shows its character. Keep them, and keep them working:
 
 - **Send stays put.** The blue circle with an arrow sends even while the agent works. A separate red square to its left stops the turn.
-- **A running turn is one shape changing.** It goes from triangle to square to circle and back, next to what the agent is doing and a timer. The marks by the title, in the list, and beside the timer share one clock (`.morph`). The polygons are generated with matching points so they melt into each other; regenerate them rather than editing them by hand.
+- **A running turn is one shape changing.** It goes from triangle to square to circle and back, next to what the agent is doing and a timer. The marks by the title and beside the timer share one clock (`.morph`). The polygons are generated with matching points so they melt into each other; regenerate them rather than editing them by hand.
 - **Effort is a stair of five steps**, lit up to the one chosen, with the chosen step in red.
 - **The welcome is a small poster** of the three shapes on a bar. It composes itself once when it appears.
 - **The welcome says what is missing, once, in one card** (`#ready`, `ReadyCard`): the plan, GitHub, and the services the project uses, with how many are done. Every button in it is plain, since they can be connected in any order. What a session can’t do without has no “Not now”. Put away, the card becomes a chip in the composer, so it can be found again and never nags.
@@ -95,19 +95,32 @@ Schedules are read on a calendar, and the calendar is black on white. It uses th
 A session's agent can start threads: sessions of their own that work at the same time. They are sessions, so they look like sessions.
 
 - **A thread sits under its session in the list**, set in from a hairline, in the order the agent started them, so a row keeps its place while others work. Threads go one level deep.
-- **The button at the end of the session's row counts its threads and folds them away.** The open thread always shows. A session wears the running shape while any thread of it runs, so a folded session still says it is at work.
+- **The button at the end of the session's row counts its threads and folds them away.** The open thread always shows. A folded session shows what is unread or at work inside it.
 - **In the conversation, threads the agent started in a row fold into one row of the steps card**, like calls to one MCP server. It opens to list each thread, and a thread opens from there. A thread the agent deleted keeps its row, marked with the trash can and set in `--ink-2`, and opens nothing; the list of sessions lets it go.
 - **What an agent wrote to its thread is not blue.** Blue is the person, so that message is a block of `--fill`, and the line under it says who sent it. When the person writes in a thread, their message is blue as anywhere.
 - **In a thread, the header reads its session, then its name**, and the session's name goes back to it.
-- **The Mac app files threads the same way** (`Family` in `macos/Core/Listing.swift`), and remembers what is folded on that Mac. It does not notify when a thread finishes, only when its session does.
+- **The Mac app files threads the same way** (`Family` in `macos/Core/Listing.swift`), and remembers what is folded on that Mac. It notifies of a thread only when the person wrote in it last.
+
+## What a session's row says
+
+A row answers two questions, one at each end. The start says whether it is worth a look, with one mark or none. The end says where it came from and who can see it, in grey, and marks only what is not the usual case. An empty end is the person's own private session.
+
+- **Working is a yellow triangle that tips onto its next side** (`.tip`, `Tip`). In a conversation the running shape changes from triangle to square to circle, and in a list that made a still glance read blue as unread. Here every frame is the same triangle.
+- **Unread is a blue dot and a bolder name.** It is one state, and there is no second one for an agent that needs an answer: asking ends the turn, so the question is an answer nobody read. Failing is the same. The place of the mark is always kept, so a name never moves.
+- **What turns unread is work the person asked for**, wherever they wrote last: a session, a thread, or a coworker's shared session. A run of their schedule counts. What a session's agent asks of a thread is quiet, because the thread reports to that session, and so is a question from Slack, which is answered there. Work that was stopped is quiet too.
+- **What turns unread notifies, and nothing else does.** Opening a session reads it, and so does watching it end. Mark as Unread puts the dot back.
+- **Mute keeps a session quiet** until it is unmuted, with a small crossed-out bell. It still shows when it works. On a run it mutes the schedule, since each run is a session of its own. Nothing missed comes back afterwards. Reading and muting are each person's own, also in a shared session.
+- **A folded session speaks for its threads**, for an unread one before a working one. Unfolded, every row speaks for itself.
+- **A row keeps its place.** People remember where a session is, so an answer, a reply or a mute never moves one, and a session that starts by itself waits until the pointer has left the list. When something unread is out of sight, the edge it lies beyond says how many there are and goes to the nearest.
+- **A quiet week folds a session into Older**, at the end of its project. New work or an unread answer takes it out. Opening it does not, so no row leaves the pointer that chose it.
 
 ## Where a session came from
 
 Every session is listed in its project, in the order they started, whoever started it. A row never moves because someone replied to it or kept it.
 
 - **A grey mark at the end of the row names the origin**: a calendar for a schedule's run, Slack's own mark for a Slack thread. The person's sessions have none, because theirs is the usual case. The mark is grey, since an origin is neither the person, the agent at work, nor something that acts.
-- **The running shape is first, before the name**, whatever started the session, so one glance down the left edge finds what is at work. Its place is kept when nothing runs, so the name never moves. The time, a draft and the marks stay at the end of the row, and the origin stays when the session is kept.
-- **A coworker's session ends in their initial**, in a small grey circle (`.person-mark`, `PersonMark`). It is grey because blue is the person reading. Their shared sessions stand among one's own, in the same order. In a conversation, someone else's message has their name under it.
+- **Who can see it is last.** People mark one's own session that is shared with the project, and nothing marks a private one.
+- **A coworker's session ends in their initial**, which also says it is shared, in a small grey circle (`.person-mark`, `PersonMark`). It is grey because blue is the person reading. Their shared sessions stand among one's own, in the same order. In a conversation, someone else's message has their name under it.
 - **A run also shows when it started**, because the runs of one schedule share a name: the time today, the date before that.
 - **What goes by itself says so** in the row's tooltip and over the composer, beside Keep session.
 

@@ -123,6 +123,10 @@ code, pre, kbd { font-family: var(--mono); }
 	--circle: polygon(50% 0%, 62.9% 1.7%, 75% 6.7%, 85.4% 14.6%, 93.3% 25%, 98.3% 37.1%, 100% 50%, 98.3% 62.9%, 93.3% 75%, 85.4% 85.4%, 75% 93.3%, 62.9% 98.3%, 50% 100%, 37.1% 98.3%, 25% 93.3%, 14.6% 85.4%, 6.7% 75%, 1.7% 62.9%, 0% 50%, 1.7% 37.1%, 6.7% 25%, 14.6% 14.6%, 25% 6.7%, 37.1% 1.7%);
 }
 .morph.small { width: 10px; height: 10px; }
+/* The same work in a list, where one glance has to tell it from an unread dot: a triangle that tips onto its next side
+   and is the same triangle again. */
+.tip { width: 11px; height: 9.5px; background: var(--yellow); clip-path: polygon(50% 0, 100% 100%, 0 100%); transform-origin: 50% 66.7%; animation: tip 1.8s var(--ease) infinite; }
+@keyframes tip { 0%, 35% { transform: none; } 85%, 100% { transform: rotate(120deg); } }
 @keyframes morph {
 	0%, 22%, 100% { clip-path: var(--triangle); color: var(--yellow); }
 	33%, 55% { clip-path: var(--square); color: var(--red); }
@@ -265,7 +269,6 @@ input:read-only { color: var(--ink-2); }
 #find .icon { width: 14px; height: 14px; stroke-width: 2; }
 
 .cut, #mcp-label, #status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.draft { margin-left: auto; font-size: 11.5px; color: var(--ink-3); }
 @media (max-height: 440px) {
 	#sidebar { overflow-y: auto; }
 	#sidebar #sessions { flex: 1 0 auto; }
@@ -281,7 +284,9 @@ input:read-only { color: var(--ink-2); }
 .session-group summary::-webkit-details-marker { display: none; }
 .session-group summary:hover { background: var(--hover); }
 .session-group summary .count { margin-left: auto; font-weight: 500; }
-.session-group[open] summary .morph { display: none; }
+.session-group[open] summary .tip { display: none; }
+#sessions .older .group-label { margin: 0; padding-left: 26px; font-size: 13px; font-weight: 400; }
+.session-group.older .count { font-size: 11.5px; font-weight: 400; }
 .session-group summary .icon { transition: transform 0.2s var(--ease); }
 .session-group[open] summary .icon { transform: rotate(90deg); }
 .session {
@@ -295,11 +300,22 @@ input:read-only { color: var(--ink-2); }
 .session-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .session-title.renamed, #title.renamed { animation: fade 0.5s var(--ease); }
 .session-title.renaming { overflow: visible; }
-/* The place at the start of every session's row where the running shape shows. */
-.work-mark { display: grid; flex: none; width: 10px; height: 10px; }
+/* The start of every session's row: at work, unread, or nothing. */
+.work-mark { display: grid; place-items: center; flex: none; width: 10px; height: 10px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--blue-mark); }
+.session.unread .session-title { font-weight: 600; }
+/* What is unread out of sight, on the edge it lies beyond. It takes no room in the list. */
+.unread-jump { position: sticky; z-index: 1; display: flex; justify-content: center; height: 0; transition: opacity 0.2s, visibility 0.2s; }
+.unread-jump.up { top: 8px; }
+.unread-jump.down { bottom: 38px; }
+.unread-jump.off { opacity: 0; visibility: hidden; }
+.unread-jump button { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px; border-radius: 15px; background: var(--surface); box-shadow: var(--shadow-float), 0 0 0 1px var(--line); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.unread-jump .icon { width: 13px; height: 13px; color: var(--ink-3); }
 /* What started a session when the person did not, in grey: a calendar for a schedule's run, and Slack's own mark. */
 .origin-mark { display: grid; flex: none; color: var(--ink-3); }
 .origin-mark .icon { width: 13px; height: 13px; }
+.shared-mark { place-items: center; width: 16px; height: 16px; margin-right: -1px; }
+.shared-mark .icon { width: 15px; height: 15px; }
 /* Whose a coworker's session or schedule is: their initial, in the grey of the other marks. */
 .person-mark { display: grid; place-items: center; width: 16px; height: 16px; margin-right: -1px; flex: none; border-radius: 50%; background: color-mix(in srgb, var(--ink) 11%, transparent); font: 600 9.5px/1 var(--sans); color: var(--ink-2); }
 .run-time { flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--ink-3); }
@@ -1259,7 +1275,7 @@ select {
 	}
 	#app:not(.menu-open) #sidebar { box-shadow: none; }
 	#app.menu-open #sidebar { transform: none; visibility: visible; }
-	.session, .side-link, #find, .session-group summary, .menu-item, .setting, .rename-field { font-size: 15px !important; }
+	.session, .side-link, #find, .session-group summary, .session-group.older .group-label, .menu-item, .setting, .rename-field { font-size: 15px !important; }
 	#find { height: 38px; }
 	#scrim { display: block; position: fixed; inset: 0; z-index: 4; background: var(--scrim); opacity: 0; pointer-events: none; transition: opacity 0.3s var(--ease); }
 	#app.menu-open #scrim { opacity: 1; pointer-events: auto; }
@@ -1360,5 +1376,5 @@ select {
 
 @media (prefers-reduced-motion: reduce) {
 	*, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
-	.morph, .session[aria-current] .morph { animation: none; }
+	.morph, .session[aria-current] .morph, .tip { animation: none; }
 }

@@ -97,7 +97,22 @@ actor Demo: Transport {
 			bill["items"] = (bill["items"] as? [[String: Any]])?.filter { $0["name"] as? String == "Workers plan" }
 		}
 		self.bill = bill
-		sessions = empty ? [] : read("sessions.json") as? [[String: Any]] ?? []
+		var sessions = empty ? [] : read("sessions.json") as? [[String: Any]] ?? []
+		// The saved sessions end ten minutes ago, whatever day the demo starts, so none of them has gone quiet.
+		let now = Date().timeIntervalSince1970 * 1000
+		let age = now - 600_000 - (sessions.compactMap { $0["updatedAt"] as? Double }.max() ?? 0)
+		for index in sessions.indices {
+			for key in ["createdAt", "updatedAt"] { if let at = sessions[index][key] as? Double { sessions[index][key] = at + age } }
+		}
+		// Every mark a row can have, with sessions that nobody touched for weeks.
+		if !empty && state.contains("marks") {
+			let marks = ["t-audit": "unread", "s-pricing": "unread", "s-warehouse": "unread", "s-changelog": "muted"]
+			for index in sessions.indices { if let mark = marks[sessions[index]["id"] as? String ?? ""] { sessions[index][mark] = true } }
+			for (id, title) in [("s-old", "Tidy the sign-in copy"), ("s-older", "Measure cold starts")] {
+				let at = now - 3 * Self.week
+				sessions.append(["id": id, "title": title, "projectId": "p-harness", "createdAt": at, "updatedAt": at, "model": "opus", "effort": "high"])
+			}
+		}
 		if !empty && !state.contains("secrets-empty") {
 			secretVersions["p-harness"] = ["LEGACY_API_TOKEN": "v1", "RELEASE_SIGNING_KEY": "v2"]
 		}
@@ -134,6 +149,7 @@ actor Demo: Transport {
 			]
 			if let index = projects.firstIndex(where: { $0["id"] as? String == "p-harness" }) { projects[index]["tools"] = tools["p-harness"].map(Self.names) }
 		}
+		self.sessions = sessions
 		servers = read("mcp.json") as? [[String: Any]] ?? []
 		if state.contains("no-github"), let index = servers.firstIndex(where: { $0["name"] as? String == "github" }) { servers[index]["oauth"] = ["signedIn": false] }
 		if state.contains("joined") { projects.append(Self.atlas("Atlas")) }
@@ -179,7 +195,8 @@ actor Demo: Transport {
 		}
 		if let index = sessions.firstIndex(where: { $0["id"] as? String == "s-changelog" }) { sessions[index]["shared"] = true }
 		let owner: [String: Any] = ["id": "u-max", "name": "Max Weber"]
-		sessions.append(["id": "s-max", "title": "Speed up the test suite", "projectId": "p-harness", "createdAt": 1_797_300_000_000.0, "updatedAt": 1_797_335_000_000.0,
+		sessions.append(["id": "s-max", "title": "Speed up the test suite", "projectId": "p-harness",
+			"createdAt": Date().timeIntervalSince1970 * 1000 - 11 * 3_600_000, "updatedAt": Date().timeIntervalSince1970 * 1000 - 3_600_000,
 			"model": "opus", "effort": "high", "shared": true, "owner": owner])
 		logs["s-max"] = [
 			["type": "harness.user", "turn": 1, "text": "Find out why the suite takes nine minutes.", "model": "opus", "effort": "high"],
@@ -405,6 +422,17 @@ actor Demo: Transport {
 			if body["projectId"] != nil { sessions[index]["shared"] = nil }
 			if body["projectId"] != nil { for i in sessions.indices where sessions[i]["parentId"] as? String == at(1) { sessions[i]["projectId"] = body["projectId"] } }
 			return sessions[index]
+		case ("PUT", "sessions", 3) where at(2) == "mark":
+			let index = try session(at(1)!)
+			if let unread = body["unread"] as? Bool { sessions[index]["unread"] = unread }
+			if let muted = body["muted"] as? Bool {
+				let row = sessions[index]
+				for i in sessions.indices where i == index || (row["run"] as? Bool == true && sessions[i]["run"] as? Bool == true && sessions[i]["scheduleId"] as? String == row["scheduleId"] as? String) {
+					sessions[i]["muted"] = muted
+					sessions[i]["unread"] = false
+				}
+			}
+			return ["marked": true]
 		case ("DELETE", "sessions", 2):
 			_ = try session(at(1)!)
 			erase(at(1)!)
@@ -855,6 +883,9 @@ actor Demo: Transport {
 		} else {
 			running(id, false)
 			turns[id] = nil
+			// Work the person asked for is unread until they look, as the Worker has it.
+			let asked = log(id).last { $0.event["type"] as? String == "harness.user" }?.event["agent"] as? Bool != true
+			if !stopped, asked, let index = try? session(id), sessions[index]["muted"] as? Bool != true { sessions[index]["unread"] = true }
 		}
 	}
 

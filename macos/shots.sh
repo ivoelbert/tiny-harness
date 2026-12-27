@@ -21,6 +21,7 @@ typeset -A states=(
 	home ""
 	ephemeral "TH_DEMO_STATE=ephemeral,archived TH_DEMO_OPEN=s-changelog"
 	archived "TH_DEMO_STATE=archived TH_DEMO_OPEN=s-hello"
+	marks "TH_DEMO_STATE=marks,team"
 	session "TH_DEMO_OPEN=s-flaky"
 	mac "TH_DEMO_STATE=mac TH_DEMO_OPEN=s-flaky"
 	mac-sheet "TH_DEMO_STATE=mac TH_DEMO_OPEN=s-flaky TH_DEMO_SHEET=mac"
@@ -74,7 +75,7 @@ typeset -A states=(
 	newschedule "TH_DEMO_SHEET=new-schedule"
 	newproject "TH_DEMO_SHEET=new-project"
 )
-order=(signin plans claude gemini codex chatgpt reconnect connected empty home ephemeral archived session mac mac-sheet mac-project mac-request mac-enabled mac-dismissed long steps working schedules projects project team team-project team-schedules team-schedule team-connections invited join joined joined-later joined-connections people developer-people developer-project developer-secrets developer-picker secrets secrets-empty new-secret secret-request tool-card tools tools-empty tools-project developer-tools channels picker slack-empty slack-disabled connections invitations billing namespace-failed pending failed preferences settings newschedule newproject)
+order=(signin plans claude gemini codex chatgpt reconnect connected empty home ephemeral archived marks session mac mac-sheet mac-project mac-request mac-enabled mac-dismissed long steps working schedules projects project team team-project team-schedules team-schedule team-connections invited join joined joined-later joined-connections people developer-people developer-project developer-secrets developer-picker secrets secrets-empty new-secret secret-request tool-card tools tools-empty tools-project developer-tools channels picker slack-empty slack-disabled connections invitations billing namespace-failed pending failed preferences settings newschedule newproject)
 app=$1
 [[ $app == phone || $app == mac ]] || { echo "usage: macos/shots.sh phone|mac [state ...], where a state is one of: $order"; exit 1; }
 shift
