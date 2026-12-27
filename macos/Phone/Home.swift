@@ -1,5 +1,5 @@
 // The iPhone's first screen: the list of sessions, which is the Mac's sidebar as the iPhone's own list. Its rows, its
-// search, and its menus are the system's. The only marks of ours in it are the shape of a running turn and the
+// search, and its menus are the system's. The only marks of ours in it are the one a session's row starts with and the
 // person's avatar, as in the Mac's sidebar. Core/Listing.swift decides what is listed.
 import SwiftUI
 
@@ -8,11 +8,14 @@ struct Home: View {
 	@Environment(Shell.self) private var shell
 	// What is typed in Find. While it holds words, the list shows what they match in place of the sessions.
 	@State private var query = ""
+	// The rows on screen, which say what is unread out of sight.
+	@State private var sight = Sight()
 
 	var body: some View {
 		List {
 			if query.trimmingCharacters(in: .whitespaces).isEmpty { places } else { results }
 		}
+		.modifier(UnreadJumps(sight: $sight))
 		.searchable(text: $query, prompt: "Find")
 		.navigationTitle("Sessions")
 		.navigationBarTitleDisplayMode(.inline)
@@ -76,6 +79,19 @@ struct Home: View {
 			let name = group.project?.name ?? "No Project"
 			Section {
 				rows(group.families)
+				if !group.older.isEmpty {
+					DisclosureGroup(isExpanded: Binding { app.showsOlder(group) } set: { if $0 { app.openOlder.insert(group.id) } else { app.openOlder.remove(group.id) } }) {
+						rows(group.older)
+					} label: {
+						HStack(spacing: 8) {
+							WorkMark(work: nil)
+							Text("Older")
+							Spacer(minLength: 0)
+							Text("\(group.older.count)").monospacedDigit()
+						}
+						.foregroundStyle(.secondary)
+					}
+				}
 			} header: {
 				HStack {
 					Text(name).lineLimit(1)
@@ -103,15 +119,20 @@ struct Home: View {
 	private func rows(_ families: [Family]) -> some View {
 		ForEach(families) { family in
 			if family.threads.isEmpty {
-				SessionLine(row: family.session, busy: family.busy)
+				line(family.session, family.work(folded: false))
 			} else {
 				DisclosureGroup(isExpanded: Binding { !app.isFolded(family) } set: { app.fold(family.id, !$0) }) {
-					ForEach(family.threads) { SessionLine(row: $0, busy: $0.running) }
+					ForEach(family.threads) { line($0, $0.work) }
 				} label: {
-					SessionLine(row: family.session, busy: family.busy, chevron: false)
+					line(family.session, family.work(folded: app.isFolded(family)), chevron: false)
 				}
 			}
 		}
+	}
+
+	private func line(_ row: SessionRow, _ work: SessionRow.Work?, chevron: Bool = true) -> some View {
+		SessionLine(row: row, work: work, chevron: chevron)
+			.modifier(InSight(id: row.id, sight: $sight))
 	}
 
 	@ViewBuilder private var results: some View {
@@ -173,22 +194,28 @@ extension GoRow where Detail == EmptyView {
 	}
 }
 
-// One session's row: its name, and whether it is at work or holds a draft. A long press offers what can be done
-// with it. A swipe archives or restores a session or thread, and offers Delete where it applies.
+// One session's row: whether it is at work or unread, its name, and its marks. A long press offers what can be done
+// with it. A swipe archives or restores a session or thread, and offers Delete where it applies. A swipe the other way
+// marks it read or unread, as in Mail.
 private struct SessionLine: View {
 	@Environment(AppModel.self) private var app
 	let row: SessionRow
-	let busy: Bool
+	let work: SessionRow.Work?
 	var chevron = true
 
 	var body: some View {
 		GoRow(chevron: chevron) { app.open(row.id) } title: {
-			WorkMark(busy: busy)
-			SessionName(row: row)
+			WorkMark(work: work)
+			SessionName(row: row).fontWeight(work == .unread ? .semibold : nil)
 		} detail: {
-			SessionState(row: row, busy: busy)
+			SessionState(row: row)
 		}
 		.contextMenu { SessionActions(app: app, row: row) }
+		.swipeActions(edge: .leading) {
+			if app.archive(for: row.id) == nil && !row.running && !row.muted {
+				Button(row.unread ? "Read" : "Unread", systemImage: row.unread ? "envelope.open" : "envelope.badge") { Task { await app.setUnread(row.id, !row.unread) } }.tint(Th.blue)
+			}
+		}
 		.swipeActions(edge: .trailing, allowsFullSwipe: false) {
 			// A coworker's session is theirs to file.
 			if row.owner != nil {

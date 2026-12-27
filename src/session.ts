@@ -20,6 +20,7 @@ import { planFor, type Preferences, type Provider } from "./providers";
 import { canWork } from "./signin";
 import { savedDisk, type SavedDisk } from "./snapshots";
 import { checkSpending, spendingRefusal } from "./spending";
+import type { Outcome } from "./registry";
 import { privateHome } from "./runner";
 import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal, type StoredSecret } from "./secrets";
 import { accessTo, type Person } from "./sharing";
@@ -36,7 +37,7 @@ type ThreadWatch = { ids: string[]; mode: "next" | "all" };
 // What resumes the agent after it ends its turn: its threads, or one background job in its own workspace.
 type Watch = ThreadWatch | { job: string };
 const jobOf = (watch?: Watch) => watch && "job" in watch ? watch.job : undefined;
-type Report = { id: string; running: boolean; outcome?: { ok: boolean; stopped: boolean; archive?: boolean } };
+type Report = { id: string; running: boolean; outcome?: Outcome };
 export type Connections = { on: string[] } | { off: string[] };
 // What starts a session without the person writing its first message: a schedule's run, or a session's thread.
 export type Origin = "schedule" | "thread";
@@ -247,6 +248,13 @@ export class Session extends DurableObject<Env> {
 		return typeof state === "number" ? this.reply(state) : { state };
 	}
 
+	// Remembers who waits for the work under way, which can take several turns, such as a wait for threads. What an
+	// agent sends asks on nobody's behalf, and a question from Slack is answered there.
+	private noteAsker(message: { agent?: boolean; by?: Person; slack?: unknown }) {
+		if (message.agent || message.slack) return;
+		this.kv.put("asked", [...new Set([...(this.kv.get<string[]>("asked") ?? []), message.by?.id ?? ""])]);
+	}
+
 	private enqueueMessage(message: Message): Delivery {
 		const turn = this.turn!;
 		if (turn.stopping) return { accepted: false, reason: "Stopping. Send again when the turn ends." };
@@ -261,6 +269,7 @@ export class Session extends DurableObject<Env> {
 		if (new TextEncoder().encode(json).length > 7_900_000) return { accepted: false, reason: "This message is too large. Send fewer images or less text." };
 		this.sql.exec("INSERT INTO pending VALUES (?, ?)", id, json);
 		if (message.receipt) this.kv.put(`receipt:${id}`, "queued");
+		if (live) this.noteAsker(message);
 		// A live follow-up can be consumed without starting a new turn.
 		if (turn.archive) {
 			delete turn.archive;
@@ -305,13 +314,14 @@ export class Session extends DurableObject<Env> {
 		return true;
 	}
 
-	private begin(id: string, n: number, message: { text: string; by?: Person; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; fromJob?: boolean; followupId?: string; cardTurn?: number }, scheduled?: boolean, queuedId?: string): Turn {
+	private begin(id: string, n: number, message: { text: string; by?: Person; slack?: unknown; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; fromJob?: boolean; followupId?: string; cardTurn?: number }, scheduled?: boolean, queuedId?: string): Turn {
 		const pending = this.kv.get<ConnectionRequest>("connection");
 		if (pending) this.closeConnection(pending, "expired");
 		this.kv.delete("secretCards");
 		const turn: Turn = { id, n, offset: 0, stopping: false, agent: message.agent };
 		if (this.owner()) turn.runnerKey = crypto.randomUUID(); // The offline Codex fixture runs locally.
 		this.turn = turn;
+		this.noteAsker(message);
 		this.kv.put("turn", turn);
 		this.kv.put("turns", n);
 		this.kv.put(`before:${n}`, this.lastSeq());
@@ -1798,6 +1808,8 @@ export class Session extends DurableObject<Env> {
 			if (cancelled.some(row => row.card === null)) this.append({ type: "harness.notice", message: "The agent stopped before it could read all your messages." });
 		}
 		const message: Message | undefined = next ? JSON.parse(next.message) : ok ? resume : undefined;
+		// Read before the page hears of the end, so reading the answer always comes after it.
+		const at = Date.now();
 		this.append({ type: "harness.turn_end", turn: turn.n, exitCode, stopped: turn.stopping || undefined, lost, error: turn.stopping ? undefined : error, continuing: message ? true : undefined });
 		if (ok && (checkpoint || turn.waiting)) this.recordFork(turn);
 		// Dequeue, end and admission have no intervening await. A replay can never consume the message twice.
@@ -1810,7 +1822,8 @@ export class Session extends DurableObject<Env> {
 		this.kv.delete("turn");
 		if (!this.owner()) return; // A disposable check has no registry entry or disk to save.
 		this.kv.put("idleSince", Date.now());
-		this.kv.put<Report>("report", { id: turn.id, running: false, outcome: { ok, stopped: turn.stopping, archive: turn.archive } });
+		this.kv.put<Report>("report", { id: turn.id, running: false, outcome: { ok, stopped: turn.stopping, archive: turn.archive, asked: this.kv.get<string[]>("asked"), at } });
+		this.kv.delete("asked");
 		await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
 		await this.reportRunning();
 		if (!this.container.running || checkpoint || turn.waiting || exitCode === null) return;

@@ -1,5 +1,5 @@
 // The sidebar: the Mac's own source list. Its rows, selection, keyboard, search field, and menus are the system's;
-// the only marks of ours in it are the shape of a running turn and the person's avatar.
+// the only marks of ours in it are the one a session's row starts with and the person's avatar.
 import SwiftUI
 
 // What a row of the sidebar stands for, which is also what the list's selection holds.
@@ -17,6 +17,11 @@ struct Sidebar: View {
 	// What is typed in Find. While it holds words, the list shows what they match in place of the sessions.
 	@State private var query = ""
 	@State private var archiveExpanded = false
+	// The rows on screen, which say what is unread out of sight.
+	@State private var sight = Sight()
+	// The sessions listed when the pointer came into the list. One that starts by itself waits until it leaves, so no
+	// row slides from under it.
+	@State private var known: Set<String>?
 	@FocusState private var inList: Bool
 
 	// The list's selection is where the window is. Choosing a row goes there.
@@ -59,6 +64,10 @@ struct Sidebar: View {
 		List(selection: selection) {
 			if query.trimmingCharacters(in: .whitespaces).isEmpty { places } else { results }
 		}
+		.onHover { known = $0 ? Set(app.sessions.map(\.id)) : nil }
+		// The pointer can leave unseen while another app is in front.
+		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in known = nil }
+		.modifier(UnreadJumps(sight: $sight))
 		.contextMenu(forSelectionType: SideItem.self) { items in
 			if case .session(let id) = items.first, let row = app.sessions.first(where: { $0.id == id }) { SessionActions(app: app, row: row) }
 			if case .project(let id) = items.first { Button("New Session") { shell.newSession(app, in: id) } }
@@ -134,10 +143,24 @@ struct Sidebar: View {
 				}
 			}
 		}
-		let (groups, archived) = app.listing
+		let (groups, archived) = app.listing(without: known.map { known in Set(app.sessions.map(\.id).filter { !known.contains($0) && $0 != app.shown }) } ?? [])
 		ForEach(groups) { group in
 			Section {
 				rows(group.families)
+				if !group.older.isEmpty {
+					DisclosureGroup(isExpanded: Binding { app.showsOlder(group) } set: { if $0 { app.openOlder.insert(group.id) } else { app.openOlder.remove(group.id) } }) {
+						rows(group.older)
+					} label: {
+						HStack(spacing: 6) {
+							WorkMark(work: nil)
+							Text("Older")
+							Spacer(minLength: 0)
+							Text("\(group.older.count)").font(.caption).monospacedDigit()
+						}
+						.foregroundStyle(.secondary)
+					}
+					.selectionDisabled()
+				}
 			} header: {
 				GroupHeader(project: group.project)
 			}
@@ -154,7 +177,8 @@ struct Sidebar: View {
 	// The list handles selection. Only a click on the already selected row needs a separate
 	// focus request, since the session won't change. Leave the rename field alone.
 	private func sessionRow(_ id: String, @ViewBuilder label: () -> some View) -> some View {
-		writingRow(.session(id), open: app.shown == id, label: label)
+		// Before the row's tag, which the list would otherwise not find.
+		writingRow(.session(id), open: app.shown == id) { label().modifier(InSight(id: id, sight: $sight)) }
 	}
 
 	private func writingRow(_ item: SideItem, open: Bool, @ViewBuilder label: () -> some View) -> some View {
@@ -167,13 +191,13 @@ struct Sidebar: View {
 
 	private func rows(_ families: [Family]) -> some View {
 		ForEach(families) { family in
-			let label = sessionRow(family.id) { SessionLabel(row: family.session, busy: family.busy) }
+			let label = sessionRow(family.id) { SessionLabel(row: family.session, work: family.work(folded: app.isFolded(family))) }
 			if family.threads.isEmpty {
 				label
 			} else {
 				DisclosureGroup(isExpanded: Binding { !app.isFolded(family) } set: { app.fold(family.id, !$0) }) {
 					ForEach(family.threads) { thread in
-						sessionRow(thread.id) { SessionLabel(row: thread, busy: thread.running) }
+						sessionRow(thread.id) { SessionLabel(row: thread, work: thread.work) }
 					}
 				} label: { label }
 			}
@@ -237,25 +261,26 @@ private struct GroupHeader: View {
 	}
 }
 
-// One session's row: its name, which turns into a field to rename it, and whether it is at work or holds a draft.
+// One session's row: whether it is at work or unread, its name, which turns into a field to rename it, and its marks.
 private struct SessionLabel: View {
 	@Environment(AppModel.self) private var app
 	let row: SessionRow
-	let busy: Bool
+	let work: SessionRow.Work?
 
 	var body: some View {
 		HStack(spacing: 6) {
-			WorkMark(busy: busy)
+			WorkMark(work: work)
 			if app.renaming == row.id {
 				RenameField(row: row)
 			} else {
 				SessionName(row: row)
+					.fontWeight(work == .unread ? .semibold : nil)
 					.help(row.help)
 					.accessibilityIdentifier("session-\(row.id)")
 			}
 			Spacer(minLength: 0)
 			// The name takes the row while it is edited.
-			if app.renaming != row.id { SessionState(row: row, busy: busy) }
+			if app.renaming != row.id { SessionState(row: row) }
 		}
 	}
 }

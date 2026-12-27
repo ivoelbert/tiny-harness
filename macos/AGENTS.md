@@ -26,7 +26,7 @@ Colors, sizes, and fonts come from `Design/Theme.swift` (`Th`, `Fonts`). What pe
 Each of these cost a debugging session. They were checked on macOS 26.3.
 
 - Menus, context menus, and `.commands` are drawn outside the window's views, so `@Environment` objects are missing there and reading one crashes. Pass the model in, as `SessionActions(app:row:)` does.
-- In a `List` with a selection, `.tag` goes after `.badge` and `.help`. Before them, the row draws but cannot be selected.
+- In a `List` with a selection, `.tag` goes after `.badge`, `.help`, and what watches the row, such as `.onGeometryChange` with `.onDisappear`. Before them, the row draws but cannot be selected.
 - `.onSubmit(of: .search)` never fires for a `.searchable` field placed in the sidebar. `FindField` in `Window/Sidebar.swift` holds an `NSSearchField` for that reason.
 - A view created in the same update as a focus request does not see the request. Resign the old first responder instead, and let the new view take the keyboard when it enters the window, as `ComposerText` does.
 - `.accessibilityIdentifier` on a stack replaces the identifiers of the views inside it. Set identifiers on the control itself.
@@ -85,7 +85,7 @@ open -n /tmp/th-build/Build/Products/Debug/tiny-harness.app --env TH_DEMO="$PWD/
 
 These environment variables put the demo in any state without clicking to it:
 
-- `TH_DEMO_STATE`: `signed-out`, `no-claude`, `no-github`, `claude-ended`, `empty` (an account with nothing in it), `invited` (two invitations wait), `joined` (a project just joined), `team` (other people in two projects), `team,developer` (the first project is someone else's, and the person is a developer in it), or `tools` (the first project has tools, and `s-tools` proposes two), separated by commas.
+- `TH_DEMO_STATE`: `signed-out`, `no-claude`, `no-github`, `claude-ended`, `empty` (an account with nothing in it), `invited` (two invitations wait), `joined` (a project just joined), `team` (other people in two projects), `team,developer` (the first project is someone else's, and the person is a developer in it), `marks` (unread and muted sessions, and older ones), or `tools` (the first project has tools, and `s-tools` proposes two), separated by commas.
 - `TH_DEMO_OPEN`: a session id from `Fixtures/sessions.json`, such as `s-flaky` (every kind of item, with threads), `s-long` (349 events, for scrolling and performance), or `s-long-title`.
 - `TH_DEMO_PLACE`: `schedules`, `projects`, `project`, or `joined` (a new session in the project `joined` adds).
 - `TH_DEMO_SHEET`: `claude`, `preferences` (Settings), `plans`, `billing`, and `invitations` (its pages, which the Mac opens in its Settings window), `settings`, `connections`, `project-connections`, `tools`, `project`, `new-project`, `people`, `join`, `schedule`, or `new-schedule`.

@@ -84,8 +84,85 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(harness[1].threads.map(\.id), ["t-audit", "t-docs"])
 		// s-flaky itself is idle. It is at work because its thread t-docs is.
 		XCTAssertFalse(harness[1].session.running)
-		XCTAssertTrue(harness[1].busy)
-		XCTAssertFalse(harness[2].busy)
+		XCTAssertEqual(harness[1].work(folded: true), .working)
+		XCTAssertNil(harness[1].work(folded: false))
+		XCTAssertNil(harness[2].work(folded: true))
+	}
+
+	func testUnreadShowsBeforeWorkInAFoldedSessionAndOpeningReadsIt() async throws {
+		let app = await TestApp.make(["marks"])
+		func row(_ id: String) -> SessionRow? { app.sessions.first { $0.id == id } }
+		let family = try XCTUnwrap(app.listing.groups[0].families.first { $0.id == "s-flaky" })
+		XCTAssertEqual(family.work(folded: true), .unread)
+		XCTAssertNil(family.work(folded: false))
+		app.open("t-audit")
+		await TestApp.wait("the thread to be read") { row("t-audit")?.unread == false }
+		await app.refresh()
+		XCTAssertEqual(row("t-audit")?.unread, false)
+		// A dot put back on the open session stays until it is opened again.
+		await app.setUnread("t-audit", true)
+		await app.refresh()
+		XCTAssertEqual(row("t-audit")?.unread, true)
+		app.open("s-flaky")
+		app.open("t-audit")
+		await TestApp.wait("the thread to be read again") { row("t-audit")?.unread == false }
+	}
+
+	func testOlderSessionsFoldAndUnreadOnesStayInReach() async throws {
+		let app = await TestApp.make(["marks"])
+		var harness: SessionGroup { app.listing.groups[0] }
+		XCTAssertEqual(harness.older.map(\.id), ["s-old", "s-older"].sorted { a, b in harness.older.firstIndex { $0.id == a }! < harness.older.firstIndex { $0.id == b }! })
+		XCTAssertFalse(app.showsOlder(harness))
+		await app.setUnread("s-old", true)
+		XCTAssertTrue(harness.families.contains { $0.id == "s-old" })
+		// Reading it leaves the row under the pointer that chose it.
+		app.open("s-old")
+		await TestApp.wait("it to be read") { app.sessions.first { $0.id == "s-old" }?.unread == false }
+		XCTAssertTrue(harness.families.contains { $0.id == "s-old" })
+		app.open("s-older")
+		XCTAssertTrue(app.showsOlder(harness))
+
+		let (above, below) = app.unread(beyond: ["s-nightly", "s-changelog"], in: app.listing.groups)
+		XCTAssertEqual(above, ["t-audit"])
+		XCTAssertEqual(below, ["s-pricing", "s-warehouse"])
+		app.fold("s-flaky", true)
+		XCTAssertEqual(app.unread(beyond: ["s-nightly"], in: app.listing.groups).above, ["s-flaky"])
+	}
+
+	func testMutingARunMutesItsScheduleAndUnmutingBringsNothingBack() async throws {
+		let app = await TestApp.make()
+		func row() -> SessionRow { app.sessions.first { $0.id == "r-nightly" }! }
+		await app.setUnread("r-nightly", true)
+		await app.setMuted("r-nightly", true)
+		XCTAssertTrue(row().mutesSchedule && row().muted && !row().unread)
+		await app.refresh()
+		await app.setMuted("r-nightly", false)
+		await app.refresh()
+		XCTAssertFalse(row().muted || row().unread)
+	}
+
+	func testWhatTurnsUnreadInTheBackgroundNotifiesOnce() async throws {
+		let app = await TestApp.make()
+		var posted: [String] = []
+		app.post = { id, _, _ in posted.append(id) }
+		Platform.isActive = { false }
+		defer { Platform.isActive = { true } }
+		let session = await opened("s-copy", in: app)
+		session.draft = "Shorter, please."
+		await session.send()
+		await TestApp.wait("the answer to be unread") { app.sessions.first { $0.id == "s-copy" }?.unread == true }
+		await app.refresh()
+		XCTAssertEqual(posted, ["s-copy"])
+		Platform.isActive = { true }
+		await app.refresh()
+		await TestApp.wait("the answer to be read") { app.sessions.first { $0.id == "s-copy" }?.unread == false }
+		await app.setMuted("s-copy", true)
+		Platform.isActive = { false }
+		session.draft = "And again."
+		await session.send()
+		await TestApp.wait("the turn to end") { !session.running && session.ready }
+		await app.refresh()
+		XCTAssertEqual(posted, ["s-copy"])
 	}
 
 	func testActivityAndRefreshKeepSessionsAndProjectsInPlace() async {
@@ -442,7 +519,7 @@ final class AppTests: XCTestCase {
 		session.paste([png, png, png, png])
 		let previews = session.draftImages.map(\.preview.data)
 		XCTAssertEqual(previews.count, 4)
-		XCTAssertTrue(app.hasDraft(try XCTUnwrap(session.id)))
+		XCTAssertTrue(session.hasDraft)
 		session.paste([png])
 		XCTAssertEqual(reported, ["You can send up to 4 images in one message."])
 		reported.removeAll()
@@ -1196,7 +1273,7 @@ final class AppTests: XCTestCase {
 		thread.draft = "Which call sites?"
 		let family = try XCTUnwrap(app.listing.groups.first?.families.first { $0.id == "s-flaky" })
 		XCTAssertFalse(app.isFolded(family))
-		XCTAssertTrue(family.busy)
+		XCTAssertEqual(family.work(folded: true), .working)
 		let link = try XCTUnwrap(family.session.slackThread)
 		await app.keep(family.id)
 		XCTAssertEqual(app.sessions.filter(\.expires).map(\.id).sorted(), ["r-nightly", "s-changelog"])
