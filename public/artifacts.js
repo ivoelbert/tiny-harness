@@ -18,6 +18,9 @@ const plainClick = (event) => event.button === 0 && !event.metaKey && !event.ctr
 // Who can open an artifact, from the most people to the fewest.
 const audience = (artifact) => (artifact.publicUrl ? "Public" : artifact.shared || artifact.withSession ? "Shared" : "Private");
 
+// A request that never reached the Worker has only the browser's words for it.
+const reason = (error, offline) => (error.status ? error.message : offline);
+
 // The picture an artifact is known by. One that can't load leaves its frame, so nothing around it moves.
 function preview(artifact) {
 	const frame = el("span", "artifact-shot");
@@ -72,7 +75,7 @@ async function refreshPlace() {
 	try {
 		const all = await loadArtifacts();
 		if (request !== place.request) return;
-		if (!all) throw new Error("Couldn’t load artifacts.");
+		if (!all) throw Object.assign(new Error("Couldn’t load artifacts."), { status: 502 });
 		place.failed = "";
 		// Drawing the same pictures again would only make them flicker.
 		const same = JSON.stringify(all) === JSON.stringify(place.all);
@@ -80,7 +83,7 @@ async function refreshPlace() {
 		if (inPlace() && !same) renderPlace();
 	} catch (error) {
 		if (request !== place.request) return;
-		place.failed = error.message;
+		place.failed = reason(error, "Couldn’t load artifacts. Check your connection and try again.");
 		if (inPlace() && !place.all) renderPlace();
 	}
 }
@@ -188,7 +191,7 @@ async function refreshViewer() {
 		// A lost connection leaves the page that is already open.
 		if (error.status !== 404 && open.loaded) return;
 		open.artifact = error.status === 404 ? null : open.artifact;
-		open.failed = error.message;
+		open.failed = reason(error, "Couldn’t load this artifact. Check your connection and try again.");
 	}
 	renderViewer();
 }
