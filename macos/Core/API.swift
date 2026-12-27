@@ -249,9 +249,10 @@ struct ScheduleSettings: Decodable, Equatable {
 	}
 }
 // A schedule as GET /api/schedules lists it (ScheduleInfo in src/registry.ts). One the agent proposed has no settings
-// until the person starts it, and a change the agent proposed waits in `proposal` beside the settings it would replace.
+// until the person starts it, and a change the agent proposed waits in `proposal` beside the settings it would replace. With
+// `remove` the agent asks to delete the schedule.
 struct Schedule: Decodable, Identifiable, Equatable {
-	struct Proposal: Decodable, Equatable { let id: String; let settings: ScheduleSettings }
+	struct Proposal: Decodable, Equatable { let id: String; let settings: ScheduleSettings; var remove: Bool? }
 	let id: String
 	var settings: ScheduleSettings?
 	var proposal: Proposal?

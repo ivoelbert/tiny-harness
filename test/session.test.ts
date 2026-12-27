@@ -336,7 +336,7 @@ function family(account = "owner") {
 		if (!sessions.has(id)) sessions.set(id, new Session(contexts.get(id), env));
 		return sessions.get(id);
 	}
-	const env = { REGISTRY: { getByName: () => registry }, SESSION: { get, getByName: get, idFromString: String }, ARTIFACT: artifactStores() };
+	const env = { REGISTRY: { getByName: () => registry }, SESSION: { get, getByName: get, idFromString: String, idFromName: String }, ARTIFACT: artifactStores() };
 	env.ALLOWED_EMAILS = "me@example.org, person@example.org, a@example.org, removed@example.org";
 	const accounts = new Accounts({ storage: storage() }, env);
 	env.ACCOUNTS = { getByName: () => accounts };
@@ -1644,7 +1644,7 @@ function invitedPair() {
 		CLAUDE: homes,
 		ARTIFACT: artifactStores(),
 		REGISTRY: { getByName: id => accounts.get(id).registry },
-		SESSION: { getByName: lookup, get: lookup, idFromString: String },
+		SESSION: { getByName: lookup, get: lookup, idFromString: String, idFromName: String },
 		ALLOWED_EMAILS: "a@example.org,b@example.org",
 	};
 	const directory = new Accounts({ storage: storage() }, shared);
@@ -3843,6 +3843,58 @@ test("a Gemini session can propose a Claude run without changing its own model",
 	assert.equal(events(session)[0].effort, "medium");
 	assert.deepEqual(machine(session).cli.launches, [daily.prompt]);
 	assert.equal(runner.launches.length, 1);
+});
+
+test("an agent can only propose deleting a schedule, and the run that asked outlives it", async () => {
+	const { request, connect, machine, registry, events } = await personalRunner();
+	await connect();
+	const { id } = await (await request("schedules", { ...daily, ...neon, timezone: "UTC" })).json();
+	const path = `schedules/${id}`;
+	const { session: older } = await (await request(`${path}/run`, {})).json();
+	registry.sql.exec("UPDATE runs SET state = 'done' WHERE session_id = ?", older);
+	const { session: asking } = await (await request(`${path}/run`, {})).json();
+	const gateway = (at, method = "POST") => machine(asking).schedules.fetch(new Request(`http://schedules.internal/${at}`, { method }));
+	const card = () => events(asking).filter(e => e.type === "harness.schedule").at(-1);
+
+	assert.equal((await gateway(id, "DELETE")).status, 404);
+	assert.equal((await gateway("missing/delete")).status, 404);
+	assert.equal((await gateway(`${id}/delete`)).status, 200);
+	const [waiting] = registry.schedules();
+	assert.deepEqual([waiting.settings.on, waiting.proposal.remove, card().remove, card().proposal], [true, true, true, waiting.proposal.id]);
+	assert.ok(waiting.next, "It keeps running until the person answers.");
+	assert.match((await (await gateway(id, "GET")).json()).change, /deletion/);
+
+	// Dismissing keeps the schedule as it was, and the answered card is spent.
+	assert.equal((await request(`${path}/dismiss`, { proposal: card().proposal })).status, 200);
+	assert.deepEqual([registry.schedules()[0].next, registry.schedules()[0].proposal], [waiting.next, null]);
+	assert.equal((await request(`${path}/start`, { proposal: card().proposal, remove: true })).status, 409);
+
+	// An app from before deletions shows "Apply change", so its answer deletes nothing.
+	await gateway(`${id}/delete`);
+	const refused = await request(`${path}/start`, { proposal: card().proposal });
+	assert.equal(refused.status, 409);
+	assert.match((await refused.json()).error, /delete the schedule/);
+	assert.equal(registry.schedules().length, 1);
+
+	assert.deepEqual(await (await request(`${path}/start`, { proposal: card().proposal, remove: true })).json(), { schedule: null });
+	assert.deepEqual(registry.schedules(), []);
+	assert.deepEqual(registry.runsOf(id, Infinity, 10), []);
+	const row = session => registry.list().find(s => s.id === session);
+	assert.equal(row(older), undefined);
+	assert.equal(row(asking).run, false);
+	assert.equal(events(asking).at(-1).type, "harness.schedule_answer");
+});
+
+test("a schedule that never started has nothing to delete", async () => {
+	const { request, connect, machine, events } = await personalRunner();
+	await connect();
+	const { id } = await (await request("sessions", neon)).json();
+	await request(`sessions/${id}/messages`, { text: "Review daily", timezone: "UTC" });
+	const gateway = (path, body?) => machine(id).schedules.fetch(new Request(`http://schedules.internal/${path}`, { method: "POST", body }));
+	await gateway("", JSON.stringify(daily));
+	const { schedule } = events(id).find(e => e.type === "harness.schedule");
+	assert.equal((await gateway(`${schedule}/delete`)).status, 409);
+	assert.equal(events(id).filter(e => e.type === "harness.schedule").length, 1);
 });
 
 test("Codex device setup is single-use, bounded, cancellable and funded", async t => {

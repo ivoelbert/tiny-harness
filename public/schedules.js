@@ -165,7 +165,7 @@ function proposalCard(info) {
 	const prompt = el("p", "proposal-prompt", info.prompt);
 	prompt.addEventListener("click", () => prompt.classList.add("open"));
 	card.append(
-		el("p", "proposal-kind", info.change ? "Change proposed" : "Schedule proposed"),
+		el("p", "proposal-kind", info.remove ? "Deletion proposed" : info.change ? "Change proposed" : "Schedule proposed"),
 		el("p", "proposal-name", info.name),
 		el("p", "proposal-when", [info.when, modelText(info)].filter(Boolean).join(" · ")),
 		prompt,
@@ -182,15 +182,17 @@ function paintCard(card) {
 	card.status = status;
 	const foot = card.lastElementChild;
 	if (status === "waiting") {
-		const start = el("button", "btn btn-primary", info.change ? "Apply change" : "Start schedule");
+		const start = el("button", info.remove ? "btn btn-danger" : "btn btn-primary", info.remove ? "Delete schedule" : info.change ? "Apply change" : "Start schedule");
 		const dismiss = el("button", "btn btn-ghost", "Dismiss");
 		start.type = dismiss.type = "button";
-		start.addEventListener("click", () => answer(info, true));
+		start.addEventListener("click", async () => {
+			if (!info.remove || await confirmDelete()) void answer(info, true);
+		});
 		dismiss.addEventListener("click", () => answer(info, false));
 		foot.replaceChildren(start, dismiss);
 		// The agent may suggest sharing, and this switch decides.
 		const project = state.projects.find((other) => other.id === (info.projectId ?? byId(info.schedule)?.proposal?.settings.projectId));
-		if (isTeam(project)) {
+		if (isTeam(project) && !info.remove) {
 			const share = el("button", "chip");
 			const paint = () => {
 				const shared = sharedOf(info);
@@ -210,7 +212,7 @@ function paintCard(card) {
 	} else if (status === "started") {
 		const schedule = byId(info.schedule);
 		const next = !info.change && schedule?.next ? ` · next run ${whenText(schedule.next)}` : "";
-		foot.replaceChildren(el("span", "badge badge-ok", `${info.change ? "Applied" : "Started"}${next}`));
+		foot.replaceChildren(el("span", "badge badge-ok", `${info.remove ? "Deleted" : info.change ? "Applied" : "Started"}${next}`));
 		if (schedule?.settings && !card.closest("#schedule")) {
 			const open = el("button", "chip");
 			open.type = "button";
@@ -227,8 +229,9 @@ async function answer(info, start) {
 	answers.set(info.proposal, start);
 	changed();
 	try {
-		const { schedule } = await api("POST", `/schedules/${info.schedule}/${start ? "start" : "dismiss"}`, { proposal: info.proposal, ...(start && { shared: sharedOf(info) }) });
+		const { schedule } = await api("POST", `/schedules/${info.schedule}/${start ? "start" : "dismiss"}`, { proposal: info.proposal, ...(start && (info.remove ? { remove: true } : { shared: sharedOf(info) })) });
 		putSchedule(info.schedule, schedule);
+		if (start && info.remove) scheduleHooks.refreshSessions();
 	} catch (error) {
 		answers.delete(info.proposal);
 		toast(error.message, "alert");
@@ -256,7 +259,7 @@ export function settleProposal(proposal, started, live) {
 	if (live) void loadSchedules().catch(() => {});
 }
 
-const infoOf = (schedule) => ({ schedule: schedule.id, proposal: schedule.proposal.id, change: !!schedule.settings, ...schedule.proposal.settings });
+const infoOf = (schedule) => ({ schedule: schedule.id, proposal: schedule.proposal.id, change: !!schedule.settings, remove: schedule.proposal.remove, ...schedule.proposal.settings });
 
 // ---- The calendar ----
 
@@ -696,12 +699,13 @@ $("schedule-run").addEventListener("click", async ({ currentTarget: button }) =>
 	if (showing === id && $("schedule").open) void loadRuns();
 });
 
+const confirmDelete = () => confirmAction({ title: "Delete this schedule?", text: "It stops running, and its runs are deleted with their sessions. Sessions you wrote in are kept. This cannot be undone.", ok: "Delete schedule" });
+
 $("schedule-edit").addEventListener("click", () => edit(byId(showing)));
 $("schedule-delete").addEventListener("click", async () => {
 	const schedule = byId(showing);
 	if (!schedule) return;
-	const ok = await confirmAction({ title: "Delete this schedule?", text: "It stops running, and its runs are deleted with their sessions. Sessions you wrote in are kept. This cannot be undone.", ok: "Delete schedule" });
-	if (!ok) return;
+	if (!await confirmDelete()) return;
 	try {
 		await api("DELETE", `/schedules/${schedule.id}`);
 	} catch (error) {

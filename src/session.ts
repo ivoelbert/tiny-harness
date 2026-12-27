@@ -897,9 +897,9 @@ export class Session extends DurableObject<Env> {
 		});
 	}
 
-	// Called by the schedules gateway when the agent proposes a schedule or a change to one, so the conversation
-	// shows a card where the person starts or dismisses it.
-	async recordSchedule(proposal: Preferences & { schedule: string; proposal: string; change: boolean; name: string; when: string; prompt: string; shared: boolean; projectId: string | null }): Promise<void> {
+	// Called by the schedules gateway when the agent proposes a schedule, a change to one or its deletion, so the
+	// conversation shows a card where the person accepts or dismisses it.
+	async recordSchedule(proposal: Preferences & { schedule: string; proposal: string; change: boolean; remove?: true; name: string; when: string; prompt: string; shared: boolean; projectId: string | null }): Promise<void> {
 		this.append({ type: "harness.schedule", ...proposal });
 	}
 

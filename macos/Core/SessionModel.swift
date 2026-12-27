@@ -449,7 +449,7 @@ final class SessionModel {
 			guard let schedule = event["schedule"] as? String, let proposal = event["proposal"] as? String else { break }
 			var item = make(.proposal)
 			item.proposal = ProposalInfo(
-				schedule: schedule, proposal: proposal, change: event["change"] as? Bool ?? false,
+				schedule: schedule, proposal: proposal, change: event["change"] as? Bool ?? false, remove: event["remove"] as? Bool ?? false,
 				name: event["name"] as? String ?? "", when: event["when"] as? String ?? "", prompt: event["prompt"] as? String ?? "",
 				model: event["model"] as? String, effort: event["effort"] as? String,
 				projectId: event["projectId"] as? String, shared: event["shared"] as? Bool ?? false

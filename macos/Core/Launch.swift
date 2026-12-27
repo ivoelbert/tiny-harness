@@ -61,7 +61,7 @@ enum Launch {
 		case "new-secret": if let project { app.sheet = .secrets(project, adding: true) }
 		case "project": app.sheet = .projectEditor(project)
 		case "new-project": app.sheet = .projectEditor(nil)
-		case "schedule": if let id = app.schedules.all.first(where: { $0.settings != nil })?.id { app.sheet = .schedule(id) }
+		case "schedule": if let id = (app.schedules.all.first { $0.settings != nil && $0.proposal != nil } ?? app.schedules.all.first { $0.settings != nil })?.id { app.sheet = .schedule(id) }
 		case "new-schedule": app.sheet = .scheduleEditor
 		case let id?: if let plan = app.plans.first(where: { $0.rawValue == id }) { app.sheet = .plan(plan) }
 		default: break

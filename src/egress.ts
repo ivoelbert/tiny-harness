@@ -259,8 +259,8 @@ export const SCHEDULES_HOST = "schedules.internal";
 const SCHEDULE_FIELDS = ["name", "prompt", "repeat", "timezone", "model", "effort", "shared"];
 
 // Receives what a session's container sends to http://schedules.internal, where the agent reads its project's
-// schedules and proposes new ones. A proposal changes nothing by itself. It shows the person a card in the
-// conversation, and the schedule starts when they say so, because anything running in the container can reach
+// schedules and proposes new ones, changes and deletions. A proposal changes nothing by itself. It shows the person a
+// card in the conversation, and takes effect when they say so, because anything running in the container can reach
 // this handler, including a command steered by a page the agent read, and a schedule keeps using the person's
 // plan and connections long after that session. An approved schedule can run now without another card, because
 // it sends only the message the person approved, one run at a time, with no connection this session lacks.
@@ -272,7 +272,7 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 		if (!await canWork(this.env, user)) return new Response(null, { status: 403 });
 		const [id, action, extra] = url.pathname.split("/").filter(Boolean);
 		const method = request.method;
-		if (url.hostname !== SCHEDULES_HOST || extra || (action && (action !== "run" || method !== "POST")) || (method !== "GET" && method !== "POST")) return reply(404, { error: "See tiny schedules --help." });
+		if (url.hostname !== SCHEDULES_HOST || extra || (action && ((action !== "run" && action !== "delete") || method !== "POST")) || (method !== "GET" && method !== "POST")) return reply(404, { error: "See tiny schedules --help." });
 
 		const session = this.env.SESSION.get(this.env.SESSION.idFromString(sessionId));
 		const registry = this.env.REGISTRY.getByName(user);
@@ -302,7 +302,21 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 				id: existing.id, name: existing.settings.name, state: run.state,
 				...(run.session ? { session: run.session } : {}),
 				...(run.reason ? { reason: run.reason } : {}),
-				...(existing.proposal ? { note: "This run uses the approved settings. The proposed change still waits for the user." } : {}),
+				...(existing.proposal ? { note: "This run uses the approved settings. What you proposed still waits for the user." } : {}),
+			});
+		}
+
+		if (existing && action === "delete") {
+			if (!existing.settings) return reply(409, { error: "The user has not started this schedule, so there is nothing to delete. They can dismiss it on its card." });
+			const { when, ...settings } = existing.settings;
+			const proposed = await registry.schedulePropose(user, existing.id, settings, sessionId, true);
+			if ("error" in proposed) return reply(409, proposed);
+			const { name, model, effort, prompt } = settings;
+			await session.recordSchedule({ shared: settings.shared ?? false, projectId, schedule: existing.id, proposal: proposed.proposal, change: true, remove: true, name, when, prompt, model, effort });
+			return reply(200, {
+				id: existing.id, name,
+				state: "waiting for the user to delete it",
+				note: "Nothing is deleted yet, and the schedule keeps running. The user now sees this as a card in the conversation, and deletes the schedule or dismisses the card there. Deleting it also deletes its runs and their sessions, except the ones the user wrote in or kept.",
 			});
 		}
 
@@ -382,7 +396,7 @@ function view({ id, settings, proposal, next, elapsed }: ScheduleInfo) {
 		...(current.projectId && { shared: !!current.shared }),
 		state: !settings ? "waiting for the user to start it" : elapsed ? "ended" : settings.on ? "on" : "off",
 		...(settings && next !== null ? { next: localLabel(next, settings.timezone) } : {}),
-		...(settings && proposal ? { change: "a change you proposed waits for the user" } : {}),
+		...(settings && proposal ? { change: `${proposal.remove ? "the deletion" : "a change"} you proposed waits for the user` } : {}),
 	};
 }
 
