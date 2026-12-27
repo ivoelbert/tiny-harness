@@ -1,6 +1,7 @@
 import { MAC_IDLE_MINUTES } from "./mac.ts";
 import { JOBS } from "./jobs.ts";
 import { MAC_CLI } from "./macCli.ts";
+import { PAGE_POLICY, PAGE_SANDBOX } from "./page.ts";
 import { TOOLS_CLI } from "./toolsCli.ts";
 
 // One self-contained script, including on a disk restored from an older image.
@@ -18,6 +19,7 @@ ${TOOLS_CLI}
 groups = {
     'job': 'Run background commands and check their results',
     'chart': 'Draw a chart people can explore in the apps and in Slack',
+    'artifacts': 'Publish an HTML page the user can open from a link',
     'mac': 'Request access, run macOS commands and retrieve files',
     'threads': 'Delegate work and collect replies or files',
     'sessions': 'Read your other sessions, ask questions and coordinate',
@@ -64,6 +66,26 @@ Optional   stacked (area, bar), horizontal (bar, for ranking long names, up to
 
 Say what the chart shows in its title. Order names by value unless they have an
 order of their own. Look at the picture before you show it.""",
+    'artifacts': """tiny artifacts publish report.html --title 'Launch report'
+tiny artifacts publish report.html --id ID        Add a version, same link
+tiny artifacts publish report.html --shot shot.png  Also save its picture
+tiny artifacts list                               Your artifacts and their IDs
+tiny artifacts get ID report.html                 Save the latest source
+
+For a page the user should open: a report, a prototype, an interactive tool.
+Without --title it takes the page's <title>. The user sees a card with a preview
+and a link to it. The link is private to them and always opens the latest
+version, so update an artifact instead of publishing another. Later sessions in
+the project can do that too: list, get, edit, publish --id.
+
+One HTML file up to 8 MiB with everything in it: inline the CSS and scripts, and
+embed pictures and fonts as data: URLs. The page has no network and no storage,
+so no CDNs, web fonts, fetch, cookies or localStorage. Links open in a new tab.
+Publish opens the page under those rules first. It refuses one that loads
+something from outside, and lists script errors. Include a viewport meta tag and
+check a narrow layout: people open it on phones too.
+Never put secrets in a page. Only the user can share it with the project, open
+it to the public, rename or delete it, from the page itself or in Artifacts.""",
     'mac': """tiny mac request                 Show the user an access button
 tiny mac run 'xcodebuild -version'
 tiny mac get /tmp/shot.png [LOCAL_PATH]   Omit LOCAL_PATH for raw stdout
@@ -198,10 +220,10 @@ def segment(name):
         raise ValueError('Expected a name or ID.')
     return quote(name, safe='')
 
-def thread_id(name):
+def thread_id(name, kind='a thread'):
     # A follow-up must never be routed to an action like /archive or /wake.
     if not re.fullmatch('[a-f0-9-]{36}', name):
-        raise ValueError('Expected a thread ID.')
+        raise ValueError(f'Expected {kind} ID.')
     return '/' + name
 
 def options(args, *allowed):
@@ -249,6 +271,73 @@ def chart_command(args):
     if path.startswith('..'):
         return print('Saved. Move it into /workspace to show it.')
     print(f'Show it with ![{label}]({quote(path)}) on its own line.')
+
+PAGE_CAMERA = '''
+const { chromium } = require('playwright');
+const { readFileSync, writeFileSync } = require('fs');
+(async () => {
+	const [file, preview, shot] = process.argv.slice(1), address = 'http://artifact.internal/';
+	const browser = await chromium.launch();
+	const context = await browser.newContext({ viewport: { width: 1040, height: 650 }, colorScheme: 'light', serviceWorkers: 'block' });
+	const blocked = new Set(), errors = new Set();
+	const headers = { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': ${JSON.stringify(`${PAGE_POLICY}; ${PAGE_SANDBOX}`)} };
+	await context.route('**/*', route => {
+		if (route.request().url() === address) return route.fulfill({ headers, body: readFileSync(file) });
+		blocked.add(route.request().url());
+		return route.abort();
+	});
+	await context.exposeBinding('tinyBlocked', (_, what) => { blocked.add(what); });
+	await context.addInitScript(() => document.addEventListener('securitypolicyviolation', event => tinyBlocked(event.blockedURI + ' (' + event.effectiveDirective + ')')));
+	const tab = await context.newPage();
+	tab.on('pageerror', error => errors.add(String(error.message)));
+	await tab.goto(address, { waitUntil: 'load', timeout: 30000 });
+	const title = await tab.title();
+	await tab.evaluate(() => document.fonts.ready.then(() => true));
+	await tab.waitForTimeout(800);
+	for (const quality of [82, 60, 30]) {
+		const picture = await tab.screenshot({ type: 'jpeg', quality });
+		writeFileSync(preview, picture);
+		if (picture.length <= 500000) break;
+	}
+	if (shot) await tab.screenshot({ path: shot, type: 'png' });
+	await browser.close();
+	const some = set => [...set].slice(0, 5).map(text => text.slice(0, 300));
+	console.log(JSON.stringify({ title, blocked: some(blocked), errors: some(errors) }));
+})().catch(error => { console.error(error.message); process.exit(1); });
+'''
+
+def artifacts_command(args):
+    match args:
+        case ['list']:
+            return api('artifacts')
+        case ['get', name, output]:
+            page = request('artifacts', 'GET', thread_id(name, 'an artifact')).read()
+            if output == '-':
+                return sys.stdout.buffer.write(page) and None
+            Path(output).write_bytes(page)
+            return print(f'Saved {output}.')
+        case ['publish', source, *flags] if len(flags) % 2 == 0 and all(key in ('--title', '--id', '--shot') for key in flags[::2]):
+            given = dict(zip(flags[::2], flags[1::2]))
+        case _:
+            usage('artifacts')
+    page, target = Path(source).read_bytes(), given.get('--id')
+    path = thread_id(target, 'an artifact') if target else '/'
+    with tempfile.TemporaryDirectory() as folder:
+        html, picture = Path(folder, 'page.html'), Path(folder, 'preview.jpg')
+        html.write_bytes(page)
+        shot = [os.path.abspath(given['--shot'])] if '--shot' in given else []
+        seen = json.loads(subprocess.run(['node', '-e', PAGE_CAMERA, str(html), str(picture), *shot], cwd=folder, check=True, timeout=90, stdout=subprocess.PIPE).stdout)
+        preview = picture.read_bytes()
+    if seen['blocked']:
+        raise ValueError('Not published. An artifact has no network, and this page needs: ' + ', '.join(seen['blocked']) + '. Put everything in the file, then publish again.')
+    query = dict(page=len(page))
+    title = given.get('--title') or (not target and seen['title'])
+    if title:
+        query['title'] = title
+    result = json.load(request('artifacts', 'POST', path + '?' + urlencode(query), page + preview))
+    if seen['errors']:
+        result['script errors'] = seen['errors']
+    print(json.dumps(result, indent=1, ensure_ascii=False))
 
 def service_command(args):
     match args:
@@ -343,6 +432,8 @@ def main(args):
             sys.exit('Unknown job.')
     if group == 'chart':
         return chart_command(rest)
+    if group == 'artifacts':
+        return artifacts_command(rest)
     if group == 'mac':
         return mac_command(rest)
     if group == 'tools':

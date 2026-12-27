@@ -2,6 +2,7 @@
 // sessions, the MCP servers they connected, and their schedules, whose runs it starts.
 import { DurableObject } from "cloudflare:workers";
 import { auth } from "@modelcontextprotocol/client";
+import type { ArtifactInfo, ArtifactVersion } from "./artifacts";
 import { CATALOG, catalogEntry, ready, type CatalogEntry, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
@@ -12,7 +13,7 @@ import { describe, nextAfter, occurrences, PAST_DATE, validTimezone, type RunInf
 import type { SecretChange, SecretInfo, SecretProposal, StoredSecret } from "./secrets";
 import type { Connections } from "./session";
 import { SESSION_MS, addressOf, randomToken, sha256, type Identity } from "./signin";
-import { sharedSessions, type Member, type Person, type Role, type SharedSession } from "./sharing";
+import { sharedArtifacts, sharedSessions, type Member, type Person, type Role, type SharedSession } from "./sharing";
 import type { NewThread, ThreadMessage } from "./threads";
 import { TITLE_LENGTH } from "./title";
 import { MAX_TOOLS, sameTool, type Tool } from "./tools";
@@ -48,10 +49,15 @@ type SecretRequest = { request: string; projectId: string; projectName: string; 
 type SecretAccess = { error: string; secrets?: undefined; card?: undefined } | { error?: undefined; secrets?: SecretInfo[]; card?: Omit<SecretRequest, "at"> & { name: string; reason: string } };
 type RunRow = { id: number; schedule_id: string; at: number; state: RunState; session_id: string | null; reason: string | null; started_at: number | null; ended_at: number | null; live: string | null };
 
+// An artifact joined to the session that published its latest version. `family` is that session or, for a thread, its parent.
+type ArtifactRow = { id: string; title: string; project_id: string | null; shared: number; link: string | null; created_at: number; updated_at: number; version: number; content: string; family: string | null; live: string | null; with_session: number };
+
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const RETENTION_MS = 7 * DAY_MS;
 const MAX_SCHEDULES = 50;
+const MAX_ARTIFACTS = 500;
+const MAX_VERSIONS = 30;
 // Proposals the person has not answered. More would be an agent filling the calendar's waiting list.
 const MAX_WAITING = 10;
 // A run still going after this long is stopped: a turn has no time limit of its own, and nobody watches a run.
@@ -71,6 +77,11 @@ const info = (row: Row): SessionInfo => ({
 	deleteAt: row.delete_at ?? undefined,
 	ephemeralUntil: row.ephemeral_until ?? undefined, slackThread: row.slack_thread ?? undefined, ...(row.shared && { shared: true as const }),
 	scheduleId: row.schedule_id, run: Boolean(row.run), parentId: row.parent_id, ...(row.preferences && JSON.parse(row.preferences)),
+});
+
+const artifactInfo = (row: ArtifactRow): ArtifactInfo => ({
+	id: row.id, title: row.title, version: row.version, createdAt: row.created_at, updatedAt: row.updated_at, projectId: row.project_id,
+	session: row.live, shared: !!row.shared, withSession: !!row.with_session, link: row.link,
 });
 
 export class Registry extends DurableObject<Env> {
@@ -124,6 +135,14 @@ export class Registry extends DurableObject<Env> {
 			)`,
 		);
 		this.sql.exec("CREATE INDEX IF NOT EXISTS runs_by_schedule ON runs (schedule_id, at)");
+		// The pages agents published (artifacts.ts). An artifact without a version is one still being stored, and is only
+		// here so that its bytes can always be found and deleted. `link` is the ID its public address carries.
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS artifacts (
+			id TEXT PRIMARY KEY, title TEXT NOT NULL, project_id TEXT, shared INTEGER NOT NULL DEFAULT 0, link TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+		)`);
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS artifact_versions (
+			artifact TEXT NOT NULL, version INTEGER NOT NULL, content TEXT NOT NULL, title TEXT NOT NULL, session TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (artifact, version)
+		)`);
 		// `sealed` is the server's headers, encrypted. `header_names` repeats their names so the page can show them.
 		this.sql.exec(
 			`CREATE TABLE IF NOT EXISTS mcp_servers (
@@ -264,10 +283,11 @@ export class Registry extends DurableObject<Env> {
 	inventory() {
 		if (this.ctx.storage.kv.get("erased")) return null;
 		return {
-			...this.sql.exec<{ sessions: number; threads: number; projects: number; schedules: number; logins: number; connections: number }>(
+			...this.sql.exec<{ sessions: number; threads: number; projects: number; schedules: number; artifacts: number; logins: number; connections: number }>(
 				`SELECT (SELECT count(*) FROM sessions WHERE parent_id IS NULL) AS sessions,
 				(SELECT count(*) FROM sessions WHERE parent_id IS NOT NULL) AS threads,
 				(SELECT count(*) FROM projects) AS projects, (SELECT count(*) FROM schedules) AS schedules,
+				(SELECT count(*) FROM artifacts) AS artifacts,
 				(SELECT count(*) FROM logins) AS logins, (SELECT count(*) FROM mcp_servers) AS connections`,
 			).one(),
 			secrets: Array.from(this.ctx.storage.kv.list({ prefix: "secret:" })).length,
@@ -293,6 +313,7 @@ export class Registry extends DurableObject<Env> {
 			await this.env.SESSION.getByName(id).erase(user);
 			this.remove(id);
 		}
+		for (const { id } of this.sql.exec<{ id: string }>("SELECT id FROM artifacts").toArray()) await this.artifactRemove(id);
 		for (const id of new Set([...projects.map(p => p.id), ...Array.from(kv.list({ prefix: "left:" }), ([key]) => key.slice(5))])) {
 			await this.env.REGISTRY.getByName(connectionRegistry(user, id)).eraseData();
 			await this.handOver(user, id);
@@ -563,7 +584,7 @@ export class Registry extends DurableObject<Env> {
 		this.storeProject({ ...project, defaultModel: previous?.defaultModel });
 	}
 
-	// The person keeps their own sessions and schedules, outside the project and private again.
+	// The person keeps their own sessions, artifacts and schedules, outside the project and private again.
 	async leaveProject(id: string, host: string) {
 		const project = this.projects().find(p => p.id === id);
 		if (project?.owner?.id !== host) return;
@@ -574,6 +595,7 @@ export class Registry extends DurableObject<Env> {
 		this.ctx.storage.kv.put("builder:" + builderKey(project), true);
 		this.ctx.storage.transactionSync(() => {
 			this.sql.exec("UPDATE sessions SET project_id = NULL, shared = 0 WHERE project_id = ?", id);
+			this.sql.exec("UPDATE artifacts SET project_id = NULL, shared = 0 WHERE project_id = ?", id);
 			this.sql.exec("UPDATE schedules SET next = NULL, settings = json_set(settings, '$.on', json('false'), '$.projectId', NULL, '$.shared', json('false')) WHERE json_extract(settings, '$.projectId') = ?", id);
 			this.sql.exec("DELETE FROM schedules WHERE settings IS NULL AND json_extract(proposal, '$.settings.projectId') = ?", id);
 			this.sql.exec("UPDATE schedules SET proposal = NULL WHERE json_extract(proposal, '$.settings.projectId') = ?", id);
@@ -878,6 +900,10 @@ export class Registry extends DurableObject<Env> {
 		if (this.sessionRow(id)?.parent_id) return { error: "A thread stays with its session. Move the session instead." };
 		const unshare = this.sessionRow(id)?.shared && this.sessionRow(id)?.project_id !== projectId;
 		this.sql.exec("UPDATE sessions SET project_id = ?, shared = CASE WHEN ? THEN 0 ELSE shared END WHERE id = ? OR parent_id = ?", projectId, Number(!!unshare), id, id);
+		// What the session published goes with it, and is shared again only by its owner.
+		for (const artifact of this.artifactRows("WHERE COALESCE(s.parent_id, s.id) = ?", id)) {
+			if (artifact.project_id !== projectId) this.sql.exec("UPDATE artifacts SET project_id = ?, shared = 0 WHERE id = ?", projectId, artifact.id);
+		}
 		if (unshare) await this.dropGuests(id);
 		return { moved: true };
 	}
@@ -1030,7 +1056,9 @@ export class Registry extends DurableObject<Env> {
 
 	// Records a message the person sent, and says whether the session still needs a name. A run the person writes
 	// in becomes one of the project's sessions. `timezone` is where they are, for schedules the agent proposes.
-	touch(id: string, timezone?: string, slackThread?: string): boolean {
+	// `origin` is the address they use the harness at, for links the agent gives them.
+	touch(id: string, { timezone, slackThread, origin }: { timezone?: string; slackThread?: string; origin?: string } = {}): boolean {
+		if (origin) this.ctx.storage.kv.put("origin", origin);
 		if (validTimezone(timezone)) this.ctx.storage.kv.put("timezone", timezone);
 		const [row] = this.sql.exec<{ title: string }>(`UPDATE sessions SET updated_at = ?, run = 0,
 			slack_thread = COALESCE(slack_thread, ?), ephemeral_until = CASE WHEN ephemeral_until IS NOT NULL THEN ? END
@@ -1078,6 +1106,10 @@ export class Registry extends DurableObject<Env> {
 
 	// A run whose session is deleted is over, so its schedule is free to run again.
 	private remove(id: string): void {
+		// An artifact stays, with the people its session had shared it with.
+		for (const artifact of this.artifactRows("WHERE s.id = ?", id)) {
+			if (artifact.with_session) this.sql.exec("UPDATE artifacts SET shared = 1 WHERE id = ?", artifact.id);
+		}
 		for (const [key] of this.ctx.storage.kv.list({ prefix: `secret-request:${id}:` })) this.ctx.storage.kv.delete(key);
 		this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
 		this.sql.exec("UPDATE runs SET state = 'stopped', ended_at = ? WHERE session_id = ? AND state = 'running'", Date.now(), id);
@@ -1488,6 +1520,127 @@ export class Registry extends DurableObject<Env> {
 			.exec<RunRow>(`SELECT r.*, s.id AS live FROM runs r LEFT JOIN sessions s ON s.id = r.session_id WHERE ${where}`, ...bindings)
 			.toArray()
 			.map((row) => ({ id: row.id, schedule: row.schedule_id, at: row.at, state: row.state, session: row.live, reason: row.reason, startedAt: row.started_at, endedAt: row.ended_at }));
+	}
+
+	// ---- Artifacts ----
+
+	// Each artifact with its latest version, whose session decides where it is filed and, when shared, shares it.
+	private artifactRows(where: string, ...values: string[]): ArtifactRow[] {
+		return this.sql.exec<ArtifactRow>(`SELECT a.*, v.version, v.content, root.id AS family, s.id AS live, COALESCE(root.shared, 0) AS with_session
+			FROM artifacts a JOIN artifact_versions v ON v.artifact = a.id AND v.version = (SELECT MAX(version) FROM artifact_versions WHERE artifact = a.id)
+			LEFT JOIN sessions s ON s.id = v.session LEFT JOIN sessions root ON root.id = COALESCE(s.parent_id, s.id)
+			${where} ORDER BY a.updated_at DESC, a.id DESC`, ...values).toArray();
+	}
+
+	artifacts(id?: string): ArtifactInfo[] {
+		if (this.ctx.storage.kv.get("erased")) return [];
+		return (id === undefined ? this.artifactRows("") : this.artifactRows("WHERE a.id = ?", id)).map(artifactInfo);
+	}
+
+	// What the other members of `projects` can open. They see its session only while they can open that too.
+	artifactsIn(projects: string[], id?: string): ArtifactInfo[] {
+		return this.artifacts(id).filter(a => a.projectId && projects.includes(a.projectId) && (a.shared || a.withSession))
+			.map(a => ({ ...a, session: a.session && this.sessionOpen(a.session) ? a.session : null }));
+	}
+
+	private sessionOpen(id: string): boolean {
+		return this.sql.exec(`SELECT 1 FROM sessions s JOIN sessions root ON root.id = COALESCE(s.parent_id, s.id)
+			WHERE s.id = ? AND root.shared = 1 AND s.delete_at IS NULL AND root.delete_at IS NULL`, id).toArray().length > 0;
+	}
+
+	// The latest version is for everyone who can open the artifact. Earlier ones are drafts: other members read those
+	// only from a session that is open to them. With `projects`, what those members can read.
+	artifactVersions(id: string, projects?: string[]): ArtifactVersion[] {
+		const [artifact] = projects ? this.artifactsIn(projects, id) : this.artifacts(id);
+		if (!artifact) return [];
+		return this.sql.exec<{ version: number; title: string; session: string; created_at: number }>("SELECT version, title, session, created_at FROM artifact_versions WHERE artifact = ? ORDER BY version DESC", id).toArray()
+			.filter(row => !projects || row.version === artifact.version || this.sessionOpen(row.session))
+			.map(row => ({ version: row.version, at: row.created_at, title: row.title }));
+	}
+
+	artifactContent(id: string, version: number, projects?: string[]): string | undefined {
+		if (!this.artifactVersions(id, projects).some(row => row.version === version)) return;
+		return this.sql.exec<{ content: string }>("SELECT content FROM artifact_versions WHERE artifact = ? AND version = ?", id, version).toArray()[0]?.content;
+	}
+
+	// What a public link opens. An account that lost access stops answering.
+	artifactOpened(id: string, link: string): { title: string; content: string } | undefined {
+		const kv = this.ctx.storage.kv;
+		if (kv.get("erased") || kv.get("revoked")) return;
+		const [row] = this.artifactRows("WHERE a.id = ? AND a.link = ?", id, link);
+		return row && { title: row.title, content: row.content };
+	}
+
+	artifactEdit(id: string, { title, shared, open }: { title?: string; shared?: boolean; open?: boolean }): ArtifactInfo | { error: string } {
+		const [row] = this.artifactRows("WHERE a.id = ?", id);
+		if (!row) return { error: "This artifact is no longer available." };
+		if (shared && !(row.project_id && this.activeProject(row.project_id))) return { error: "Move its session to a project to share this artifact." };
+		if (title !== undefined) this.sql.exec("UPDATE artifacts SET title = ? WHERE id = ?", title, id);
+		if (shared !== undefined) this.sql.exec("UPDATE artifacts SET shared = ? WHERE id = ?", Number(shared), id);
+		if (open !== undefined && open !== (row.link !== null)) this.sql.exec("UPDATE artifacts SET link = ? WHERE id = ?", open ? crypto.randomUUID() : null, id);
+		return this.artifacts(id)[0];
+	}
+
+	// Nobody can open it from here on. Its row goes last, so an interruption leaves something to finish from.
+	async artifactRemove(id: string): Promise<void> {
+		this.sql.exec("DELETE FROM artifact_versions WHERE artifact = ?", id);
+		if (!this.sql.exec("UPDATE artifacts SET link = NULL, created_at = 0 WHERE id = ? RETURNING id", id).toArray().length) return;
+		await this.env.ARTIFACT.getByName(id).erase();
+		this.sql.exec("DELETE FROM artifacts WHERE id = ?", id);
+	}
+
+	// What a session's agent can read, by the same rule as other sessions: a private session reads what its owner can,
+	// and a shared one only what its project shares and what it published itself. `mine` says it can publish a new version.
+	async artifactPeers(user: string, caller: string, id?: string) {
+		if (this.ctx.storage.kv.get("erased") || !this.sessionRow(caller)) return [];
+		const scope = this.sharedScope(caller);
+		const own = this.artifacts(id).map(artifact => ({ ...artifact, owner: undefined, mine: this.artifactMine(caller, artifact.id) }))
+			.filter(a => a.mine || scope === undefined || (a.projectId === scope && (a.shared || a.withSession)));
+		const theirs = id && own.length ? [] : await sharedArtifacts(this.env, user, { id, ...(scope !== undefined && { projects: [scope] }) });
+		if (this.sharedScope(caller) !== scope) return [];
+		return [...own, ...theirs.map(artifact => ({ ...artifact, mine: false }))].sort((a, b) => b.updatedAt - a.updatedAt);
+	}
+
+	// A session updates what it or its threads published, and what other sessions of its project did, so that the next
+	// run of a schedule can update the same page. Someone else directs a shared session or one in Slack: a shared one
+	// leaves private artifacts alone, and one in Slack leaves all others alone.
+	private artifactMine(caller: string, id: string): boolean {
+		const row = this.sessionRow(caller), root = row?.parent_id ? this.sessionRow(row.parent_id) : row;
+		const [artifact] = this.artifactRows("WHERE a.id = ?", id);
+		if (!root || !artifact) return false;
+		return artifact.family === root.id || (artifact.project_id === root.project_id && !root.slack_thread && (!root.shared || !!(artifact.shared || artifact.with_session)));
+	}
+
+	// Publishing takes three steps, because the bytes don't pass through here: this names where they go, the gateway
+	// stores them, and artifactCommit makes them the latest version.
+	async artifactReserve(caller: string, id: string | null, title: string | null): Promise<{ id: string; content: string } | { error: string }> {
+		const kv = this.ctx.storage.kv, row = this.sessionRow(caller);
+		if (!row || kv.get("revoked") || kv.get("erased")) return { error: "This session can’t publish artifacts." };
+		const abandoned = this.sql.exec<{ id: string }>("SELECT id FROM artifacts WHERE created_at < ? AND id NOT IN (SELECT artifact FROM artifact_versions)", Date.now() - HOUR_MS).toArray();
+		for (const old of abandoned) await this.artifactRemove(old.id);
+		if (id !== null) return this.artifactMine(caller, id) ? { id, content: crypto.randomUUID() } : { error: "No artifact this session can update has that ID. Run tiny artifacts list." };
+		if (!title) return { error: "Give the page a title with --title." };
+		const { n } = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM artifacts").one();
+		if (n >= MAX_ARTIFACTS) return { error: `This account already holds ${MAX_ARTIFACTS} artifacts, the most it can. The user can delete some in Artifacts.` };
+		const created = crypto.randomUUID();
+		this.sql.exec("INSERT INTO artifacts (id, title, project_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)", created, title, row.project_id, Date.now(), Date.now());
+		return { id: created, content: crypto.randomUUID() };
+	}
+
+	artifactCommit(caller: string, id: string, content: string, title: string | null): { artifact: ArtifactInfo; dropped: string[]; origin?: string } | { error: string } {
+		const kv = this.ctx.storage.kv, row = this.sessionRow(caller), [previous] = this.artifactRows("WHERE a.id = ?", id);
+		const reserved = this.sql.exec<{ title: string }>("SELECT title FROM artifacts WHERE id = ? AND created_at > 0", id).toArray()[0];
+		// The person can delete the artifact or its session, or move either, while the page is stored.
+		if (!row || !reserved || kv.get("revoked") || kv.get("erased") || (previous && !this.artifactMine(caller, id))) return { error: "This artifact is no longer available." };
+		const now = Date.now(), name = title ?? reserved.title;
+		return this.ctx.storage.transactionSync(() => {
+			// A new version never takes the artifact from anyone who could open the last one.
+			this.sql.exec("UPDATE artifacts SET title = ?, project_id = ?, shared = ?, updated_at = ? WHERE id = ?", name, row.project_id, Number(!!previous && !!(previous.shared || (previous.with_session && previous.family !== (row.parent_id ?? row.id)))), now, id);
+			this.sql.exec("INSERT INTO artifact_versions SELECT ?, COALESCE(MAX(version), 0) + 1, ?, ?, ?, ? FROM artifact_versions WHERE artifact = ?", id, content, name, caller, now, id);
+			const dropped = this.sql.exec<{ content: string }>("SELECT content FROM artifact_versions WHERE artifact = ? ORDER BY version DESC LIMIT -1 OFFSET ?", id, MAX_VERSIONS).toArray().map(old => old.content);
+			this.sql.exec("DELETE FROM artifact_versions WHERE artifact = ? AND content IN (SELECT value FROM json_each(?))", id, JSON.stringify(dropped));
+			return { artifact: this.artifacts(id)[0], dropped, origin: kv.get<string>("origin") };
+		});
 	}
 
 	// ---- MCP servers ----

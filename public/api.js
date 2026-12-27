@@ -22,7 +22,7 @@ export async function api(method, path, body, signal) {
 	return data;
 }
 
-// Other people's shared sessions and schedules come as separate lists, whose rows name their owner.
+// Other people's shared sessions, schedules and artifacts come as separate lists, whose rows name their owner.
 // The page includes scheduled runs so their sessions open like any other.
 async function both(mine, shared, signal, optional) {
 	const get = (path) => api("GET", path, undefined, signal);
@@ -34,6 +34,7 @@ async function both(mine, shared, signal, optional) {
 }
 export const loadSessions = async (signal, optional) => (await both("/sessions?runs=1", "/sessions?shared=1", signal, optional))?.sort((a, b) => b.updatedAt - a.updatedAt);
 export const loadSchedules = (signal, optional) => both("/schedules", "/schedules?shared=1", signal, optional);
+export const loadArtifacts = async () => (await both("/artifacts", "/artifacts?shared=1"))?.sort((a, b) => b.updatedAt - a.updatedAt);
 
 // Finish the whole batch before allowing another attempt. Even an optional request can end
 // the sign-in. A missing list stays distinct from a successful, empty one.

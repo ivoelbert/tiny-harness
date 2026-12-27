@@ -113,26 +113,34 @@ ${chart.source ? `<footer>Source: ${escape(chart.source)}</footer>` : ""}
 	} });
 }
 
-// A chart posted to Slack is readable by anyone with its link. The link is the session, the file and a signature over
-// both: it cannot be listed or guessed, nothing is looked up for a made-up one, and it ends with the session.
+// A link that anyone holding it can open names two things and carries a signature over both, for one purpose. It cannot
+// be listed or guessed, and nothing is looked up for a made-up one.
 const encoder = new TextEncoder();
-async function sign(key: string, bytes: Uint8Array) {
-	const secret = await crypto.subtle.importKey("raw", encoder.encode(`tiny-harness/chart-link/v1:${key}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+async function sign(key: string, purpose: string, bytes: Uint8Array) {
+	const secret = await crypto.subtle.importKey("raw", encoder.encode(`tiny-harness/${purpose}:${key}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
 	return new Uint8Array(await crypto.subtle.sign("HMAC", secret, bytes)).subarray(0, 16);
 }
 const uuid = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
 
-export async function chartLink(key: string, session: string, file: string) {
-	const ids = Uint8Array.from((session + file).replaceAll("-", "").match(/../g)!, pair => parseInt(pair, 16));
+export async function signedLink(key: string, purpose: string, first: string, second: string) {
+	const ids = Uint8Array.from((first + second).replaceAll("-", "").match(/../g)!, pair => parseInt(pair, 16));
 	if (ids.length !== 32) throw new Error("Expected two UUIDs.");
-	return btoa(String.fromCharCode(...ids, ...await sign(key, ids))).replaceAll("+", "-").replaceAll("/", "_");
+	return btoa(String.fromCharCode(...ids, ...await sign(key, purpose, ids))).replaceAll("+", "-").replaceAll("/", "_");
 }
 
-export async function openChartLink(key: string, link: string) {
+export async function openSignedLink(key: string, purpose: string, link: string): Promise<[string, string] | undefined> {
 	if (!/^[\w-]{64}$/.test(link)) return;
 	const bytes = Uint8Array.from(atob(link.replaceAll("-", "+").replaceAll("_", "/")), char => char.charCodeAt(0));
-	const expected = await sign(key, bytes.subarray(0, 32));
+	const expected = await sign(key, purpose, bytes.subarray(0, 32));
 	let different = 0;
 	expected.forEach((byte, i) => { different |= byte ^ bytes[32 + i]; });
-	return different ? undefined : { session: uuid(bytes.subarray(0, 16)), file: uuid(bytes.subarray(16, 32)) };
+	return different ? undefined : [uuid(bytes.subarray(0, 16)), uuid(bytes.subarray(16, 32))];
+}
+
+// A chart posted to Slack ends with the session that made it.
+export const chartLink = (key: string, session: string, file: string) => signedLink(key, "chart-link/v1", session, file);
+
+export async function openChartLink(key: string, link: string) {
+	const [session, file] = await openSignedLink(key, "chart-link/v1", link) ?? [];
+	return session && file ? { session, file } : undefined;
 }

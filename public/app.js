@@ -16,6 +16,7 @@ import { openChannels } from "./channels.js";
 import { refreshToolCards } from "./tools.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
 import { peopleHooks } from "./people.js";
+import { artifactHooks, artifactPath, artifactsPath, closeArtifact, openArtifact, openArtifacts, openTitle } from "./artifacts.js";
 import { scheduleHooks, setSchedules, openCalendar, calendarPath, originMark, workMark, personMark, originText, runTime, timezone, refreshScheduleModels } from "./schedules.js";
 import { hooks, blankSession, show, mount, readingPosition, loader, pictureButton, showUserMessage, setRunning, paintRunning, setLive, setStatus, updateAct, stopTimer } from "./transcript.js";
 
@@ -125,7 +126,7 @@ function showSignIn(reason = "") {
 	document.title = "Sign in · tiny-harness";
 	const params = new URLSearchParams(location.search);
 	// Where to come back to: the session that was open, or the one a link named.
-	const next = /^\/(?:[sp]|join)\//.test(location.pathname) ? location.pathname : location.pathname === "/schedules" ? location.pathname + location.search : params.get("next") ?? "/";
+	const next = /^\/(?:[sp]|join)\//.test(location.pathname) ? location.pathname : /^\/(?:schedules|artifacts|a\/[^/]+)$/.test(location.pathname) ? location.pathname + location.search : params.get("next") ?? "/";
 	const openApp = $("signin-open-app");
 	openApp.hidden = !canOpenApp || !/^\/s\/[A-Za-z0-9_-]{1,128}$/.test(next);
 	if (!openApp.hidden) openApp.href = appLink(next);
@@ -550,10 +551,12 @@ stopMac.onclick = async () => {
 // Existing /s/ links and old hash links still open the session, wherever it is filed now.
 const pathOf = (id, projectId) => id ? `/s/${id}` : projectId ? `/p/${projectId}` : "/";
 function openLocation() {
-	if (location.pathname === "/schedules") {
-		const project = new URLSearchParams(location.search).get("project");
-		return showCalendar(project === "none" ? null : projectOf(project)?.id, false);
-	}
+	const params = new URLSearchParams(location.search);
+	const filter = params.get("project") === "none" ? null : projectOf(params.get("project"))?.id;
+	if (location.pathname === "/schedules") return showCalendar(filter, false);
+	if (location.pathname === "/artifacts") return showArtifacts(filter, false);
+	const artifact = /^\/a\/([\da-f-]{36})$/.exec(location.pathname)?.[1];
+	if (artifact) return showArtifact(artifact, Number(params.get("version")) || null, false);
 	const id = /^\/s\/([^/]+)$/.exec(location.pathname)?.[1] ?? location.hash.slice(1);
 	const project = projectOf(/^\/p\/([^/]+)$/.exec(location.pathname)?.[1]);
 	openSession(listed(id)?.id ?? null, { projectId: project?.id });
@@ -563,32 +566,54 @@ window.addEventListener("popstate", () => {
 	if (!$("app").hidden) openLocation();
 });
 
-// Schedules take the open session's place. The session stays as it is underneath, and opening any session comes back.
-function showCalendar(project, push = true) {
+// What takes the main column. Schedules and artifacts take the open session's place. The session stays as it is
+// underneath, and opening any session comes back.
+function setView(view) {
+	if (state.view === "artifact") closeArtifact();
+	state.view = $("app").dataset.view = view;
+	for (const [link, on] of [["open-schedules", view === "schedules"], ["open-artifacts", view.startsWith("artifact")]]) {
+		if (on) $(link).setAttribute("aria-current", "page");
+		else $(link).removeAttribute("aria-current");
+	}
+}
+function showPlace(view, title, path, push) {
 	voice.cancel();
 	closeDialogs();
-	state.view = "schedules";
-	$("app").classList.add("schedules");
+	setView(view);
 	$("app").classList.remove("menu-open");
-	$("open-schedules").setAttribute("aria-current", "page");
-	const path = calendarPath(project);
 	if (push && location.pathname + location.search !== path) history.pushState(null, "", path);
-	document.title = "Schedules · tiny-harness";
+	$("place-title").textContent = title;
+	document.title = `${title} · tiny-harness`;
 	renderPlan();
 	renderSessions();
+}
+function showCalendar(project, push = true) {
+	showPlace("schedules", "Schedules", calendarPath(project), push);
 	openCalendar(project);
 }
-$("open-schedules").addEventListener("click", (event) => {
-	if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-	event.preventDefault();
-	showCalendar(undefined);
-});
+function showArtifacts(project, push = true) {
+	showPlace("artifacts", "Artifacts", artifactsPath(project), push);
+	openArtifacts(project);
+}
+function showArtifact(id, version, push = true) {
+	showPlace("artifact", openTitle(), artifactPath(id, version), push);
+	openArtifact(id, version);
+}
+for (const [link, show] of [["open-schedules", showCalendar], ["open-artifacts", showArtifacts]]) {
+	$(link).addEventListener("click", (event) => {
+		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+		event.preventDefault();
+		show(undefined);
+	});
+}
+artifactHooks.list = (project) => showArtifacts(project);
+artifactHooks.open = (id) => showArtifact(id, null);
 projectHooks.schedules = (project) => showCalendar(project.id);
-// A run the calendar knows may have started after the page last listed sessions.
-scheduleHooks.openSession = async (id) => {
+// A run the calendar knows, or an artifact's session, may have started after the page last listed sessions.
+scheduleHooks.openSession = artifactHooks.openSession = async (id) => {
 	try {
 		if (!listed(id)) for (const row of await loadSessions()) if (!listed(row.id)) state.sessions.push(row);
-		if (!listed(id)) return toast("That run's session is gone.", "alert");
+		if (!listed(id)) return toast("That session is gone.", "alert");
 		state.sessions.sort((a, b) => b.updatedAt - a.updatedAt);
 		openSession(id, { history: "push" });
 	} catch (error) {
@@ -663,7 +688,7 @@ function renderSessions() {
 	// The list is drawn again when a session's name or state changes, which would end a rename in progress.
 	if (renaming) return;
 	const { current } = state;
-	const open = state.view === "schedules" ? null : current.id;
+	const open = state.view === "session" ? current.id : null;
 	const selected = listed(open);
 	const openEntry = selected?.deleteAt ? selected : familyRoot(selected);
 	const { groups, threads, archived } = sessionListing(state.sessions, state.projects, open);
@@ -844,9 +869,7 @@ async function copyLink(id) {
 function openSession(id, { history: how = "replace", projectId = null, carryDraft = false } = {}) {
 	voice.cancel();
 	setMac();
-	state.view = "session";
-	$("app").classList.remove("schedules");
-	$("open-schedules").removeAttribute("aria-current");
+	setView("session");
 	const previous = state.current;
 	const row = listed(id);
 	if (row) projectId = row.projectId;

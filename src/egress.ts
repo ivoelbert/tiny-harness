@@ -2,6 +2,7 @@
 // They keep connection credentials outside the container.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { Client, SdkHttpError, StreamableHTTPClientTransport, UnauthorizedError, type AuthProvider } from "@modelcontextprotocol/client";
+import { MAX_PAGE, MAX_PREVIEW, artifactTitle } from "./artifacts";
 import { appsOf, catalogEntry } from "./catalog";
 import { chartPage, parseChart } from "./chart";
 import { targetOf } from "./connect";
@@ -17,7 +18,7 @@ import { canWork } from "./signin";
 import type { Session } from "./session";
 import { parseTool } from "./tools";
 import { MAX_THREAD_PROMPT_CHARS, parseThread, parseThreadMessage, threadChoices, waitSeconds, type NewThread } from "./threads";
-import { fallbackTitle } from "./title";
+import { TITLE_LENGTH, fallbackTitle } from "./title";
 
 export const MAC_HOST = "mac.internal";
 export class MacEgress extends WorkerEntrypoint<Env, { user: string; session: string }> {
@@ -384,6 +385,79 @@ function view({ id, settings, proposal, next, elapsed }: ScheduleInfo) {
 		...(settings && proposal ? { change: "a change you proposed waits for the user" } : {}),
 	};
 }
+
+export const ARTIFACTS_HOST = "artifacts.internal";
+
+// Receives what a session's container sends to http://artifacts.internal, where the agent publishes pages, reads back
+// their source and lists the ones it can reach. Who else can open one is the person's choice, so nothing here changes
+// that: the agent is only told, because its next version reaches the same people at once.
+export class ArtifactsEgress extends WorkerEntrypoint<Env, { session?: string; user?: string }> {
+	async fetch(request: Request): Promise<Response> {
+		const url = new URL(request.url), { method } = request;
+		const { session: sessionId, user } = this.ctx.props ?? {};
+		if (!sessionId || !user) return reply(503, { error: "The artifacts gateway lost track of this session. It works again after the container restarts." });
+		if (!await canWork(this.env, user)) return new Response(null, { status: 403 });
+		const [id, extra] = url.pathname.split("/").filter(Boolean);
+		if (url.hostname !== ARTIFACTS_HOST || extra || (method !== "GET" && method !== "POST")) return reply(404, { error: "See tiny artifacts --help." });
+		const session = this.env.SESSION.get(this.env.SESSION.idFromString(sessionId));
+		const registry = this.env.REGISTRY.getByName(user);
+		const { id: caller, setup } = await session.threadBase();
+		if (setup?.reader) return reply(403, { error: "A reader can only read its assigned conversation." });
+		if (!caller) return reply(503, { error: "The artifacts gateway does not know this session yet. It works from the session's next message." });
+
+		if (method === "GET") {
+			const found = await registry.artifactPeers(user, caller, id);
+			if (!id) {
+				return reply(200, { artifacts: found.slice(0, 100).map(artifact => ({
+					id: artifact.id, title: artifact.title, version: artifact.version, updated: new Date(artifact.updatedAt).toISOString(),
+					"open to": audience(artifact), ...(artifact.owner && { owner: artifact.owner.name }), "can update": artifact.mine,
+				})) });
+			}
+			const [artifact] = found;
+			const holder = artifact && this.env.REGISTRY.getByName(artifact.owner?.id ?? user);
+			const content = await holder?.artifactContent(id, artifact.version, artifact.owner && artifact.projectId ? [artifact.projectId] : undefined);
+			const page = content && await this.env.ARTIFACT.getByName(id).read(content, "page");
+			if (!page) return reply(404, { error: "No artifact this session can read has that ID. Run tiny artifacts list." });
+			return new Response(page, { headers: { "content-type": "application/octet-stream", "cache-control": "no-store" } });
+		}
+
+		// The body is the page followed by its picture, and `page` is where one ends.
+		const length = Number(request.headers.get("content-length") ?? -1), size = Number(url.searchParams.get("page"));
+		if (!Number.isSafeInteger(size) || size < 1 || length <= size) return reply(400, { error: "See tiny artifacts --help." });
+		if (size > MAX_PAGE) return reply(413, { error: `A page holds up to ${MAX_PAGE >> 20} MiB with everything in it. Scale down or compress its pictures.` });
+		if (length - size > MAX_PREVIEW) return reply(413, { error: "The preview is too large." });
+		const given = url.searchParams.get("title"), title = given === null ? null : artifactTitle(given);
+		if (given !== null && !title) return reply(400, { error: `A title is one line of up to ${TITLE_LENGTH} characters.` });
+		const bytes = await request.arrayBuffer();
+		const page = bytes.slice(0, size), preview = bytes.slice(size);
+		if (bytes.byteLength !== length || new Uint8Array(preview, 0, Math.min(3, preview.byteLength)).join() !== "255,216,255") return reply(400, { error: "See tiny artifacts --help." });
+		try {
+			new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(page);
+		} catch {
+			return reply(400, { error: "Save the page as UTF-8." });
+		}
+		const reserved = await registry.artifactReserve(caller, id ?? null, title);
+		if ("error" in reserved) return reply(409, reserved);
+		const store = this.env.ARTIFACT.getByName(reserved.id);
+		await store.save(user, reserved.content, { page, preview });
+		const saved = await registry.artifactCommit(caller, reserved.id, reserved.content, title);
+		if ("error" in saved) {
+			await store.drop([reserved.content]);
+			return reply(409, saved);
+		}
+		if (saved.dropped.length) await store.drop(saved.dropped);
+		const { artifact, origin } = saved;
+		await session.recordArtifact({ artifact: artifact.id, version: artifact.version, title: artifact.title });
+		return reply(id ? 200 : 201, {
+			id: artifact.id, title: artifact.title, version: artifact.version, link: `${origin ?? ""}/a/${artifact.id}`, "open to": audience(artifact),
+			note: "The user sees this version as a card with its preview in the conversation. The link always opens the latest version."
+				+ (artifact.link ? " It has a public link, so anyone with that link can already see this version. Tell the user." : ""),
+		});
+	}
+}
+
+const audience = ({ link, shared, withSession }: { link: string | null; shared: boolean; withSession: boolean }) =>
+	link ? "anyone with its public link" : shared || withSession ? "the project's members" : "the user only";
 
 export const THREADS_HOST = "threads.internal";
 const WAIT_STEP_MS = 2000;

@@ -1,6 +1,7 @@
 // The Worker: signs people in with Google or GitHub, and routes API requests to the account's registry and its
 // session Durable Objects. Files in public/ are served before this code runs, and they hold no secrets.
 import type { DeletionRequest, InvitationChange } from "./accounts";
+import { artifactApi, publicArtifact } from "./artifacts";
 import { billingConfig } from "./billing";
 import { spendingRefusal } from "./spending";
 import { appsOf } from "./catalog";
@@ -44,8 +45,9 @@ import { TITLE_LENGTH, nameFor } from "./title";
 
 export { Spending } from "./spending";
 export { Accounts } from "./accounts";
+export { Artifact } from "./artifacts";
 export { GitEgress } from "./checkout";
-export { GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress } from "./egress";
+export { ArtifactsEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress } from "./egress";
 export { Claude, Codex, Gemini, WorkspaceEgress } from "./runner";
 export { Registry } from "./registry";
 export { Session } from "./session";
@@ -364,7 +366,7 @@ async function sharedSession(request: Request, env: Env, ctx: ExecutionContext, 
 		const name = (await mine.profile())?.name ?? "A project member";
 		const { timezone: _timezone, branch: _branch, ...sent } = message;
 		const result = await session.send({ ...sent, by: { id: user, name } }, id);
-		if (result.accepted && await theirs.touch(id)) {
+		if (result.accepted && await theirs.touch(id, { origin: url.origin })) {
 			ctx.waitUntil((async () => {
 				const title = await nameFor(session, message.model, message.text);
 				if (await theirs.setTitle(id, title)) await session.announceTitle(title);
@@ -410,8 +412,10 @@ export default {
 		if (root === "ops") return handleOps(request, env, url, collection, id, action, extra);
 		if (url.pathname === "/slack/events" && request.method === "POST") return slackWebhook(request, env);
 		if (root === "c" && collection && !id && request.method === "GET") return postedChart(env, url, collection);
-		// A session's address, the calendar's, and the sign-in page are the page itself; the page decides what to show.
-		const page = ((root === "s" || root === "p" || root === "join") && collection && !id) || (root === "schedules" && !id) || (root === "signin" && !collection);
+		if (root === "pub" && collection && !id && request.method === "GET") return publicArtifact(env, url, collection);
+		// A session's or an artifact's address, the calendar's, and the sign-in page are the page itself; the page decides
+		// what to show.
+		const page = ((root === "s" || root === "a" || root === "p" || root === "join") && collection && !id) || ((root === "schedules" || root === "artifacts") && !id) || (root === "signin" && !collection);
 		if (page && (request.method === "GET" || request.method === "HEAD")) {
 			return env.ASSETS.fetch(new Request(new URL("/", url), request));
 		}
@@ -753,6 +757,7 @@ export default {
 			}
 			return json({ error: "Not found" }, 404);
 		}
+		if (collection === "artifacts" && !extra) return artifactApi(request, env, user, id, action);
 		if (collection !== "sessions" || (extra && action !== "queue" && action !== "mac" && action !== "files")) return json({ error: "Not found" }, 404);
 		if (!id) {
 			// The list leaves out a schedule's runs and their threads unless asked, as clients from before runs were listed expect.
@@ -883,7 +888,7 @@ export default {
 			const result = await session.send(message, id);
 			// Where the person is, from their browser or else their address, for schedules the agent proposes.
 			const timezone = message.timezone ?? (request.cf?.timezone as string | undefined);
-			if (result.accepted && await registry.touch(id, timezone)) {
+			if (result.accepted && await registry.touch(id, { timezone, origin: url.origin })) {
 				ctx.waitUntil(
 					(async () => {
 						const title = await nameFor(session, message.model, message.text);

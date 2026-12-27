@@ -484,7 +484,7 @@ export class Slack extends DurableObject<Env> {
 				await complete(progress, `I couldn’t start this request. [Check the session](${link}) and try again.`);
 				return done();
 			}
-			await registry.touch(session.id, undefined, slackThread);
+			await registry.touch(session.id, { slackThread, origin });
 		} catch (error) {
 			// Outside its home workspace Slack may allow just one history read per minute. Wait rather
 			// than acting on “revert that” without the thread. No session has been started yet.

@@ -2,6 +2,7 @@
 // members are. Members' registries hold a copy of its settings. Sessions stay in their creator's registry and
 // run on the creator's plan and connections, whoever writes in them.
 import type { ProjectInvite } from "./accounts";
+import type { ArtifactInfo } from "./artifacts";
 import { manages, type Project } from "./projects.ts";
 import type { ScheduleInfo, SessionInfo } from "./registry";
 import type { RunInfo } from "./schedules";
@@ -76,6 +77,23 @@ export async function sharedSchedules(env: Env, user: string): Promise<(Schedule
 	const lists = await Promise.all((await circle(env, user)).map(async ({ projects, ...owner }) =>
 		(await env.REGISTRY.getByName(owner.id).schedulesIn(projects)).map(schedule => ({ ...schedule, owner }))));
 	return lists.flat();
+}
+
+export type SharedArtifact = ArtifactInfo & { owner: Person };
+
+export async function sharedArtifacts(env: Env, user: string, filter: { projects?: string[]; id?: string } = {}): Promise<SharedArtifact[]> {
+	const lists = await Promise.all((await circle(env, user, filter.projects)).map(async ({ projects, ...owner }) =>
+		(await env.REGISTRY.getByName(owner.id).artifactsIn(projects, filter.id)).map(artifact => ({ ...artifact, owner }))));
+	return lists.flat().sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
+}
+
+// The one rule for opening an artifact while signed in: it is the person's own, or shared in a project they are in.
+// `projects` are the ones to read a coworker's through.
+export async function artifactAccess(env: Env, user: string, id: string): Promise<{ artifact: ArtifactInfo & { owner?: Person }; projects?: string[] } | undefined> {
+	const own = (await env.REGISTRY.getByName(user).artifacts(id))[0];
+	if (own) return { artifact: own };
+	const [found] = await sharedArtifacts(env, user, { id });
+	if (found?.projectId) return { artifact: found, projects: [found.projectId] };
 }
 
 export async function sharedRuns(env: Env, user: string, schedule: string, before: number, limit: number): Promise<RunInfo[]> {
