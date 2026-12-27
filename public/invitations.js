@@ -1,10 +1,12 @@
 import { api } from "./api.js";
-import { $, el, icon, confirmAction, showPage } from "./ui.js";
+import { onSettingsPage, settingsPages } from "./settings.js";
+import { $, el, icon, confirmAction } from "./ui.js";
 
-export function openInvitations() {
-	const dialog = $("invitations");
+settingsPages.invitations = () => {
 	const body = $("invitation-list");
 	const notice = el("div");
+	// Opening the page again starts over with another notice.
+	const shown = () => notice.isConnected && onSettingsPage("invitations");
 	notice.hidden = true;
 	const input = el("input");
 	input.type = "email";
@@ -14,7 +16,6 @@ export function openInvitations() {
 	input.maxLength = 254;
 	const loading = el("p", "sheet-lede loading", "Loading invitations…");
 	body.replaceChildren(loading, notice);
-	if (!dialog.open) showPage(dialog);
 	void request();
 
 	async function request(change) {
@@ -23,11 +24,11 @@ export function openInvitations() {
 		for (const control of controls) control.disabled = true;
 		try {
 			const list = await api(change ? "POST" : "GET", "/invitations", change);
-			if (!dialog.open || !notice.isConnected) return;
+			if (!shown()) return;
 			if (change?.action === "invite" && change.email === input.value) input.value = "";
 			render(list);
 		} catch (error) {
-			if (!dialog.open || !notice.isConnected) return;
+			if (!shown()) return;
 			loading.remove();
 			const retry = el("button", "btn btn-secondary", "Refresh");
 			retry.onclick = () => request();
@@ -87,12 +88,11 @@ export function openInvitations() {
 					text: email + (active ? " will be signed out on all devices. Work will stop and schedules will turn off. Saved work stays." : " will lose access."),
 					ok: active ? "Revoke" : "Cancel invitation",
 				});
-				if (ok && dialog.open && notice.isConnected) await submit("revoke", email);
+				if (ok && shown()) await submit("revoke", email);
 			};
 			row.append(button);
 		}
 		body.replaceChildren(form, note, notice, rows);
 		if (previous.childElementCount > 1) body.append(previous);
-		if (document.activeElement === body) input.focus();
 	}
-}
+};

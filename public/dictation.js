@@ -1,7 +1,7 @@
 import { api } from "./api.js";
 import { openMicrophone } from "./microphones.js";
 import { state } from "./state.js";
-import { $, toast, confirmAction } from "./ui.js";
+import { $, toast } from "./ui.js";
 
 const rate = 16000;
 const limit = 120;
@@ -106,11 +106,6 @@ export function dictation(input, updateAct) {
 			return toast("Dictation needs a browser with microphone access over HTTPS.", "alert");
 		}
 		const draft = state.current.draft;
-		if (!localStorage.getItem("whisper")) {
-			if (!await confirmAction({ title: "dictate with Whisper?", text: "Cloudflare transcribes up to two minutes of audio at a time. Review the draft before sending it to your agent.", ok: "Start recording" })) return;
-			if (draft !== state.current.draft || button.hidden) return;
-			localStorage.setItem("whisper", "1");
-		}
 		const clip = active = { draft, chunks: [], abort: new AbortController() };
 		draft.dictating = true;
 		show("Microphone access…", "Waiting for microphone");

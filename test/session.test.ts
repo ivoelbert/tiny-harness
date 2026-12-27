@@ -48,10 +48,9 @@ test("Apple can associate session paths with both apps without signing in or red
 		appIDs: ["MHPUSV6BZN.dev.tinyharness.mac", "MHPUSV6BZN.dev.tinyharness.ios"],
 		components: [{ "#": "no_universal_links", exclude: true }, { "/": "/s/?*" }],
 	}]);
-	const page = await worker.fetch(new Request(origin + "/s/abc"), {
-		ASSETS: { fetch: (request) => new Response(request.url) },
-	}, {});
-	assert.equal(await page.text(), origin + "/");
+	const open = (path) => worker.fetch(new Request(origin + path), { ASSETS: { fetch: (request) => new Response(request.url) } }, {});
+	for (const path of ["/s/abc", "/p/abc", "/projects", "/projects/abc", "/schedules"]) assert.equal(await (await open(path)).text(), origin + "/", path);
+	assert.equal((await open("/projects/abc/more")).status, 404);
 });
 
 const message = (text: string) => ({ text, model: "opus", effort: "high", queue: true } as const);

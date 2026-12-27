@@ -1,4 +1,6 @@
-// Settings: how the page looks and what it listens to on this device, and the way to what the account holds.
+// Settings: one dialog with its pages in a list beside them, as in the Mac app's window (PreferencesView in
+// macos/TinyHarness/TinyHarnessApp.swift). This holds the first page and moves between them. The modules that own the
+// others say in `settingsPages` what to do each time theirs is shown.
 import { closeMicrophone, findMicrophone, listMicrophones, openMicrophone, savedMicrophone, saveMicrophone } from "./microphones.js";
 import { $, crossfade, el } from "./ui.js";
 
@@ -46,7 +48,7 @@ function renderMicrophones(help = "") {
 		...(saved && !found ? [option(saved.name, saved.id, true)] : []),
 		...(inputs.length ? [] : [option("Show microphones…", ASK, false)]),
 	);
-	$("microphone-help").textContent = help || (away ? "Not connected. Using the system default." : "");
+	$("microphone-help").textContent = help || (away ? "Not connected. Dictation uses the system default until it’s back." : "Used for dictation on this device.");
 }
 
 async function refreshMicrophones() {
@@ -80,12 +82,66 @@ media?.addEventListener?.("devicechange", () => {
 	if ($("settings").open) void refreshMicrophones();
 });
 
-export function openSettings() {
+// ---- The pages ----
+
+export const settingsPages = {};
+const LEDES = {
+	plans: "Use your plans across all your devices.",
+	connections: "GitHub works in all your projects. The others are for sessions without a project.",
+};
+const dialog = $("settings");
+const detail = $("settings-detail");
+const tabs = [...$("settings-pages").children];
+const narrow = matchMedia("(max-width: 760px)");
+let page = "general";
+
+export const onSettingsPage = (name) => dialog.open && page === name;
+export const settingsPane = () => detail;
+
+function paint() {
+	const tab = tabs.find(({ dataset }) => dataset.page === page);
+	// On a narrow screen the first page also holds the list of the others.
+	$("settings-title").textContent = narrow.matches && page === "general" ? "Settings" : tab.textContent.trim();
+	$("settings-lede").textContent = LEDES[page] ?? "";
+	dialog.dataset.shown = page;
+	for (const other of tabs) other.setAttribute("aria-current", other === tab ? "page" : "false");
+	for (const pane of detail.querySelectorAll(":scope > [data-pane]")) pane.hidden = pane.dataset.pane !== page;
+}
+narrow.addEventListener("change", paint);
+
+function show(name, ...details) {
+	page = tabs.some((tab) => tab.dataset.page === name && !tab.hidden) ? name : "general";
+	settingsPages[page]?.(...details);
+	paint();
+	detail.querySelector(":scope > :not([hidden]).sheet-body").scrollTop = 0;
+	if (narrow.matches) detail.focus();
+}
+for (const tab of tabs) tab.addEventListener("click", () => show(tab.dataset.page));
+
+function back() {
+	const from = tabs.find((tab) => tab.dataset.page === page);
+	show("general");
+	from.focus();
+}
+$("settings-back").addEventListener("click", back);
+dialog.addEventListener("cancel", (event) => {
+	if (event.target !== dialog || !narrow.matches || page === "general") return;
+	event.preventDefault();
+	back();
+});
+
+// The account may lose a page while it is open, as when someone is no longer an admin.
+export function offerPage(name, offered) {
+	tabs.find((tab) => tab.dataset.page === name).hidden = !offered;
+	if (!offered && onSettingsPage(name)) show("general");
+}
+
+export function openSettings(name = "general", ...details) {
 	$("microphone-setting").hidden = !media;
 	if (media) {
 		renderMicrophones();
 		void refreshMicrophones();
 	}
-	$("settings").classList.remove("covered");
-	$("settings").showModal();
+	if (!dialog.open) dialog.showModal();
+	show(name, ...details);
 }

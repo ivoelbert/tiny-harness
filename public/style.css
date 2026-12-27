@@ -151,7 +151,7 @@ code, pre, kbd { font-family: var(--mono); }
 .btn:disabled { opacity: 0.45; }
 .btn-primary { background: var(--tone); color: var(--white); --tone: var(--red); }
 /* Red is the one action of a place. A dialog's confirming button is the person's blue, as a sheet's is in the apps. */
-dialog .btn-primary:not(#project-start, .proposal *) { --tone: var(--blue); }
+dialog .btn-primary:not(.proposal *) { --tone: var(--blue); }
 .btn-danger { background: var(--tone); color: var(--white); --tone: light-dark(var(--danger), var(--red)); }
 :is(.btn-primary, .btn-danger):hover:not(:disabled) { background: color-mix(in oklch, var(--tone) 86%, var(--black)); }
 :is(.btn-primary, .btn-danger):active:not(:disabled) { background: color-mix(in oklch, var(--tone) 74%, var(--black)); }
@@ -279,6 +279,11 @@ input:read-only { color: var(--ink-2); }
 .group-label { display: flex; align-items: center; gap: 8px; margin: 16px 0 4px; font: 600 11.5px/1.5 var(--sans); color: var(--ink-3); }
 .group-label:first-child { margin-top: 8px; }
 #sessions .group-label { padding: 0 8px; }
+/* The pointer over a project's name offers a new session there. A finger always sees it. */
+#sessions .group-label .icon-btn { width: 24px; height: 24px; margin: -4px -4px -4px 0; border-radius: 6px; }
+#sessions .group-label .icon-btn:hover { background: var(--hover); }
+#sessions .group-label .icon-btn:focus-visible { outline-offset: -2px; }
+@media (hover: hover) { #sessions .group-label:not(:hover, .menu-target) .icon-btn:not(:focus-visible) { opacity: 0; } }
 #sessions section + section { margin-top: 16px; }
 .session-group summary { height: var(--row); border-radius: var(--r-control); list-style: none; cursor: pointer; transition: background-color 0.12s; }
 .session-group summary::-webkit-details-marker { display: none; }
@@ -303,7 +308,7 @@ input:read-only { color: var(--ink-2); }
 /* The start of every session's row: at work, unread, or nothing. */
 .work-mark { display: grid; place-items: center; flex: none; width: 10px; height: 10px; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--blue-mark); }
-.session.unread .session-title { font-weight: 600; }
+.session.unread .session-title, .page-row.unread { font-weight: 600; }
 /* What is unread out of sight, on the edge it lies beyond. It takes no room in the list. */
 .unread-jump { position: sticky; z-index: 1; display: flex; justify-content: center; height: 0; transition: opacity 0.2s, visibility 0.2s; }
 .unread-jump.up { top: 8px; }
@@ -376,7 +381,7 @@ input:read-only { color: var(--ink-2); }
 #title { max-width: 100%; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 600 13.5px/1.3 var(--sans); }
 #title.renaming { width: 100%; max-width: 520px; overflow: visible; }
 #title .rename-field { display: block; height: 21px !important; margin-block: -1.75px; font-size: 13.5px !important; font-weight: 600; }
-#parent, #place-parent { order: 1; max-width: 100%; font-size: 11.5px; color: var(--ink-3); }
+#parent, #place-parent { order: 1; max-width: 100%; font-size: 11.5px; color: var(--ink-3); text-decoration: none; }
 #parent:hover, #place-parent:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 #choose-project, #open-mac { flex: none; }
 #share-button { flex: none; max-width: 150px; }
@@ -780,8 +785,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 .sheet { --field: light-dark(var(--surface), #323130); }
 .sheet :is(input:not([type="checkbox"]), textarea, select, .btn-secondary, #choose-repo, #open-tools) { background-color: var(--field); }
 .sheet .btn-secondary:hover:not(:disabled, [aria-disabled="true"]), .sheet :is(#choose-repo, #open-tools):hover { background-color: light-dark(var(--fill), var(--fill-strong)); }
-#invitations, #people { width: min(480px, calc(100vw - 32px)); }
-#invitation-list { display: grid; gap: 12px; align-content: start; }
+#people { width: min(480px, calc(100vw - 32px)); }
+#invitation-list:not([hidden]) { display: grid; gap: 12px; align-content: start; }
 #invitation-list:has(.loading) { align-content: center; text-align: center; }
 #invitation-list form, .invitation { display: flex; align-items: center; gap: 10px; }
 .invite-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -806,29 +811,11 @@ dialog:not([open])::backdrop { opacity: 0; }
 .sheet-body { overflow-y: auto; padding: 4px 24px 24px; outline: none; }
 
 /* Keep the return sheet mounted for focus and scroll, with just one frame and one backdrop visible. */
-:is(#library, #channels, #secrets, #project-editor, #repo-picker, #tools, #schedule)[open]:has(~ dialog[open]) { opacity: 0; }
-:is(#library, #channels, #secrets, #project-editor, #repo-picker, #tools, #schedule)[open] ~ dialog::backdrop { background: transparent; }
-#library { width: min(640px, calc(100vw - 24px)); }
-#library.directory .sheet-head { padding-right: 164px; }
-#library.directory .sheet-head .icon-btn { position: absolute; right: 16px; top: 21px; margin: 0; }
-#library.directory .library-actions { position: absolute; top: 20px; right: 56px; padding: 0; }
-#library.directory #library-list { padding-inline: 14px; padding-top: 0; }
-#library.directory #library-list .sheet-lede { margin: 8px 10px 0; }
-#all-projects { gap: 2px; margin: -6px 0 10px -8px; color: var(--ink-2); }
-#all-projects .icon { transform: rotate(180deg); }
-/* A project's name is one of the few large words that are ours. */
-.sheet #library-title { margin: 0; font: 700 32px/1.1 var(--display); letter-spacing: -0.035em; overflow-wrap: anywhere; }
-#library-repo, .library-actions, .repo-field, #choose-repo, #open-tools { display: flex; align-items: center; gap: 8px; }
-#library-repo { margin: 8px 0 0; font-size: 13px; color: var(--ink-2); }
-#library-repo span:last-child { max-width: 35%; }
-.library-actions { padding: 0 24px 16px; gap: 4px; flex-wrap: wrap; }
-.library-actions .chip { padding-inline: 6px; }
-.library-actions .chip .icon { display: none; }
-#project-start { margin-right: auto; }
-#library-list .menu-item { min-height: 38px; }
-#library-list .menu-item:has(> .icon) { font-weight: 500; }
-:is(#library-list, .choices) .group-label { padding: 0 10px; }
-#library-list small, .choices small { max-width: 46%; font-size: 12px; font-weight: 400; color: var(--ink-3); }
+:is(#channels, #secrets, #project-editor, #repo-picker, #tools, #schedule)[open]:has(~ dialog[open]), #settings[open]:has(~ #plan[open]) { opacity: 0; }
+:is(#channels, #secrets, #project-editor, #repo-picker, #tools, #schedule)[open] ~ dialog::backdrop, #settings[open] ~ #plan::backdrop { background: transparent; }
+.repo-field, #choose-repo, #open-tools { display: flex; align-items: center; gap: 8px; }
+.choices .group-label { padding: 0 10px; }
+.choices small { max-width: 46%; font-size: 12px; font-weight: 400; color: var(--ink-3); }
 #project-editor { width: min(428px, calc(100vw - 24px)); }
 #project-editor h2 { margin-bottom: 0; }
 #project-form { display: grid; gap: 10px; padding-bottom: 16px; }
@@ -956,63 +943,46 @@ dialog:not([open])::backdrop { opacity: 0; }
 #confirm-text { overflow-wrap: anywhere; }
 
 /* Keep one sheet and one scrim in view when opening a plan from the list or a scheduled run. */
-#plan[open] ~ #schedule, #plan:not(.page):has(~ #confirm[open]) { opacity: 0; }
-#plan:has(~ #schedule[open])::backdrop, #plan:not(.page)[open] ~ #confirm::backdrop { background: none; }
+#plan[open] ~ #schedule, #plan:has(~ #confirm[open]) { opacity: 0; }
+#plan:has(~ #schedule[open])::backdrop, #plan[open] ~ #confirm::backdrop { background: none; }
 
-/* Settings and its pages are one dialog to look at: every page stands exactly over the one it came from, in the same
-   frame, and only its words move. Closing a page shows the one below at once. Closing all of Settings fades the page. */
-#settings, dialog.page { width: min(480px, calc(100vw - 32px)); height: min(552px, calc(100dvh - 48px)); max-height: none; }
-dialog.page:not(.leaving) { transition: none; box-shadow: none; }
-dialog.page::backdrop { background: none; }
-dialog.covered { opacity: 0; transition: none; }
-.page[open] > * { animation: page-in 0.22s var(--ease-out); }
-@keyframes page-in { from { opacity: 0; transform: translateX(10px); } }
-.back { display: none; }
-.page .back { display: inline-grid; }
-.page :is(.sheet-head, .plan-top) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0 6px; }
-.page .sheet-head { padding: 14px 14px 12px; }
-.page .plan-top { margin-bottom: 14px; }
-.page .sheet-pad { flex: 1; padding: 14px 24px 18px; }
-.page .plan-top { margin-inline: -10px; }
-.page :is(.sheet-head, .plan-top) .icon-btn { margin: 0; }
-.page .sheet-head > div { display: contents; }
-.page .sheet-head h2 { margin: 0; }
-.page .sheet-head .sheet-lede { grid-column: 1 / -1; grid-row: 2; margin: 8px 10px 0; }
-.page .sheet-body { flex: 1; }
-.page:is(#spending, #invitations, #mcp) .sheet-body { padding-inline: 24px; }
-.page .sheet-actions :is([data-close], .grow) { display: none; }
-#settings .sheet-head { align-items: center; padding: 14px 14px 0 24px; }
-#settings .sheet-head h2, #settings .sheet-head .icon-btn { margin: 0; }
-#settings .sheet-body { padding: 0 12px 14px; }
-#settings h3 { margin: 18px 12px 4px; font-size: 11.5px; font-weight: 600; color: var(--ink-3); }
-.setting { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 6px 12px; border-radius: var(--r-control); font-size: 13px; }
-.setting + .setting::before { content: ""; position: absolute; inset: 0 12px auto; height: 1px; background: var(--line); }
-button.setting { transition: background-color 0.15s var(--ease); }
-button.setting:hover { background: var(--fill); }
-button.setting:active { background: var(--fill-strong); }
-.setting .icon-sm { color: var(--ink-3); }
+/* Settings is one dialog with its pages beside them, in the sidebar's tone. It keeps one size, so nothing moves from
+   page to page. */
+#settings { width: min(760px, calc(100vw - 32px)); height: min(540px, calc(100dvh - 48px)); max-height: none; overflow: hidden; }
+#settings[open] { display: grid; grid-template-columns: 196px minmax(0, 1fr); }
+#settings-pages { display: grid; align-content: start; gap: 1px; padding: 14px 10px; background: var(--side); }
+#settings-pages button { display: flex; align-items: center; gap: 9px; height: var(--row); padding: 0 8px; border-radius: var(--r-control); font-size: 13px; transition: background-color 0.12s; }
+#settings-pages .icon { color: var(--ink-2); }
+#settings-pages button:hover { background: color-mix(in srgb, var(--fill-strong) 50%, transparent); }
+#settings-pages button[aria-current="page"] { background: var(--fill-strong); }
+#settings-detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; outline: none; }
+#settings-detail .sheet-head { padding-bottom: 12px; }
+#settings-detail .sheet-head h2 { margin: 0; }
+#settings-detail .sheet-lede:empty { display: none; }
+#settings-detail .sheet-head .sheet-lede { margin-top: 6px; }
+#settings-detail .sheet-body { flex: 1; min-height: 0; }
+#settings-back { display: none; }
+#settings h3 { margin: 24px 0 4px; font-size: 11.5px; font-weight: 600; color: var(--ink-3); }
+.setting { position: relative; display: flex; align-items: center; gap: 12px; min-height: 44px; padding-block: 6px; font-size: 13px; }
+.setting + .setting { border-top: var(--hair); }
 .setting-name { flex: 1; min-width: 0; font-weight: 500; line-height: 1.3; }
 .setting small { flex-basis: 100%; margin-top: -6px; font-size: 11.5px; color: var(--ink-3); }
 .setting small:empty { display: none; }
 #microphone-setting { flex-wrap: wrap; }
-.setting-value { max-width: 60%; font-size: 13px; color: var(--ink-3); }
+.setting-value { max-width: 70%; color: var(--ink-2); }
 #microphone { flex: none; width: 200px; }
 
-#plans .sheet-head { padding-bottom: 12px; }
-#plan-list { padding: 4px 12px 12px; }
-.plan-row {
-	display: flex; align-items: center; width: 100%; padding: 12px; gap: 6px; border-radius: var(--r-control);
-	transition: background-color 0.15s var(--ease);
-}
-.plan-row:hover, .plan-row:focus-visible { background: var(--fill); }
-.plan-mark { width: 24px; height: 24px; margin-right: 8px; background: currentColor; mask: center / contain no-repeat; }
+/* A provider to a card, with how much of its plan is used. */
+#plan-list:not([hidden]) { display: grid; gap: 10px; align-content: start; }
+.plan-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0 14px; padding: 12px 10px 12px 14px; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line); }
+.plan-mark { width: 24px; height: 24px; background: currentColor; mask: center / contain no-repeat; }
 .plan-mark.claude { mask-image: url("/claude.svg"); }
 .plan-mark.gemini { mask-image: url("/gemini.svg"); }
 .plan-mark.codex { mask-image: url("/codex.svg"); }
+.plan-row .badge { align-items: baseline; }
 .plan-row .badge:not(.badge-ok, .badge-ended) { color: var(--ink-3); }
 .badge-ended { color: var(--danger); }
 .badge-ended::before { content: ""; width: 7px; height: 7px; border-radius: 2px; background: currentColor; }
-.plan-action { font-size: 13px; font-weight: 500; }
 
 /* Connecting a plan: two numbered steps on blue circles, and a step that is done shows a check. */
 .plan-top { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 18px; }
@@ -1044,16 +1014,16 @@ button.setting:active { background: var(--fill-strong); }
 .key-card dd { font-weight: 500; }
 .key-card :is(dt, dd):nth-last-child(n + 3 of :not([hidden])) { box-shadow: inset 0 -1px 0 var(--line); }
 /* How much of the plan's limits is used, from the last turn in this browser. */
-#usage { display: grid; gap: 14px; margin: 20px 0 2px; }
-.meter { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 4px 8px; font-size: 12.5px; color: var(--ink-2); }
-.meter-value { font: 600 18px/1 var(--sans); letter-spacing: -0.02em; color: var(--ink); }
+.usage { display: grid; flex: 1 0 100%; gap: 12px; margin-top: 12px; padding: 12px 4px 4px 0; border-top: var(--hair); }
+.usage:empty { display: none; }
+.meter { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; font-size: 12.5px; }
+.meter-value { color: var(--ink-3); }
 .meter-track { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--fill-strong); overflow: hidden; }
-.meter-fill { width: calc(var(--used, 0) * 100%); height: 100%; background: var(--ink); transition: width 0.8s var(--ease-out); }
+.meter-fill { width: calc(var(--used, 0) * 100%); height: 100%; background: var(--ink); }
 .meter.warn .meter-fill, .meter.full .meter-fill { background: var(--red); }
 .meter.full .meter-value { color: var(--danger); }
 
 /* Shared infrastructure spending. */
-#spending-title { margin: 0; }
 #billing .sub { margin: 0 0 12px; }
 .namespace-usage { border-top: var(--hair); padding-top: 16px; }
 .namespace-usage h3 { margin: 0 0 4px; }
@@ -1129,7 +1099,8 @@ details.sub .form-grid { margin-top: 12px; }
 #viewer-chart { display: none; border: 0; border-radius: 16px; background: var(--bg); color-scheme: inherit; }
 #viewer.chart .viewer-scroll { display: none; }
 #viewer.chart #viewer-chart { display: block; width: min(1080px, calc(100vw - 36px)); height: min(680px, calc(100dvh - 36px)); }
-#viewer-close { position: absolute; top: -14px; right: -14px; }
+#viewer-close, #viewer-save { position: absolute; top: -14px; right: -14px; }
+#viewer-save { right: 24px; }
 
 /* Give the Mac the whole screen without moving the conversation underneath. */
 #mac-desktop { width: 100%; height: 100dvh; max-width: none; max-height: none; border-radius: 0; padding-bottom: env(safe-area-inset-bottom); }
@@ -1147,6 +1118,44 @@ details.sub .form-grid { margin-top: 12px; }
 #mac-starting { display: flex; align-items: center; gap: 12px; margin: auto; color: var(--ink-2); }
 #mac-desktop iframe { width: 100%; flex: 1; min-height: 0; border: 0; }
 
+/* ---- Projects ---- */
+
+/* The directory, or one project with its sessions, on the conversation's column (ProjectsPlace.swift draws the same). */
+#library { container-type: inline-size; flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; scrollbar-width: thin; scrollbar-color: var(--fill-strong) transparent; }
+.library-page { max-width: calc(var(--column) + 56px); margin: 0 auto; padding: 28px 28px 32px; }
+.directory .library-head { display: flex; align-items: baseline; gap: 16px; margin-bottom: 20px; }
+/* A project's name is one of the few large words that are ours. */
+#library-title { flex: 1; min-width: 0; margin: 0; font: 700 40px/1.1 var(--display); letter-spacing: -0.035em; overflow-wrap: anywhere; }
+#library-repo { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font-size: 13px; color: var(--ink-2); }
+#library-repo span:last-child { max-width: 35%; }
+.library-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+#library:not(.directory) .library-actions { margin: 20px 0 28px; }
+.library-actions .chip .icon { display: none; }
+#project-start { margin-right: auto; }
+#library-list .group-label { margin: 28px 0 6px; }
+#library-list .group-label:first-child { margin-top: 0; }
+#library-list .sessions-empty { margin: 10px 0; }
+.page-rows { border-block: var(--hair); }
+.page-row { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 10px; font-size: 14px; text-decoration: none; transition: background-color 0.12s; }
+.page-row + .page-row { border-top: var(--hair); }
+.page-row:hover { background: var(--fill); }
+.page-row:active { background: var(--fill-strong); }
+.page-row:focus-visible { outline-offset: -2px; }
+.page-row.menu-target { box-shadow: inset 0 0 0 1.5px var(--blue-mark); }
+.page-row > .icon { color: var(--ink-2); }
+.page-row > .icon-sm, .page-row small { color: var(--ink-3); }
+.page-row small { flex: none; font-size: 12px; font-weight: 400; }
+.page-row:has(.page-row-text) { min-height: 52px; padding-block: 7px; }
+.page-row-text { display: grid; flex: 1; min-width: 0; font-size: 15px; font-weight: 500; line-height: 1.35; }
+.page-row-text :is(small, code) { font-size: 11.5px; font-weight: 400; color: var(--ink-3); }
+
+/* Where the actions don't fit on one line, Secrets and Settings stay beside New session so the other four share the next. */
+@container (max-width: 640px) {
+	.library-actions { justify-content: space-between; }
+	#library:not(.directory) .library-actions::before { content: ""; flex-basis: 100%; order: 1; }
+	.library-actions .chip:not(#edit-project, #project-secrets) { order: 2; height: 38px; }
+}
+
 /* ---- Schedules ---- */
 
 /* The calendar takes the open session's place. Upcoming and finished runs are black: an outline until a run
@@ -1154,10 +1163,10 @@ details.sub .form-grid { margin-top: 12px; }
    is the red square. Schedules are told apart by name, never by color. */
 #calendar { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 /* One thing at a time has the main column and its bar: the session, or a place. */
-#app:not([data-view="schedules"]) #calendar, #app:not([data-view="artifacts"]) :is(#artifacts, #artifacts-filter),
-#app:not([data-view="artifact"]) :is(#artifact, #place-parent, #artifact-newer, #artifact-version, #artifact-share, #artifact-more),
+#app:not([data-view="schedules"]) #calendar, #app:not([data-view="projects"]) #library, #app:not([data-view="artifacts"]) :is(#artifacts, #artifacts-filter),
+#app:not([data-view="artifact"]) :is(#artifact, #artifact-newer, #artifact-version, #artifact-share, #artifact-more),
 #app[data-view="session"] #place,
-#app:not([data-view="session"]) :is(.crumb:not(#place), #live-mark, #choose-project, #open-mac, #share-button, #session-menu-button, #scroll, #dock) { display: none; }
+#app:not([data-view="session"]) :is(#open-crumb, #live-mark, #choose-project, #open-mac, #share-button, #session-menu-button, #scroll, #dock) { display: none; }
 #place-title { max-width: 100%; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 600 13.5px/1.3 var(--sans); }
 a.side-link { text-decoration: none; }
 .side-link[aria-current] { background: var(--fill-strong); }
@@ -1231,10 +1240,13 @@ a.side-link { text-decoration: none; }
 
 #schedule { width: min(560px, calc(100vw - 24px)); }
 #schedule-title { margin-bottom: 4px; overflow-wrap: anywhere; }
-.schedule-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 0 16px 12px; }
-#schedule-switch { gap: 10px; }
-#schedule-switch:disabled { background: none; }
-#schedule-switch:disabled .switch, .schedule-actions .chip-danger .icon { display: none; }
+#schedule-facts { margin-bottom: 16px; border-block: var(--hair); }
+#schedule-facts .share-row { width: 100%; min-height: 44px; font-size: 13px; }
+#schedule-facts .share-row + .share-row { border-top: var(--hair); }
+#schedule-facts .field { gap: 2px; }
+#schedule-facts .field-help { margin: 0; }
+#schedule-state { color: var(--ink-2); }
+#schedule-foot { padding-top: 14px; }
 .chip-danger { color: var(--danger); }
 .chip-danger:hover { background: var(--danger-soft); }
 #schedule-prompt { margin: 0; }
@@ -1313,7 +1325,8 @@ select {
 		transition: transform 0.3s var(--ease-out), visibility 0.3s; visibility: hidden;
 	}
 	#app:not(.menu-open) #sidebar { box-shadow: none; }
-	#app.menu-open #sidebar { transform: none; visibility: visible; }
+	/* It can take the focus as soon as it starts to slide in, and is out of reach only once it has slid out. */
+	#app.menu-open #sidebar { transform: none; visibility: visible; transition: transform 0.3s var(--ease-out); }
 	.session, .side-link, #find, .session-group summary, .session-group.older .group-label, .menu-item, .setting, .rename-field { font-size: 15px !important; }
 	#find { height: 38px; }
 	#scrim { display: block; position: fixed; inset: 0; z-index: 4; background: var(--scrim); opacity: 0; pointer-events: none; transition: opacity 0.3s var(--ease); }
@@ -1335,9 +1348,21 @@ select {
 	.composer-row .chip { height: 36px; padding: 0 6px; gap: 4px; font-size: 13.5px; }
 	.act, #dictate, #discard { width: 34px; height: 34px; }
 	#billing input, #invitation-list input, #people-form input, #project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #plan-code, #microphone { font-size: 16px; }
-	:is(#spending, #invitations, #library, #channels, #secrets, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .library-actions, .project-actions { padding-inline: 14px; }
-	#library.directory #library-list { padding-inline: 4px; }
-	.sheet #library-title { font-size: 26px; line-height: 34px; }
+	:is(#settings, #channels, #secrets, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .project-actions { padding-inline: 14px; }
+	/* The first page of Settings also lists the others, which take its place with a way back. */
+	#settings { width: min(480px, calc(100vw - 32px)); height: min(552px, calc(100dvh - 48px)); }
+	#settings[open] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+	#settings[data-shown="general"] { grid-template-rows: auto auto; align-content: start; overflow-y: auto; }
+	#settings[data-shown="general"] .sheet-body { padding-bottom: 0; }
+	#settings-pages { margin: 0 14px 14px; padding: 0; background: none; border-top: var(--hair); gap: 0; order: 1; }
+	#settings-pages [data-page="general"], #settings:not([data-shown="general"]) #settings-pages { display: none; }
+	#settings-pages button { padding: 0; font-size: 15px; font-weight: 500; }
+	#settings-pages button + button:not([data-page="plans"]) { border-top: var(--hair); border-radius: 0; }
+	#settings-pages button::after { content: ""; width: 7px; height: 7px; margin: 0 4px 0 auto; border: solid var(--ink-3); border-width: 1.8px 1.8px 0 0; rotate: 45deg; }
+	#settings:not([data-shown="general"]) #settings-back { display: inline-grid; margin: -4px -8px 0 -6px; }
+	#settings:not([data-shown="general"]) #settings-detail { animation: page-in 0.22s var(--ease-out); }
+	.library-page { padding: 12px 16px 32px; }
+	#library-title { font-size: 26px; line-height: 34px; }
 	.library-actions .btn { padding-inline: 6px; gap: 4px; }
 	.channel-list { height: min(252px, 32dvh); }
 	:is(#mcp-list, #mcp-declared) li { gap: 8px; padding: 10px; }
@@ -1387,14 +1412,6 @@ select {
 	.sched-open > small { display: none; }
 	#schedule-form :is(input, textarea, select) { font-size: 16px; }
 	:is(#schedule, #schedule-editor) :is(.sheet-head, .sheet-body) { padding-inline: 14px; }
-	.schedule-actions { padding-inline: 8px; }
-	.schedule-actions .grow { flex-basis: 100%; }
-}
-
-@media (max-width: 640px) {
-	.library-actions { justify-content: space-between; }
-	#library:not(.directory) .library-actions::before { content: ""; flex-basis: 100%; order: 1; }
-	.library-actions .chip:not(#edit-project) { order: 2; height: 38px; }
 }
 
 /* Leave room for Stop beside longer model names. The plug still opens the full list. */
@@ -1408,16 +1425,16 @@ select {
 	#model-button:has(~ #stop:not([hidden])) #effort-label { position: absolute; clip-path: inset(50%); }
 }
 @media (max-width: 380px) {
-	.library-actions .chip:not(#edit-project) { padding-inline: 2px; }
+	.library-actions .chip:not(#edit-project, #project-secrets) { padding-inline: 2px; }
 }
 @media (max-width: 360px) {
 	#model-button #effort-label { position: absolute; clip-path: inset(50%); }
-	#plans .sheet-head, #plan .sheet-pad { padding-inline: 14px; }
-	#plan-list { padding-inline: 6px; }
-	.plan-row { padding-inline: 8px; }
+	#plan .sheet-pad { padding-inline: 14px; }
 	#plan .sheet-actions { gap: 4px; }
 	#plan .sheet-actions .btn { padding-inline: 6px; }
 }
+
+@keyframes page-in { from { opacity: 0; transform: translateX(10px); } }
 
 @media (prefers-reduced-motion: reduce) {
 	*, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }

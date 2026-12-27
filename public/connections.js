@@ -2,8 +2,9 @@
 // the marks that show a server wherever the page names it.
 import { api } from "./api.js";
 import { openPlan, planHooks } from "./plans.js";
+import { openSettings, settingsPages, settingsPane } from "./settings.js";
 import { state, hostOf, isTeam, canManage, providers, serviceConnected } from "./state.js";
-import { $, el, icon, toast, confirmAction, anchorPopover, showPage } from "./ui.js";
+import { $, el, icon, toast, confirmAction, anchorPopover } from "./ui.js";
 
 export const titleOf = (server) => server.builtin?.title ?? server.title ?? server.name;
 
@@ -73,9 +74,6 @@ export function renderSessionMcp() {
 			return item;
 		}),
 	);
-	const count = state.servers?.filter((s) => (!s.builtin && !s.requiresOAuth) || s.oauth.signedIn).length ?? 0;
-	$("mcp-count").hidden = !count;
-	$("mcp-count").textContent = String(count);
 }
 
 const say = (node, text, iconName) => node.replaceChildren(...(text ? [icon(iconName), el("span", "", text)] : []));
@@ -128,9 +126,6 @@ export async function startOAuth(button, name, scope, picker, card) {
 	else sessionStorage.removeItem("mcpCard");
 	sessionStorage.setItem("mcpScope", scope ?? "");
 	sessionStorage.setItem("mcpReturn", location.pathname);
-	// Coming back shows Connections where the person left it.
-	if ($("settings").open) sessionStorage.setItem("mcpSettings", "1");
-	else sessionStorage.removeItem("mcpSettings");
 	if (picker) sessionStorage.setItem("repoReturn", JSON.stringify(picker));
 	else sessionStorage.removeItem("repoReturn");
 	location.assign(url);
@@ -297,7 +292,7 @@ export async function declareIn(project, suggested) {
 	// The default model is each person's own, so leave it out of what everyone shares.
 	const { defaultModel: _model, ...settings } = project;
 	Object.assign(project, await api("PUT", `/projects/${project.id}`, { ...settings, suggested: suggested.map(({ title, url }) => ({ title, url })) }));
-	if (managing === project.id && $("mcp").open) renderServers();
+	if (managing === project.id && inView()) renderServers();
 	serverHooks.changed();
 }
 
@@ -323,7 +318,7 @@ export async function connectService(button, { title, url, name }, project) {
 		if (serviceConnected(serversFor(project.id).find((server) => server.name === name))) return;
 		if (mine?.builtin) throw error;
 		// It needs this person's own token, so open the form with the rest filled in.
-		if (managing !== project.id || !$("mcp").open) openConnections(null, project);
+		if (managing !== project.id || !inView()) openConnections(null, project);
 		$("mcp-add").open = true;
 		form.elements.url.value = url;
 		nameInput.value = title;
@@ -347,6 +342,10 @@ async function connectHere(button, item) {
 	}
 }
 
+// The account's connections are a page of Settings. A project's, and what a card in a session asks for, are a dialog.
+// Both show the same view, which goes where it is needed.
+const view = $("mcp-view");
+const inView = () => !!view.closest("dialog[open]");
 let managing;
 const requests = new Map();
 async function loadServers(scope) {
@@ -356,7 +355,7 @@ async function loadServers(scope) {
 	if (requests.get(scope) !== pending) return;
 	if (scope) byProject.set(scope, servers);
 	else state.servers = servers;
-	if (managing === scope && $("mcp").open) renderServers();
+	if (managing === scope && inView()) renderServers();
 	renderSessionMcp();
 }
 
@@ -366,8 +365,22 @@ export function loadSessionServers() {
 }
 
 export function openConnections(notice, project = null, card) {
+	if (!project && !card) return openSettings("connections", notice);
+	$("mcp-title").textContent = project ? `${project.name} · connections` : "Account connections";
+	$("mcp-description").textContent = !project ? "GitHub works in all your projects. The others are for sessions without a project."
+		: isTeam(project) ? "New sessions you start here can use these. Everyone connects their own accounts." : "New sessions here can use these. Anyone you invite connects their own accounts.";
+	$("mcp").append(view);
+	view.hidden = false;
+	fill(notice, project, card);
+	$("mcp").showModal();
+}
+settingsPages.connections = (notice) => {
+	settingsPane().append(view);
+	fill(notice, null);
+};
+
+function fill(notice, project, card) {
 	connecting = card;
-	if (!project && !state.servers) return toast("Retry loading account connections first.", "alert");
 	managing = project?.id;
 	form.reset();
 	nameTyped = false;
@@ -383,20 +396,17 @@ export function openConnections(notice, project = null, card) {
 		nameInput.value = card.event.name;
 		showAddress();
 	}
-	$("mcp-title").textContent = project ? `${project.name} · connections` : $("settings").open ? "Connections" : "Account connections";
-	$("mcp-description").textContent = project ? isTeam(project) ? "New sessions you start here can use these. Everyone connects their own accounts." : "New sessions here can use these. Anyone you invite connects their own accounts." : "GitHub works in all your projects. The others are for sessions without a project.";
 	renderServers();
 	clearMessages();
 	if (notice) say($("mcp-notice"), notice, "check");
-	showPage($("mcp"));
-	if (project && !byProject.has(managing)) {
-		$("mcp-list").append(el("li", "pending", "Loading connections…"));
-		void loadServers(managing).catch((error) => {
-			if (managing !== project.id) return;
-			renderServers();
-			say($("mcp-error"), error.message, "alert");
-		});
-	}
+	if (project ? byProject.has(managing) : state.servers) return;
+	const scope = managing;
+	$("mcp-list").append(el("li", "pending", "Loading connections…"));
+	void loadServers(scope).catch((error) => {
+		if (managing !== scope) return;
+		renderServers();
+		say($("mcp-error"), error.message, "alert");
+	});
 }
 
 anchorPopover($("mcp-menu"), $("mcp-button"));

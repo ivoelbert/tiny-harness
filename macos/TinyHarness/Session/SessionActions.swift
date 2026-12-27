@@ -62,8 +62,12 @@ struct SessionActions: View {
 			.keyboardShortcut(app.shown == row.id ? KeyboardShortcut("o", modifiers: [.command, .shift]) : nil)
 		if mine { Divider() }
 		if mine && archive == nil {
-			Button(thread ? "Archive Thread" : "Archive Session") { Task { await app.setArchived(row.id, true) } }
-				.disabled(app.filing.contains(row.id))
+			Button { Task { await app.setArchived(row.id, true) } } label: {
+				Text(thread ? "Archive Thread" : "Archive Session")
+				// The Mac leaves an empty line for it in a context menu and a toolbar's menu.
+				if Th.phone { Text("Deleted after 7 days") }
+			}
+			.disabled(app.filing.contains(row.id))
 		}
 		if mine && !row.isActiveSession {
 			Button(thread ? "Delete Thread…" : "Delete Session…", role: .destructive) { Task { await app.delete(row.id) } }

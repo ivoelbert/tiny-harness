@@ -263,7 +263,7 @@ function showQueued(message) {
 	const caption = message.previews?.length ? [plural(message.previews.length, "image"), text].filter(Boolean).join(" · ") : text;
 	const preview = el("span", "cut grow", caption);
 	preview.title = caption;
-	row.append(el("span", "", agent ? "Agent queued" : "Queued"), preview);
+	row.append(el("span", "", agent ? "Queued by agent" : "Queued"), preview);
 	// In someone else's session, only one's own message can be taken back.
 	if (id && (!hostOf() || message.by?.id === state.me?.id)) {
 		const cancel = el("button", "icon-btn");
@@ -614,12 +614,16 @@ export function pictureButton(label, preview, full = preview, chart) {
 	button.append(image);
 	button.addEventListener("click", () => {
 		$("viewer").classList.toggle("chart", !!chart);
+		$("viewer-save").hidden = !!chart;
 		if (chart) {
 			$("viewer-chart").src = chart;
 			$("viewer-chart").title = image.alt;
 		} else {
 			$("viewer-img").src = full;
 			$("viewer-img").alt = image.alt;
+			$("viewer-save").href = full.startsWith("data:") ? full : `${full}?download`;
+			// The Worker names a file it sends. A picture the page holds takes its type's name.
+			$("viewer-save").download = full.startsWith("data:") ? `picture.${/^data:image\/(\w+)/.exec(full)?.[1].replace("jpeg", "jpg") ?? "png"}` : "";
 		}
 		$("viewer").showModal();
 	});
@@ -629,7 +633,7 @@ $("viewer").addEventListener("click", (event) => {
 	if (event.target.closest("#viewer-zoom")) {
 		const zoom = $("viewer-zoom");
 		zoom.setAttribute("aria-pressed", String(zoom.getAttribute("aria-pressed") !== "true"));
-	} else $("viewer").close();
+	} else if (!event.target.closest("#viewer-save")) $("viewer").close();
 });
 $("viewer").addEventListener("close", () => {
 	$("viewer-zoom").setAttribute("aria-pressed", "false");

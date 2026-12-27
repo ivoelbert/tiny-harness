@@ -13,6 +13,11 @@ struct SessionSettingsSheet: View {
 	// Before the first turn of a session with a repository, its branch can still change.
 	private var choosing: Bool { !(session.setup?.repo.isEmpty ?? true) && !session.started && !session.sending }
 	private var project: Project? { app.projects.first { $0.id == session.projectId } }
+	// The project's own branch, once this session is set to start on another.
+	private var usual: String? {
+		guard choosing, let project, project.repo == session.setup?.repo, branch != project.branch else { return nil }
+		return project.branch
+	}
 
 	var body: some View {
 		let repo = session.setup?.repo ?? ""
@@ -26,6 +31,8 @@ struct SessionSettingsSheet: View {
 						.onChange(of: branch) { error = nil }
 						.accessibilityIdentifier("branch")
 					SheetError(text: error)
+					// The keyboard is up from the start and covers the bar at the foot of an iPhone's sheet.
+					if Th.phone, let usual { Button("Use Project Defaults") { branch = usual } }
 				}
 			} footer: {
 				if choosing { SheetNote(text: "This session starts on this branch. The project keeps its own.") }
@@ -44,8 +51,8 @@ struct SessionSettingsSheet: View {
 		}
 		.toolbar {
 			if choosing {
-				if let project, project.repo == session.setup?.repo, branch != project.branch {
-					ToolbarItem(placement: .sheetAside) { Button("Use Project’s Branch") { branch = project.branch } }
+				if !Th.phone, let usual {
+					ToolbarItem(placement: .sheetAside) { Button("Use Project Defaults") { branch = usual } }
 				}
 				ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
 				ToolbarItem(placement: .confirmationAction) { Button("Apply", action: apply) }

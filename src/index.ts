@@ -413,9 +413,9 @@ export default {
 		if (url.pathname === "/slack/events" && request.method === "POST") return slackWebhook(request, env);
 		if (root === "c" && collection && !id && request.method === "GET") return postedChart(env, url, collection);
 		if (root === "pub" && collection && !id && request.method === "GET") return publicArtifact(env, url, collection);
-		// A session's or an artifact's address, the calendar's, and the sign-in page are the page itself; the page decides
-		// what to show.
-		const page = ((root === "s" || root === "a" || root === "p" || root === "join") && collection && !id) || ((root === "schedules" || root === "artifacts") && !id) || (root === "signin" && !collection);
+		// The addresses of a session, an artifact, a project and the calendar, and the sign-in page, are the page itself;
+		// the page decides what to show.
+		const page = ((root === "s" || root === "a" || root === "p" || root === "join") && collection && !id) || ((root === "projects" || root === "schedules" || root === "artifacts") && !id) || (root === "signin" && !collection);
 		if (page && (request.method === "GET" || request.method === "HEAD")) {
 			return env.ASSETS.fetch(new Request(new URL("/", url), request));
 		}

@@ -5,16 +5,16 @@
 import { dictation } from "./dictation.js";
 import { api, onSignedOut, startup, loadSessions } from "./api.js";
 import { state, listed, hostOf, isTeam, workOf, familyWork, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey, startingModel, avatarPath } from "./state.js";
-import { openInvitations } from "./invitations.js";
+import "./invitations.js";
 import { agree, greet, invitationIn, joinHooks, openInvitation, renderInvitations } from "./join.js";
 import { connectedReady, missingGithub, nudgeReady, renderReady } from "./ready.js";
-import { $, el, icon, toast, confirmAction, anchorPopover, titleText, plural, showPage, closeDialogs } from "./ui.js";
-import { openSettings } from "./settings.js";
-import { openPlan, openPlans, planHooks, renderPlan, renderPlans } from "./plans.js";
+import { $, el, icon, toast, confirmAction, anchorPopover, titleText, plural, closeDialogs, onPlainClick } from "./ui.js";
+import { offerPage, onSettingsPage, openSettings, settingsPages } from "./settings.js";
+import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { refreshToolCards } from "./tools.js";
-import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
+import { projectHooks, projectOf, showProjects, renderProjects, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
 import { peopleHooks } from "./people.js";
 import { artifactHooks, artifactPath, artifactsPath, closeArtifact, openArtifact, openArtifacts, openTitle } from "./artifacts.js";
 import { scheduleHooks, setSchedules, openCalendar, calendarPath, muteMark, originMark, workMark, personMark, originText, runTime, timezone, refreshScheduleModels } from "./schedules.js";
@@ -126,7 +126,7 @@ function showSignIn(reason = "") {
 	document.title = "Sign in · tiny-harness";
 	const params = new URLSearchParams(location.search);
 	// Where to come back to: the session that was open, or the one a link named.
-	const next = /^\/(?:[sp]|join)\//.test(location.pathname) ? location.pathname : /^\/(?:schedules|artifacts|a\/[^/]+)$/.test(location.pathname) ? location.pathname + location.search : params.get("next") ?? "/";
+	const next = /^\/(?:(?:[sp]|join)\/|projects(?:\/|$))/.test(location.pathname) ? location.pathname : /^\/(?:schedules|artifacts|a\/[^/]+)$/.test(location.pathname) ? location.pathname + location.search : params.get("next") ?? "/";
 	const openApp = $("signin-open-app");
 	openApp.hidden = !canOpenApp || !/^\/s\/[A-Za-z0-9_-]{1,128}$/.test(next);
 	if (!openApp.hidden) openApp.href = appLink(next);
@@ -274,8 +274,6 @@ function resumeConnections() {
 		sessionStorage.removeItem("mcpFrom");
 		if (ready) return connectedReady();
 		if (!project && resumePicker()) return;
-		if (project) showProjects(project);
-		else if (sessionStorage.getItem("mcpSettings")) openSettings();
 		openConnections(notice, project);
 	}
 }
@@ -289,10 +287,10 @@ function renderAccount() {
 	$("menu-name").textContent = profile.name;
 	$("menu-email").textContent = profile.email;
 	$("menu-email").hidden = !profile.email;
-	$("settings-spending").hidden = !me.billing;
-	if (!me.billing && $("spending").open) $("spending").close();
-	$("settings-invitations").hidden = me.admin !== true;
-	if (!me.admin && $("invitations").open) $("invitations").close();
+	$("settings-name").textContent = profile.name;
+	$("settings-email").textContent = profile.email;
+	offerPage("spending", !!me.billing);
+	offerPage("invitations", me.admin === true);
 	$("avatar-letter").textContent = profile.name.slice(0, 1).toUpperCase();
 	const img = $("avatar-img");
 	if (profile.avatar && !img.dataset.loaded) {
@@ -305,7 +303,6 @@ function renderAccount() {
 	renderPlans();
 	renderInvitations();
 	renderReady();
-	$("settings-plans").textContent = providers().filter(connected).map(({ name }) => name).join(", ") || "None connected";
 }
 
 // A turn can fail because the plan ended. Another device may also have changed it while this tab was away.
@@ -347,14 +344,6 @@ $("account-menu").addEventListener("click", (event) => {
 	$("app").classList.remove("menu-open");
 	if (item.dataset.action === "settings") openSettings();
 	else if (item.dataset.action === "signout") void signOut();
-});
-// Each is a page of Settings, and Back returns.
-$("settings").addEventListener("click", (event) => {
-	const action = event.target.closest("[data-action]")?.dataset.action;
-	if (action === "plans") openPlans();
-	else if (action === "connections") openConnections();
-	else if (action === "spending") void openSpending();
-	else if (action === "invitations") openInvitations();
 });
 
 function showBill(bill) {
@@ -400,7 +389,7 @@ function showBill(bill) {
 			error.textContent = "";
 			try {
 				const result = await api("PUT", "/billing/cloudflare", { limitCents });
-				if (form.isConnected && $("spending").open) showBill(result);
+				if (form.isConnected && onSettingsPage("spending")) showBill(result);
 			} catch (cause) {
 				error.textContent = cause.message;
 				input.disabled = remove.disabled = false;
@@ -442,7 +431,7 @@ async function loadNamespaceUsage(report, date, stamp) {
 	report.replaceChildren(el("p", "sheet-lede", "Loading Mac usage…"));
 	try {
 		const usage = await api("GET", "/billing/namespace");
-		if (!report.isConnected || !$("spending").open) return;
+		if (!report.isConnected || !onSettingsPage("spending")) return;
 		const period = date.formatRange(new Date(usage.start), new Date(usage.end));
 		const hours = Math.floor(usage.wallMinutes / 60);
 		const minutes = usage.wallMinutes % 60;
@@ -460,33 +449,27 @@ async function loadNamespaceUsage(report, date, stamp) {
 	}
 }
 
-async function openSpending() {
-	const dialog = $("spending");
+settingsPages.spending = async function openSpending() {
 	const body = $("billing");
 	const loading = el("p", "sheet-lede loading", "Loading spending…");
 	body.replaceChildren(loading);
-	if (!dialog.open) showPage(dialog);
+	const shown = () => loading.isConnected && onSettingsPage("spending");
 	try {
 		const bill = await api("GET", "/billing/cloudflare");
-		if (!dialog.open || !loading.isConnected) return;
-		showBill(bill);
+		if (shown()) showBill(bill);
 	} catch (error) {
-		if (!dialog.open || !loading.isConnected) return;
+		if (!shown()) return;
 		const retry = el("button", "btn btn-secondary", "Try again");
 		retry.addEventListener("click", openSpending);
 		body.replaceChildren(el("p", "problem", error.message), retry);
 	}
-}
+};
 
 // The Mac app downloads from the newest release, offered only on a Mac. An iPad says it is a Mac too, but has touch.
 const onMac = /Mac/.test(navigator.userAgentData?.platform ?? navigator.platform) && navigator.maxTouchPoints < 2;
 const canOpenApp = onMac || navigator.platform === "iPhone";
 const appLink = path => `tinyharness-session://${location.host}${path}`;
 for (const link of document.querySelectorAll("[data-mac]")) link.hidden = !onMac;
-$("open-mcp").addEventListener("click", () => {
-	$("app").classList.remove("menu-open");
-	openConnections();
-});
 
 // ---- The open session’s cloud Mac ----
 
@@ -530,6 +513,10 @@ openMac.onclick = () => {
 };
 desktop.onclose = renderDesktop;
 stopMac.onclick = async () => {
+	const session = state.current;
+	if (!await confirmAction({ title: "Stop this Mac?", text: "The Mac and any changes saved only on it will be lost.", ok: "Stop Mac" })) return;
+	// It may have stopped by itself in the meantime.
+	if (state.current !== session || openMac.hidden) return;
 	stopMac.disabled = true;
 	$("mac-error").textContent = "";
 	const request = (stoppingMac = api("DELETE", `/sessions/${state.current.id}/mac`));
@@ -557,6 +544,13 @@ function openLocation() {
 	if (location.pathname === "/artifacts") return showArtifacts(filter, false);
 	const artifact = /^\/a\/([\da-f-]{36})$/.exec(location.pathname)?.[1];
 	if (artifact) return showArtifact(artifact, Number(params.get("version")) || null, false);
+	const place = /^\/projects(?:\/([^/]*))?$/.exec(location.pathname);
+	if (place) {
+		const project = projectOf(place[1]);
+		// The project may be gone, or no longer shared.
+		if (!project) history.replaceState(null, "", "/projects");
+		return projectHooks.show(project, false);
+	}
 	const id = /^\/s\/([^/]+)$/.exec(location.pathname)?.[1] ?? location.hash.slice(1);
 	const project = projectOf(/^\/p\/([^/]+)$/.exec(location.pathname)?.[1]);
 	openSession(listed(id)?.id ?? null, { projectId: project?.id });
@@ -566,27 +560,46 @@ window.addEventListener("popstate", () => {
 	if (!$("app").hidden) openLocation();
 });
 
-// What takes the main column. Schedules and artifacts take the open session's place. The session stays as it is
-// underneath, and opening any session comes back.
-function setView(view) {
-	if (state.view === "artifact") closeArtifact();
-	state.view = $("app").dataset.view = view;
-	for (const [link, on] of [["open-schedules", view === "schedules"], ["open-artifacts", view.startsWith("artifact")]]) {
-		if (on) $(link).setAttribute("aria-current", "page");
-		else $(link).removeAttribute("aria-current");
-	}
-}
-function showPlace(view, title, path, push) {
+// What takes the main column. Projects, schedules and artifacts take the open session's place. The session stays as it
+// is underneath, and opening any session comes back. `parent` is the place this one is in, which its name leads back to.
+let goToParent = null;
+function showPlace(view, title, path, push, parent = null) {
 	voice.cancel();
 	closeDialogs();
+	keepPlace();
 	setView(view);
 	$("app").classList.remove("menu-open");
 	if (push && location.pathname + location.search !== path) history.pushState(null, "", path);
 	$("place-title").textContent = title;
+	goToParent = parent?.go;
+	$("place-parent").hidden = !parent;
+	$("place-parent").textContent = parent?.name;
+	if (parent) $("place-parent").href = parent.path;
 	document.title = `${title} · tiny-harness`;
 	renderPlan();
 	renderSessions();
 }
+function setView(view) {
+	if (state.view === "artifact") closeArtifact();
+	state.view = $("app").dataset.view = view;
+}
+// Where the person was in the open session, for when they come back to it.
+function keepPlace() {
+	const { draft, ready } = state.current;
+	if (state.view !== "session" || !draft) return;
+	Object.assign(draft, { start: input.selectionStart, end: input.selectionEnd, top: input.scrollTop });
+	if (ready) draft.scrollTop = readingPosition();
+}
+// Puts another session underneath without leaving the place that is open.
+function underneath(change) {
+	const { view } = state;
+	const path = location.pathname + location.search;
+	change();
+	if (view === "session") return;
+	history.replaceState(null, "", path);
+	openLocation();
+}
+
 function showCalendar(project, push = true) {
 	showPlace("schedules", "Schedules", calendarPath(project), push);
 	openCalendar(project);
@@ -596,16 +609,17 @@ function showArtifacts(project, push = true) {
 	openArtifacts(project);
 }
 function showArtifact(id, version, push = true) {
-	showPlace("artifact", openTitle(), artifactPath(id, version), push);
+	showPlace("artifact", openTitle(), artifactPath(id, version), push, { name: "Artifacts", path: "/artifacts", go: () => showArtifacts() });
 	openArtifact(id, version);
 }
-for (const [link, show] of [["open-schedules", showCalendar], ["open-artifacts", showArtifacts]]) {
-	$(link).addEventListener("click", (event) => {
-		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-		event.preventDefault();
-		show(undefined);
-	});
-}
+projectHooks.show = (project, push = true) => {
+	state.browsing = project?.id ?? null;
+	showPlace("projects", project?.name ?? "Projects", project ? `/projects/${project.id}` : "/projects", push, project && { name: "Projects", path: "/projects", go: () => showProjects() });
+	$("library").scrollTop = 0;
+};
+onPlainClick($("place-parent"), () => goToParent());
+onPlainClick($("open-schedules"), () => showCalendar());
+onPlainClick($("open-artifacts"), () => showArtifacts());
 artifactHooks.list = (project) => showArtifacts(project);
 artifactHooks.open = (id) => showArtifact(id, null);
 projectHooks.schedules = (project) => showCalendar(project.id);
@@ -649,11 +663,8 @@ function sessionLink(session, open, work = workOf(session)) {
 	if (person) link.append(person);
 	else if (!session.parentId && (muted || origin) && isTeam(projectOf(session.projectId))) link.append(el("span", "shared-mark"));
 	link.addEventListener("contextmenu", (event) => openContextMenu(event, link, session.id));
-	link.addEventListener("click", (event) => {
-		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-		event.preventDefault();
-		if (event.target.closest(".rename-field")) return;
-		void openSession(session.id, { history: "push" });
+	onPlainClick(link, (event) => {
+		if (!event.target.closest(".rename-field")) openSession(session.id, { history: "push" });
 	});
 	return link;
 }
@@ -705,8 +716,13 @@ $("sessions").addEventListener("pointerleave", () => {
 function renderSessions(byItself = false) {
 	// The list is drawn again when a session's name or state changes, which would end a rename in progress.
 	if (renaming) return;
-	const { current } = state;
-	const open = state.view === "session" ? current.id : null;
+	const { current, view } = state;
+	const open = view === "session" ? current.id : null;
+	for (const [id, here] of [["new", view === "session" && !current.id], ["projects", view === "projects"], ["open-schedules", view === "schedules"], ["open-artifacts", view.startsWith("artifact")]]) {
+		if (here) $(id).setAttribute("aria-current", "page");
+		else $(id).removeAttribute("aria-current");
+	}
+	renderProjects();
 	const selected = listed(open);
 	const openEntry = selected?.deleteAt ? selected : familyRoot(selected);
 	const listing = sessionListing(state.sessions, state.projects, open);
@@ -731,7 +747,18 @@ function renderSessions(byItself = false) {
 		const heading = el("h2", "group-label");
 		heading.id = `sessions-${project?.id ?? "unfiled"}`;
 		heading.title = project?.name ?? "No project";
-		heading.append(el("span", "cut", heading.title));
+		const start = el("button", "icon-btn");
+		start.type = "button";
+		start.title = `New session in ${heading.title}`;
+		start.setAttribute("aria-label", start.title);
+		start.append(icon("plus"));
+		start.addEventListener("click", () => projectHooks.fresh(project?.id ?? null));
+		heading.append(el("span", "cut grow", heading.title), start);
+		heading.addEventListener("contextmenu", (event) => {
+			projectMenu.querySelector('[data-action="show"]').hidden = !project;
+			projectFor = project;
+			openMenu(event, projectMenu, heading);
+		});
 		group.setAttribute("aria-labelledby", heading.id);
 		group.append(heading, ...rows.map(entry));
 		if (older.length) group.append(fold(`older-${project?.id ?? "unfiled"}`, "Older", older));
@@ -831,7 +858,7 @@ hooks.title = (title) => {
 	listed.title = title;
 	if (renaming) return;
 	$("title").textContent = titleText(title);
-	document.title = `${$("title").textContent} · tiny-harness`;
+	if (state.view === "session") document.title = `${$("title").textContent} · tiny-harness`;
 	if (current.ready) {
 		renamed = current.id;
 		$("title").classList.remove("renamed");
@@ -931,8 +958,8 @@ function renderShare() {
 		: "Members can read this whole conversation and its files, send messages, stop it and fork it. It runs on your plan and connections.";
 }
 anchorPopover($("share-menu"), $("share-button"), "end");
-$("share-switch").onclick = async () => {
-	const row = listed(state.current.id);
+$("share-switch").onclick = () => toggleShared(listed(state.current.id));
+async function toggleShared(row) {
 	if (!row || row.sharing) return;
 	const shared = !row.shared;
 	const set = (value) => {
@@ -950,7 +977,7 @@ $("share-switch").onclick = async () => {
 	} finally {
 		row.sharing = false;
 	}
-};
+}
 $("share-link").onclick = () => {
 	$("share-menu").hidePopover();
 	void copyLink(state.current.id);
@@ -967,14 +994,11 @@ async function copyLink(id) {
 function openSession(id, { history: how = "replace", projectId = null, carryDraft = false } = {}) {
 	voice.cancel();
 	setMac();
+	keepPlace();
 	setView("session");
 	const previous = state.current;
 	const row = listed(id);
 	if (row) projectId = row.projectId;
-	if (previous.draft) {
-		Object.assign(previous.draft, { start: input.selectionStart, end: input.selectionEnd, top: input.scrollTop });
-		if (previous.ready) previous.draft.scrollTop = readingPosition();
-	}
 	previous.stream?.abort();
 	state.project = projectOf(projectId);
 	let session = id ? opened.get(id) : blanks.get(projectId);
@@ -995,7 +1019,8 @@ function openSession(id, { history: how = "replace", projectId = null, carryDraf
 	state.current = session;
 	session.projectId = projectId;
 	if (row) row.keepUnread = false;
-	readOpen();
+	// Not before the caller is done, which may have put this session underneath another place.
+	queueMicrotask(readOpen);
 	session.scrollTop = session.draft.scrollTop;
 	if (id) remember(session);
 	else blanks.set(projectId, session);
@@ -1122,7 +1147,12 @@ async function refreshProjects() {
 		return known ? replaceProject(known, item) : item;
 	});
 	if (state.project && !projectOf(state.project.id)) forgetProject(state.project);
+	leaveGoneProject();
 	renderWorkspace();
+}
+// The page of a project that is gone, or no longer shared, becomes the directory.
+function leaveGoneProject() {
+	if (state.view === "projects" && state.browsing && !projectOf(state.browsing)) openLocation();
 }
 function replaceProject(known, item) {
 	for (const key of Object.keys(known)) delete known[key];
@@ -1133,7 +1163,7 @@ function forgetProject(project) {
 	blanks.delete(project.id);
 	if (state.project?.id !== project.id) return;
 	state.project = null;
-	if (!state.current.id) openSession(null);
+	if (!state.current.id) underneath(() => openSession(null));
 }
 document.addEventListener("visibilitychange", () => {
 	if (state.me && !document.hidden) void refreshProjects().catch(() => {});
@@ -1143,9 +1173,10 @@ peopleHooks.changed = (project, saved) => {
 	renderWorkspace();
 };
 peopleHooks.left = (project) => {
-	$("library").close();
+	closeDialogs();
 	forgetProject(project);
 	renderWorkspace();
+	leaveGoneProject();
 	refreshSoon();
 	toast(`You left ${project.name}`);
 };
@@ -1194,7 +1225,7 @@ projectHooks.updated = (project, modelChanged) => {
 		blank.setup = startingPoint(project);
 		if (modelChanged) blank.model = sessionModel(blank, project, localStorage.getItem("model"), { projectChanged: true });
 	}
-	if (state.current === blank && project.archived) return openSession(null);
+	if (state.current === blank && project.archived) return underneath(() => openSession(null));
 	renderWorkspace();
 };
 projectHooks.move = async (row, projectId) => {
@@ -1216,10 +1247,11 @@ projectHooks.move = async (row, projectId) => {
 		toast(error.message, "alert");
 	}
 };
-document.querySelector(".brand").addEventListener("click", (event) => {
-	if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-	event.preventDefault();
-	void openSession(null, { history: "push" });
+onPlainClick(document.querySelector(".brand"), () => openSession(null, { history: "push" }));
+// A new session starts in the project the person is in. It can still be changed there.
+$("new").addEventListener("click", () => {
+	const id = state.view === "projects" ? state.browsing : state.view === "session" ? state.current.projectId : null;
+	projectHooks.fresh(projectOf(id)?.archived ? null : id);
 });
 $("menu").addEventListener("click", () => $("app").classList.toggle("menu-open"));
 $("close-sidebar").addEventListener("click", () => $("app").classList.remove("menu-open"));
@@ -1234,84 +1266,120 @@ document.addEventListener("keydown", (event) => {
 // its entry in the list. Both show the same items.
 // Some browsers keep even Universal Links on the web. Only request the app on an explicit click.
 const contextMenu = $("session-menu").cloneNode(true);
-contextMenu.querySelector('[data-action="setup"]').remove();
 contextMenu.id = "session-context";
 document.body.append(contextMenu);
 let contextFor = null;
 anchorPopover($("session-menu"), $("session-menu-button"), "end");
 for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id, false], [contextMenu, () => contextFor, true]]) {
+	const item = (action) => menu.querySelector(`[data-action="${action}"]`);
 	menu.addEventListener("beforetoggle", (event) => {
 		if (event.newState !== "open") return;
 		const row = listed(target());
 		const thread = !!row.parentId;
-		for (const item of menu.children) item.hidden = item.dataset.action === "open-app" ? !canOpenApp : !!row.owner && !["copy-link", "unread", "mute"].includes(item.dataset.action);
-		const unread = menu.querySelector('[data-action="unread"]');
-		unread.hidden = !!archivedBy(row) || row.running || !!row.muted;
-		unread.querySelector("span").textContent = row.unread ? "Mark as read" : "Mark as unread";
-		const mute = menu.querySelector('[data-action="mute"]');
-		mute.hidden = !!archivedBy(row);
-		mute.querySelector("use").setAttribute("href", row.muted ? "#i-bell" : "#i-mute");
-		mute.querySelector("span").textContent = `${row.muted ? "Unmute" : "Mute"}${row.run && !row.owner ? " schedule" : row.parentId ? " thread" : " session"}`;
-		if (row.owner) return;
+		// A coworker's session is theirs to rename, file and archive.
+		const mine = !row.owner;
 		const root = familyRoot(row);
 		const restoreTarget = archivedBy(row);
-		const archived = !!restoreTarget;
-		menu.querySelector('[data-action="rename"]').hidden = archived;
-		if (!inList) menu.querySelector('[data-action="setup"]').hidden = archived;
-		menu.querySelector('[data-action="move"]').hidden = thread || archived;
-		menu.querySelector('[data-action="keep"]').hidden = archived || !(root?.ephemeralUntil || root?.run);
-		const archive = menu.querySelector('[data-action="archive"]');
-		archive.hidden = archived;
-		archive.querySelector(".option-text span").textContent = thread ? "Archive thread" : "Archive session";
-		const restore = menu.querySelector('[data-action="restore"]');
-		restore.hidden = !archived;
-		if (restoreTarget) restore.querySelector("span").textContent = restoreLabel(row, restoreTarget);
-		const remove = menu.querySelector('[data-action="delete"]');
-		remove.hidden = !thread && !row.run && !archived;
-		remove.querySelector("span").textContent = thread ? "Delete thread" : "Delete session";
+		const active = mine && !restoreTarget;
+		const open = state.view === "session" && row.id === state.current.id;
+		const project = projectOf(row.projectId);
+		const slack = root?.slackThread?.startsWith("https://") ? root.slackThread : null;
+		// What a person read or muted is theirs, whoever's session it is.
+		const offered = {
+			unread: !restoreTarget && !row.running && !row.muted,
+			mute: !restoreTarget,
+			restore: mine && !!restoreTarget,
+			keep: active && !!(root?.ephemeralUntil || root?.run),
+			// A session of an archived project has no entry in the list to rename it in.
+			rename: active && (!inList || !!entryTitle(row.id)),
+			setup: active && open,
+			share: active && !thread && isTeam(project),
+			mac: open && !openMac.hidden,
+			move: active && !thread,
+			parent: thread && !!root,
+			project: !thread && !!project,
+			slack: !!slack,
+			"copy-link": true,
+			"open-app": canOpenApp,
+			archive: active,
+			delete: mine && (thread || !!row.run || !!restoreTarget),
+		};
+		for (const [action, shown] of Object.entries(offered)) item(action).hidden = !shown;
+		const [marks, ending] = menu.querySelectorAll(".menu-sep");
+		marks.hidden = !offered.mute;
+		ending.hidden = !offered.archive && !offered.delete;
+		item("unread").querySelector("span").textContent = row.unread ? "Mark as read" : "Mark as unread";
+		item("mute").querySelector("use").setAttribute("href", row.muted ? "#i-bell" : "#i-mute");
+		item("mute").querySelector("span").textContent = `${row.muted ? "Unmute" : "Mute"} ${row.run && mine ? "schedule" : thread ? "thread" : "session"}`;
+		if (restoreTarget) item("restore").querySelector("span").textContent = restoreLabel(row, restoreTarget);
+		item("share").querySelector("span").textContent = `Share with ${project?.name}`;
+		item("share").setAttribute("aria-checked", String(!!row.shared));
+		item("parent").querySelector("span").textContent = `Open “${titleText(root?.title)}”`;
+		if (slack) item("slack").href = slack;
+		item("archive").querySelector(".option-text span").textContent = thread ? "Archive thread" : "Archive session";
+		item("delete").querySelector("span").textContent = thread ? "Delete thread" : "Delete session";
 	});
-	menu.addEventListener("click", async (event) => {
-		const item = event.target.closest("[data-action]");
-		if (!item) return;
+	menu.addEventListener("click", (event) => {
+		const action = event.target.closest("[data-action]")?.dataset.action;
+		if (!action) return;
 		menu.hidePopover();
 		const id = target();
 		const row = listed(id);
 		if (!row) return;
-		if (item.dataset.action === "open-app") {
-			location.href = appLink(pathOf(id));
-		} else if (item.dataset.action === "copy-link") {
-			void copyLink(id);
-		} else if (item.dataset.action === "rename") renameSession(id, inList);
-		else if (item.dataset.action === "unread") {
+		if (action === "unread") {
 			row.keepUnread = !row.unread;
 			void mark(row, { unread: !row.unread });
-		} else if (item.dataset.action === "mute") void mark(row, { muted: !row.muted });
-		else if (item.dataset.action === "move") find("projects", row);
-		else if (item.dataset.action === "setup") showSetup();
-		else if (item.dataset.action === "keep") void updateRetention(familyRoot(row), { keep: true });
-		else if (item.dataset.action === "archive") void updateRetention(row, { archived: true });
-		else if (item.dataset.action === "restore") void updateRetention(archivedBy(row), { archived: false });
-		else if (item.dataset.action === "delete") void deleteSession(id);
+		} else if (action === "mute") void mark(row, { muted: !row.muted });
+		else if (action === "restore") void updateRetention(archivedBy(row), { archived: false });
+		else if (action === "keep") void updateRetention(familyRoot(row), { keep: true });
+		else if (action === "rename") renameSession(id, inList);
+		else if (action === "setup") showSetup();
+		else if (action === "share") void toggleShared(row);
+		else if (action === "mac") openMac.click();
+		else if (action === "move") find("projects", row);
+		else if (action === "parent") openSession(row.parentId, { history: "push" });
+		else if (action === "project") showProjects(projectOf(row.projectId));
+		else if (action === "copy-link") void copyLink(id);
+		else if (action === "open-app") location.href = appLink(pathOf(id));
+		else if (action === "archive") void updateRetention(row, { archived: true });
+		else if (action === "delete") void deleteSession(id);
 	});
 }
-contextMenu.addEventListener("toggle", (event) => {
-	if (event.newState === "closed") document.querySelector(".session.menu-target")?.classList.remove("menu-target");
+
+// A right-click on a project's name over its sessions.
+const projectMenu = $("project-context");
+let projectFor = null;
+projectMenu.addEventListener("click", (event) => {
+	const action = event.target.closest("[data-action]")?.dataset.action;
+	if (!action) return;
+	projectMenu.hidePopover();
+	if (action === "new") projectHooks.fresh(projectFor?.id ?? null);
+	else showProjects(projectFor);
+});
+
+for (const menu of [contextMenu, projectMenu]) menu.addEventListener("toggle", (event) => {
+	if (event.newState === "closed") document.querySelector(".menu-target")?.classList.remove("menu-target");
 });
 
 function openContextMenu(event, entry, id) {
-	event.preventDefault();
 	contextFor = id;
-	if (contextMenu.matches(":popover-open")) contextMenu.hidePopover();
-	document.querySelector(".session.menu-target")?.classList.remove("menu-target");
+	openMenu(event, contextMenu, entry);
+}
+projectHooks.menu = openContextMenu;
+
+function openMenu(event, menu, entry) {
+	event.preventDefault();
+	if (menu.matches(":popover-open")) menu.hidePopover();
+	document.querySelector(".menu-target")?.classList.remove("menu-target");
 	entry.classList.add("menu-target");
 	// The menu key and Shift+F10 open it below the entry instead of at the pointer.
 	const rect = entry.getBoundingClientRect();
 	const x = event.clientX || rect.left + 10;
 	const y = event.clientY || rect.bottom + 4;
-	contextMenu.showPopover();
-	Object.assign(contextMenu.style, {
-		left: `${Math.max(8, Math.min(x, innerWidth - 12 - contextMenu.offsetWidth))}px`,
-		top: `${Math.max(8, Math.min(y, innerHeight - 12 - contextMenu.offsetHeight))}px`,
+	menu.showPopover();
+	Object.assign(menu.style, {
+		left: `${Math.max(8, Math.min(x, innerWidth - 12 - menu.offsetWidth))}px`,
+		top: `${Math.max(8, Math.min(y, innerHeight - 12 - menu.offsetHeight))}px`,
 	});
 }
 
@@ -1367,17 +1435,25 @@ function forget(gone) {
 	const shown = listed(state.current.id);
 	state.sessions = state.sessions.filter((session) => !gone.has(session.id));
 	for (const each of gone) opened.delete(each);
-	if (gone.has(state.current.id)) openSession(listed(shown?.parentId) ? shown.parentId : null, { projectId: shown?.projectId });
+	if (gone.has(state.current.id)) underneath(() => openSession(listed(shown?.parentId) ? shown.parentId : null, { projectId: shown?.projectId }));
 	else renderSessions();
 }
+
+// A session's name in the list.
+const entryTitle = (id) => document.querySelector(`#sessions .session[href="${pathOf(id)}"] .session-title`);
 
 // Turns a session's name into a text field where the menu was opened: its entry in the list, or the header.
 // Enter or leaving the field saves, and Escape keeps the old name.
 function renameSession(id, inList) {
 	const listed = state.sessions.find((session) => session.id === id);
 	if (!listed || renaming) return;
-	const holder = inList ? document.querySelector(`.session[href="${pathOf(id)}"] .session-title`) : $("title");
+	const holder = inList ? entryTitle(id) : $("title");
 	if (!holder) return;
+	// The entry is in the sidebar, which a project's page on a narrow screen covers, and may be folded under Older.
+	if (inList) {
+		$("app").classList.add("menu-open");
+		holder.closest("details")?.setAttribute("open", "");
+	}
 	renaming = true;
 	const field = el("input", "rename-field");
 	field.value = listed.title ?? "";
@@ -1402,7 +1478,7 @@ function renameSession(id, inList) {
 		const shown = () => {
 			if (id === state.current.id) {
 				$("title").textContent = titleText(listed.title);
-				document.title = `${$("title").textContent} · tiny-harness`;
+				if (state.view === "session") document.title = `${$("title").textContent} · tiny-harness`;
 			}
 			renderSessions();
 		};

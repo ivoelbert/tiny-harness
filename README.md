@@ -22,7 +22,7 @@ The deployment shares 180 minutes of dictation per UTC day. Each attempt counts 
 
 ## Projects
 
-Choose **New session** to pick a project or work without one. The sidebar groups sessions by project, with the most recently used project first. Sessions without a project appear under **no project**. The tab remembers drafts and reading positions. Find (⌘K or Ctrl+K) searches projects and session titles. **Projects** opens the directory. Select a project to see its sessions, change settings, connect services, or restore an archived project.
+**New session** starts in the project you are in. Change the project at the top of the new session, or use the plus beside a project’s name in the sidebar to start one there. The sidebar groups sessions by project, with the most recently used project first. Sessions without a project appear under **No project**. The tab remembers drafts and reading positions. Find (⌘K or Ctrl+K) searches projects and session titles. **Projects** opens the directory. Select a project to see its sessions, change settings, connect services, or restore an archived project.
 
 Choose **Archive thread** to move a finished thread to **Archived** without affecting its session or siblings. **Archive session** moves the session and all its remaining threads together once they finish. You can also ask either agent to “archive yourself when you're done.” The agent can request this on its final turn. If that turn fails, stops, or has a queued follow-up, the conversation stays active.
 

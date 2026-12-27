@@ -583,20 +583,20 @@ function paintSchedule() {
 	if (owner) {}
 	else if (!plan) facts.push("Model unavailable");
 	else if (!connected(plan)) facts.push(`${plan.name} not connected`);
-	$("schedule-run").hidden = !plan || !!owner;
-	$("schedule-edit").hidden = $("schedule-delete").hidden = !!owner;
-	$("schedule-switch").disabled = !!owner;
+	$("schedule-start").hidden = !plan || !!owner;
+	$("schedule-foot").hidden = !!owner;
 	const project = state.projects.find((other) => other.id === settings.projectId);
 	const share = $("schedule-shared");
 	share.hidden = !!owner || !isTeam(project);
 	share.setAttribute("aria-checked", String(!!settings.shared));
-	share.setAttribute("aria-label", `Share this schedule and its later runs with ${project?.name}`);
-	share.title = settings.shared ? "Members can see this schedule and open its runs" : "Only you can see this schedule and its runs";
-	share.lastElementChild.textContent = settings.shared ? "Shared" : "Private";
+	share.querySelector(".field-label").textContent = `Share with ${project?.name}`;
+	share.querySelector(".field-help").textContent = settings.shared ? "Members can see this schedule and open its runs." : "Only you can see this schedule and its runs.";
 	$("schedule-when").textContent = facts.filter(Boolean).join(" · ");
-	$("schedule-switch").hidden = !!schedule.elapsed;
+	$("schedule-switch").hidden = !!owner || !!schedule.elapsed;
 	$("schedule-switch").setAttribute("aria-checked", String(settings.on));
-	$("schedule-state").textContent = settings.on && schedule.next ? `Next ${whenText(schedule.next)}` : nextText(schedule);
+	const waitsFor = settings.on && schedule.next;
+	$("schedule-next").textContent = waitsFor ? "Next run" : "Runs";
+	$("schedule-state").textContent = waitsFor ? whenText(schedule.next) : nextText(schedule);
 	$("schedule-prompt").textContent = settings.prompt;
 	const waits = schedule.proposal && statusOf(infoOf(schedule)) === "waiting";
 	if (!waits) $("schedule-change").replaceChildren();
