@@ -77,7 +77,7 @@ struct ConnectionsSheet: View {
 			} else if target == nil {
 				Section {
 					LabeledContent {
-						Button("Add Server…") { adding = true }.accessibilityIdentifier("add-server")
+						Button("Add Another Service…") { adding = true }.accessibilityIdentifier("add-server")
 					} label: {
 						SheetNote(text: "Any MCP server the agent can reach over HTTPS.")
 					}

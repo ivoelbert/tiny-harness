@@ -48,7 +48,7 @@ if (!query) {
 			} else sessionStorage.setItem("mcpNotice", `${result.title ?? result.server} is connected.`);
 			const path = sessionStorage.getItem("mcpReturn") ?? "";
 			sessionStorage.removeItem("mcpReturn");
-			location.replace(/^\/[sp]\/[\w-]+$/.test(path) ? path : "/");
+			location.replace(/^\/([sp]\/[\w-]+|a\/[\w-]+|projects(\/[\w-]+)?|schedules|artifacts)$/.test(path) ? path : "/");
 		} else {
 			say(result.error ?? "The sign-in could not be finished.");
 		}

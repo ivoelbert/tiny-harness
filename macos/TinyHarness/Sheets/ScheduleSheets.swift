@@ -47,7 +47,10 @@ struct ScheduleSheet: View {
 		// The timezone is named only when the schedule keeps another one than the person is in.
 		let mine = schedule.owner == nil
 		let team = app.projects.first { $0.id == settings.projectId && $0.isTeam }
-		let facts = [schedule.owner.map { "\($0.name)’s" }, settings.when, Times.elsewhere(settings.timezone) ? Times.zoneName(settings.timezone) : nil, app.projectName(settings.projectId), meta]
+		// Why the next run would not start, which only its owner can change.
+		let plan = app.provider(for: settings.model)?.plan
+		let problem = !mine ? nil : plan.map { app.me?[$0]?.state == "connected" ? nil : "\(app.planName($0)) not connected" } ?? "Model unavailable"
+		let facts = [schedule.owner.map { "\($0.name)’s" }, settings.when, Times.elsewhere(settings.timezone) ? Times.zoneName(settings.timezone) : nil, app.projectName(settings.projectId), meta, problem]
 		return SheetPage(title: settings.name, lede: facts.compactMap { $0 }.joined(separator: " · "), width: 520) {
 			Section {
 				if mine, let team {

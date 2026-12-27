@@ -365,4 +365,3 @@ $("artifact-rename-form").addEventListener("submit", async (event) => {
 	$("artifact-rename").close();
 	if (title && title !== open.artifact.title) await change({ title }, { title });
 });
-$("place-parent").onclick = () => artifactHooks.list();

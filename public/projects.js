@@ -1,6 +1,6 @@
 import { api } from "./api.js";
-import { state, listed, hostOf, isTeam, canManage, archivedBy, workOf, modelText, planFor } from "./state.js";
-import { $, el, icon, plural, toast, titleText, fillModels } from "./ui.js";
+import { state, listed, hostOf, canManage, archivedBy, workOf, modelText, planFor } from "./state.js";
+import { $, el, icon, plural, toast, titleText, fillModels, onPlainClick } from "./ui.js";
 import { MARKS, enabledServers, openConnections, startOAuth, titleOf, toKey } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { openSecrets } from "./secrets.js";
@@ -47,72 +47,88 @@ function row(label, detail, action, mark) {
 	return button;
 }
 
-// The directory and the selected project's work share one sheet. Opening either leaves the conversation in place.
-const library = $("library");
-let browsing;
-export function showProjects(project = null) {
-	browsing = project;
-	$("all-projects").hidden = !project;
+// ---- The directory of projects, and one project with its sessions ----
+
+// Both take the open session's place, as the calendar does. app.js goes there and keeps the address.
+export const showProjects = (project = null) => projectHooks.show(project);
+const browsing = () => projectOf(state.browsing);
+
+function pageRow(href, go, ...content) {
+	const row = el("a", "page-row");
+	row.href = href;
+	row.append(...content);
+	onPlainClick(row, go);
+	return row;
+}
+
+function projectRow(project) {
+	const text = el("span", "page-row-text");
+	text.append(el("span", "cut", project.name));
+	if (project.owner) text.append(el("small", "cut", `${project.owner.name}’s`));
+	if (project.repo) text.append(el("code", "cut", project.repo));
+	return pageRow(`/projects/${project.id}`, () => showProjects(project), icon("folder"), text, el("small", "", plural(sessionsIn(project).length, "session")), icon("chevron-right", "icon-sm"));
+}
+
+function sessionRow(session) {
+	const date = new Date(session.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+	const row = pageRow(`/s/${session.id}`, () => projectHooks.open(session.id), workMark(workOf(session)), el("span", "cut grow", titleText(session.title)),
+		el("small", "", date), ...[muteMark(session), originMark(session), personMark(session)].filter(Boolean));
+	row.classList.toggle("unread", workOf(session) === "unread");
+	row.addEventListener("contextmenu", (event) => projectHooks.menu(event, row, session.id));
+	return row;
+}
+
+const sessionsIn = (project) => state.sessions.filter((s) => s.projectId === project.id && !s.parentId && !s.deleteAt);
+
+let drawn;
+export function renderProjects() {
+	if (state.view !== "projects") return drawn = null;
+	const project = browsing();
+	// Drawing again would take the focus from what the person is on, so the page is drawn only when it differs.
+	const drawing = JSON.stringify([state.browsing, state.projects, state.sessions.map((s) => [s.id, s.projectId, s.parentId, s.deleteAt, s.title, s.running, s.updatedAt, s.unread, s.muted, s.shared, s.owner?.name])]);
+	if (drawing === drawn) return;
+	drawn = drawing;
+	$("library").classList.toggle("directory", !project);
+	$("place-title").textContent = project?.name ?? "Projects";
 	$("library-title").textContent = project?.name ?? "projects";
 	$("library-repo").hidden = !project?.repo;
 	$("library-repo").replaceChildren(icon("github"), el("span", "cut", project?.repo), icon("branch"), el("span", "cut", project?.branch));
-	library.classList.toggle("directory", !project);
 	$("edit-project").hidden = !project || project.archived;
-	$("project-services").hidden = $("project-schedules").hidden = $("project-secrets").hidden = $("project-channels").hidden = $("project-people").hidden = !project;
+	for (const id of ["people", "schedules", "services", "channels", "secrets"]) $(`project-${id}`).hidden = !project;
 	const start = $("project-start");
+	// Only its owner can bring back an archived project.
+	start.hidden = !!(project?.archived && project.owner);
 	start.replaceChildren(...(project?.archived ? ["Restore project"] : [icon("plus"), project ? "New session" : "New project"]));
-	start.onclick = () => {
-		if (!project) return edit(null);
-		if (project.archived) return saveProject(project, { ...project, archived: false });
-		library.close();
-		projectHooks.fresh(project.id);
+	const group = (rows) => {
+		const list = el("div", "page-rows");
+		list.append(...rows);
+		return list;
 	};
 	const list = $("library-list");
-	list.replaceChildren();
-	const inProject = (id) => state.sessions.filter((s) => s.projectId === id && !s.parentId && !s.deleteAt);
 	if (project) {
-		const sessions = inProject(project.id);
-		list.append(el("p", "group-label", "Sessions"));
-		for (const session of sessions) {
-			const date = new Date(session.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-			const item = row(titleText(session.title), date, () => {
-				library.close();
-				projectHooks.open(session.id);
-			});
-			item.prepend(workMark(workOf(session)));
-			for (const mark of [muteMark(session), originMark(session), personMark(session)]) if (mark) item.append(mark);
-			list.append(item);
-		}
-		if (!sessions.length) list.append(el("p", "sessions-empty", "No sessions yet."));
-	} else {
-		for (const archived of [false, true]) {
-			const group = state.projects.filter((p) => p.archived === archived);
-			if (!group.length) continue;
-			if (archived) list.append(el("p", "group-label", "Archived"));
-			for (const p of group) {
-				const count = inProject(p.id).length;
-				const item = row(p.name, plural(count, "session"), () => showProjects(p), "folder");
-				item.append(icon("chevron-right", "icon-sm"));
-				list.append(item);
-			}
-		}
-		if (!state.projects.length) list.append(el("p", "sheet-lede", "Group related sessions and give them their own repository and connections."));
+		const sessions = sessionsIn(project);
+		list.replaceChildren(el("p", "group-label", "Sessions"), sessions.length ? group(sessions.map(sessionRow)) : el("p", "sessions-empty", project.archived ? "No sessions." : "No sessions yet."));
+		return;
 	}
-	list.scrollTop = 0;
-	if (!library.open) library.showModal();
-	else start.focus({ preventScroll: true });
+	const active = state.projects.filter((p) => !p.archived);
+	const archived = state.projects.filter((p) => p.archived);
+	list.replaceChildren(...(active.length ? [group(active.map(projectRow))] : []), ...(archived.length ? [el("p", "group-label", "Archived"), group(archived.map(projectRow))] : []));
+	if (!state.projects.length) list.append(el("p", "sheet-lede", "Group related sessions and give them their own repository and connections."));
 }
-$("projects").onclick = $("all-projects").onclick = () => showProjects();
-$("parent").onclick = () => (above() ? projectHooks.open(above().id) : showProjects(state.project));
-$("project-services").onclick = () => openConnections(null, browsing);
-$("project-secrets").onclick = () => openSecrets(browsing);
-$("project-channels").onclick = () => openChannels(browsing);
-$("project-people").onclick = () => openPeople(browsing);
-$("project-schedules").onclick = () => {
-	library.close();
-	projectHooks.schedules(browsing);
+$("project-start").onclick = () => {
+	const project = browsing();
+	if (!project) edit(null);
+	else if (project.archived) void saveProject(project, { ...project, archived: false });
+	else projectHooks.fresh(project.id);
 };
-$("edit-project").onclick = () => edit(browsing);
+onPlainClick($("projects"), () => showProjects());
+$("parent").onclick = () => (above() ? projectHooks.open(above().id) : showProjects(state.project));
+$("project-services").onclick = () => openConnections(null, browsing());
+$("project-secrets").onclick = () => openSecrets(browsing());
+$("project-channels").onclick = () => openChannels(browsing());
+$("project-people").onclick = () => openPeople(browsing());
+$("project-schedules").onclick = () => projectHooks.schedules(browsing());
+$("edit-project").onclick = () => edit(browsing());
 
 // ---- Project settings ----
 
@@ -219,12 +235,10 @@ async function saveProject(project, data) {
 			dialog.close();
 			// A new project opens ready to work in, with what it still needs connected.
 			if (!project) {
-				const carry = changing && !library.open;
-				library.close();
-				return projectHooks.fresh(saved.id, carry);
+				return projectHooks.fresh(saved.id, changing && state.view === "session");
 			}
 		}
-		if (library.open && browsing === project) showProjects(saved.archived ? null : project ?? saved);
+		if (saved.archived && state.browsing === saved.id && state.view === "projects") showProjects();
 	} catch (error) {
 		if (dialog.open) $("project-error").textContent = error.message;
 		else toast(error.message, "alert");
@@ -346,9 +360,8 @@ export function resumePicker() {
 	const saved = sessionStorage.getItem("repoReturn");
 	if (!saved) return false;
 	sessionStorage.removeItem("repoReturn");
-	const { id, name, directory, settings } = JSON.parse(saved);
+	const { id, name, settings } = JSON.parse(saved);
 	const project = projectOf(id);
-	if (directory) showProjects(project);
 	edit(project, name, { ...project, ...settings });
 	pickRepo();
 	return true;
@@ -385,7 +398,7 @@ function pickRepo() {
 			if (github.builtin.ready) repos.append(row("Connect GitHub", "", async ({ currentTarget: button }) => {
 				button.disabled = true;
 				try {
-					await startOAuth(button, "github", null, { id: editing?.id, name: fields.name.value, directory: library.open, settings: projectSettings() });
+					await startOAuth(button, "github", null, { id: editing?.id, name: fields.name.value, settings: projectSettings() });
 				} catch (error) {
 					button.disabled = false;
 					repos.replaceChildren(el("p", "field-error", error.message), button);
@@ -478,7 +491,7 @@ $("setup-form").addEventListener("submit", (event) => {
 	if (matchMedia("(hover: hover)").matches) $("input").focus();
 });
 
-// ---- Find work, start a session or move one ----
+// ---- Find work, or choose a project for a new session or an old one ----
 
 const query = $("query");
 const results = $("results");
@@ -486,13 +499,12 @@ let changing = false;
 export function find(mode = "all", moving = null) {
 	const { selectionStart, selectionEnd } = $("input");
 	changing = mode === "change";
-	const starting = mode === "new" || changing;
 	query.value = "";
-	query.placeholder = moving ? "Move to project…" : starting ? "Choose a project" : "Find projects and sessions";
+	query.placeholder = moving ? "Move to project…" : changing ? "Choose a project" : "Find projects and sessions";
 	$("finder").setAttribute("aria-label", query.placeholder);
 	$("move-help").hidden = !moving;
 	$("move-help").textContent = `The session keeps its files and original connections.${moving?.shared ? " It stops being shared." : ""}`;
-	$("create-project").hidden = !starting;
+	$("create-project").hidden = !changing;
 	function choose(action) {
 		$("finder").close();
 		$("input").setSelectionRange(selectionStart, selectionEnd);
@@ -504,13 +516,13 @@ export function find(mode = "all", moving = null) {
 		results.replaceChildren();
 		const projects = state.projects.filter((p) => matches(p.name) && (mode === "all" || !p.archived) && p.id !== moving?.projectId);
 		if (mode !== "all" && matches(unfiled.name) && moving?.projectId !== null) projects.push(unfiled);
-		if (starting) projects.sort((a, b) => Number(b.id === state.current.projectId) - Number(a.id === state.current.projectId));
-		if (projects.length) results.append(el("p", "group-label", starting ? "New session in" : "Projects"));
+		if (changing) projects.sort((a, b) => Number(b.id === state.current.projectId) - Number(a.id === state.current.projectId));
+		if (projects.length) results.append(el("p", "group-label", changing ? "New session in" : "Projects"));
 		for (const p of projects) {
-			const detail = p.archived ? "Archived" : starting && projectHooks.hasDraft(p.id) ? "Draft" : p.repo;
+			const detail = p.archived ? "Archived" : changing && projectHooks.hasDraft(p.id) ? "Draft" : p.repo;
 			results.append(row(p.name, detail, () => choose(() => {
 				if (moving) return projectHooks.move(moving, p.id);
-				if (starting) return projectHooks.fresh(p.id, changing);
+				if (changing) return projectHooks.fresh(p.id, true);
 				showProjects(p);
 			}), p.id ? "folder" : "terminal"));
 		}
@@ -559,7 +571,6 @@ $("create-project").onclick = () => {
 	$("finder").close();
 	edit(null, query.value.trim().slice(0, 64));
 };
-$("new").onclick = () => find("new");
 $("choose-project").onclick = () => find("change");
 $("find").addEventListener("click", () => find());
 document.addEventListener("keydown", (event) => {

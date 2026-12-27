@@ -54,7 +54,8 @@ These are the places where the system shows its character. Keep them, and keep t
 ## Geometry
 
 - **Corners are rounded by role**, from the `--r-*` tokens: the composer 20 pixels, a message 18, a card 12, and a control 8. A menu has 14 and a dialog 16. A thing inside another has the smaller corner. The person's message keeps one square corner, the one it is spoken from.
-- **Settings is one dialog.** Its pages, such as AI providers and then Claude, take exactly its frame (`showPage` in `ui.js`). Back and Esc return a page, and the X closes all of Settings. Only a confirmation stands on top. The same panels opened from a session are dialogs of their own.
+- **Settings is one dialog with its pages beside them in a sidebar**, as in the Mac's window (`settings.js`): General, AI providers, Connections, Spending, and Invitations. It keeps one size from page to page, and a page shows all it has: a plan's usage and Disconnect are on its card. Signing in to a provider is a dialog of its own that comes back here. Below 760 pixels the first page also lists the others, and Back and Esc return to it, as on the iPhone. The account's connections are only here. A project's connections are a dialog, which shows the same view.
+- **Projects are a place, not a dialog.** The directory (`/projects`) and a project's page (`/projects/<id>`) take the open session's place, as the calendar does, on the conversation's column. The browser's Back returns to the session where the person left it. `/p/<id>` is a new session in the project.
 - **An edge is a hairline** in `--line` or `--edge`, never black. Areas are divided by tone and space first: the sidebar is a shade off the ground, group labels stand alone above their rows, and content fades out under the header instead of meeting a line.
 - **Rows answer the pointer with a quiet fill** (`--fill`), and what is open or pressed has the stronger one (`--fill-strong`). A row never turns black, yellow, or blue.
 - **Shadows are soft and only under what floats**: the composer, menus, and dialogs (`--shadow-*`).
@@ -127,6 +128,11 @@ A row answers two questions, one at each end. The start says whether it is worth
 - **A row keeps its place.** People remember where a session is, so an answer, a reply or a mute never moves one, and a session that starts by itself waits until the pointer has left the list. When something unread is out of sight, the edge it lies beyond says how many there are and goes to the nearest.
 - **A quiet week folds a session into Older**, at the end of its project. New work or an unread answer takes it out. Opening it does not, so no row leaves the pointer that chose it.
 
+## What can be done with a session
+
+- **A session's menu has the same actions in the same order as in the apps** (`SessionActions.swift`), from the header and on a right click in the sidebar or on a project's page. Change them together. The page has “Open in app” where the Mac has “Open in Browser”.
+- **New session starts in the project the person is in**, with the project to change in the header. A project's name in the sidebar has a plus that starts one there, shown under the pointer and always on a touch screen. A right click on the name also shows the project.
+
 ## Where a session came from
 
 Every session is listed in its project, in the order they started, whoever started it. A row never moves because someone replied to it or kept it.
@@ -163,12 +169,13 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
   - `transcript.js` draws a session's events, with `markdown.js` for replies, `message.js` for what people sent, and `code.js` for the colors in code.
   - `schedules.js` draws the calendar, a schedule and its runs, and the card of a proposed schedule.
   - `connections.js` holds MCP servers, and those a project uses.
+  - `projects.js` draws the directory and a project's page, and holds project settings, Find, and a session's starting point.
   - `ready.js` holds the card of what a new session still needs.
   - `join.js` holds invitations, on the sign-in page and in the app.
   - `people.js` holds who is in a project and who is invited.
   - `tools.js` holds the tools a project installs, and the card of a proposed tool.
   - `plans.js` connects AI providers and shows each plan’s usage.
-  - `settings.js` holds Settings, and `microphones.js` the microphone chosen there.
+  - `settings.js` holds Settings and moves between its pages, and `microphones.js` the microphone chosen there.
   - `ui.js` has the small shared pieces.
   - `api.js` talks to the Worker.
   - `state.js` holds what the page knows and chooses models and effort levels from the account’s catalog.

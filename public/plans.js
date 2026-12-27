@@ -1,8 +1,8 @@
 // The account's AI providers. Each CLI handles its own sign-in, outside the session.
 import { api } from "./api.js";
 import { state, providers, planFor, connected, hasDraft, usageKey, usagePlan, usageWindows } from "./state.js";
-import { openSettings } from "./settings.js";
-import { $, el, icon, confirmAction, plural, timeOf, showPage } from "./ui.js";
+import { onSettingsPage, openSettings, settingsPages } from "./settings.js";
+import { $, el, icon, confirmAction, plural, timeOf, toast } from "./ui.js";
 
 export const planHooks = { refresh: () => {}, changed: () => {} };
 const byId = id => providers().find(plan => plan.id === id);
@@ -26,11 +26,7 @@ const PROMPTS = {
 	},
 };
 
-// All the providers are a page of Settings, also when the welcome opens them.
-export function openPlans() {
-	if (!$("settings").open) openSettings();
-	showPage($("plans"));
-}
+settingsPages.plans = renderPlans;
 
 // The sidebar and welcome follow the selected model, not whichever plan was connected last.
 export function renderPlan() {
@@ -57,7 +53,7 @@ function choosingPlan() {
 export function planStep() {
 	const plan = planFor(state.current.model);
 	if (!plan) return null;
-	if (choosingPlan()) return { title: "Connect a plan", text: "Use your own plan to run sessions on all your devices.", action: "Connect", open: openPlans };
+	if (choosingPlan()) return { title: "Connect a plan", text: "Use your own plan to run sessions on all your devices.", action: "Connect", open: () => openSettings("plans") };
 	const { id, name } = plan;
 	if (connected(plan)) return { title: name, text: "Runs your sessions", done: true };
 	const ended = state.me[id]?.state === "ended";
@@ -67,19 +63,20 @@ export function planStep() {
 	};
 }
 
-// Keep each button in place so closing a plan returns focus to the same row, even after sign-in.
+// A provider to a card: whether its plan is connected, what can be done about that, and how much of it is used.
+// Keep each button in place so closing the sign-in returns focus to it.
 let rows = [];
 function planRow({ id, name }) {
-	const row = el("button", "plan-row");
-	row.setAttribute("aria-haspopup", "dialog");
-	const mark = el("span", `plan-mark ${id}`);
-	const label = el("span", "server-text");
+	const row = el("section", "plan-row");
+	const label = el("div", "server-text");
 	const status = el("span");
 	label.append(el("span", "server-name", name), status);
-	const action = el("span", "plan-action");
-	row.append(mark, label, action, icon("chevron-right"));
-	row.addEventListener("click", () => openPlan(id));
-	return { id, name, row, status, action };
+	const action = el("button", "btn");
+	action.type = "button";
+	action.addEventListener("click", () => (connected(byId(id)) ? void disconnectHere(id, action) : openPlan(id)));
+	const usage = el("div", "usage");
+	row.append(el("span", `plan-mark ${id}`), label, action, usage);
+	return { id, name, row, status, action, usage };
 }
 
 export function renderPlans() {
@@ -97,14 +94,19 @@ export function renderPlans() {
 		$("plan-list").replaceChildren(...rows.map(({ row }) => row));
 	}
 	if (!rows.length) $("plan-list").replaceChildren(el("p", "sessions-empty", "No providers are available for this account."));
-	for (const row of rows) {
-		const { id, status, action } = row;
-		const active = connected(row);
-		const ended = state.me[id]?.state === "ended";
+	for (const { id, name, status, action, usage } of rows) {
+		const plan = byId(id);
+		const info = state.me[id];
+		const active = connected(plan);
+		const ended = info?.state === "ended";
 		status.className = active ? "badge badge-ok" : ended ? "badge badge-ended" : "badge";
-		status.textContent = active ? "Connected" : ended ? "Connection ended" : "Not connected";
-		action.textContent = active ? "Manage" : ended ? "Reconnect" : "Connect";
+		status.textContent = active ? `Connected ${longDate(info.connectedAt)}${info.expiresAt ? `, good until ${longDate(info.expiresAt)}` : ""}` : ended ? "Connection ended" : "Not connected";
+		action.className = `btn ${active ? "btn-ghost" : "btn-secondary"}`;
+		action.textContent = active ? "Disconnect" : ended ? "Reconnect" : "Connect";
+		action.setAttribute("aria-label", `${action.textContent} ${name}`);
 		if (!active) localStorage.removeItem(usageKey(id));
+		const cached = active && cachedUsage(usageKey(id));
+		renderUsage(usage, plan, active && cached?.connectedAt === info.connectedAt ? usageWindows(plan, cached) : []);
 	}
 }
 
@@ -128,16 +130,16 @@ export function recordUsage(event, model) {
 	const cached = cachedUsage(key);
 	if (at < connectedAt || (cached?.connectedAt === connectedAt && cached?.at > (at || 0))) return;
 	localStorage.setItem(key, JSON.stringify({ connectedAt, at, unifiedWindows: event.rate_limit_info.unifiedWindows }));
-	if (dialog.open && provider === plan.id) renderUsage(plan, windows);
+	if (onSettingsPage("plans")) renderPlans();
 }
 
-// A page of Settings has Back instead of Done.
-const focusDone = () => (dialog.classList.contains("page") ? dialog.querySelector("[data-back]") : $("plan-done").querySelector(".btn-primary")).focus();
+const focusDone = () => $("plan-done").querySelector(".btn-primary").focus();
 
-function renderUsage(plan, windows) {
-	const usage = $("usage");
-	usage.hidden = !windows.length;
-	usage.title = `How much of your ${plan.name} plan's limits is used`;
+function renderUsage(usage, plan, windows) {
+	const drawing = JSON.stringify(windows);
+	if (usage.dataset.drawn === drawing) return;
+	usage.dataset.drawn = drawing;
+	usage.title = `How much of your ${plan.name} plan’s limits is used`;
 	usage.replaceChildren(
 		...windows.map(({ label, percent }) => {
 			const meter = el("div", `meter${percent >= 95 ? " full" : percent >= 75 ? " warn" : ""}`);
@@ -147,8 +149,8 @@ function renderUsage(plan, windows) {
 			track.setAttribute("role", "meter");
 			track.setAttribute("aria-valuenow", String(percent));
 			track.setAttribute("aria-label", label);
-			meter.append(el("span", "", label), el("span", "meter-value", `${percent}%`), track);
-			requestAnimationFrame(() => fill.style.setProperty("--used", String(Math.min(100, percent) / 100)));
+			fill.style.setProperty("--used", String(Math.min(100, percent) / 100));
+			meter.append(el("span", "", label), el("span", "meter-value", `${percent}% used`), track);
 			return meter;
 		}),
 	);
@@ -169,7 +171,7 @@ const GEMINI_REFUSALS = {
 	failed: "Gemini couldn't connect. Try again with a Google AI Pro or Ultra account.",
 };
 
-// The dialog shows the two steps, or the connected plan. Both are in the dialog from the start, so it only swaps them.
+// The dialog shows the two steps, and then the connected plan. Both are in the dialog from the start, so it only swaps them.
 function showState(connected) {
 	const codex = provider === "codex";
 	form.hidden = connected || provider !== "gemini";
@@ -178,8 +180,9 @@ function showState(connected) {
 	$("plan-done").hidden = !connected;
 	dialog.setAttribute("aria-labelledby", connected ? "plan-connected" : codex ? "codex-title" : provider === "claude" ? "claude-title" : "plan-title");
 	if (!connected) return;
-	if (afterConnect) {
-		const done = afterConnect;
+	// Settings shows the plan itself, so there the sign-in has nothing left to say.
+	const done = afterConnect ?? ($("settings").open ? () => {} : undefined);
+	if (done) {
 		afterConnect = undefined;
 		queueMicrotask(() => {
 			dialog.close();
@@ -194,8 +197,6 @@ function showState(connected) {
 	$("plan-when").textContent = longDate(info.connectedAt);
 	$("plan-expiry").hidden = $("plan-until").hidden = !info.expiresAt;
 	if (info.expiresAt) $("plan-until").textContent = longDate(info.expiresAt);
-	const cached = cachedUsage(usageKey(provider));
-	renderUsage(plan, cached?.connectedAt === info.connectedAt ? usageWindows(plan, cached) : []);
 	codeField.value = "";
 	geminiAttempt = undefined;
 	link.removeAttribute("href");
@@ -230,7 +231,7 @@ async function prepareSignIn(reset) {
 		if (provider === "gemini" && step.gemini) {
 			state.me.gemini = step.gemini;
 			planHooks.changed();
-			return openPlan(provider, afterConnect);
+			return showState(true);
 		}
 		if (step.step === "open" && step.attempt && new URL(step.url).origin === "https://accounts.google.com") {
 			if (reset) {
@@ -480,7 +481,7 @@ export function openPlan(id, onConnected) {
 	showState(active);
 	const title = `${ended ? "Reconnect" : "Connect"} ${plan.name}`;
 	if (active || id === "codex" || id === "claude") {
-		showPage(dialog);
+		dialog.showModal();
 		if (active) return focusDone();
 		if (id === "claude") {
 			$("claude-title").textContent = title;
@@ -510,7 +511,7 @@ export function openPlan(id, onConnected) {
 		$("plan-retry").textContent = "Reset and start sign-in";
 		$("plan-retry").hidden = false;
 	} else void prepareSignIn();
-	showPage(dialog);
+	dialog.showModal();
 }
 dialog.addEventListener("close", () => {
 	if (dialog.open) return;
@@ -569,22 +570,39 @@ form.addEventListener("submit", async (event) => {
 		$("plan-retry").hidden = false;
 	}
 });
-async function disconnect() {
-	const { id, name } = byId(provider);
-	const ok = await confirmAction({
+function confirmDisconnect({ id, name }) {
+	return confirmAction({
 		title: `Disconnect ${name}?`,
 		text: PROMPTS[id]?.disconnect ?? `You won’t be able to run ${name} sessions until you reconnect.`,
 		ok: "Disconnect",
 	});
-	if (!ok) return;
+}
+async function forget(id) {
+	await api("DELETE", `/${id}`);
+	if (!state.me || state.me[id] === undefined) return;
+	state.me[id] = null;
+	planHooks.changed();
+}
+// From the plan's card in Settings.
+async function disconnectHere(id, button) {
+	if (!await confirmDisconnect(byId(id))) return;
+	button.disabled = true;
+	try {
+		await forget(id);
+	} catch (error) {
+		toast(error.message, "alert");
+	} finally {
+		button.disabled = false;
+	}
+}
+// From the plan's own dialog.
+async function disconnect() {
+	if (!await confirmDisconnect(byId(provider))) return;
 	const current = ++attempt;
 	$("disconnect-error").textContent = "";
 	dialog.inert = true;
 	try {
-		await api("DELETE", `/${id}`);
-		if (!state.me || state.me[id] === undefined) return;
-		state.me[id] = null;
-		planHooks.changed();
+		await forget(provider);
 		if (current === attempt) dialog.close();
 	} catch (error) {
 		if (current === attempt) $("disconnect-error").textContent = error.message;
