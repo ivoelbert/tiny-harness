@@ -47,6 +47,7 @@ private struct SheetContent: View {
 			case .join(let invitation): JoinSheet(invitation: invitation)
 			case .schedule(let id): ScheduleSheet(id: id)
 			case .scheduleEditor: ScheduleEditorSheet()
+			case .renameArtifact(let id): RenameArtifactSheet(id: id)
 			}
 		}
 	}

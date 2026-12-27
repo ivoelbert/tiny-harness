@@ -131,6 +131,8 @@ final class Artifacts {
 		return page
 	}
 
+	func known(_ id: String) -> Artifact? { pages[id]?.artifact ?? all?.first { $0.id == id } }
+
 	func cached(_ info: ArtifactInfo) -> CGImage? { pictures.object(forKey: "\(info.id) \(info.version)" as NSString) }
 
 	func picture(_ info: ArtifactInfo) async -> CGImage? {
@@ -151,13 +153,13 @@ final class Artifacts {
 
 	func rename(_ id: String, to text: String) async {
 		let title = String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(80))
-		guard !title.isEmpty, title != pages[id]?.artifact?.title else { return }
+		guard !title.isEmpty, title != known(id)?.title else { return }
 		await change(id, ["title": title]) { $0.title = title }
 	}
 
 	// A change shows at once and is taken back if the Worker refuses it.
 	private func change(_ id: String, _ body: [String: Any], now edit: (inout Artifact) -> Void) async {
-		guard let before = pages[id]?.artifact ?? all?.first(where: { $0.id == id }), changing.insert(id).inserted else { return }
+		guard let before = known(id), changing.insert(id).inserted else { return }
 		defer { changing.remove(id) }
 		update(id, edit)
 		do {

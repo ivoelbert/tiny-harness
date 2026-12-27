@@ -6,7 +6,7 @@ struct ArtifactsPlace: View {
 	@Environment(AppModel.self) private var app
 
 	private var columns: [GridItem] {
-		Th.phone ? Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 2) : [GridItem(.adaptive(minimum: 232), spacing: 20, alignment: .top)]
+		Th.phone ? Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 2) : [GridItem(.adaptive(minimum: 200), spacing: 20, alignment: .top)]
 	}
 
 	var body: some View {
@@ -115,8 +115,6 @@ private struct LoadingTiles: View {
 struct ArtifactPlace: View {
 	@Environment(AppModel.self) private var app
 	let id: String
-	@State private var renaming = false
-	@State private var name = ""
 
 	var body: some View {
 		let page = app.artifacts.page(id)
@@ -172,21 +170,13 @@ struct ArtifactPlace: View {
 							Menu("Version \(page.shown ?? artifact.version)") { VersionPicker(page: page, versions: versions) }
 							Divider()
 						}
-						ArtifactActions(app: app, artifact: artifact) {
-							name = artifact.title
-							renaming = true
-						}
+						ArtifactActions(app: app, artifact: artifact)
 					} label: { Label("Artifact", systemImage: "ellipsis") }
 						.menuIndicator(.hidden)
 						.help("Artifact options")
 						.accessibilityIdentifier("artifact-options")
 				}
 			}
-		}
-		.alert("Rename Artifact", isPresented: $renaming) {
-			TextField("Title", text: $name)
-			Button("Cancel", role: .cancel) {}
-			Button("Rename") { Task { await app.artifacts.rename(id, to: name) } }
 		}
 		// A version published while someone reads is offered, and who can see it keeps up.
 		.task(id: page.visits) {
@@ -218,7 +208,6 @@ private struct VersionPicker: View {
 private struct ArtifactActions: View {
 	let app: AppModel
 	let artifact: Artifact
-	var rename: (() -> Void)?
 
 	var body: some View {
 		if let session = artifact.session {
@@ -230,7 +219,7 @@ private struct ArtifactActions: View {
 		// A coworker's artifact is theirs to change.
 		if artifact.owner == nil {
 			Divider()
-			if let rename { Button("Rename…", action: rename) }
+			Button("Rename…") { app.sheet = .renameArtifact(artifact.id) }
 			Button("Delete Artifact…", role: .destructive) { Task { await app.artifacts.delete(artifact) } }
 		}
 	}

@@ -37,6 +37,7 @@ enum Sheet: Hashable, Identifiable {
 	// One schedule with its runs, and the form for a new schedule.
 	case schedule(String)
 	case scheduleEditor
+	case renameArtifact(String)
 
 	var id: Self { self }
 }
