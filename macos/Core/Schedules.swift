@@ -9,6 +9,8 @@ struct ProposalInfo: Equatable {
 	let schedule: String
 	let proposal: String
 	let change: Bool
+	// Whether the agent asks to delete the schedule.
+	let remove: Bool
 	let name: String
 	let when: String
 	let prompt: String
@@ -25,7 +27,7 @@ extension Schedule {
 	var info: ProposalInfo? {
 		guard let proposal else { return nil }
 		let proposed = proposal.settings
-		return ProposalInfo(schedule: id, proposal: proposal.id, change: settings != nil, name: proposed.name,
+		return ProposalInfo(schedule: id, proposal: proposal.id, change: settings != nil, remove: proposal.remove == true, name: proposed.name,
 			when: proposed.when, prompt: proposed.prompt, model: proposed.model, effort: proposed.effort,
 			projectId: proposed.projectId, shared: proposed.shared == true)
 	}
@@ -369,12 +371,16 @@ final class Schedules {
 	// The answer shows at once, and is taken back if the Worker refuses it.
 	func answer(_ info: ProposalInfo, start: Bool) async {
 		struct Answer: Decodable { let schedule: Schedule? }
+		if start, info.remove { guard await confirmsDeletion(info.schedule) else { return } }
 		answers[info.proposal] = start
 		var body: [String: Any] = ["proposal": info.proposal]
-		if start, let shared = sharing[info.proposal] { body["shared"] = shared }
+		if start, info.remove { body["remove"] = true }
+		else if start, let shared = sharing[info.proposal] { body["shared"] = shared }
 		do {
 			let data = try await app.api.call("POST", "/schedules/\(info.schedule)/\(start ? "start" : "dismiss")", body)
 			put(info.schedule, try JSONDecoder().decode(Answer.self, from: data).schedule)
+			// Its runs went with it, except the session that asked and the ones the person kept.
+			if start, info.remove { app.refreshSessionsSoon() }
 		} catch is SignedOut {
 		} catch {
 			answers[info.proposal] = nil
@@ -425,13 +431,16 @@ final class Schedules {
 		if shown == id { await loadRuns() }
 	}
 
-	func delete(_ id: String) async {
-		let sure = await Platform.confirm(Question(
+	private func confirmsDeletion(_ id: String) async -> Bool {
+		await Platform.confirm(Question(
 			title: "Delete “\(byId(id)?.settings?.name ?? "this schedule")”?",
 			message: "It stops running, and its runs are deleted with their sessions. Sessions you wrote in are kept. This cannot be undone.",
 			confirm: "Delete Schedule"
 		))
-		guard sure else { return }
+	}
+
+	func delete(_ id: String) async {
+		guard await confirmsDeletion(id) else { return }
 		do { try await app.api.call("DELETE", "/schedules/\(id)") } catch { return app.report(error) }
 		if app.sheet == .schedule(id) { app.sheet = nil }
 		let runs = Set(app.sessions.filter { $0.run && $0.scheduleId == id }.map(\.id))

@@ -79,14 +79,17 @@ struct ScheduleSheet: View {
 			}
 			// What the agent asked to change, which the person answers here too.
 			if let info = schedule.info, schedules.status(of: info) == .waiting {
-				Section(info.change ? "Change Proposed" : "Schedule Proposed") {
-					LabeledContent("When", value: info.when)
-					LabeledContent("Model", value: info.meta(in: app))
-					Text(info.prompt).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+				Section(info.remove ? "Deletion Proposed" : info.change ? "Change Proposed" : "Schedule Proposed") {
+					// The sheet already shows what would be deleted.
+					if !info.remove {
+						LabeledContent("When", value: info.when)
+						LabeledContent("Model", value: info.meta(in: app))
+						Text(info.prompt).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+					}
 					LabeledContent("") {
 						HStack {
 							Button("Dismiss") { Task { await schedules.answer(info, start: false) } }
-							Button(info.change ? "Apply Change" : "Start Schedule") { Task { await schedules.answer(info, start: true) } }
+							Button(info.remove ? "Delete Schedule…" : info.change ? "Apply Change" : "Start Schedule", role: info.remove ? .destructive : nil) { Task { await schedules.answer(info, start: true) } }
 						}
 					}
 				}

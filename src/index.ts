@@ -747,8 +747,8 @@ export default {
 				return json(run, "error" in run ? 409 : 202);
 			}
 			if (id && (action === "start" || action === "dismiss") && method === "POST") {
-				const { proposal, shared } = (body ?? {}) as { proposal?: unknown; shared?: unknown };
-				const answered = await registry.scheduleAnswer(user, id, typeof proposal === "string" ? proposal : "", action === "start", typeof shared === "boolean" ? shared : undefined);
+				const { proposal, shared, remove } = (body ?? {}) as { proposal?: unknown; shared?: unknown; remove?: unknown };
+				const answered = await registry.scheduleAnswer(user, id, typeof proposal === "string" ? proposal : "", action === "start", typeof shared === "boolean" ? shared : undefined, remove === true);
 				if ("error" in answered) return json(answered, 409);
 				// The session that proposed it shows the answer on its card. That session may be gone by now.
 				const told = Promise.resolve().then(() => env.SESSION.get(env.SESSION.idFromString(answered.session)).recordScheduleAnswer(proposal as string, action === "start"));

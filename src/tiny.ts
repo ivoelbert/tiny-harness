@@ -156,6 +156,7 @@ tiny schedules get ID                     Inspect prompt and latest runs
 tiny schedules run ID                     Start an approved schedule now
 tiny schedules propose '{"name":"Review","prompt":"Review open issues in owner/repo.","repeat":{"days":["mon"],"at":"09:00"}}'
 tiny schedules propose ID '{"name":"Weekly review"}'
+tiny schedules propose ID --delete        Ask the user to delete it and its runs
 
 Only run on explicit user request. A run uses the saved prompt and model in a
 fresh session and leaves the schedule's times alone. Check get before retrying.
@@ -164,8 +165,9 @@ Send only changed fields for edits. Each run starts a fresh session. Include
 all instructions in prompt. Use a local 24-hour time and one of days (sun–sat),
 hours (1,2,3,4,6,8,12), monthDay or date (YYYY-MM-DD for a future one-off run).
 Optional fields are timezone (IANA), model, effort and shared (true shows the
-schedule and its runs to the project's members, private otherwise). Only the
-user can apply a proposal on its card, share, pause or delete a schedule.""",
+schedule and its runs to the project's members, private otherwise). A proposal,
+--delete included, does nothing until the user accepts it on its card. Only
+they can share or pause a schedule.""",
     'connect': """tiny connect list
 tiny connect request provider codex
 tiny connect request github
@@ -360,6 +362,8 @@ def service_command(args):
             return api('schedules', '/' + segment(name))
         case ['schedules', 'run', name]:
             return api('schedules', '/' + segment(name) + '/run', 'POST')
+        case ['schedules', 'propose', name, '--delete']:
+            return api('schedules', '/' + segment(name) + '/delete', 'POST')
         case ['schedules', 'propose', *ids, data] if len(ids) <= 1:
             path = '/' + (segment(ids[0]) if ids else '')
             return api('schedules', path, 'POST', payload(data))

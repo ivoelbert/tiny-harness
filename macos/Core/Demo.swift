@@ -170,6 +170,21 @@ actor Demo: Transport {
 			}
 			return schedule
 		}
+		if !empty && state.contains("schedule-deletion"), let index = schedules.firstIndex(where: { $0["id"] as? String == "sch-digest" }),
+		   let settings = schedules[index]["settings"] as? [String: Any] {
+			schedules[index]["proposal"] = ["id": "prop-delete", "settings": settings, "remove": true] as [String: Any]
+			self.sessions.insert(["id": "s-delete", "title": "Stop the issue digest", "projectId": "p-harness", "updatedAt": Date().timeIntervalSince1970 * 1000], at: 0)
+			var card: [String: Any] = ["type": "harness.schedule", "schedule": "sch-digest", "proposal": "prop-delete", "change": true, "remove": true]
+			for key in ["name", "when", "prompt", "model", "effort", "projectId"] { card[key] = settings[key] }
+			logs["s-delete"] = [
+				["type": "harness.user", "turn": 1, "text": "Nobody reads the issue digest any more. Get rid of it.", "model": "opus", "effort": "high"],
+				["type": "harness.title", "title": "Stop the issue digest"],
+				card,
+				["type": "assistant", "message": ["content": [["type": "text", "text": "It keeps running until you delete it on the card above."]]]],
+				["type": "result", "duration_ms": 8_000.0, "num_turns": 2],
+				["type": "harness.turn_end", "turn": 1, "exitCode": 0],
+			].enumerated().map { ($0.offset + 1, $0.element) }
+		}
 		artifacts = empty ? [] : read("artifacts.json") as? [[String: Any]] ?? []
 		repos = read("repositories.json") as? [[String: Any]] ?? []
 		gathered = empty || !state.contains("team")
@@ -638,6 +653,11 @@ actor Demo: Transport {
 		case ("POST", "schedules", 3) where at(2) == "start" || at(2) == "dismiss":
 			guard let index = schedules.firstIndex(where: { $0["id"] as? String == at(1) }), let proposal = schedules[index]["proposal"] as? [String: Any],
 			      proposal["id"] as? String == body["proposal"] as? String else { throw Refusal(message: "That proposal is no longer waiting.") }
+			if at(2) == "start", proposal["remove"] as? Bool == true {
+				guard body["remove"] as? Bool == true else { throw Refusal(message: "This would delete the schedule, not change it.") }
+				schedules.remove(at: index)
+				return ["schedule": NSNull()]
+			}
 			schedules[index]["proposal"] = NSNull()
 			if at(2) == "start", var settings = proposal["settings"] as? [String: Any] {
 				settings["shared"] = body["shared"] ?? settings["shared"]

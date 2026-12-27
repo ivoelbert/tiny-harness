@@ -42,13 +42,14 @@ type OAuthLoaded = { url: string; app: OAuthApp | undefined; scope: string | und
 const RENEW_BEFORE_MS = 60_000;
 
 // A schedule as the page sees it. `settings` is null until the person starts a schedule the agent proposed, and
-// `proposal` holds what the agent asked for, a new schedule or a change, until the person answers. `when` says the
-// timing in words. `next` is null while off or archived. An elapsed one-time schedule needs a new time to run again.
+// `proposal` holds what the agent asked for, a new schedule, a change or with `remove` its deletion, until the person
+// answers. `when` says the timing in words. `next` is null while off or archived. An elapsed one-time schedule needs a new time to run again.
 type Shown = ScheduleSettings & { when: string };
-export type ScheduleInfo = { id: string; createdAt: number; settings: Shown | null; proposal: { id: string; at: number; settings: Shown } | null; next: number | null; elapsed?: boolean };
+export type ScheduleInfo = { id: string; createdAt: number; settings: Shown | null; proposal: { id: string; at: number; settings: Shown; remove?: true } | null; next: number | null; elapsed?: boolean };
 type ScheduleRow = { id: string; settings: string | null; proposal: string | null; next: number | null; created_at: number };
 // A proposal as stored. `session` is the Durable Object ID of the session whose agent made it, which is told the answer.
-type Proposal = { id: string; at: number; session: string; settings: ScheduleSettings };
+// One to delete keeps the schedule's settings, because apps from before `remove` read them from every proposal.
+type Proposal = { id: string; at: number; session: string; settings: ScheduleSettings; remove?: true };
 type SecretRequest = { request: string; projectId: string; projectName: string; version: string | null; remove: boolean; ephemeral?: boolean; at: number };
 type SecretAccess = { error: string; secrets?: undefined; card?: undefined } | { error?: undefined; secrets?: SecretInfo[]; card?: Omit<SecretRequest, "at"> & { name: string; reason: string } };
 type RunRow = { id: number; schedule_id: string; at: number; state: RunState; session_id: string | null; reason: string | null; started_at: number | null; ended_at: number | null; live: string | null };
@@ -1306,7 +1307,7 @@ export class Registry extends DurableObject<Env> {
 			const elapsed = settings && !settings.on && "date" in settings.repeat && nextAfter(settings.repeat, settings.timezone, Date.now()) === null;
 			return {
 				id: row.id, createdAt: row.created_at, settings: settings && shown(settings),
-				proposal: proposal && { id: proposal.id, at: proposal.at, settings: shown(proposal.settings) },
+				proposal: proposal && { id: proposal.id, at: proposal.at, settings: shown(proposal.settings), ...(proposal.remove && { remove: true }) },
 				next: idle ? null : row.next, ...(elapsed && { elapsed: true }),
 			};
 		});
@@ -1351,25 +1352,35 @@ export class Registry extends DurableObject<Env> {
 		return this.schedules().find((schedule) => schedule.id === key)!;
 	}
 
-	// What the agent of `session` asks for through the gateway: a new schedule, or with `id` a change to one.
-	// Nothing runs or changes until the person accepts it with scheduleAnswer().
-	schedulePropose(user: string, id: string | null, settings: ScheduleSettings, session: string): { schedule: ScheduleInfo; proposal: string } | { error: string } {
+	// What the agent of `session` asks for through the gateway: a new schedule, or with `id` a change to one or its
+	// deletion. Nothing runs, changes or goes until the person accepts it with scheduleAnswer().
+	schedulePropose(user: string, id: string | null, settings: ScheduleSettings, session: string, remove = false): { schedule: ScheduleInfo; proposal: string } | { error: string } {
 		this.ctx.storage.kv.put("user", user);
 		if (id ? !this.scheduleRow(id) : this.scheduleCount() >= MAX_SCHEDULES) return { error: id ? "No such schedule." : `This account already holds ${MAX_SCHEDULES} schedules, the most it can. The user can delete one in Schedules.` };
 		const waiting = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM schedules WHERE proposal IS NOT NULL AND id IS NOT ?", id).one().n;
-		if (waiting >= MAX_WAITING) return { error: `${waiting} earlier proposals still wait for the user. They start or dismiss each one on its card, or in Schedules.` };
-		const proposal: Proposal = { id: crypto.randomUUID(), at: Date.now(), session, settings };
+		if (waiting >= MAX_WAITING) return { error: `${waiting} earlier proposals still wait for the user. They answer each one on its card, or in Schedules.` };
+		const proposal: Proposal = { id: crypto.randomUUID(), at: Date.now(), session, settings, ...(remove && { remove }) };
 		const key = id ?? crypto.randomUUID();
 		this.sql.exec("INSERT INTO schedules (id, proposal, created_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET proposal = excluded.proposal", key, JSON.stringify(proposal), proposal.at);
 		return { schedule: this.schedules().find((schedule) => schedule.id === key)!, proposal: proposal.id };
 	}
 
 	// The person's answer to a proposal. Answers the schedule, which is null when dismissing removed one that never
-	// started, and the session to tell.
-	async scheduleAnswer(user: string, id: string, proposal: string, accept: boolean, shared?: boolean): Promise<{ schedule: ScheduleInfo | null; session: string } | { error: string }> {
+	// started or accepting deleted it, and the session to tell. `remove` says the person was asked about a deletion:
+	// an app from before there were any shows one as a change, and must not delete what it offered to edit.
+	async scheduleAnswer(user: string, id: string, proposal: string, accept: boolean, shared?: boolean, remove = false): Promise<{ schedule: ScheduleInfo | null; session: string } | { error: string }> {
 		const row = this.scheduleRow(id);
 		const waiting = row?.proposal ? (JSON.parse(row.proposal) as Proposal) : undefined;
 		if (!row || waiting?.id !== proposal) return { error: "This proposal is no longer waiting." };
+		if (accept && waiting.remove) {
+			if (!remove) return { error: "This would delete the schedule, not change it. Update the app to answer, or delete it in Schedules." };
+			// A run can ask to delete its own schedule. Its session stays, since the person just answered it there.
+			const asked = this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE schedule_id = ? AND run = 1", id).toArray()
+				.find((session) => this.env.SESSION.idFromName(session.id).toString() === waiting.session);
+			if (asked) this.keep(asked.id);
+			await this.scheduleRemove(id);
+			return { schedule: null, session: waiting.session };
+		}
 		if (accept) {
 			const saved = await this.scheduleSave(user, id, { ...waiting.settings, ...(shared !== undefined && { shared }) });
 			return "error" in saved ? saved : { schedule: saved, session: waiting.session };

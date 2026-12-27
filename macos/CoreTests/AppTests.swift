@@ -323,6 +323,34 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(app.schedules.byId(schedule.id)?.settings, schedule.proposal?.settings)
 	}
 
+	func testAProposedDeletionAsksFirstAndTakesTheScheduleOnlyThen() async throws {
+		let app = await TestApp.make(["schedule-deletion"])
+		let info = try XCTUnwrap(app.schedules.byId("sch-digest")?.info)
+		XCTAssertTrue(info.remove)
+		let confirm = Platform.confirm
+		defer { Platform.confirm = confirm }
+		Platform.confirm = { _ in false }
+		await app.schedules.answer(info, start: true)
+		XCTAssertEqual(app.schedules.status(of: info), .waiting)
+		XCTAssertNotNil(app.schedules.byId("sch-digest"))
+		Platform.confirm = { _ in true }
+		await app.schedules.answer(info, start: true)
+		XCTAssertEqual(app.schedules.status(of: info), .started)
+		XCTAssertNil(app.schedules.byId("sch-digest"))
+	}
+
+	func testDismissingAProposedDeletionKeepsTheSchedule() async throws {
+		let app = await TestApp.make(["schedule-deletion"])
+		app.open("s-delete")
+		await TestApp.wait("history") { app.current.ready }
+		let info = try XCTUnwrap(app.current.items.compactMap(\.proposal).first)
+		XCTAssertTrue(info.remove)
+		await app.schedules.answer(info, start: false)
+		XCTAssertEqual(app.schedules.status(of: info), .dismissed)
+		XCTAssertNil(app.schedules.byId("sch-digest")?.proposal)
+		XCTAssertNotNil(app.schedules.byId("sch-digest")?.settings)
+	}
+
 	func testScheduleProposalsShowTheProposedModelWhenRecorded() async {
 		let app = await TestApp.make(["gemini"])
 		XCTAssertEqual(app.schedules.byId("sch-proposed")?.info?.meta(in: app), "Opus 5.6 · High effort")

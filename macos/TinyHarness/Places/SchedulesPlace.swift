@@ -371,7 +371,7 @@ struct ProposalCard: View {
 		let layout = flat ? AnyLayout(HStackLayout(alignment: .center, spacing: 20)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
 		layout {
 			VStack(alignment: .leading, spacing: 2) {
-				Text(info.change ? "Change proposed" : "Schedule proposed").font(.ui(11.5, .semibold)).foregroundStyle(Th.ink2)
+				Text(info.remove ? "Deletion proposed" : info.change ? "Change proposed" : "Schedule proposed").font(.ui(11.5, .semibold)).foregroundStyle(Th.ink2)
 				Text(info.name).font(.ui(15, .semibold)).fixedSize(horizontal: false, vertical: true)
 				Text([info.when, info.meta(in: app)].filter { !$0.isEmpty }.joined(separator: " · "))
 					.font(.ui(12.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
@@ -401,7 +401,7 @@ struct ProposalCard: View {
 	}
 
 	// The project whose people the schedule could be shared with.
-	private var team: Project? { host == nil ? app.projects.first { $0.id == info.projectId && $0.isTeam } : nil }
+	private var team: Project? { host == nil && !info.remove ? app.projects.first { $0.id == info.projectId && $0.isTeam } : nil }
 
 	// In the calendar the message shows its first two lines, and a button under it shows the rest. In a conversation
 	// a long one scrolls.
@@ -436,8 +436,8 @@ struct ProposalCard: View {
 				Text("\(host?.name ?? "") can answer this").font(.ui(12.5)).foregroundStyle(Th.ink3)
 			case .waiting:
 				// The one red action of the calendar: it waits for an answer.
-				Button(info.change ? "Apply change" : "Start schedule") { Task { await schedules.answer(info, start: true) } }
-					.buttonStyle(.paper(.act))
+				Button(info.remove ? "Delete schedule…" : info.change ? "Apply change" : "Start schedule") { Task { await schedules.answer(info, start: true) } }
+					.buttonStyle(.paper(info.remove ? .danger : .act))
 				Button("Dismiss") { Task { await schedules.answer(info, start: false) } }
 					.buttonStyle(.paper(.quiet))
 			case .started:
@@ -445,7 +445,7 @@ struct ProposalCard: View {
 				// The person's own answer, in their blue.
 				HStack(spacing: 6) {
 					Circle().fill(Th.blueMark).frame(width: 7, height: 7)
-					Text((info.change ? "Applied" : "Started") + (next ?? "")).font(.ui(11.5, .medium)).foregroundStyle(Th.blueMark)
+					Text((info.remove ? "Deleted" : info.change ? "Applied" : "Started") + (next ?? "")).font(.ui(11.5, .medium)).foregroundStyle(Th.blueMark)
 				}
 				if opens {
 					Spacer(minLength: 8)
