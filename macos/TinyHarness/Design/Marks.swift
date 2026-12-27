@@ -17,7 +17,7 @@ struct Icon: View {
 		Canvas { ctx, box in
 			let s = box.width / 24
 			let (stroke, fill) = Self.paths(name, s)
-			ctx.stroke(stroke, with: .foreground, style: StrokeStyle(lineWidth: weight * s, lineCap: .square, lineJoin: .miter))
+			ctx.stroke(stroke, with: .foreground, style: StrokeStyle(lineWidth: weight * s, lineCap: .square, lineJoin: name == "brain" ? .round : .miter))
 			ctx.fill(fill, with: .foreground)
 		}
 		.frame(width: size, height: size)
@@ -106,6 +106,24 @@ struct Icon: View {
 			stroke.addCurve(to: p(5, 10.5), control1: p(11.4, 13.1), control2: p(9.4, 11.1))
 			stroke.addCurve(to: p(12, 3.5), control1: p(9.4, 9.9), control2: p(11.4, 7.9))
 			stroke.closeSubpath()
+		case "brain":
+			// The left half, one curve to a lobe. The right half is the same, mirrored.
+			let lobes: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+				(12.0, 3.8, 10.7, 2.8, 9.2, 2.8),
+				(7.4, 2.8, 6.1, 4, 6.1, 5.8),
+				(4.2, 6.2, 2.9, 7.6, 2.9, 9.4),
+				(2.9, 10.3, 3.2, 11.1, 3.7, 11.7),
+				(2.7, 12.5, 2.2, 13.5, 2.2, 14.6),
+				(2.2, 16.4, 3.4, 17.8, 5.1, 18.1),
+				(5.4, 20, 6.9, 21.2, 8.7, 21.2),
+				(10.6, 21.2, 12, 19.9, 12, 18),
+			]
+			for mirrored in [false, true] {
+				let q = { (x: CGFloat, y: CGFloat) in p(mirrored ? 24 - x : x, y) }
+				stroke.move(to: q(12, 5.6))
+				for (ax, ay, bx, by, x, y) in lobes { stroke.addCurve(to: q(x, y), control1: q(ax, ay), control2: q(bx, by)) }
+			}
+			line((12, 5.6), (12, 18))
 		default: break
 		}
 		return (stroke, fill)

@@ -39,6 +39,7 @@ These are the places where the system shows its character. Keep them, and keep t
 - **An invitation is in front until it is answered**: a card on the welcome, a row over the sessions, and a dot on the button that opens the sidebar on a phone. Its link opens the sign-in page with the project’s name as the headline.
 - **Sign-in is half poster**: the shapes at large scale, cut by the edge of the page.
 - **What the agent did is one quiet line of words.** Open it, and a shape heads each step: a black square is a command, a blue circle a call to a service, a yellow triangle a thread, and a red square a step that failed.
+- **A thought is as quiet as the work around it.** A small grey brain stands before the word “Thought”. Opened, the words begin under that word in `--ink-2`, with no bar, box, or color. It has no yellow, because a thought is finished and there can be dozens in a session.
 
 ## Type
 
