@@ -81,6 +81,18 @@ Schedules are read on a calendar, and the calendar is black on white. It uses th
 - Times are 24-hour. A timezone is named only when it is not the person's own.
 - **The Mac app draws the same calendar** (`macos/TinyHarness/Places/SchedulesPlace.swift`), in the window's main column, so Back returns from a run to the month. It becomes the list when the month would have less than 644 points. The choice of view, the project shown, and New Schedule are in the window's toolbar.
 
+## Artifacts
+
+An artifact is a page an agent published. It can look like anything, so everything of ours around it stays plain.
+
+- **An artifact is known by its picture**, in one frame of 16 by 10 with a hairline and the card's corner. The frame keeps its size while the picture loads and when there is none, so nothing around it moves. Under it stand the title and one quiet line.
+- **The card in a conversation is the picture**, not a row about it. It shows the version published there and opens the latest. A turn that publishes the same artifact several times shows one card, where it ended up.
+- **The place is a grid**, the latest first. The line under a title names the project, the time, and Public or Shared when others can open it. Private is the usual case and goes without saying.
+- **The page takes all the room under the bar.** Its versions, who can open it and what can be done with it are in the bar.
+- **A page someone is reading never changes under them.** A newer version is offered as a button, and coming back to the artifact shows the latest.
+- **Sharing says what it does where the switch is**: the project switch, then the public one, each with one line about who gets in. The project switch shows only where there are other people.
+- **The apps draw the same place** (`macos/TinyHarness/Places/ArtifactsPlace.swift`). On an iPhone the versions are in the artifact's menu, since the bar has no room beside the title.
+
 ## Charts
 
 `tiny chart` draws every chart the same way, for a picture and for the page that explores it (`public/chart.js` and `public/chart.css`).

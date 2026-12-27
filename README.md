@@ -142,6 +142,10 @@ A recurring schedule runs on chosen weekdays at a time, every 1, 2, 3, 4, 6, 8, 
 
 A run uses the selected model's plan. The calendar shows a skipped run and the reason when that plan is disconnected, the previous run is still going, or the harness could not start it within an hour of its time. A run still going after an hour is stopped. Each schedule keeps the sessions of its 20 newest runs, besides the ones you keep or archive, and the record of each run for a year. An account can have 50 schedules.
 
+## Artifacts
+
+Ask the agent to make a page, such as a report, a prototype or a small tool, and to publish it. A card with a picture appears in the conversation. Its link always shows the latest version. It is private until you share it with your project or turn on a public link, which opens without signing in. **Artifacts** in the sidebar shows them all. [How artifacts work](docs/artifacts.md)
+
 ## Threads
 
 A session's agent can start threads: other sessions, each with its own agent on its own machine, that work at the same time. Ask for them: "fix each of these six issues in its own thread". The agent can start up to six at a time in one request and ask the harness to resume it when the next thread finishes or when all of them finish. You can close the app while it waits.
@@ -175,6 +179,7 @@ tiny sessions search 'snapshot cleanup'
 tiny secrets list
 tiny tools list
 tiny schedules list
+tiny artifacts list
 tiny connect list
 tiny mcp list
 ```
@@ -200,6 +205,7 @@ The harness installs `tiny` at the start of every turn, including after a worksp
 - **Persistence**: after every turn the container's disk is saved as a snapshot. A container with no turn for 10 minutes is stopped, and the next message restores the snapshot. Files and the conversation come back; processes do not. Cloudflare keeps every snapshot for 30 days. Every 30 minutes the Worker deletes snapshots that no session or project needs, if you gave it a token for that (see Set up).
 - **Schedules** (`src/schedules.ts`): the Registry stores each account's schedules and wakes on a Durable Object alarm at the next time one is due. It then creates a session and sends it the saved message, as the page would. `src/schedules.ts` works out the times, in the schedule's timezone, for the alarm and the calendar alike. The agent proposes a schedule with `tiny schedules propose`.
 - **Threads** (`src/threads.ts`): the agent starts and reads threads with `tiny threads`. The parent can read every result in a turn as it arrives, including earlier turns with `--turn 1`. A wait saves the parent's disk and a list of running threads. The Registry signals completion and a Session alarm checks for missed signals. Waiting holds no agent process open.
+- **[Artifacts](docs/artifacts.md)** (`src/artifacts.ts`): one Durable Object per artifact keeps the pages and pictures of its versions. The Registry holds the index and decides who can open each one. The agent publishes with `tiny artifacts publish`.
 - **Compaction**: the transcript marks where a CLI reports that it summarized the conversation to make room.
 - **Pictures**: you can send pictures to all three agents. Claude Code can also see a picture a command prints as a single `data:image/png;base64,...` line. The transcript shows it under the command.
 - **[Reply attachments](docs/media.md)**: all three agents can embed workspace images and video or offer files for download with Markdown. The session keeps its own copy for replay on web, Mac and iPhone.
@@ -218,6 +224,7 @@ The agent runs arbitrary commands with open internet access. The Worker keeps pl
 - **GitHub**: `gh` and `git` in the container talk to `github.com`, `api.github.com` and `uploads.github.com` as usual, and the Worker intercepts that HTTPS (`GitHubEgress`). When the project and the session may use the person's GitHub connection, the handler adds its token and forwards the request to the same host; otherwise it forwards it with no credential. The container holds only a placeholder `GH_TOKEN`, and it trusts the certificate authority Cloudflare makes for each container to sign that intercepted HTTPS. Redirects go back to the container, so the token never reaches another host. GitHub is not offered as an MCP server: `gh` reaches the whole API, and the sign-in only borrows the OAuth setup of GitHub's MCP server.
 - **MCP credentials**: see below.
 - **Schedules**: a schedule acts later with nobody watching, so the agent can only propose one. With `tiny schedules` a session can read its own project's schedules and propose a new one or a change: a name, the message, the times, and the model. It cannot start, pause, or delete a schedule, nor reach another project's. In a turn the person started, including one from Slack, `tiny schedules run ID` starts a run of an approved schedule without a separate approval. The run sends only the approved message, one run at a time, and is refused if it could use a connection the session lacks. Threads, scheduled runs and agent-initiated turns cannot start one. The harness tells the agent to run a schedule only on request, but code in the container can also call the route during such a turn. A proposal does nothing until the person starts it on its card, which shows the whole message every run would be sent, and a proposal that was replaced since the card was drawn cannot be started. A run gets the project's connections, as a session made by hand does. In a run the saved message is the person's request, and the system prompt tells the agent that nobody is there to answer.
+- **Artifacts** (`src/page.ts`): a page an agent wrote is treated as hostile. It runs in a sandbox with no origin, so it can't read the sign-in, the page around it or anything under `/api`, and a Content-Security-Policy gives it no network. The agent can publish and update pages. Only a signed-in person can share one, make it public, rename it or delete it. A session can read and update the artifacts of its own project, by the rules it reads other sessions by. A public link opens that one page and its picture and nothing else, and a new version is public as soon as it is published.
 - **Threads**: a session's agent can archive or delete only its own idle threads. A thread can send a note only while both it and its parent are active. A parent and child can each upload one file up to 1 MiB for the other. The account's Registry keeps each upload until the sender replaces it or the thread is deleted. Anything running in the container can use these routes, including commands steered by a page the agent read. The batch size does not limit total plan usage.
 - **Other conversations**: a private session can read the messages of every session in its account, across projects and from Slack, and of the sessions coworkers share with it. A shared session reads only sessions shared in the same project, because its members direct it. So can any code in its container, including a command steered by a page the agent read. Any other account's session ID finds nothing. `tiny sessions search` finds messages and titles. Use `tiny sessions get ID` for a turn or `tiny sessions history ID` for paged text. Repeat with `--cursor` and the returned `next` token even if a page is empty. `tiny sessions ask` starts a reader. `tiny sessions message` contacts an independent session in the same project, never one linked to Slack. Both take plain text. The harness tells the agent to message only on request. Code in the container can also call the route during a user or schedule turn, without a separate approval. The recipient cannot have additional enabled connections or relay a message to another independent session from that turn.
 - **Cloudflare token** (optional): deleting old snapshots needs a Cloudflare API token, because a Worker cannot delete a snapshot itself. It is a Worker secret (`SNAPSHOT_API_TOKEN`) and is sent only to `api.cloudflare.com`, to list and delete snapshots. Give it the Containers Edit permission and nothing else. Cleanup keeps current session and project snapshots, unexpired fork points, their ancestors and anything less than 15 minutes old.
@@ -454,11 +461,16 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `GET /api/schedules/<id>/runs?before=<ms>` | A schedule's runs, 30 at a time, the newest first |
 | `POST /api/schedules/<id>/run` | Run it now |
 | `POST /api/schedules/<id>/start`, `POST /api/schedules/<id>/dismiss` | Answer what the agent proposed: `{"proposal"}`, the ID of the proposal the card showed, and to start it optionally `shared`. Answers 409 when the agent has replaced it since |
+| `GET /api/artifacts` | List your artifacts with their `url`, latest `version` and who can open them. `?shared=1` lists your coworkers' |
+| `GET /api/artifacts/<id>`, `PATCH /api/artifacts/<id>`, `DELETE /api/artifacts/<id>` | One artifact with its `versions`; change its `title`, `shared` or `public`, which answers with a `publicUrl`; delete it with every version. Only its owner can change it |
+| `GET /api/artifacts/<id>/page`, `GET /api/artifacts/<id>/preview` | The page as sandboxed HTML and its picture as JPEG, at the latest version unless you add `?version=<n>` |
 | `GET /api/mcp` | The built-in MCP servers and your own, with whether each is connected |
 | `PUT /api/mcp/<name>`, `DELETE /api/mcp/<key>` | Add a server of your own under any name, such as `GlideOS` (`{"url", "headers", "tools"}`), which the agent calls by a key made from it (`glideos`); remove one by its key |
 | `PUT /api/mcp/github?project=<id>` | Choose with `{"use": true}` or `{"use": false}` whether new sessions in the project can use your GitHub |
 | `POST /api/mcp/<name>/signin`, `POST /api/mcp/<name>/signout` | Connect a server with OAuth (answers `{"url"}` for the browser to visit); forget its tokens |
 | `POST /api/oauth/finish` | Finish a sign-in with the query string the provider sent back: `{"query"}`. The page at `/oauth/callback` calls it |
+
+A public artifact needs no sign-in either: `GET /pub/<token>` is its latest page and `/pub/<token>.jpg` its picture.
 
 `GET /oauth/client.json` needs no sign-in: providers fetch it to learn who is asking. Signing in is under `/auth`: `/auth/<provider>`, its `/callback`, `/auth/providers`, and `POST /auth/signout`.
 

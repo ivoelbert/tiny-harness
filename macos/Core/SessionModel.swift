@@ -56,7 +56,7 @@ struct Step: Identifiable, Equatable {
 
 // Items and what they hold are Equatable so the transcript can tell which rows changed and draw only those.
 struct Item: Identifiable, Equatable {
-	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal, secret, macRequest, connection, tool }
+	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal, secret, macRequest, connection, tool, artifact }
 	let id: Int
 	var kind: Kind
 	var files: [ReplyFile] = []
@@ -75,6 +75,7 @@ struct Item: Identifiable, Equatable {
 	var connection: ConnectionRequest?
 	var macRequest: MacRequest?
 	var tool: ToolProposal?
+	var artifact: ArtifactInfo?
 	// Messages between a session and a thread are not the person's, so they are not set in their blue.
 	var fromAgent = false
 	// The model and effort it went out with. When the message before it had the same, they go without saying.
@@ -145,6 +146,8 @@ final class SessionModel {
 	var projectId: String?
 	var items: [Item] = []
 	private(set) var queued: [QueuedMessage] = []
+	// The cards of the artifacts this turn published, by artifact.
+	@ObservationIgnored private var published: [String: Int] = [:]
 	@ObservationIgnored private var submittingFollowup: String?
 	// The reply being written, as the transcript shows it. Words arrive faster than the screen draws, and each change
 	// here lays the reply out again, so `written` takes every word and `live` follows it about 30 times a second.
@@ -486,12 +489,21 @@ final class SessionModel {
 			var item = make(.tool)
 			item.tool = info
 			items.append(item)
+		case "harness.artifact":
+			guard let info = ArtifactInfo(event) else { break }
+			// An agent can publish several times on the way to what it meant. A turn shows where it ended up.
+			if let earlier = published[info.id] { items.removeAll { $0.id == earlier } }
+			var item = make(.artifact)
+			item.artifact = info
+			published[info.id] = item.id
+			items.append(item)
 		case "harness.tool_answer":
 			settleTool(event, live: ready && !replay)
 		case "harness.notice":
 			items.append(make(.note, text: event["message"] as? String ?? ""))
 		case "harness.turn_end":
 			write(nil)
+			published = [:]
 			let watched = ready && running
 			let continuing = event["continuing"] as? Bool == true
 			let stopped = event["stopped"] as? Bool == true

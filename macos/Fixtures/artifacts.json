@@ -1,0 +1,39 @@
+[
+	{
+		"id": "a-landing",
+		"versions": 3,
+		"createdAt": 1797075060000,
+		"updatedAt": 1797075300000,
+		"projectId": "p-site",
+		"session": "s-copy",
+		"title": "Landing page, tightened"
+	},
+	{
+		"id": "a-signups",
+		"versions": 1,
+		"createdAt": 1797161500000,
+		"updatedAt": 1797161500000,
+		"projectId": null,
+		"session": null,
+		"title": "Signups last week"
+	},
+	{
+		"id": "a-retry",
+		"versions": 2,
+		"createdAt": 1797334300000,
+		"updatedAt": 1797334800000,
+		"projectId": "p-harness",
+		"session": "s-flaky",
+		"public": true,
+		"title": "How a payment is retried"
+	},
+	{
+		"id": "a-slow",
+		"versions": 1,
+		"createdAt": 1796900000000,
+		"updatedAt": 1796900000000,
+		"projectId": null,
+		"session": "s-long",
+		"title": "Why each request is slow, measured on three machines and two networks"
+	}
+]

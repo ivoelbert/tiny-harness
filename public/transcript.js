@@ -7,6 +7,7 @@ import { state, hostOf, modelText, readyToSend, beginTurn } from "./state.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { recordUsage } from "./plans.js";
 import { connectionCard, settleConnection, sessionServers, titleOf, MARKS } from "./connections.js";
+import { artifactCard } from "./artifacts.js";
 import { showProposal, settleProposal } from "./schedules.js";
 import { secretCard, settleSecret } from "./secrets.js";
 import { macRequestCard, settleMacRequest } from "./projects.js";
@@ -20,12 +21,12 @@ export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: ()
 // created. `pending` holds tool calls waiting for their result, by tool_use ID. `startedAt` is when the running
 // turn started, for the timer next to the status. A session is `ready` once its history is drawn: until then its
 // transcript is built off the page, so it appears complete in one step instead of piece by piece. `sent` is the
-// message the person just sent, already on the page before the Worker stores it.
+// message the person just sent, already on the page before the Worker stores it. `artifacts` holds this turn's cards.
 export function blankSession(id) {
 	const log = el("div", "transcript");
 	// A finished entrance animation is removed, so it does not play again when the transcript is shown again.
 	log.addEventListener("animationend", (event) => event.target.classList.remove("enter", "reveal"));
-	return { id, lastSeq: 0, stream: null, running: false, connections: { off: [] }, loadingSetup: !!id, log, pending: new Map(), queued: new Map(), followups: new Map(), startedAt: 0, ready: !id, usage: null, sent: null };
+	return { id, lastSeq: 0, stream: null, running: false, connections: { off: [] }, loadingSetup: !!id, log, pending: new Map(), queued: new Map(), followups: new Map(), artifacts: new Map(), startedAt: 0, ready: !id, usage: null, sent: null };
 }
 
 let timer;
@@ -734,6 +735,14 @@ export function show(event, live) {
 		case "harness.thread":
 			showThread(event);
 			break;
+		case "harness.artifact": {
+			// An agent can publish several times on the way to what it meant. A turn shows where it ended up.
+			const card = artifactCard(event);
+			current.artifacts.get(event.artifact)?.remove();
+			current.artifacts.set(event.artifact, card);
+			append(current.log, card);
+			break;
+		}
 		case "harness.schedule":
 			append(current.log, showProposal(event, current.ready, hostOf()?.name));
 			break;
@@ -777,6 +786,7 @@ export function show(event, live) {
 			note(event.message, "info");
 			break;
 		case "harness.turn_end": {
+			current.artifacts.clear();
 			setLive("", "");
 			settlePending();
 			const { result } = current;

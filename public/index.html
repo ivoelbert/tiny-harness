@@ -68,6 +68,8 @@
 	<symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m14 7-5 5 5 5"/></symbol>
 	<symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></symbol>
 	<symbol id="i-threads" viewBox="0 0 24 24"><path d="M6 4v16M6 9h12M6 16h12"/></symbol>
+	<symbol id="i-artifact" viewBox="0 0 24 24"><path d="M3 4.5h18v15H3zM3 9.5h18M6.5 7h.01M9.5 7h.01"/></symbol>
+	<symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.75"/><path d="M3.5 12h17M12 3.5c-5 5-5 12 0 17M12 3.5c5 5 5 12 0 17"/></symbol>
 	<symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13M17 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h4"/></symbol>
 </svg>
 
@@ -95,7 +97,7 @@
 	</div>
 </main>
 
-<div id="app" hidden>
+<div id="app" data-view="session" hidden>
 	<aside id="sidebar" aria-label="Projects and sessions">
 		<div class="side-top">
 			<a class="brand" href="/" aria-label="tiny-harness, new session">
@@ -118,6 +120,10 @@
 				<svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>
 				<span>Schedules</span>
 				<span id="schedules-count" class="side-count" hidden></span>
+			</a>
+			<a id="open-artifacts" class="side-link" href="/artifacts">
+				<svg class="icon" aria-hidden="true"><use href="#i-artifact"/></svg>
+				Artifacts
 			</a>
 		</div>
 		<div id="side-invitations" role="region" aria-label="Invitations"></div>
@@ -149,7 +155,10 @@
 				<button id="parent" class="cut" hidden></button>
 				<h1 id="title">New session</h1>
 			</div>
-			<h1 id="schedules-title">Schedules</h1>
+			<div id="place" class="crumb">
+				<button id="place-parent" type="button">Artifacts</button>
+				<h1 id="place-title"></h1>
+			</div>
 			<span id="live-mark" class="morph small" hidden aria-hidden="true"></span>
 			<span class="grow"></span>
 			<button id="choose-project" class="chip" aria-haspopup="dialog" hidden></button>
@@ -159,6 +168,19 @@
 			</button>
 			<button id="share-button" type="button" class="chip" popovertarget="share-menu" aria-haspopup="menu" hidden>
 				<svg class="icon" aria-hidden="true"><use href="#i-people"/></svg><span class="cut"></span>
+			</button>
+			<button id="artifacts-filter" type="button" class="chip" popovertarget="artifacts-filter-menu" aria-haspopup="menu" hidden>
+				<svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>
+				<span id="artifacts-filter-label" class="cut">All projects</span>
+				<svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+			</button>
+			<button id="artifact-newer" type="button" class="btn btn-secondary" hidden></button>
+			<button id="artifact-version" type="button" class="chip" popovertarget="artifact-versions-menu" aria-haspopup="menu" hidden>
+				<span id="artifact-version-label"></span><svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+			</button>
+			<button id="artifact-share" type="button" class="chip" popovertarget="artifact-share-menu" aria-haspopup="menu" hidden></button>
+			<button id="artifact-more" type="button" class="icon-btn" aria-label="Artifact options" popovertarget="artifact-menu" hidden>
+				<svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>
 			</button>
 			<button id="session-menu-button" type="button" class="icon-btn" aria-label="Session options" popovertarget="session-menu" hidden>
 				<svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>
@@ -227,6 +249,42 @@
 		<div id="cal-filter-menu" class="menu" popover>
 			<p class="menu-label">Show schedules of</p>
 			<div id="cal-filter-options" role="radiogroup" aria-label="Project"></div>
+		</div>
+
+		<!-- Artifacts: every page the agents published, and the one that is open. -->
+		<section id="artifacts" aria-labelledby="place-title">
+			<div id="artifacts-note" hidden></div>
+			<div id="artifact-grid"></div>
+		</section>
+		<section id="artifact" aria-labelledby="place-title">
+			<div id="artifact-note" hidden></div>
+			<div id="artifact-page"></div>
+		</section>
+		<div id="artifacts-filter-menu" class="menu" popover>
+			<p class="menu-label">Show artifacts of</p>
+			<div id="artifacts-filter-options" role="radiogroup" aria-label="Project"></div>
+		</div>
+		<div id="artifact-versions-menu" class="menu" popover>
+			<div id="artifact-versions" role="radiogroup" aria-label="Version"></div>
+		</div>
+		<div id="artifact-share-menu" class="menu menu-wide" popover>
+			<button type="button" id="artifact-project-switch" class="menu-item" role="switch">
+				<span id="artifact-project-label" class="cut grow"></span><span class="switch"></span>
+			</button>
+			<p id="artifact-project-hint" class="menu-hint"></p>
+			<button type="button" id="artifact-public-switch" class="menu-item" role="switch">
+				<span class="cut grow">Public link</span><span class="switch"></span>
+			</button>
+			<p id="artifact-public-hint" class="menu-hint">Anyone with this link can open the page without signing in. It always shows the latest version, so what the agent publishes next appears there too.</p>
+			<div class="menu-sep"></div>
+			<button type="button" id="artifact-copy" class="menu-item"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>Copy link</button>
+			<button type="button" id="artifact-copy-public" class="menu-item"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg>Copy public link</button>
+		</div>
+		<div id="artifact-menu" class="menu" popover>
+			<button type="button" class="menu-item" data-action="session"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>Open its session</button>
+			<a id="artifact-full" class="menu-item" target="_blank" rel="noopener"><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg>Open full page</a>
+			<button type="button" class="menu-item" data-action="rename"><svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg>Rename</button>
+			<button type="button" class="menu-item danger" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete artifact</button>
 		</div>
 
 		<div id="scroll">
@@ -902,6 +960,17 @@
 		<div class="sheet-actions">
 			<button value="cancel" class="btn btn-ghost">Cancel</button>
 			<button value="ok" id="confirm-ok" class="btn btn-danger">Delete</button>
+		</div>
+	</form>
+</dialog>
+
+<dialog id="artifact-rename" class="sheet sheet-small" aria-labelledby="artifact-rename-title">
+	<form id="artifact-rename-form" class="sheet-pad" autocomplete="off">
+		<h2 id="artifact-rename-title">Rename artifact</h2>
+		<input id="artifact-name" aria-label="Title" maxlength="80" required>
+		<div class="sheet-actions">
+			<button type="button" class="btn btn-ghost" data-close>Cancel</button>
+			<button class="btn btn-primary">Rename</button>
 		</div>
 	</form>
 </dialog>

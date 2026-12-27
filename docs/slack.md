@@ -24,6 +24,8 @@ Ask for a chart in a thread and Tiny’s answer shows it as a picture. **Explore
 
 A session that posted a chart is kept, so the chart keeps working. Delete the session to end its links. Slack and browsers can hold a copy of a picture for longer.
 
+An [artifact](artifacts.md) doesn't show in Slack. Tiny gives its link, which opens for people who can open the artifact in tiny-harness. Turn on its public link to show it to anyone else.
+
 ## Who can use it
 
 **A thread is one session.** It belongs to whoever started it and runs on their plan and connections. Everyone in the project can open it in tiny-harness, unless its owner stops sharing it. When anyone else mentions @Tiny in the thread, their message goes to that same session.

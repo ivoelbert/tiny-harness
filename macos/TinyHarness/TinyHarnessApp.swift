@@ -32,7 +32,7 @@ struct TinyHarnessApp: App {
 	var body: some Scene {
 		Window("tiny-harness", id: "main") {
 			RootView()
-				.onOpenURL { app.openSessionLink($0) }
+				.onOpenURL { app.openLink($0) }
 				.environment(app)
 				.environment(shell)
 		}
@@ -75,6 +75,9 @@ struct TinyHarnessApp: App {
 					.disabled(!signedIn)
 				Button("Schedules") { app.showSchedules() }
 					.keyboardShortcut("s", modifiers: [.command, .shift])
+					.disabled(!signedIn)
+				Button("Artifacts") { app.show(.artifacts) }
+					.keyboardShortcut("a", modifiers: [.command, .shift])
 					.disabled(!signedIn)
 				Divider()
 				Picker("Appearance", selection: $shell.appearance) {

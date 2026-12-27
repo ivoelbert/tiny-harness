@@ -639,6 +639,15 @@ struct MenuRule: View {
 	var body: some View { Rectangle().fill(Th.line).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 6) }
 }
 
+// What a choice in a paper menu means, under it.
+struct MenuNote: View {
+	let text: String
+	var body: some View {
+		Text(text).font(.ui(11.5)).foregroundStyle(Th.ink3).fixedSize(horizontal: false, vertical: true)
+			.padding(.horizontal, 10).padding(.top, 2).padding(.bottom, 8)
+	}
+}
+
 // ---- The session's connections ----
 
 // Which of the usable servers the agent may use in this session.

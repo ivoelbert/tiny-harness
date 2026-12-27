@@ -31,7 +31,8 @@ const hooks = registerHooks({
 const { Accounts } = await import("../src/accounts.ts");
 const { Session } = await import("../src/session.ts");
 const { Registry } = await import("../src/registry.ts");
-const { GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress } = await import("../src/egress.ts");
+const { ArtifactsEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress } = await import("../src/egress.ts");
+const { Artifact } = await import("../src/artifacts.ts");
 const { CHECKOUT, GitEgress, GIT_HOST } = await import("../src/checkout.ts");
 const { catalogEntry } = await import("../src/catalog.ts");
 const { default: worker, Spending, Claude, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
@@ -88,7 +89,7 @@ function storage() {
 		},
 		setAlarm(at) { this.alarm = at; },
 		deleteAlarm() { delete this.alarm; },
-		deleteAll() { records.clear(); if (db.isOpen) db.close(); },
+		deleteAll() { records.clear(); if (db.isOpen) db.close(); this.deleted = true; },
 	};
 }
 
@@ -143,6 +144,7 @@ class Machine {
 		if (host === "schedules.internal") this.schedules = handler;
 		if (host === "tools.internal") this.tools = handler;
 		if (host === "threads.internal") this.threads = handler;
+		if (host === "artifacts.internal") this.artifacts = handler;
 		if (host === "mcp.internal") this.mcp = handler;
 	}
 	interceptOutboundHttps(host, handler) {
@@ -316,17 +318,26 @@ test("only an operator can run the offline Codex check, and a failed resume disc
 	assert.equal(store.kv.get("turns"), undefined);
 });
 
+// Each artifact's object, made on first use as on the platform.
+function artifactStores() {
+	const stores = new Map();
+	return { stores, getByName(id) {
+		if (!stores.has(id) || stores.get(id).ctx.storage.deleted) stores.set(id, new Artifact({ storage: storage() }, {}));
+		return stores.get(id);
+	} };
+}
+
 function family(account = "owner") {
 	const contexts = new Map(), sessions = new Map();
 	const ctx = { storage: storage(), waitUntil: (p) => { void p; } };
 	function get(id) {
-		const handlers = { GitEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress };
+		const handlers = { ArtifactsEgress, GitEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress };
 		const exports = new Proxy({}, { get: (_, name) => handlers[name] ? options => new handlers[name]({ ...options, waitUntil: ctx.waitUntil }, env) : () => ({}) });
 		if (!contexts.has(id)) contexts.set(id, { ...ctx, id, storage: storage(), container: Object.assign(new Machine(), { cli: new Machine() }), exports, blockConcurrencyWhile: (f) => f() });
 		if (!sessions.has(id)) sessions.set(id, new Session(contexts.get(id), env));
 		return sessions.get(id);
 	}
-	const env = { REGISTRY: { getByName: () => registry }, SESSION: { get, getByName: get, idFromString: String } };
+	const env = { REGISTRY: { getByName: () => registry }, SESSION: { get, getByName: get, idFromString: String }, ARTIFACT: artifactStores() };
 	env.ALLOWED_EMAILS = "me@example.org, person@example.org, a@example.org, removed@example.org";
 	const accounts = new Accounts({ storage: storage() }, env);
 	env.ACCOUNTS = { getByName: () => accounts };
@@ -1632,6 +1643,7 @@ function invitedPair() {
 	const shared = {
 		OPERATOR_KEY: crypto.randomUUID(),
 		CLAUDE: homes,
+		ARTIFACT: artifactStores(),
 		REGISTRY: { getByName: id => accounts.get(id).registry },
 		SESSION: { getByName: lookup, get: lookup, idFromString: String },
 		ALLOWED_EMAILS: "a@example.org,b@example.org",
@@ -1816,6 +1828,8 @@ test("account deletion resumes after failed shutdown and partial erasure without
 	const thread = await (await two.api(two.root, "", { name: "Check", prompt: "Review" })).json();
 	const schedule = await two.registry.scheduleSave(b, null, { ...daily, projectId: null, model: "opus", effort: "high", on: true, timezone: "UTC" });
 	const run = await two.registry.scheduleRun(schedule.id);
+	const page = await publish(two, two.root, "<p>Private page</p>");
+	const kept = await publish(one, one.root, "<p>Other page</p>");
 	const project = two.registry.saveProject(null, { name: "Private", repo: "example/first", branch: "main", accountCheckout: false, archived: false });
 	two.registry.saveProject(project.id, { ...project, repo: "example/second", archived: true });
 	const builders = ["first", "second"].map(repo => `project:${b}:${project.id}:example/${repo}:false`);
@@ -1846,7 +1860,7 @@ test("account deletion resumes after failed shutdown and partial erasure without
 	assert.equal(response.headers.get("cache-control"), "no-store");
 	const before = await response.json();
 	assert.deepEqual(before, { user: b, identities: 2, pending: false, inventory: {
-		sessions: 2, threads: 1, schedules: 1, projects: 1, logins: 4, secrets: 1, connections: 1, slackTeams: 2,
+		sessions: 2, threads: 1, schedules: 1, artifacts: 1, projects: 1, logins: 4, secrets: 1, connections: 1, slackTeams: 2,
 	} });
 	const failedStop = t.mock.method(two.get(two.root), "revoke", async () => { throw new Error("private detail"); });
 	assert.equal((await erase()).status, 503);
@@ -1867,6 +1881,8 @@ test("account deletion resumes after failed shutdown and partial erasure without
 		assert.deepEqual(two.store(id).list({ prefix: "" }), []);
 		assert.equal(two.machine(id).running, false);
 	}
+	assert.equal(shared.ARTIFACT.getByName(page.id).owner(), undefined);
+	assert.equal(shared.ARTIFACT.getByName(kept.id).owner(), a);
 	for (const home of [two.claude, codex.gemini, gemini.gemini]) {
 		assert.deepEqual(home.ctx.storage.kv.list({ prefix: "" }), []);
 		assert.equal(home.ctx.container.running, false);
@@ -6349,6 +6365,247 @@ test("an agent in a shared session sees only shared schedules, and can propose o
 	const { id: schedule, proposal } = one.registry.schedules().find(s => s.proposal);
 	assert.equal((await ana(`schedules/${schedule}/start`, { proposal: proposal.id, shared: false })).status, 200);
 	assert.equal(one.registry.schedules().find(s => s.id === schedule).settings.shared, false);
+});
+
+// What `tiny artifacts publish` sends: the page, then a JPEG of it.
+const JPEG = Buffer.from([255, 216, 255, 224, 1, 2, 3, 255, 217]);
+async function publishing(f, session, html, { id = "", title = id ? undefined : "Report", preview = JPEG, size = Buffer.byteLength(html) } = {}) {
+	const sent = Buffer.concat([Buffer.from(html), preview]);
+	const query = new URLSearchParams({ page: String(size), ...(title !== undefined && { title }) });
+	return f.machine(session).artifacts.fetch(new Request(`http://artifacts.internal/${id}?${query}`, { method: "POST", body: sent, headers: { "content-length": String(sent.length) } }));
+}
+async function publish(f, session, html, options?) {
+	const response = await publishing(f, session, html, options);
+	const result = await response.json();
+	assert.ok(response.ok, result.error);
+	return result;
+}
+
+// Two accounts with a session of Ana's in their project that has run once, so its gateways are connected.
+async function gallery() {
+	const t = await team();
+	await t.join();
+	const begin = async (as = t.ana, f = t.one) => {
+		const id = await t.start(as);
+		await as(`sessions/${id}/messages`, { text: "Make a page", model: "opus", effort: "high" });
+		await f.finish(id, result("Done"));
+		return id;
+	};
+	const text = async (as, path) => {
+		const response = await as(`artifacts/${path}`);
+		return response.ok ? response.text() : response.status;
+	};
+	return { ...t, begin, text, session: await begin() };
+}
+
+test("publishing again keeps an artifact's link, shows the latest version and leaves a card for each", async () => {
+	const { one, ana, session, text } = await gallery();
+	const first = await publish(one, session, "<!doctype html><title>One</title>", { title: "Launch  report" });
+	assert.deepEqual([first.title, first.version, first.link, first["open to"]], ["Launch report", 1, `https://h.example/a/${first.id}`, "the user only"]);
+	const second = await publish(one, session, "<!doctype html><title>Two é</title>", { id: first.id });
+	assert.deepEqual([second.id, second.title, second.version], [first.id, "Launch report", 2]);
+	assert.deepEqual(one.events(session).filter(e => e.type === "harness.artifact").map(({ artifact, version, title }) => [artifact, version, title]),
+		[[first.id, 1, "Launch report"], [first.id, 2, "Launch report"]]);
+
+	const [listed] = await body(ana("artifacts"));
+	assert.deepEqual([listed.id, listed.version, listed.session, listed.url, listed.publicUrl, listed.link], [first.id, 2, session, first.link, null, undefined]);
+	const response = await ana(`artifacts/${first.id}/page`);
+	assert.match(await response.text(), /^<!doctype html><meta http-equiv="Content-Security-Policy"[^]*<title>Two é<\/title>$/);
+	// The page never runs as this site, whoever wrote it.
+	assert.match(response.headers.get("content-security-policy"), /connect-src data: blob:;.*frame-ancestors 'self'; sandbox allow-scripts/);
+	assert.doesNotMatch(response.headers.get("content-security-policy"), /allow-same-origin|allow-top-navigation/);
+	assert.equal(response.headers.get("cache-control"), "private, no-store");
+	assert.match(await text(ana, `${first.id}/page?version=1`), /One/);
+	assert.deepEqual([await text(ana, `${first.id}/page?version=3`), await text(ana, `${first.id}/page?version=x`), await text(ana, `${crypto.randomUUID()}/page`)], [404, 404, 404]);
+	assert.deepEqual(Buffer.from(await (await ana(`artifacts/${first.id}/preview`)).arrayBuffer()), JPEG);
+	assert.deepEqual((await body(ana(`artifacts/${first.id}`))).versions.map(v => v.version), [2, 1]);
+	// Its source comes back without what the harness adds, for a later session to edit.
+	const source = await one.machine(session).artifacts.fetch(new Request(`http://artifacts.internal/${first.id}`));
+	assert.equal(await source.text(), "<!doctype html><title>Two é</title>");
+});
+
+test("the gateway refuses pages it cannot keep and leaves nothing behind", async () => {
+	const { one, session, shared } = await gallery();
+	const refused = async (html, options?) => {
+		const response = await publishing(one, session, html, options);
+		return [response.status, (await response.json()).error];
+	};
+	assert.match((await refused("x".repeat((8 << 20) + 1)))[1], /up to 8 MiB/);
+	assert.equal((await refused("<p>", { title: "a".repeat(81) }))[0], 400);
+	assert.equal((await refused("<p>", { title: "" }))[0], 400);
+	assert.equal((await refused("<p>", { preview: Buffer.from("<svg>") }))[0], 400);
+	assert.equal((await refused("<p>", { preview: Buffer.concat([JPEG, Buffer.alloc(500_000)]) }))[0], 413);
+	assert.match((await refused(Buffer.from([60, 112, 62, 255])))[1], /UTF-8/);
+	await publish(one, session, "<p>");
+	assert.equal((await refused("<p>", { id: crypto.randomUUID() }))[0], 409);
+	const [kept] = one.registry.artifacts();
+	assert.equal(one.registry.artifacts().length, 1);
+	// The person deletes the artifact while its next version is on the way.
+	const reserve = one.registry.artifactReserve.bind(one.registry);
+	one.registry.artifactReserve = async (...args) => {
+		const reserved = await reserve(...args);
+		await one.registry.artifactRemove(kept.id);
+		return reserved;
+	};
+	assert.deepEqual(await refused("<p>late</p>", { id: kept.id }), [409, "This artifact is no longer available."]);
+	one.registry.artifactReserve = reserve;
+	assert.equal(shared.ARTIFACT.getByName(kept.id).owner(), undefined);
+	// Storage that fails leaves a row without a version, which nobody sees and the next hour's publishing clears.
+	const save = Artifact.prototype.save;
+	Artifact.prototype.save = () => { throw new Error("offline"); };
+	await assert.rejects(publishing(one, session, "<p>"));
+	Artifact.prototype.save = save;
+	assert.deepEqual(one.registry.artifacts(), []);
+	const rows = () => one.registry.sql.exec("SELECT id FROM artifacts").toArray().length;
+	assert.equal(rows(), 1);
+	one.registry.sql.exec("UPDATE artifacts SET created_at = 1");
+	await publish(one, session, "<p>");
+	assert.equal(rows(), 1);
+});
+
+test("an artifact is open to its owner, then to the people of its shared session or its project, and never less than its session", async () => {
+	const { a, one, ana, ben, project, session, share, text, begin } = await gallery();
+	const { id } = await publish(one, session, "<p>Draft</p>");
+	await publish(one, session, "<p>Final</p>", { id });
+	const theirs = async () => [await text(ben, `${id}/page`), (await body(ben("artifacts?shared=1"))).length];
+	assert.deepEqual(await theirs(), [404, 0]);
+	const change = async (as, data) => (await as(`artifacts/${id}`, data, "PATCH")).status;
+	assert.equal(await change(ben, { shared: true }), 404);
+
+	// Shared by itself, its latest version is open and neither its session nor its drafts are.
+	assert.equal(await change(ana, { shared: true }), 200);
+	const [listed] = await body(ben("artifacts?shared=1"));
+	assert.deepEqual([listed.owner, listed.session, listed.shared, listed.withSession], [{ id: a, name: "Ana" }, null, true, false]);
+	assert.match(await text(ben, `${id}/page`), /Final/);
+	assert.equal(await text(ben, `${id}/page?version=1`), 404);
+	assert.equal(await text(ben, `${id}/preview?version=1`), 404);
+	assert.deepEqual((await body(ben(`artifacts/${id}`))).versions.map(v => v.version), [2]);
+	for (const [data, method] of [[{ title: "Mine" }, "PATCH"], [{ public: true }, "PATCH"], [undefined, "DELETE"]]) assert.equal((await ben(`artifacts/${id}`, data, method)).status, 403);
+	assert.deepEqual(await body(ben("artifacts")), []);
+	await change(ana, { shared: false });
+	assert.deepEqual(await theirs(), [404, 0]);
+
+	// A shared session shares what it published, drafts included, until it is private again.
+	await share(session);
+	assert.equal((await body(ben("artifacts?shared=1")))[0].session, session);
+	assert.match(await text(ben, `${id}/page?version=1`), /Draft/);
+	await share(session, false);
+	assert.deepEqual(await theirs(), [404, 0]);
+
+	// Deleting the session keeps the page, and whoever could open it still can.
+	await share(session);
+	await ana(`sessions/${session}`, undefined, "DELETE");
+	assert.match(await text(ben, `${id}/page`), /Final/);
+	assert.equal(await text(ben, `${id}/page?version=1`), 404);
+	assert.equal((await body(ana("artifacts")))[0].session, null);
+	assert.match(await text(ana, `${id}/page?version=1`), /Draft/);
+
+	// It moves with its session, and is private in the new place.
+	const other = one.registry.saveProject(null, { name: "Other", repo: "", branch: "main", archived: false, accountCheckout: false });
+	const second = await begin();
+	const moved = await publish(one, second, "<p>Moves</p>");
+	await ana(`artifacts/${moved.id}`, { shared: true }, "PATCH");
+	assert.match(await text(ben, `${moved.id}/page`), /Moves/);
+	await ana(`sessions/${second}`, { projectId: other.id }, "PATCH");
+	assert.equal(await text(ben, `${moved.id}/page`), 404);
+	const row = (await body(ana("artifacts"))).find(entry => entry.id === moved.id);
+	assert.deepEqual([row.projectId, row.shared], [other.id, false]);
+
+	await ana(`projects/${project.id}/members/${(await body(ana("projects"))).find(p => p.id === project.id).members[0].id}`, undefined, "DELETE");
+	assert.deepEqual(await theirs(), [404, 0]);
+});
+
+test("only the owner can open an artifact to the public, and a link they turn off never works again", async () => {
+	const { one, ana, session } = await gallery();
+	const { id } = await publish(one, session, "<!doctype html><p>One</p>", { title: 'A "big" <launch>' });
+	const open = url => worker.fetch(new Request(url), one.env, {});
+	const change = async (on) => (await body(ana(`artifacts/${id}`, { public: on }, "PATCH"))).publicUrl;
+	const link = await change(true);
+	assert.match(link, /^https:\/\/h\.example\/pub\/[\w-]{64}$/);
+	assert.equal(await change(true), link);
+	const page = await open(link), html = await page.text();
+	assert.match(html, /One/);
+	assert.match(html, /og:title" content="A &#34;big&#34; &#60;launch&#62;"/);
+	assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'none'; sandbox allow-scripts/);
+	assert.match(page.headers.get("x-robots-tag"), /noindex/);
+	assert.equal((await open(link + ".jpg")).headers.get("content-type"), "image/jpeg");
+	// The agent learns that its next version is public at once, and has no way to change who can open it.
+	const next = await publish(one, session, "<p>Two</p>", { id });
+	assert.equal(next["open to"], "anyone with its public link");
+	assert.match(next.note, /anyone with that link can already see this version/);
+	assert.match(await (await open(link)).text(), /Two/);
+	for (const method of ["PATCH", "DELETE", "PUT"]) {
+		const tried = await one.machine(session).artifacts.fetch(new Request(`http://artifacts.internal/${id}`, { method, body: method === "DELETE" ? undefined : '{"public":false}' }));
+		assert.equal(tried.status, 404, method);
+	}
+	const made = link.slice(0, -1) + (link.endsWith("A") ? "B" : "A");
+	const count = one.env.ARTIFACT.stores.size;
+	assert.equal((await open(made)).status, 404);
+	assert.equal(one.env.ARTIFACT.stores.size, count);
+
+	assert.equal(await change(false), null);
+	assert.equal((await open(link)).status, 404);
+	assert.equal((await open(link + ".jpg")).status, 404);
+	const renewed = await change(true);
+	assert.notEqual(renewed, link);
+	assert.equal((await open(link)).status, 404);
+	// It ends with access to the account, and with the artifact.
+	one.registry.ctx.storage.kv.put("revoked", "done");
+	assert.equal((await open(renewed)).status, 404);
+	one.registry.ctx.storage.kv.delete("revoked");
+	assert.equal((await open(renewed)).status, 200);
+	assert.equal((await ana(`artifacts/${id}`, undefined, "DELETE")).status, 200);
+	assert.equal((await open(renewed)).status, 404);
+	assert.deepEqual(await body(ana("artifacts")), []);
+});
+
+test("a session updates its project's artifacts, and one others can direct leaves private ones alone", async () => {
+	const { one, two, ana, ben, share, session, begin } = await gallery();
+	const { id } = await publish(one, session, "<p>Weekly</p>");
+	const next = await begin();
+	const listed = async (f, caller) => (await (await f.machine(caller).artifacts.fetch(new Request("http://artifacts.internal/"))).json()).artifacts;
+	const status = async (f, caller, artifact = id) => (await publishing(f, caller, "<p>Next</p>", { id: artifact })).status;
+	assert.deepEqual((await listed(one, next)).map(a => [a.id, a["can update"]]), [[id, true]]);
+	assert.equal(await status(one, next), 200);
+	assert.equal((await body(ana("artifacts")))[0].session, next);
+
+	// A shared session is directed by others, so a private artifact is neither listed, readable nor theirs to change.
+	const open = await begin();
+	await share(open);
+	assert.deepEqual(await listed(one, open), []);
+	assert.equal(await status(one, open), 409);
+	assert.equal((await one.machine(open).artifacts.fetch(new Request(`http://artifacts.internal/${id}`))).status, 404);
+	await ana(`artifacts/${id}`, { shared: true }, "PATCH");
+	assert.equal(await status(one, open), 200);
+
+	// Ben's agent reads what the project shares and can't change it.
+	const mine = await begin(ben, two);
+	assert.deepEqual((await listed(two, mine)).map(a => [a.id, a.owner, a["can update"]]), [[id, "Ana", false]]);
+	assert.equal((await two.machine(mine).artifacts.fetch(new Request(`http://artifacts.internal/${id}`))).status, 200);
+	assert.equal(await status(two, mine), 409);
+
+	// Everyone who could open the last version can open one a private session adds.
+	await ana(`artifacts/${id}`, { shared: false }, "PATCH");
+	assert.equal((await ben(`artifacts/${id}`)).status, 200);
+	assert.equal(await status(one, next), 200);
+	assert.equal((await ben(`artifacts/${id}`)).status, 200);
+	assert.equal((await body(ben(`artifacts/${id}`))).session, null);
+
+	// Slack participants direct a linked session, so it updates only what it published.
+	one.registry.touch(next, { slackThread: "https://slack.example/t" });
+	const own = await publish(one, open, "<p>Other</p>", { title: "Other" });
+	assert.equal(await status(one, next, own.id), 409);
+	assert.equal(await status(one, next), 200);
+});
+
+test("an artifact keeps its newest 30 versions", async () => {
+	const { one, ana, session, text } = await gallery();
+	const { id } = await publish(one, session, "<p>1</p>");
+	for (let i = 2; i <= 32; i++) await publish(one, session, `<p>${i}</p>`, { id });
+	const { version, versions } = await body(ana(`artifacts/${id}`));
+	assert.deepEqual([version, versions.length, versions.at(-1).version], [32, 30, 3]);
+	assert.equal(await text(ana, `${id}/page?version=2`), 404);
+	assert.equal(one.env.ARTIFACT.getByName(id).sql.exec("SELECT COUNT(DISTINCT content) AS n FROM parts").one().n, 30);
 });
 
 const dots = registry => registry.list().filter(s => s.unread).map(s => s.id);

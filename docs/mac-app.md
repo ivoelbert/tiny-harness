@@ -68,7 +68,7 @@ The composer's placeholder stands on the line the typed text takes: both center 
 A person can do everything without the pointer. These hold in every state:
 
 - ⌘N starts a new session with the keyboard in the composer. Return sends, and Shift-Return starts a new line. ⌘. stops a turn.
-- ⌘K finds. ⌘[ and ⌘] go back and forward. ⇧⌘P shows projects, and ⇧⌘S shows schedules.
+- ⌘K finds. ⌘[ and ⌘] go back and forward. ⇧⌘P shows projects, ⇧⌘S shows schedules, and ⇧⌘A shows artifacts.
 - In the sidebar, the arrows walk the sessions and open each one passed, and Return goes on to write in the one selected.
 - A sheet that has a field opens with the keyboard in it. Return confirms, and Esc closes.
 
@@ -113,7 +113,7 @@ The iPhone app draws the line in the same place, with the same files: every plac
 
 | Part | What it is | What follows from that |
 |---|---|---|
-| The list of sessions | The first screen, the system's grouped `List` | It is the Mac's sidebar, with New Session in the bar: Projects and Schedules, then each project's sessions, runs and Slack threads included, with their threads folded under them, then Archived, collapsed. Find is the system's search field. Pulling down refreshes, a long press offers a session's actions, and a swipe offers Archive or, in Archived, Restore and Delete. |
+| The list of sessions | The first screen, the system's grouped `List` | It is the Mac's sidebar, with New Session in the bar: Projects, Schedules and Artifacts, then each project's sessions, runs and Slack threads included, with their threads folded under them, then Archived, collapsed. Find is the system's search field. Pulling down refreshes, a long press offers a session's actions, and a swipe offers Archive or, in Archived, Restore and Delete. |
 | Places | Screens pushed on a `NavigationStack` | A session, the calendar, the projects, and one project. The bar's back button and the swipe from the edge are the system's. The bar's title is the name of what the screen shows, and the subtitle is where that is. |
 | Sheets | The system's sheet over a grouped `Form` | The bar holds Cancel and the confirming button, and a third button such as Delete is in the bar at the foot. The heading opens the form, where a long name wraps whole. |
 | Alerts | The system's alert | Every question and every failure, as on the Mac. Renaming a session asks for the name in one. |

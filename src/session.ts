@@ -7,7 +7,7 @@ import { DurableObject } from "cloudflare:workers";
 import { capabilities, connectionTarget, type ConnectionRequest, type Target } from "./connect";
 import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
 import { history, indexConversation, match } from "./conversations";
-import { GITHUB_HOSTS, MAC_HOST, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST, TOOLS_HOST } from "./egress";
+import { ARTIFACTS_HOST, GITHUB_HOSTS, MAC_HOST, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST, TOOLS_HOST } from "./egress";
 import { LineReader, shellCall, shellResult, turnOutput, type Line } from "./events";
 import { Media, references, turnBytes } from "./media";
 import { MCP_HOST } from "./mcp";
@@ -906,6 +906,11 @@ export class Session extends DurableObject<Env> {
 	// The person started or dismissed a proposal, so its card says so on every device.
 	async recordScheduleAnswer(proposal: string, started: boolean): Promise<void> {
 		if (this.owner()) this.append({ type: "harness.schedule_answer", proposal, started });
+	}
+
+	// The page itself is kept outside the session (artifacts.ts). The log only says when a version came out.
+	async recordArtifact(artifact: { artifact: string; version: number; title: string }): Promise<void> {
+		this.append({ type: "harness.artifact", ...artifact });
 	}
 
 	// Called by the threads gateway when the agent starts a thread, writes to one again, or deletes one, so the
@@ -2015,6 +2020,7 @@ export class Session extends DurableObject<Env> {
 		await this.container.interceptOutboundHttp(SECRETS_HOST, this.ctx.exports.SecretsEgress({ props }));
 		await this.container.interceptOutboundHttp(TOOLS_HOST, this.ctx.exports.ToolsEgress({ props }));
 		await this.container.interceptOutboundHttp(SCHEDULES_HOST, this.ctx.exports.SchedulesEgress({ props }));
+		await this.container.interceptOutboundHttp(ARTIFACTS_HOST, this.ctx.exports.ArtifactsEgress({ props }));
 		await this.container.interceptOutboundHttp(THREADS_HOST, this.ctx.exports.ThreadsEgress({ props }));
 		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props }));
 		// The project's read-only origin also works after a session snapshot is restored.
