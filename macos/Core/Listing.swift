@@ -7,26 +7,38 @@ struct Family: Identifiable {
 	let session: SessionRow
 	let threads: [SessionRow]
 	var id: String { session.id }
-	// A session is at work while any thread of it is, so a folded session still says so.
-	var busy: Bool { session.running || threads.contains { $0.running } }
+	// Folded, a session speaks for its threads too, and first for what the person can read. Unfolded, every row speaks
+	// for itself.
+	func work(folded: Bool) -> SessionRow.Work? {
+		guard folded else { return session.work }
+		let all = ([session] + threads).compactMap(\.work)
+		return all.contains(.unread) ? .unread : all.first
+	}
 }
 
 struct SessionGroup: Identifiable {
 	let project: Project?
 	let families: [Family]
+	// The sessions nobody wrote in for a week, with nothing new in them, which the list folds into one row.
+	var older: [Family] = []
 	var id: String { project?.id ?? "" }
 }
 
 extension AppModel {
 	// Keep directory order and file sessions by creation so activity never moves a row or its whole project.
 	// A session of an archived project stays out unless it or a thread of it is on show.
-	var listing: (groups: [SessionGroup], archived: [Family]) {
+	var listing: (groups: [SessionGroup], archived: [Family]) { listing(without: []) }
+
+	// `without` leaves out rows that wait for the pointer to leave the Mac's list.
+	func listing(without waiting: Set<String>) -> (groups: [SessionGroup], archived: [Family]) {
 		var families: [String: [Family]] = [:]
+		var older: [String: [Family]] = [:]
+		let quiet = Date().timeIntervalSince1970 * 1000 - 7 * 86_400_000
 		var archived: [Family] = []
 		let listed = Set(sessions.map(\.id))
 		var threads: [String: [SessionRow]] = [:]
 		var roots: [SessionRow] = []
-		for session in sessions {
+		for session in sessions where !waiting.contains(session.id) {
 			// A thread with its own deadline stands alone even if its session is also archived.
 			if session.deleteAt == nil, let parent = session.parentId, listed.contains(parent) {
 				threads[parent, default: []].append(session)
@@ -39,13 +51,35 @@ extension AppModel {
 			if session.deleteAt != nil { archived.append(family); continue }
 			let project = projects.first { $0.id == session.projectId }
 			if project?.archived == true && session.id != shown && !under.contains(where: { $0.id == shown }) { continue }
-			families[project?.id ?? "", default: []].append(family)
+			// Opening a row never files it anew, so it stays under the pointer that chose it.
+			if ([session] + under).allSatisfy({ $0.work == nil && $0.updatedAt < quiet && !justRead.contains($0.id) }) {
+				older[project?.id ?? "", default: []].append(family)
+			} else { families[project?.id ?? "", default: []].append(family) }
 		}
-		var groups = projects.compactMap { project in
-			families[project.id].map { SessionGroup(project: project, families: $0) }
+		let groups = (projects + [nil]).compactMap { (project: Project?) -> SessionGroup? in
+			let id = project?.id ?? ""
+			guard families[id] != nil || older[id] != nil else { return nil }
+			return SessionGroup(project: project, families: families[id] ?? [], older: older[id] ?? [])
 		}
-		if let unfiled = families[""] { groups.append(SessionGroup(project: nil, families: unfiled)) }
 		return (groups, archived.sorted { $0.session.deleteAt! > $1.session.deleteAt! })
+	}
+
+	// Whether a project's older sessions show. The one that is open always does.
+	func showsOlder(_ group: SessionGroup) -> Bool {
+		openOlder.contains(group.id) || group.older.contains { family in family.id == shown || family.threads.contains { $0.id == shown } }
+	}
+
+	// The unread rows out of sight on either side of the ones on screen, the nearest first. Rows keep their places, so
+	// the list says how many there are at the edge they lie beyond.
+	func unread(beyond visible: Set<String>, in groups: [SessionGroup]) -> (above: [String], below: [String]) {
+		var rows: [(id: String, unread: Bool)] = []
+		for family in groups.flatMap({ $0.families + (showsOlder($0) ? $0.older : []) }) {
+			let folded = isFolded(family)
+			rows.append((family.id, family.work(folded: !family.threads.isEmpty && folded) == .unread))
+			if !folded { rows += family.threads.map { ($0.id, $0.work == .unread) } }
+		}
+		guard let first = rows.firstIndex(where: { visible.contains($0.id) }), let last = rows.lastIndex(where: { visible.contains($0.id) }) else { return ([], []) }
+		return (rows[..<first].filter(\.unread).map(\.id).reversed(), rows[(last + 1)...].filter(\.unread).map(\.id))
 	}
 
 	func sessions(in project: Project) -> [SessionRow] {

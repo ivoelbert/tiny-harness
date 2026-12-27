@@ -23,12 +23,16 @@ import { seal, unseal } from "./vault";
 // archives it: until then it goes when its schedule does, and only the schedule's newest runs are kept.
 // `parentId` names the session whose agent started this one as a thread. A thread is filed under that session.
 // `shared` lets the project's members read a session, write in it and fork it. Threads follow their session.
+// `unread` and `muted` are what the person asking has done with it, and nobody else's list shows them (see marked()).
+// `answeredAt` is when work they asked for last ended. It only travels between registries.
 // Slack sessions stay writable while ephemeral. Keeping one removes its deadline, not its thread link.
-export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean; parentId: string | null; deleteAt?: number; ephemeralUntil?: number; slackThread?: string; shared?: true };
+export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean; parentId: string | null; deleteAt?: number; ephemeralUntil?: number; slackThread?: string; shared?: true; unread?: true; muted?: true; answeredAt?: number };
+// How a turn ended, and who was waiting for it: people's IDs, with "" for the account that owns the session.
+export type Outcome = { ok: boolean; stopped: boolean; archive?: boolean; asked?: string[]; at?: number };
 export type Profile = { name: string; email: string; provider: Identity["provider"]; avatar: string | null };
 type PlanState = { state: string; connectedAt: number; expiresAt?: number } | null;
 
-type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number; parent_id: string | null; delete_at: number | null; ephemeral_until: number | null; slack_thread: string | null; shared: number };
+type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number; parent_id: string | null; delete_at: number | null; ephemeral_until: number | null; slack_thread: string | null; shared: number; answered?: number | null };
 type McpRow = { requires_oauth: number; name: string; title: string | null; url: string; header_names: string; tools: string | null };
 // `app` and `scope` are set for a built-in server. Every method that may use the deployment's OAuth apps
 // takes them from its caller as `apps`; see appsOf() for why the Registry does not read them itself.
@@ -75,7 +79,7 @@ const shown = (settings: ScheduleSettings): Shown => ({ ...settings, when: descr
 const info = (row: Row): SessionInfo => ({
 	id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at, projectId: row.project_id, running: Boolean(row.running),
 	deleteAt: row.delete_at ?? undefined,
-	ephemeralUntil: row.ephemeral_until ?? undefined, slackThread: row.slack_thread ?? undefined, ...(row.shared && { shared: true as const }),
+	ephemeralUntil: row.ephemeral_until ?? undefined, slackThread: row.slack_thread ?? undefined, ...(row.shared && { shared: true as const }), ...(row.answered && { answeredAt: row.answered }),
 	scheduleId: row.schedule_id, run: Boolean(row.run), parentId: row.parent_id, ...(row.preferences && JSON.parse(row.preferences)),
 });
 
@@ -119,6 +123,11 @@ export class Registry extends DurableObject<Env> {
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS handoffs (
 			thread TEXT REFERENCES sessions(id) ON DELETE CASCADE, to_parent INTEGER, data BLOB NOT NULL, PRIMARY KEY(thread, to_parent)
 		)`);
+		// When the work each person asked for last ended. `person` is a member of the project, or "" for this account.
+		this.sql.exec("CREATE TABLE IF NOT EXISTS answers (session TEXT REFERENCES sessions(id) ON DELETE CASCADE, person TEXT, at INTEGER NOT NULL, PRIMARY KEY(session, person))");
+		// What this person read and muted, by the ID of a session, theirs or a coworker's, or of a schedule they muted.
+		// `unread` is a dot they put back themselves. Without a row, a session is read and not muted.
+		this.sql.exec("CREATE TABLE IF NOT EXISTS marks (id TEXT PRIMARY KEY, read_at INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0, muted INTEGER NOT NULL DEFAULT 0)");
 		// `settings` and `proposal` are ScheduleSettings as JSON. `next` is the next run the alarm starts.
 		this.sql.exec("CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, settings TEXT, proposal TEXT, next INTEGER, created_at INTEGER NOT NULL)");
 		// What happened at each run. `at` is when it was due, and `session_id` the session it ran in.
@@ -705,13 +714,14 @@ export class Registry extends DurableObject<Env> {
 		await this.publishProject(user, project.id, true);
 	}
 
-	// Sessions here that `projects` share, for the other members. Threads follow their session.
-	sharedIn(projects: string[], { id, before, limit = 500 }: { id?: string; before?: { at: number; id: string }; limit?: number } = {}): SessionInfo[] {
+	// Sessions here that `projects` share, for the other members. Threads follow their session. `person` is who asks.
+	sharedIn(projects: string[], { id, person, before, limit = 500 }: { id?: string; person?: string; before?: { at: number; id: string }; limit?: number } = {}): SessionInfo[] {
 		if (this.ctx.storage.kv.get("erased")) return [];
-		return this.sql.exec<Row>(`SELECT s.* FROM sessions s JOIN sessions root ON root.id = COALESCE(s.parent_id, s.id)
+		return this.sql.exec<Row>(`SELECT s.*, (SELECT at FROM answers WHERE session = s.id AND person = ?) AS answered
+			FROM sessions s JOIN sessions root ON root.id = COALESCE(s.parent_id, s.id)
 			WHERE root.shared = 1 AND s.project_id IN (SELECT value FROM json_each(?)) AND s.delete_at IS NULL AND root.delete_at IS NULL
 			AND (? IS NULL OR s.id = ?) AND (s.updated_at, s.id) < (?, ?) ORDER BY s.updated_at DESC, s.id DESC LIMIT ?`,
-			JSON.stringify(projects), id ?? null, id ?? null, before?.at ?? Number.MAX_SAFE_INTEGER, before?.id ?? "", limit).toArray().map(info);
+			person ?? null, JSON.stringify(projects), id ?? null, id ?? null, before?.at ?? Number.MAX_SAFE_INTEGER, before?.id ?? "", limit).toArray().map(info);
 	}
 
 	async share(id: string, shared: boolean): Promise<{ shared: boolean } | { error: string }> {
@@ -912,7 +922,37 @@ export class Registry extends DurableObject<Env> {
 
 	list(): SessionInfo[] {
 		if (this.ctx.storage.kv.get("erased")) return [];
-		return this.sql.exec<Row>("SELECT * FROM sessions ORDER BY updated_at DESC").toArray().map(info);
+		return this.marked(this.sql.exec<Row>(`SELECT *, (SELECT at FROM answers WHERE session = id AND person = '') AS answered
+			FROM sessions ORDER BY updated_at DESC`).toArray().map(info));
+	}
+
+	// Puts what this person read and muted on a list of sessions, their own or shared with them. Work they asked for
+	// that ended since they last looked is unread. Muting a schedule covers its runs until the person writes in one.
+	marked<T extends SessionInfo & { owner?: Person }>(sessions: T[]): T[] {
+		const marks = new Map(this.sql.exec<{ id: string; read_at: number; unread: number; muted: number }>("SELECT * FROM marks").toArray().map(mark => [mark.id, mark]));
+		const archived = new Set(sessions.filter(session => session.deleteAt).map(session => session.id));
+		return sessions.map(({ answeredAt = 0, ...session }) => {
+			const mark = marks.get(session.id);
+			const muted = !!(mark?.muted || (session.run && !session.owner && marks.get(session.scheduleId!)?.muted));
+			const unread = !muted && !archived.has(session.id) && !archived.has(session.parentId!) && (!!mark?.unread || answeredAt > (mark?.read_at ?? 0));
+			return { ...session, ...(unread && { unread }), ...(muted && { muted }) } as T;
+		});
+	}
+
+	// The person read a session, put its dot back, or muted it. Either way of muting settles what came before, so
+	// nothing missed in the meantime returns.
+	mark(id: string, change: { unread: boolean } | { muted: boolean }): void {
+		const row = this.sessionRow(id);
+		const schedule = "muted" in change && row?.run ? row.schedule_id : null;
+		const read = (session: string) => this.sql.exec("INSERT INTO marks (id, read_at) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET read_at = excluded.read_at, unread = 0", session, Date.now());
+		if ("unread" in change && change.unread) {
+			this.sql.exec("INSERT INTO marks (id, unread) VALUES (?, 1) ON CONFLICT(id) DO UPDATE SET unread = 1", id);
+			return;
+		}
+		read(id);
+		if ("unread" in change) return;
+		if (schedule) for (const run of this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE schedule_id = ? AND run = 1", schedule).toArray()) read(run.id);
+		this.sql.exec("INSERT INTO marks (id, muted) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET muted = excluded.muted", schedule ?? id, Number(change.muted));
 	}
 
 	// What a session's agent can read. A private session reads what its owner can: every session of this account,
@@ -1035,15 +1075,26 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	// A session says when a turn starts and ends. The end of a run's first turn is how the run went.
-	async setRunning(id: string, running: boolean, outcome?: { ok: boolean; stopped: boolean; archive?: boolean }): Promise<void> {
+	async setRunning(id: string, running: boolean, outcome?: Outcome): Promise<void> {
 		const [row] = this.sql.exec<{ parent_id: string | null }>("UPDATE sessions SET running = ? WHERE id = ? RETURNING parent_id", Number(running), id).toArray();
 		if (running) return;
 		// A long turn, including work in a child thread, gets a full week once the family goes idle.
 		this.sql.exec("UPDATE sessions SET ephemeral_until = ? WHERE id = ? AND ephemeral_until IS NOT NULL", Date.now() + RETENTION_MS, row?.parent_id ?? id);
 		if (row?.parent_id) this.ctx.waitUntil(this.env.SESSION.getByName(row.parent_id).threadChanged(id));
+		if (outcome && !outcome.stopped) this.answered(id, row?.parent_id, outcome);
 		const state: RunState = outcome?.stopped ? "stopped" : outcome?.ok ? "done" : "failed";
 		this.sql.exec("UPDATE runs SET state = ?, ended_at = ? WHERE session_id = ? AND state = 'running'", state, Date.now(), id);
 		if (outcome?.archive && state === "done") await this.archive(id, true);
+	}
+
+	// Whoever asked for the work has something to read. Nobody did when a session's agent set a thread to work: the
+	// thread reports to that session. If it is no longer waiting, the last thread to end is news in the session itself.
+	private answered(id: string, parent: string | null | undefined, { asked = [], at = Date.now() }: Outcome) {
+		const answer = (session: string, person: string) => this.sql.exec("INSERT INTO answers VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET at = MAX(at, excluded.at)", session, person, at);
+		if (!this.sessionRow(id)) return;
+		for (const person of asked) answer(id, person);
+		if (!asked.length && parent && this.sql.exec(`SELECT 1 FROM sessions WHERE id = ? AND running = 0 AND slack_thread IS NULL
+			AND NOT EXISTS (SELECT 1 FROM sessions WHERE parent_id = ? AND running = 1)`, parent, parent).toArray().length) answer(parent, "");
 	}
 
 	// An older session may have no saved choices. Only a missing row means this isn't our session.
@@ -1112,6 +1163,7 @@ export class Registry extends DurableObject<Env> {
 		}
 		for (const [key] of this.ctx.storage.kv.list({ prefix: `secret-request:${id}:` })) this.ctx.storage.kv.delete(key);
 		this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
+		this.sql.exec("DELETE FROM marks WHERE id = ?", id);
 		this.sql.exec("UPDATE runs SET state = 'stopped', ended_at = ? WHERE session_id = ? AND state = 'running'", Date.now(), id);
 	}
 
@@ -1332,6 +1384,7 @@ export class Registry extends DurableObject<Env> {
 		const sessions = this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE schedule_id = ? AND run = 1", id).toArray();
 		this.sql.exec("DELETE FROM schedules WHERE id = ?", id);
 		this.sql.exec("DELETE FROM runs WHERE schedule_id = ?", id);
+		this.sql.exec("DELETE FROM marks WHERE id = ?", id);
 		await this.arm();
 		await Promise.all(sessions.map((session) => this.erase(session.id)));
 	}

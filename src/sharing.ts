@@ -62,7 +62,7 @@ export async function waitingInvites(env: Env, user: string, projects: Project[]
 // Other people's shared sessions and their threads, the most recently used first.
 export async function sharedSessions(env: Env, user: string, filter: { projects?: string[]; id?: string; before?: { at: number; id: string }; limit?: number } = {}): Promise<SharedSession[]> {
 	const lists = await Promise.all((await circle(env, user, filter.projects)).map(async ({ projects, ...owner }) =>
-		(await env.REGISTRY.getByName(owner.id).sharedIn(projects, filter)).map(session => ({ ...session, owner }))));
+		(await env.REGISTRY.getByName(owner.id).sharedIn(projects, { ...filter, person: user })).map(session => ({ ...session, owner }))));
 	return lists.flat().sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
 }
 

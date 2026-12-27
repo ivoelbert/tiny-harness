@@ -168,6 +168,15 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 	var shared: Bool
 	// Whose it is, when a coworker shared it. The person's own sessions name nobody.
 	let owner: Person?
+	// What this person did with it, which nobody else sees: work they asked for ended and they have not read it, or they
+	// keep it quiet. A muted session is never unread (marked() in src/registry.ts).
+	var unread: Bool
+	var muted: Bool
+	// What the one mark at the start of its row says. A new turn covers an answer nobody read until it ends.
+	enum Work { case working, unread }
+	var work: Work? { running ? .working : unread ? .unread : nil }
+	// Every run is a session of its own, so muting one mutes its schedule, until the person writes in it.
+	var mutesSchedule: Bool { run && scheduleId != nil && owner == nil }
 	// What started a session when the person did not. Theirs, and an agent's threads, have no mark.
 	enum Origin { case schedule, slack }
 	var origin: Origin? { scheduleId != nil ? .schedule : slackThread != nil || ephemeralUntil != nil ? .slack : nil }
@@ -198,10 +207,12 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 		} else { slackThread = nil }
 		shared = try c.decodeIfPresent(Bool.self, forKey: .shared) ?? false
 		owner = try c.decodeIfPresent(Person.self, forKey: .owner)
+		unread = try c.decodeIfPresent(Bool.self, forKey: .unread) ?? false
+		muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? false
 	}
 
 	private enum CodingKeys: String, CodingKey {
-		case id, title, createdAt, updatedAt, projectId, running, model, effort, scheduleId, run, parentId, deleteAt, ephemeralUntil, slackThread, shared, owner
+		case id, title, createdAt, updatedAt, projectId, running, model, effort, scheduleId, run, parentId, deleteAt, ephemeralUntil, slackThread, shared, owner, unread, muted
 	}
 }
 // A local date or a recurrence (src/schedules.ts). `at` is a 24-hour HH:MM in the schedule's timezone.

@@ -17,7 +17,7 @@ struct Icon: View {
 		Canvas { ctx, box in
 			let s = box.width / 24
 			let (stroke, fill) = Self.paths(name, s)
-			ctx.stroke(stroke, with: .foreground, style: StrokeStyle(lineWidth: weight * s, lineCap: .square, lineJoin: .miter))
+			ctx.stroke(stroke, with: .foreground, style: StrokeStyle(lineWidth: weight * s, lineCap: .square, lineJoin: name == "brain" ? .round : .miter))
 			ctx.fill(fill, with: .foreground)
 		}
 		.frame(width: size, height: size)
@@ -112,6 +112,24 @@ struct Icon: View {
 			stroke.addCurve(to: p(5, 10.5), control1: p(11.4, 13.1), control2: p(9.4, 11.1))
 			stroke.addCurve(to: p(12, 3.5), control1: p(9.4, 9.9), control2: p(11.4, 7.9))
 			stroke.closeSubpath()
+		case "brain":
+			// The left half, one curve to a lobe. The right half is the same, mirrored.
+			let lobes: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+				(12.0, 3.8, 10.7, 2.8, 9.2, 2.8),
+				(7.4, 2.8, 6.1, 4, 6.1, 5.8),
+				(4.2, 6.2, 2.9, 7.6, 2.9, 9.4),
+				(2.9, 10.3, 3.2, 11.1, 3.7, 11.7),
+				(2.7, 12.5, 2.2, 13.5, 2.2, 14.6),
+				(2.2, 16.4, 3.4, 17.8, 5.1, 18.1),
+				(5.4, 20, 6.9, 21.2, 8.7, 21.2),
+				(10.6, 21.2, 12, 19.9, 12, 18),
+			]
+			for mirrored in [false, true] {
+				let q = { (x: CGFloat, y: CGFloat) in p(mirrored ? 24 - x : x, y) }
+				stroke.move(to: q(12, 5.6))
+				for (ax, ay, bx, by, x, y) in lobes { stroke.addCurve(to: q(x, y), control1: q(ax, ay), control2: q(bx, by)) }
+			}
+			line((12, 5.6), (12, 18))
 		default: break
 		}
 		return (stroke, fill)
@@ -145,21 +163,36 @@ struct Morph: View {
 	}
 }
 
+// Work in a list of sessions, where one glance has to tell it from an unread dot: a yellow triangle that tips onto its
+// next side and is the same triangle again, on the same clock as the changing shape.
+struct Tip: View {
+	var size: CGFloat = 11
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+	var body: some View {
+		Color.clear.frame(width: size, height: size)
+			.overlay { MorphMark(still: reduceMotion, tips: true) }
+			.accessibilityHidden(true)
+	}
+}
+
 #if os(macOS)
 
 private struct MorphMark: NSViewRepresentable {
 	let still: Bool
-	func makeNSView(context: Context) -> MorphView { MorphView() }
+	var tips = false
+	func makeNSView(context: Context) -> MorphView { MorphView(tips: tips) }
 	func updateNSView(_ view: MorphView, context: Context) { view.still = still }
 }
 
 final class MorphView: NSView {
 	// With motion reduced the mark is the yellow triangle and does not change.
 	var still = false { didSet { if still != oldValue { run() } } }
-	private let shape = MorphLayer()
+	private let shape: CAShapeLayer & Turning
 
-	override init(frame: NSRect) {
-		super.init(frame: frame)
+	init(tips: Bool) {
+		shape = tips ? TipLayer() : MorphLayer()
+		super.init(frame: .zero)
 		wantsLayer = true
 		layer?.addSublayer(shape)
 	}
@@ -198,17 +231,19 @@ final class MorphView: NSView {
 
 private struct MorphMark: UIViewRepresentable {
 	let still: Bool
-	func makeUIView(context: Context) -> MorphView { MorphView() }
+	var tips = false
+	func makeUIView(context: Context) -> MorphView { MorphView(tips: tips) }
 	func updateUIView(_ view: MorphView, context: Context) { view.still = still }
 }
 
 final class MorphView: UIView {
 	// With motion reduced the mark is the yellow triangle and does not change.
 	var still = false { didSet { if still != oldValue { run() } } }
-	private let shape = MorphLayer()
+	private let shape: CAShapeLayer & Turning
 
-	override init(frame: CGRect) {
-		super.init(frame: frame)
+	init(tips: Bool) {
+		shape = tips ? TipLayer() : MorphLayer()
+		super.init(frame: .zero)
 		// A tap on a row passes through its mark.
 		isUserInteractionEnabled = false
 		backgroundColor = .clear
@@ -241,8 +276,51 @@ final class MorphView: UIView {
 
 #endif
 
-// The shape itself, which both platforms' views hold.
-final class MorphLayer: CAShapeLayer {
+// A shape that moves while work goes on. Core Animation repeats it, so it costs the app nothing.
+protocol Turning {
+	func run(in box: CGRect, flipped: Bool, colors: [CGColor], still: Bool)
+}
+
+extension CAAnimation {
+	// Each mark begins at the last whole period of one clock, so all of them are at the same point of the change.
+	func repeats(every period: Double, on layer: CALayer) {
+		duration = period
+		repeatCount = .infinity
+		isRemovedOnCompletion = false
+		let now = layer.convertTime(CACurrentMediaTime(), from: nil)
+		beginTime = now - now.truncatingRemainder(dividingBy: period)
+	}
+}
+
+// The triangle turns about its own middle, which sits a little below the row's, as the shape's weight does.
+final class TipLayer: CAShapeLayer, Turning {
+	func run(in box: CGRect, flipped: Bool, colors: [CGColor], still: Bool) {
+		let middle = CGPoint(x: 0.5, y: 0.64), reach = box.width * 0.58
+		func y(_ value: CGFloat) -> CGFloat { flipped ? box.height - value : value }
+		let path = CGMutablePath()
+		path.addLines(between: [(0, -1), (0.866, 0.5), (-0.866, 0.5)].map { CGPoint(x: middle.x * box.width + $0.0 * reach, y: y(middle.y * box.height + $0.1 * reach)) })
+		path.closeSubpath()
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		removeAllAnimations()
+		anchorPoint = CGPoint(x: middle.x, y: flipped ? 1 - middle.y : middle.y)
+		frame = box
+		self.path = path
+		fillColor = colors[0]
+		CATransaction.commit()
+		guard !still else { return }
+		let turn = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+		let third = (flipped ? -1 : 1) * 2 * Double.pi / 3
+		turn.values = [0, 0, third, third]
+		turn.keyTimes = [0, 0.35, 0.85, 1]
+		turn.timingFunctions = Array(repeating: CAMediaTimingFunction(controlPoints: 0.2, 0, 0, 1), count: 3)
+		turn.repeats(every: 1.8, on: self)
+		add(turn, forKey: "tip")
+	}
+}
+
+// The changing shape itself, which both platforms' views hold.
+final class MorphLayer: CAShapeLayer, Turning {
 	@MainActor static var colors: [NativeColor] { [Th.Native.yellow, Th.Native.red, Th.Native.blueMark] }
 
 	private func outline(_ points: [CGPoint], in box: CGRect, flipped: Bool) -> CGPath {
@@ -275,12 +353,7 @@ final class MorphLayer: CAShapeLayer {
 		}
 		let morph = CAAnimationGroup()
 		morph.animations = [keyframes("path", paths), keyframes("fillColor", colors)]
-		morph.duration = Morph.period
-		morph.repeatCount = .infinity
-		morph.isRemovedOnCompletion = false
-		// Each mark begins at the last whole period of one clock, so all of them are at the same point of the change.
-		let now = convertTime(CACurrentMediaTime(), from: nil)
-		morph.beginTime = now - now.truncatingRemainder(dividingBy: Morph.period)
+		morph.repeats(every: Morph.period, on: self)
 		add(morph, forKey: "morph")
 	}
 }

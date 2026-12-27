@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PROVIDERS } from "../src/providers.ts";
-import { state, beginTurn, sessionListing, originOf, readyToSend, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows, avatarPath, readySteps, serviceConnected } from "../public/state.js";
+import { state, beginTurn, familyWork, sessionListing, originOf, readyToSend, planFor, modelsFor, modelText, effortsFor, chosenEffort, startingModel, sessionModel, usageKey, usagePlan, usageWindows, avatarPath, readySteps, serviceConnected } from "../public/state.js";
 
 const claude = PROVIDERS.find(plan => plan.id === "claude")!;
 const gemini = PROVIDERS.find(plan => plan.id === "gemini")!;
@@ -45,7 +45,7 @@ test("the sidebar keeps projects and sessions in place across replies and refres
 		{ id: "one", projectId: "first", createdAt: 2 },
 		older,
 	];
-	const rows = () => sessionListing(sessions, projects, null).groups.map(group => group.rows.map(row => row.id));
+	const rows = () => sessionListing(sessions, projects, null, 10).groups.map(group => group.rows.map(row => row.id));
 	const expected = [["one"], ["a", "b", "old"], ["unfiled"]];
 	assert.deepEqual(rows(), expected);
 	older.updatedAt = 10;
@@ -209,4 +209,22 @@ test("what is left to connect follows the project, the person's GitHub and each 
 
 	assert.equal(serviceConnected(server("open", { oauth: { signedIn: false, open: true } })), true);
 	assert.equal(serviceConnected(undefined), false);
+});
+
+test("a quiet week files a session under Older, and new work or an unread answer brings it back", () => {
+	const day = 24 * 3_600_000, now = 30 * day;
+	const row = (id: string, updated: number, more = {}) => ({ id, projectId: "work", createdAt: updated * day, updatedAt: updated * day, ...more });
+	const filed = (...rows: object[]) => sessionListing(rows, [{ id: "work" }], "old", now).groups.map(group => [group.rows.map(r => r.id), group.older.map(r => r.id)])[0];
+	assert.deepEqual(filed(row("new", 29), row("old", 10)), [["new"], ["old"]], "opening a row leaves it where it was chosen");
+	assert.deepEqual(filed(row("old", 10, { unread: true }), row("busy", 9, { running: true })), [["old", "busy"], []]);
+	assert.deepEqual(filed(row("old", 10, { kept: true })), [["old"], []], "reading it does not move it either");
+	assert.deepEqual(filed(row("old", 10), row("thread", 29, { parentId: "old" })), [["old"], []], "a thread keeps its session current");
+});
+
+test("a folded session shows an unread answer inside it before work, and otherwise that it works", () => {
+	const quiet = {}, working = { running: true }, unread = { unread: true };
+	assert.equal(familyWork([working, unread]), "unread");
+	assert.equal(familyWork([quiet, working]), "working");
+	assert.equal(familyWork([quiet]), "");
+	assert.equal(familyWork([{ running: true, unread: true }]), "working", "a new turn covers the last answer");
 });

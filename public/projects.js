@@ -1,12 +1,12 @@
 import { api } from "./api.js";
-import { state, listed, hostOf, isTeam, canManage, archivedBy, hasDraft, modelText, planFor } from "./state.js";
+import { state, listed, hostOf, isTeam, canManage, archivedBy, workOf, modelText, planFor } from "./state.js";
 import { $, el, icon, plural, toast, titleText, fillModels } from "./ui.js";
 import { MARKS, enabledServers, openConnections, startOAuth, titleOf, toKey } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { openSecrets } from "./secrets.js";
 import { openPeople } from "./people.js";
 import { openTools, toolNames, hooks as toolHooks } from "./tools.js";
-import { originMark, workMark, personMark, runDetail } from "./schedules.js";
+import { muteMark, originMark, workMark, personMark, runDetail } from "./schedules.js";
 
 export const projectHooks = {};
 const unfiled = { id: null, name: "No project" };
@@ -75,12 +75,12 @@ export function showProjects(project = null) {
 		list.append(el("p", "group-label", "Sessions"));
 		for (const session of sessions) {
 			const date = new Date(session.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-			const item = row(titleText(session.title), hasDraft(session) ? "Draft" : date, () => {
+			const item = row(titleText(session.title), date, () => {
 				library.close();
 				projectHooks.open(session.id);
 			});
-			item.prepend(workMark(session.running));
-			for (const mark of [originMark(session), personMark(session)]) if (mark) item.append(mark);
+			item.prepend(workMark(workOf(session)));
+			for (const mark of [muteMark(session), originMark(session), personMark(session)]) if (mark) item.append(mark);
 			list.append(item);
 		}
 		if (!sessions.length) list.append(el("p", "sessions-empty", "No sessions yet."));

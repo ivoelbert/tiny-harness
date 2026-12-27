@@ -763,7 +763,7 @@ export default {
 			// The list leaves out a schedule's runs and their threads unless asked, as clients from before runs were listed expect.
 			if (method === "GET") {
 				// A separate list, because older clients take every session they see to be the person's own.
-				if (url.searchParams.has("shared")) return json(await sharedSessions(env, user));
+				if (url.searchParams.has("shared")) return json(await registry.marked(await sharedSessions(env, user)));
 				const sessions = await registry.list();
 				if (url.searchParams.has("runs")) return json(sessions);
 				const runs = new Set(sessions.filter((session) => session.run).map((session) => session.id));
@@ -792,6 +792,13 @@ export default {
 		// A session exists for its owner and, once shared, for its project. A made-up ID never reaches a Durable Object.
 		const access: Access | undefined = await accessTo(env, user, id);
 		if (!access) return json({ error: "No such session" }, 404);
+		// What a person read or muted is theirs, whoever owns the session.
+		if (action === "mark" && method === "PUT" && !extra) {
+			const { unread, muted } = await request.json<Record<string, unknown>>().catch(() => null) ?? {};
+			if ((typeof unread === "boolean") === (typeof muted === "boolean")) return json({ error: "Send unread or muted." }, 400);
+			await registry.mark(id, typeof unread === "boolean" ? { unread } : { muted: muted as boolean });
+			return json({ marked: true });
+		}
 		if (access.role === "member") return sharedSession(request, env, ctx, user, id, access, action, extra);
 		const defaults = await registry.preferencesFor(id);
 		if (!defaults) return json({ error: "No such session" }, 404);

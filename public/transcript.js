@@ -433,8 +433,8 @@ function showAssistantBlock(block, at, streamed) {
 	} else if (block.type === "thinking" && block.thinking?.trim()) {
 		const details = el("details", "thinking");
 		const summary = el("summary");
-		summary.append(el("span", "", "Thought"), icon("chevron-right", "icon-sm"));
-		details.append(summary, el("div", "", block.thinking));
+		summary.append(icon("brain"), el("span", "", "Thought"), icon("chevron-right", "icon-sm"));
+		details.append(summary, el("div", "", block.thinking.trim()));
 		append(current.log, details);
 	} else if (block.type === "tool_use") {
 		const command = block.input?.command;

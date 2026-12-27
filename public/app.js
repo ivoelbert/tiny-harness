@@ -4,7 +4,7 @@
 // transcript.js (drawing one session). This one ties them together.
 import { dictation } from "./dictation.js";
 import { api, onSignedOut, startup, loadSessions } from "./api.js";
-import { state, listed, hostOf, isTeam, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey, startingModel, avatarPath } from "./state.js";
+import { state, listed, hostOf, isTeam, workOf, familyWork, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey, startingModel, avatarPath } from "./state.js";
 import { openInvitations } from "./invitations.js";
 import { agree, greet, invitationIn, joinHooks, openInvitation, renderInvitations } from "./join.js";
 import { connectedReady, missingGithub, nudgeReady, renderReady } from "./ready.js";
@@ -17,7 +17,7 @@ import { refreshToolCards } from "./tools.js";
 import { projectHooks, projectOf, showProjects, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
 import { peopleHooks } from "./people.js";
 import { artifactHooks, artifactPath, artifactsPath, closeArtifact, openArtifact, openArtifacts, openTitle } from "./artifacts.js";
-import { scheduleHooks, setSchedules, openCalendar, calendarPath, originMark, workMark, personMark, originText, runTime, timezone, refreshScheduleModels } from "./schedules.js";
+import { scheduleHooks, setSchedules, openCalendar, calendarPath, muteMark, originMark, workMark, personMark, originText, runTime, timezone, refreshScheduleModels } from "./schedules.js";
 import { hooks, blankSession, show, mount, readingPosition, loader, pictureButton, showUserMessage, setRunning, paintRunning, setLive, setStatus, updateAct, stopTimer } from "./transcript.js";
 
 state.current = blankSession(null);
@@ -628,8 +628,8 @@ let renaming = false;
 // The sessions whose threads the person folded away, kept for this browser.
 const folded = new Set(JSON.parse(localStorage.getItem("folded") ?? "[]"));
 
-// A session's entry in the list. `busy` shows the running mark, which a session also wears while a thread of it runs.
-function sessionLink(session, open, busy = session.running) {
+// A session's entry in the list. `work` is what its mark says, which for a folded session includes its threads.
+function sessionLink(session, open, work = workOf(session)) {
 	// A link, so it can open in another tab. A plain click switches here.
 	const link = el("a", "session");
 	link.href = pathOf(session.id);
@@ -637,11 +637,17 @@ function sessionLink(session, open, busy = session.running) {
 	link.title = [name, session.owner && `${session.owner.name}’s session`, originText(session)].filter(Boolean).join("\n");
 	if (session.id === open) link.setAttribute("aria-current", "page");
 	const title = el("span", `session-title${session.id === renamed ? " renamed" : ""}`, name);
-	link.append(workMark(busy), title);
+	link.append(workMark(work), title);
+	link.classList.toggle("unread", work === "unread");
+	const muted = muteMark(session);
+	if (muted) link.append(muted);
 	if (session.scheduleId) link.append(el("span", "run-time", runTime(session.createdAt)));
-	if (!busy && hasDraft(session)) link.append(el("span", "draft", "Draft"));
-	// A thread's session already says whose it is.
-	for (const mark of [originMark(session), !session.parentId && personMark(session)]) if (mark) link.append(mark);
+	const origin = originMark(session);
+	if (origin) link.append(origin);
+	// A thread's session already says who can see it. Beside other marks an empty place keeps them in one column.
+	const person = !session.parentId && personMark(session);
+	if (person) link.append(person);
+	else if (!session.parentId && (muted || origin) && isTeam(projectOf(session.projectId))) link.append(el("span", "shared-mark"));
 	link.addEventListener("contextmenu", (event) => openContextMenu(event, link, session.id));
 	link.addEventListener("click", (event) => {
 		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -664,8 +670,12 @@ function family(session, threads, open) {
 	const fold = el("button", "fold");
 	fold.type = "button";
 	fold.append(el("span", "", String(threads.length)), icon("chevron-down", "icon-sm"));
-	// The open thread always shows, whatever was folded.
+	const link = sessionLink(session, open);
+	// The open thread always shows, whatever was folded. Unfolded, every row speaks for itself.
 	const set = (shut) => {
+		const work = shut ? familyWork([session, ...threads]) : workOf(session);
+		link.querySelector(".work-mark").replaceWith(workMark(work));
+		link.classList.toggle("unread", work === "unread");
 		node.classList.toggle("folded", shut);
 		inner.inert = shut;
 		fold.setAttribute("aria-expanded", String(!shut));
@@ -678,22 +688,45 @@ function family(session, threads, open) {
 		else folded.delete(session.id);
 		localStorage.setItem("folded", JSON.stringify([...folded].filter(listed)));
 		set(shut);
+		pointToUnread();
 	});
-	head.append(sessionLink(session, open, session.running || threads.some((thread) => thread.running)), fold);
+	head.append(link, fold);
 	node.append(head, list);
 	return node;
 }
 
-function renderSessions() {
+// Rows that arrive or leave on their own wait until the pointer has left the list, so none slides from under it.
+let held = false;
+let shape = "";
+$("sessions").addEventListener("pointerleave", () => {
+	if (held) renderSessions();
+});
+
+function renderSessions(byItself = false) {
 	// The list is drawn again when a session's name or state changes, which would end a rename in progress.
 	if (renaming) return;
 	const { current } = state;
 	const open = state.view === "session" ? current.id : null;
 	const selected = listed(open);
 	const openEntry = selected?.deleteAt ? selected : familyRoot(selected);
-	const { groups, threads, archived } = sessionListing(state.sessions, state.projects, open);
+	const listing = sessionListing(state.sessions, state.projects, open);
+	const { groups, threads, archived } = listing;
+	const next = JSON.stringify([listing, [...threads]], (key, value) => key === "project" ? value?.id : value?.createdAt ? value.id : value);
+	held = byItself && next !== shape && matchMedia("(hover: hover)").matches && $("sessions").matches(":hover");
+	if (held) return;
+	shape = next;
 	const entry = (session) => threads.has(session.id) ? family(session, threads.get(session.id), open) : sessionLink(session, open);
-	const sections = groups.map(({ project, rows }) => {
+	// Rows folded into one, which opens on demand and stays open while it holds the open session.
+	const fold = (id, name, rows) => {
+		const group = el("details", `session-group ${name.toLowerCase()}`);
+		group.id = id;
+		group.open = $(id)?.open || rows.includes(openEntry);
+		const heading = el("summary", "group-label");
+		heading.append(name, el("span", "count", String(rows.length)), icon("chevron-right", "icon-sm"));
+		group.append(heading, ...rows.map(entry));
+		return group;
+	};
+	const sections = groups.map(({ project, rows, older }) => {
 		const group = el("section");
 		const heading = el("h2", "group-label");
 		heading.id = `sessions-${project?.id ?? "unfiled"}`;
@@ -701,27 +734,92 @@ function renderSessions() {
 		heading.append(el("span", "cut", heading.title));
 		group.setAttribute("aria-labelledby", heading.id);
 		group.append(heading, ...rows.map(entry));
+		if (older.length) group.append(fold(`older-${project?.id ?? "unfiled"}`, "Older", older));
 		return group;
 	});
 	if (archived.length) {
-		const group = el("details", "session-group");
-		group.id = "group-archived";
-		group.open = $(group.id)?.open || archived.includes(openEntry);
-		const heading = el("summary", "group-label");
-		group.append(heading, ...archived.map(entry));
-		heading.append("Archived");
-		if (group.querySelector(".morph")) heading.append(el("span", "morph small"));
-		heading.append(el("span", "count", String(archived.length)), icon("chevron-right", "icon-sm"));
+		const group = fold("group-archived", "Archived", archived);
+		if (group.querySelector(".tip")) group.querySelector("summary .count").before(el("span", "tip"));
 		sections.push(group);
 	}
 	if (!sections.length) sections.push(el("p", "sessions-empty", "Your sessions appear here."));
-	$("sessions").replaceChildren(...sections);
+	$("sessions").replaceChildren(jumps.up, ...sections, jumps.down);
 	renamed = null;
+	pointToUnread();
+}
+
+// Rows keep their places, so an unread one can be out of sight. The edge it lies beyond says how many there are, and
+// goes to the nearest.
+const jumps = Object.fromEntries(["up", "down"].map((way) => {
+	const jump = el("div", `unread-jump ${way} off`);
+	const button = el("button");
+	button.type = "button";
+	button.append(el("span", "dot"), el("span"), icon(`arrow-${way}`));
+	jump.append(button);
+	return [way, jump];
+}));
+function pointToUnread() {
+	const list = $("sessions").getBoundingClientRect();
+	const beyond = { up: [], down: [] };
+	for (const row of $("sessions").querySelectorAll(".session.unread")) {
+		if (row.closest(".folded .threads") || !row.checkVisibility()) continue;
+		const { top, bottom } = row.getBoundingClientRect();
+		const middle = (top + bottom) / 2;
+		if (middle < list.top) beyond.up.unshift(row);
+		else if (middle > list.bottom) beyond.down.push(row);
+	}
+	for (const [way, jump] of Object.entries(jumps)) {
+		const [nearest] = beyond[way];
+		jump.classList.toggle("off", !nearest);
+		if (!nearest) continue;
+		jump.querySelector("button > span:not(.dot)").textContent = `${beyond[way].length} unread`;
+		jump.firstChild.onclick = () => nearest.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+	}
+}
+$("sessions").addEventListener("scroll", pointToUnread, { passive: true });
+$("sessions").addEventListener("toggle", pointToUnread, true);
+new ResizeObserver(pointToUnread).observe($("sessions"));
+
+// ---- Read, unread and muted ----
+
+// What someone is looking at is read. A dot they put back themselves stays until they open the session again.
+const watching = (id) => state.current.id === id && state.view === "session" && !document.hidden;
+function readOpen() {
+	const row = listed(state.current.id);
+	if (row?.unread && !row.keepUnread && watching(row.id)) void mark(row, { unread: false });
+}
+
+// The list shows the change at once, and one the Worker read before it must not undo it.
+async function mark(row, change) {
+	const before = state.sessions.map((session) => [session, session.unread, session.muted]);
+	const covered = change.muted !== undefined && row.run && !row.owner ? state.sessions.filter((session) => session.run && !session.owner && session.scheduleId === row.scheduleId) : [row];
+	for (const session of covered) {
+		if (session.unread) session.kept = true;
+		session.unread = change.unread || undefined;
+		if (change.muted !== undefined) session.muted = change.muted || undefined;
+		session.marking = (session.marking ?? 0) + 1;
+	}
+	renderSessions();
+	try {
+		await api("PUT", `/sessions/${row.id}/mark`, change);
+	} catch (error) {
+		// Reading is worth no alert. The next look at the session says it again.
+		if (change.unread !== false) toast(error.message, "alert");
+		for (const [session, unread, muted] of before) if (covered.includes(session)) Object.assign(session, { unread, muted });
+		renderSessions();
+	} finally {
+		refreshes++;
+		for (const session of covered) session.marking--;
+	}
 }
 hooks.runningChanged = () => {
 	const row = listed(state.current.id);
 	// A completed turn can archive itself or keep a Slack session. Both changes live in the index.
-	if (row?.running && !state.current.running) refreshSoon();
+	if (row?.running && !state.current.running) {
+		refreshSoon();
+		// Seen as it ended, so it is not unread on another device either.
+		if (watching(row.id)) void mark(row, { unread: false });
+	}
 	if (row) row.running = state.current.running;
 	renderSessions();
 };
@@ -775,12 +873,12 @@ function restoreLabel(row, target) {
 	return row.parentId ? "Restore thread" : "Restore session";
 }
 
-function renderWorkspace() {
+function renderWorkspace(byItself) {
 	renderProjectHeader();
 	renderModelMenu();
 	renderSessionMcp();
 	renderInvitations();
-	renderSessions();
+	renderSessions(byItself);
 	const row = listed(state.current.id);
 	const root = familyRoot(row);
 	const archived = archivedBy(row);
@@ -896,6 +994,8 @@ function openSession(id, { history: how = "replace", projectId = null, carryDraf
 	}
 	state.current = session;
 	session.projectId = projectId;
+	if (row) row.keepUnread = false;
+	readOpen();
 	session.scrollTop = session.draft.scrollTop;
 	if (id) remember(session);
 	else blanks.set(projectId, session);
@@ -971,6 +1071,11 @@ async function refreshSessions() {
 			row.updatedAt = item.updatedAt;
 			changed = true;
 		}
+		for (const key of ["unread", "muted"]) {
+			if (row[key] === item[key] || row.marking) continue;
+			row[key] = item[key];
+			changed = true;
+		}
 		for (const key of ["deleteAt", "ephemeralUntil", "slackThread", "shared", "projectId", ...(item.owner ? ["model", "effort"] : [])]) {
 			if (row[key] === item[key] || row.sharing) continue;
 			row[key] = item[key];
@@ -989,7 +1094,8 @@ async function refreshSessions() {
 	}
 	if (!changed) return;
 	state.sessions.sort((a, b) => b.updatedAt - a.updatedAt);
-	renderWorkspace();
+	readOpen();
+	renderWorkspace(true);
 }
 
 // An open session has a live stream, but only the index tells us if its agent kept it.
@@ -1138,7 +1244,14 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		if (event.newState !== "open") return;
 		const row = listed(target());
 		const thread = !!row.parentId;
-		for (const item of menu.children) item.hidden = item.dataset.action === "open-app" ? !canOpenApp : !!row.owner && item.dataset.action !== "copy-link";
+		for (const item of menu.children) item.hidden = item.dataset.action === "open-app" ? !canOpenApp : !!row.owner && !["copy-link", "unread", "mute"].includes(item.dataset.action);
+		const unread = menu.querySelector('[data-action="unread"]');
+		unread.hidden = !!archivedBy(row) || row.running || !!row.muted;
+		unread.querySelector("span").textContent = row.unread ? "Mark as read" : "Mark as unread";
+		const mute = menu.querySelector('[data-action="mute"]');
+		mute.hidden = !!archivedBy(row);
+		mute.querySelector("use").setAttribute("href", row.muted ? "#i-bell" : "#i-mute");
+		mute.querySelector("span").textContent = `${row.muted ? "Unmute" : "Mute"}${row.run && !row.owner ? " schedule" : row.parentId ? " thread" : " session"}`;
 		if (row.owner) return;
 		const root = familyRoot(row);
 		const restoreTarget = archivedBy(row);
@@ -1169,6 +1282,10 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		} else if (item.dataset.action === "copy-link") {
 			void copyLink(id);
 		} else if (item.dataset.action === "rename") renameSession(id, inList);
+		else if (item.dataset.action === "unread") {
+			row.keepUnread = !row.unread;
+			void mark(row, { unread: !row.unread });
+		} else if (item.dataset.action === "mute") void mark(row, { muted: !row.muted });
 		else if (item.dataset.action === "move") find("projects", row);
 		else if (item.dataset.action === "setup") showSetup();
 		else if (item.dataset.action === "keep") void updateRetention(familyRoot(row), { keep: true });

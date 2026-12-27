@@ -14,6 +14,11 @@ const roleIn = (project) => project.members?.find((member) => member.id === stat
 export const familyRoot = (row) => row?.parentId ? listed(row.parentId) : row;
 // What started a session when the person did not: a schedule or Slack. Theirs, and an agent's threads, have no mark.
 export const originOf = (row) => row?.scheduleId ? "schedule" : row?.slackThread || row?.ephemeralUntil ? "slack" : null;
+// What a row's one mark says. A new turn covers an answer nobody read until it ends.
+export const workOf = (row) => row.running ? "working" : row.unread ? "unread" : "";
+// A session whose threads are folded away speaks for them too, and first for what the person can read.
+export const familyWork = (rows) => ["unread", "working"].find((work) => rows.some((row) => workOf(row) === work)) ?? "";
+const QUIET_MS = 7 * 24 * 3_600_000;
 // Restore the parent first, even when a thread has its own archive deadline.
 export function archivedBy(row) {
 	const root = familyRoot(row);
@@ -40,8 +45,10 @@ export function beginTurn(session, event) {
 }
 
 // Keep the sidebar in project directory order, with unfiled sessions last. The index itself stays in
-// recent activity order for search and project pages.
-export function sessionListing(sessions, projects, open) {
+// recent activity order for search and project pages. A session nobody wrote in for a week, with nothing new in it, is
+// filed under its project's Older. Opening a row never files it anew, so it stays under the pointer that chose it:
+// one read a moment ago (`kept`) goes to Older only on the next visit.
+export function sessionListing(sessions, projects, open, now = Date.now()) {
 	const ids = new Set(sessions.map(row => row.id));
 	const threads = new Map();
 	const roots = [];
@@ -58,19 +65,20 @@ export function sessionListing(sessions, projects, open) {
 	roots.sort((a, b) => b.createdAt - a.createdAt || byId(a, b));
 	for (const list of threads.values()) list.sort((a, b) => a.createdAt - b.createdAt || byId(a, b));
 
-	const groups = new Map(projects.map(project => [project.id, { project, rows: [] }]));
-	const unfiled = { project: null, rows: [] };
+	const groups = new Map(projects.map(project => [project.id, { project, rows: [], older: [] }]));
+	const unfiled = { project: null, rows: [], older: [] };
 	const archived = [];
 	for (const row of roots) {
 		if (row.deleteAt) archived.push(row);
 		else {
 			const group = groups.get(row.projectId) ?? unfiled;
 			if (group.project?.archived && row.id !== open && !threads.get(row.id)?.some(thread => thread.id === open)) continue;
-			group.rows.push(row);
+			const quiet = [row, ...threads.get(row.id) ?? []].every((each) => !workOf(each) && !each.kept && each.updatedAt < now - QUIET_MS);
+			group[quiet ? "older" : "rows"].push(row);
 		}
 	}
 	archived.sort((a, b) => b.deleteAt - a.deleteAt);
-	return { groups: [...groups.values(), unfiled].filter(group => group.rows.length), threads, archived };
+	return { groups: [...groups.values(), unfiled].filter(group => group.rows.length || group.older.length), threads, archived };
 }
 
 // A browser keeps pictures by address. Naming the picture keeps one account's photo from showing for the next.

@@ -156,6 +156,7 @@ struct RootView: View {
 		}
 		.preferredColorScheme(shell.scheme)
 		.task {
+			app.onScreen = { [shell] in !shell.path.isEmpty }
 			await app.start()
 			shell.arrange(app)
 			Launch.arrange(app)

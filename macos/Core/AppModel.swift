@@ -91,6 +91,8 @@ final class AppModel {
 	@ObservationIgnored private var blanks: [String: SessionModel] = [:]
 	@ObservationIgnored private var poller: Task<Void, Never>?
 	@ObservationIgnored private var asked = false
+	// The sessions whose last turn failed while this device followed it, which their notification says.
+	@ObservationIgnored private var failedTurns: Set<String> = []
 	@ObservationIgnored private var saving: Task<Void, Never>?
 	// The places this window showed, for Back and Forward: a session, a new session in a project (a nil `id`), or
 	// another place.
@@ -98,6 +100,20 @@ final class AppModel {
 	private var back: [Stop] = []
 	private var forward: [Stop] = []
 	private var here: Stop { Stop(place: place, id: current.id, projectId: current.projectId) }
+	// The projects whose older sessions the person opened, and the sessions read since the app started, which stay out of
+	// Older until the next time.
+	var openOlder: Set<String> = []
+	private(set) var justRead: Set<String> = []
+	// Whether the model's place is on screen. Over the iPhone's list it is not.
+	@ObservationIgnored var onScreen: () -> Bool = { true }
+	// Sessions the person marked unread while they were open. They stay unread until opened again.
+	@ObservationIgnored private var keptUnread: Set<String> = []
+	// Counts the changes to what is read and muted, and holds the newest for each session, so a list the Worker read
+	// before one does not undo it. A change on its way is newer than any list.
+	@ObservationIgnored private var changes = 0
+	@ObservationIgnored private var changed: [String: Int] = [:]
+	// Posts a notification. The demo keeps to itself.
+	@ObservationIgnored var post: (_ id: String, _ title: String, _ body: String) -> Void = { _, _, _ in }
 	// Counts each time the person asked to go somewhere, also to where the model already is. A platform whose own
 	// navigation follows the model reads it: the iPhone pushes a screen whenever it changes (Phone/PhoneApp.swift).
 	private(set) var moves = 0
@@ -158,6 +174,7 @@ final class AppModel {
 		self.defaults = defaults
 		self.web = web ?? { try await WebSheet.shared.open($0) }
 		persists = token == nil
+		if token == nil { post = Self.postNotification }
 		let server = defaults.string(forKey: "server").flatMap(URL.init(string:)) ?? DEFAULT_SERVER
 		api = API(base: server, token: token ?? SavedSignIn.read(server.absoluteString), transport: transport)
 		folded = Set(defaults.stringArray(forKey: "folded") ?? [])
@@ -200,7 +217,7 @@ final class AppModel {
 		listingTask = Task {
 			try? await Task.sleep(for: .milliseconds(300))
 			let before = sessions
-			guard !Task.isCancelled, let listed = try? await listSessions(), !Task.isCancelled else { return }
+			guard !Task.isCancelled, let listed = await freshSessions(), !Task.isCancelled else { return }
 			// Threads can be deleted, runs can expire, and coworkers can stop sharing. A session made here a moment ago
 			// may not be listed yet.
 			let ids = Set(listed.map(\.id))
@@ -376,6 +393,10 @@ final class AppModel {
 		me = nil
 		avatar = nil
 		sessions = []
+		openOlder = []
+		justRead = []
+		keptUnread = []
+		failedTurns = []
 		usage = [:]
 		sheet = nil
 		renaming = nil
@@ -427,6 +448,11 @@ final class AppModel {
 		place = .session
 		current?.unfollow()
 		renaming = nil
+		// The iPhone starts over its list, with the last session open underneath, unread.
+		if let id, history || onScreen() {
+			keptUnread.remove(id)
+			if sessions.contains(where: { $0.id == id && $0.unread }) { Task { await setUnread(id, false) } }
+		}
 		if let id, let row = sessions.first(where: { $0.id == id }) {
 			// An agent may have kept or archived it before the stream opened, when the end replays as history.
 			if row.running { Task { await refreshActivity() } }
@@ -456,10 +482,6 @@ final class AppModel {
 		if view["started"] as? Bool == false { session.started = false }
 		// A shared session uses its owner's connections, which are not this person's to see or switch.
 		if session.host == nil { mcp.loaded(session: session, view: view) }
-	}
-
-	func hasDraft(_ id: String) -> Bool {
-		opened[id]?.hasDraft == true
 	}
 
 	func hasBlankDraft(_ projectId: String?) -> Bool {
@@ -624,7 +646,8 @@ final class AppModel {
 		async let me = try? api.get("/me", as: Me.self)
 		async let projects = try? api.get("/projects", as: [Project].self)
 		async let servers = try? api.get("/mcp", as: [Server].self)
-		async let sessions = try? listSessions()
+		readShown()
+		async let sessions = freshSessions()
 		// The agent may have proposed a schedule, or a run may have happened, while the app was away.
 		async let calendar: Void = showingSchedules ? schedules.refresh() : schedules.load()
 		let (newMe, newProjects, newServers, newSessions, _) = await (me, projects, servers, sessions, calendar)
@@ -827,7 +850,7 @@ final class AppModel {
 
 	private func refreshActivity() async {
 		let before = sessions
-		guard let fresh = try? await listSessions() else { return }
+		guard let fresh = await freshSessions() else { return }
 		for item in fresh {
 			guard let index = sessions.firstIndex(where: { $0.id == item.id }) else { continue }
 			// A coworker's session finishing is their news.
@@ -837,13 +860,10 @@ final class AppModel {
 			}
 			mergeDeadlines(item, at: index, before: before)
 			guard item.id != current.id else { continue }
-			let was = sessions[index].running
-			if was != item.running || sessions[index].title != item.title {
+			if sessions[index].running != item.running || sessions[index].title != item.title {
 				sessions[index].running = item.running
 				sessions[index].title = item.title
 			}
-			// A thread's end is its session's agent's to read. The person hears when that session finishes.
-			if was && !item.running && item.parentId == nil { notify(item.id, title: item.title, body: "The agent finished.") }
 		}
 	}
 
@@ -969,17 +989,91 @@ final class AppModel {
 	}
 
 	func turnEnded(_ id: String, stopped: Bool, failed: Bool) {
+		if failed { failedTurns.insert(id) } else { failedTurns.remove(id) }
 		// The Worker reports the agent's archive request to the registry just after emitting turn_end.
 		refreshSessionsSoon()
 		guard !stopped else { return }
-		let row = sessions.first { $0.id == id }
-		notify(id, title: row?.title, body: failed ? "The turn failed." : "The agent finished.")
+		// Seen as it ended, so it is not unread on another device either.
+		if watching(id) { Task { await setUnread(id, false) } }
+		// Nothing else asks for the list once the last turn is over, and the first request can beat the registry.
+		else { Task { try? await Task.sleep(for: .seconds(3)); refreshSessionsSoon() } }
+	}
+
+	// ---- Read, unread and muted ----
+
+	private func watching(_ id: String) -> Bool { shown == id && onScreen() && Platform.isActive() }
+
+	private func readShown() {
+		guard let id = shown, watching(id), !keptUnread.contains(id), sessions.contains(where: { $0.id == id && $0.unread }) else { return }
+		Task { await setUnread(id, false) }
+	}
+
+	// The list as the Worker has it now. What just turned unread notifies, and nothing else does: that is how the list
+	// and the notifications always agree on what is worth a look.
+	private func freshSessions() async -> [SessionRow]? {
+		let asked = changes
+		guard var fresh = try? await listSessions() else { return nil }
+		for index in fresh.indices {
+			let item = fresh[index]
+			let local = sessions.firstIndex { $0.id == item.id }
+			if let local, changed[item.id, default: 0] > asked {
+				fresh[index].unread = sessions[local].unread
+				fresh[index].muted = sessions[local].muted
+				continue
+			}
+			if item.unread, watching(item.id), !keptUnread.contains(item.id) {
+				fresh[index].unread = false
+				Task { await setUnread(item.id, false) }
+			} else if item.unread, !item.running, local.map({ !sessions[$0].unread }) ?? true {
+				notify(item.id, title: item.title, body: failedTurns.contains(item.id) ? "The turn failed." : "The agent finished.")
+			}
+			if let local, sessions[local].unread != fresh[index].unread || sessions[local].muted != item.muted {
+				sessions[local].unread = fresh[index].unread
+				sessions[local].muted = item.muted
+			}
+		}
+		return fresh
+	}
+
+	func setUnread(_ id: String, _ unread: Bool) async {
+		if unread, shown == id { keptUnread.insert(id) }
+		if !unread, sessions.contains(where: { $0.id == id && $0.unread }) { justRead.insert(id) }
+		await mark([id], ["unread": unread]) { $0.unread = unread }
+	}
+
+	func setMuted(_ id: String, _ muted: Bool) async {
+		guard let row = sessions.first(where: { $0.id == id }) else { return }
+		let covered = row.mutesSchedule ? sessions.filter { $0.mutesSchedule && $0.scheduleId == row.scheduleId }.map(\.id) : []
+		justRead.formUnion(sessions.filter { ($0.id == id || covered.contains($0.id)) && $0.unread }.map(\.id))
+		await mark([id] + covered.filter { $0 != id }, ["muted": muted]) { $0.muted = muted; $0.unread = false }
+	}
+
+	// Shows the change at once. Failing to say that something was read is worth no alert: the next look says it again.
+	private func mark(_ ids: [String], _ body: [String: Bool], _ change: (inout SessionRow) -> Void) async {
+		let before = sessions.filter { ids.contains($0.id) }
+		for index in sessions.indices where ids.contains(sessions[index].id) { change(&sessions[index]) }
+		for id in ids { changed[id] = .max }
+		var failure: Error?
+		do { try await api.call("PUT", "/sessions/\(ids[0])/mark", body) } catch { failure = error }
+		changes += 1
+		for id in ids { changed[id] = changes }
+		guard let failure else { return }
+		for row in before {
+			guard let index = sessions.firstIndex(where: { $0.id == row.id }) else { continue }
+			sessions[index].unread = row.unread
+			sessions[index].muted = row.muted
+		}
+		if body["unread"] != false { report(failure) }
 	}
 
 	private func notify(_ id: String, title: String?, body: String) {
-		guard !Platform.isActive(), persists else { return }
+		guard !Platform.isActive() else { return }
+		post(id, Words.title(title), body)
+	}
+
+	private static func postNotification(_ id: String, _ title: String, _ body: String) {
 		let content = UNMutableNotificationContent()
-		content.title = Words.title(title)
+		content.title = title
 		content.body = body
 		content.userInfo = ["session": id]
 		UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
