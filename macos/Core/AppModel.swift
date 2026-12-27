@@ -7,8 +7,8 @@ import Observation
 import UserNotifications
 
 // What the window's main column shows: the open session (or the new one being written), the calendar of schedules,
-// the directory of projects, or one project's page.
-enum Place: Hashable { case session, schedules, projects, project(String) }
+// the directory of projects, one project's page, the artifacts, or one of them.
+enum Place: Hashable { case session, schedules, projects, project(String), artifacts, artifact(String) }
 
 // The sheet over the window, one at a time.
 enum Sheet: Hashable, Identifiable {
@@ -84,6 +84,8 @@ final class AppModel {
 	@ObservationIgnored var mcp: MCP!
 	// Schedules: the account's schedules, the calendar's place, and what the person answered the agent (Schedules.swift).
 	@ObservationIgnored var schedules: Schedules!
+	// Artifacts: the pages agents published, and the one that is open (Artifacts.swift).
+	@ObservationIgnored var artifacts: Artifacts!
 	@ObservationIgnored private var opened: [String: SessionModel] = [:]
 	@ObservationIgnored private var blanks: [String: SessionModel] = [:]
 	@ObservationIgnored private var poller: Task<Void, Never>?
@@ -162,6 +164,7 @@ final class AppModel {
 		current = blank(nil)
 		mcp = MCP(app: self)
 		schedules = Schedules(app: self)
+		artifacts = Artifacts(app: self)
 	}
 
 	private var signInKey: String { api.base.absoluteString }
@@ -227,28 +230,39 @@ final class AppModel {
 
 	func openThread(_ id: String) async { await openRun(id, gone: "That thread is gone.") }
 
-	// Session links from the system and links in a reply share the same route. The web menu's
-	// explicit handoff uses a separate scheme from sign-in and never changes the configured server.
-	@ObservationIgnored private var pendingSession: String?
+	// Links from the system and links in a reply share the same route. The web menu's explicit handoff uses a separate
+	// scheme from sign-in and never changes the configured server.
+	enum Link: Equatable { case session(String), artifact(String, version: Int?) }
+	@ObservationIgnored private var pending: Link?
 	@ObservationIgnored private var linkTask: Task<Void, Never>?
 
-	func sessionID(for url: URL) -> String? {
+	func link(for url: URL) -> Link? {
 		guard let scheme = url.scheme?.lowercased(),
 		      scheme == "tinyharness-session" || scheme == api.base.scheme?.lowercased(),
 		      url.host()?.lowercased() == api.base.host()?.lowercased(), url.port == api.base.port,
 		      url.user == nil, url.password == nil, url.fragment() != "no_universal_links",
-		      let match = url.path(percentEncoded: true).wholeMatch(of: /\/s\/([A-Za-z0-9_-]{1,128})/) else { return nil }
-		return String(match.1)
+		      let match = url.path(percentEncoded: true).wholeMatch(of: /\/([sa])\/([A-Za-z0-9_-]{1,128})/) else { return nil }
+		if match.1 == "s" { return .session(String(match.2)) }
+		let version = URLComponents(url: url, resolvingAgainstBaseURL: true)?.queryItems?.first { $0.name == "version" }?.value
+		return .artifact(String(match.2), version: version.flatMap(Int.init))
 	}
 
 	@discardableResult
-	func openSessionLink(_ url: URL) -> Bool {
-		guard let id = sessionID(for: url) else { return false }
+	func openLink(_ url: URL) -> Bool {
+		guard let link = link(for: url) else { return false }
 		guard phase == .signedIn else {
-			pendingSession = id
+			pending = link
 			return true
 		}
 		linkTask?.cancel()
+		let id: String
+		switch link {
+		case .artifact(let artifact, let version):
+			sheet = nil
+			showArtifact(artifact, version: version)
+			return true
+		case .session(let session): id = session
+		}
 		if sessions.contains(where: { $0.id == id }) {
 			sheet = nil
 			open(id)
@@ -285,8 +299,8 @@ final class AppModel {
 		phase = .signedIn
 		pollOthers()
 		Task { avatar = await api.avatar() }
-		if let id = pendingSession {
-			pendingSession = nil
+		if case .session(let id) = pending {
+			pending = nil
 			if sessions.contains(where: { $0.id == id }) {
 				// Count the move so the phone pushes the session over its home screen.
 				open(id, history: false)
@@ -297,6 +311,10 @@ final class AppModel {
 		}
 		let last = defaults.string(forKey: "open")
 		open(sessions.first { $0.id == last }?.id, history: false)
+		if case .artifact(let id, let version) = pending {
+			pending = nil
+			showArtifact(id, version: version)
+		}
 	}
 
 	private func showSignIn() {
@@ -362,6 +380,7 @@ final class AppModel {
 		renaming = nil
 		mcp.reset()
 		schedules.reset()
+		artifacts.reset()
 		place = .session
 		back = []
 		forward = []
@@ -515,7 +534,7 @@ final class AppModel {
 
 	// ---- Places ----
 
-	// The directory of projects, or one project's page.
+	// The directory of projects, one project's page, or the artifacts.
 	func show(_ place: Place, history: Bool = true) {
 		if place == .schedules { return showSchedules(schedules.filter, history: history) }
 		if place == .session { return open(current.id, projectId: current.projectId, history: history) }
@@ -523,6 +542,19 @@ final class AppModel {
 		if history, self.place != place { remember() }
 		renaming = nil
 		self.place = place
+	}
+
+	// One artifact, at its latest version unless a link names another.
+	func showArtifact(_ id: String, version: Int? = nil) {
+		artifacts.page(id).open(version)
+		show(.artifact(id))
+	}
+
+	// An artifact was deleted, so nothing goes back to it.
+	func left(artifact id: String) {
+		back.removeAll { $0.place == .artifact(id) }
+		forward.removeAll { $0.place == .artifact(id) }
+		if place == .artifact(id) { show(.artifacts, history: false) }
 	}
 
 	var canGoBack: Bool { !back.isEmpty }
@@ -544,7 +576,7 @@ final class AppModel {
 		switch stop.place {
 		case .session: open(sessions.contains { $0.id == stop.id } ? stop.id : nil, projectId: stop.projectId, history: false)
 		case .schedules: showSchedules(schedules.filter, history: false)
-		case .projects: show(.projects, history: false)
+		case .projects, .artifacts, .artifact: show(stop.place, history: false)
 		// A project deleted elsewhere leaves the directory.
 		case .project(let id): show(projects.contains { $0.id == id } ? stop.place : .projects, history: false)
 		}

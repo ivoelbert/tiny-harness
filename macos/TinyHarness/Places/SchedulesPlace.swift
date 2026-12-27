@@ -78,7 +78,7 @@ struct SchedulesPlace: View {
 		// The bar stays put, so nothing scrolls under the toolbar and it needs no band of its own.
 		.barless()
 		.navigationTitle("Schedules")
-		.navigationSubtitle(filterName(schedules.filter))
+		.navigationSubtitle(app.name(of: schedules.filter))
 		.toolbar {
 			ToolbarItemGroup(placement: .primaryAction) {
 				if !narrow {
@@ -89,7 +89,9 @@ struct SchedulesPlace: View {
 					.pickerStyle(.segmented)
 					.help("Show the month, or a list of its days")
 				}
-				FilterMenu(app: app)
+				// Archived projects are offered only while they still have schedules.
+				let used = Set(schedules.all.compactMap { ($0.settings ?? $0.proposal?.settings)?.projectId })
+				FilterMenu(app: app, filter: Binding { schedules.filter } set: { schedules.filter = $0 }, things: "schedules", projects: app.projects.filter { !$0.archived || used.contains($0.id) })
 				Button { app.sheet = .scheduleEditor } label: { Label("New Schedule", systemImage: "calendar.badge.plus") }
 					.help("New schedule")
 			}
@@ -110,34 +112,38 @@ struct SchedulesPlace: View {
 		let day = jump.day.flatMap { day in app.schedules.entries().keys.sorted().first { $0 >= day } }
 		if let day { scroller.scrollTo(day, anchor: .top) } else { scroller.scrollTo("top", anchor: .top) }
 	}
+}
 
-	private func filterName(_ filter: Schedules.Filter) -> String {
+extension AppModel {
+	func name(of filter: Schedules.Filter) -> String {
 		switch filter {
 		case .all: "All projects"
 		case .none: "No project"
-		case .project(let id): app.projectName(id) ?? "Project"
+		case .project(let id): projectName(id) ?? "Project"
 		}
 	}
 }
 
-// Which project's schedules show. Archived projects are offered only while they still have schedules.
-private struct FilterMenu: View {
+// Which project's schedules or artifacts show.
+struct FilterMenu: View {
 	let app: AppModel
+	@Binding var filter: Schedules.Filter
+	let things: String
+	let projects: [Project]
+	var none = true
 
 	var body: some View {
-		let schedules = app.schedules!
-		let used = Set(schedules.all.compactMap { ($0.settings ?? $0.proposal?.settings)?.projectId })
 		Menu {
-			Picker("Show schedules of", selection: Binding { schedules.filter } set: { schedules.filter = $0 }) {
+			Picker("Show \(things) of", selection: $filter) {
 				Text("All Projects").tag(Schedules.Filter.all)
-				ForEach(app.projects.filter { !$0.archived || used.contains($0.id) }) { Text($0.name).tag(Schedules.Filter.project($0.id)) }
-				Text("No Project").tag(Schedules.Filter.none)
+				ForEach(projects) { Text($0.name).tag(Schedules.Filter.project($0.id)) }
+				if none || filter == .none { Text("No Project").tag(Schedules.Filter.none) }
 			}
 			.pickerStyle(.inline)
 		} label: {
-			Label("Project", systemImage: schedules.filter == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+			Label("Project", systemImage: filter == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
 		}
-		.help("Show the schedules of one project")
+		.help("Show the \(things) of one project")
 	}
 }
 

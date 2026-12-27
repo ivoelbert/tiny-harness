@@ -50,6 +50,7 @@ struct TranscriptView: View {
 		case .steps, .thought: 44
 		case .proposal, .secret, .connection, .macRequest: 200
 		case .tool: 280
+		case .artifact: 320
 		default: 40
 		}
 	}
@@ -361,6 +362,8 @@ private struct ItemView: View, Equatable {
 			if let info = item.tool {
 				ToolCard(info: info, session: session).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)
 			}
+		case .artifact:
+			if let info = item.artifact { ArtifactCard(info: info).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session) }
 		case .end, .stopped:
 			// How long the turn took, or a red square when it was stopped.
 			HStack(spacing: 8) {

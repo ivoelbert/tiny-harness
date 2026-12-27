@@ -114,7 +114,7 @@ final class ProseTextView: NSTextView {
 	override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
 
 	override func clicked(onLink link: Any, at charIndex: Int) {
-		if let url = link as? URL, app?.openSessionLink(url) != true { Platform.open(url) }
+		if let url = link as? URL, app?.openLink(url) != true { Platform.open(url) }
 	}
 
 	// A press on text that selects nothing must not start dragging the window.
@@ -156,8 +156,8 @@ final class ProseTextView: UITextView, UITextViewDelegate {
 	weak var app: AppModel?
 
 	func textView(_ textView: UITextView, primaryActionFor item: UITextItem, defaultAction: UIAction) -> UIAction? {
-		guard case .link(let url) = item.content, app?.sessionID(for: url) != nil else { return defaultAction }
-		return UIAction { [weak self] _ in self?.app?.openSessionLink(url) }
+		guard case .link(let url) = item.content, app?.link(for: url) != nil else { return defaultAction }
+		return UIAction { [weak self] _ in self?.app?.openLink(url) }
 	}
 
 	static func make() -> ProseTextView {

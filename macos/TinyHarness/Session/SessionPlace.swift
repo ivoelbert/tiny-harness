@@ -104,7 +104,7 @@ private struct ShareButton: View {
 		.popover(isPresented: $open, arrowEdge: .bottom) {
 			VStack(alignment: .leading, spacing: 0) {
 				if let owner = row.owner {
-					hint("Messages here run on \(owner.name)’s plan and connections. Fork a reply to continue in your own session.").padding(.top, 8)
+					MenuHint(text: "Messages here run on \(owner.name)’s plan and connections. Fork a reply to continue in your own session.").padding(.top, 8)
 				} else {
 					Toggle(isOn: Binding { row.shared } set: { on in Task { await app.setShared(row.id, on) } }) {
 						Text("Share with \(project?.name ?? "project")").lineLimit(1).truncationMode(.middle)
@@ -112,7 +112,7 @@ private struct ShareButton: View {
 					.toggleStyle(.paper(row: true))
 					.disabled(app.filing.contains(row.id))
 					.accessibilityIdentifier("share-switch")
-					hint("Members can read this whole conversation and its files, send messages, stop it and fork it. It runs on your plan and connections.")
+					MenuHint(text: "Members can read this whole conversation and its files, send messages, stop it and fork it. It runs on your plan and connections.")
 				}
 				MenuRule()
 				Button {
@@ -131,11 +131,6 @@ private struct ShareButton: View {
 			.presentationCompactAdaptation(.popover)
 			.onDisappear { copied = false }
 		}
-	}
-
-	private func hint(_ text: String) -> some View {
-		Text(text).font(.ui(11.5)).foregroundStyle(Th.ink3).fixedSize(horizontal: false, vertical: true)
-			.padding(.horizontal, 10).padding(.top, 2).padding(.bottom, 8)
 	}
 }
 

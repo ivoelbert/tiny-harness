@@ -1561,8 +1561,8 @@ final class AppTests: XCTestCase {
 	func testSessionLinkWaitsForLaunchAndSignInAndSupersedesRestore() async {
 		let app = await TestApp.make(["signed-out"])
 		app.defaults.set("s-nightly", forKey: "open")
-		XCTAssertTrue(app.openSessionLink(DEFAULT_SERVER.appending(path: "s/s-flaky")))
-		XCTAssertTrue(app.openSessionLink(DEFAULT_SERVER.appending(path: "s/t-audit")))
+		XCTAssertTrue(app.openLink(DEFAULT_SERVER.appending(path: "s/s-flaky")))
+		XCTAssertTrue(app.openLink(DEFAULT_SERVER.appending(path: "s/t-audit")))
 		XCTAssertNil(app.shown)
 		await app.signIn(with: "github")
 		XCTAssertEqual(app.shown, "t-audit")
@@ -1578,11 +1578,11 @@ final class AppTests: XCTestCase {
 		            "https://user@SERVER/s/s-flaky", "http://SERVER/s/s-flaky", "https://SERVER:4000/s/s-flaky",
 		            "https://SERVER/auth/native", "https://SERVER/s/", "https://SERVER/s/a/b",
 		            "https://SERVER/s/a%2Fb", "tinyharness-session://other.example/s/s-flaky"] {
-			XCTAssertFalse(app.openSessionLink(URL(string: url.replacingOccurrences(of: "SERVER", with: DEFAULT_SERVER.host()!))!), url)
+			XCTAssertFalse(app.openLink(URL(string: url.replacingOccurrences(of: "SERVER", with: DEFAULT_SERVER.host()!))!), url)
 		}
-		XCTAssertFalse(app.openSessionLink(app.browserAddress("s-flaky")))
+		XCTAssertFalse(app.openLink(app.browserAddress("s-flaky")))
 		XCTAssertEqual(app.sheet, .plans)
-		XCTAssertTrue(app.openSessionLink(URL(string: "tinyharness-session://\(DEFAULT_SERVER.host()!)/s/s-flaky")!))
+		XCTAssertTrue(app.openLink(URL(string: "tinyharness-session://\(DEFAULT_SERVER.host()!)/s/s-flaky")!))
 		XCTAssertNil(app.sheet)
 		XCTAssertEqual(app.shown, "s-flaky")
 		app.goBack()
@@ -1592,9 +1592,9 @@ final class AppTests: XCTestCase {
 	func testSessionLinkRefreshesForNewSlackSessionsAndHandlesMissingOnes() async {
 		let app = await TestApp.make()
 		app.sessions.removeAll { $0.id == "s-flaky" }
-		XCTAssertTrue(app.openSessionLink(URL(string: "/s/s-flaky?source=slack#reply", relativeTo: DEFAULT_SERVER)!.absoluteURL))
+		XCTAssertTrue(app.openLink(URL(string: "/s/s-flaky?source=slack#reply", relativeTo: DEFAULT_SERVER)!.absoluteURL))
 		await TestApp.wait("session refresh") { app.shown == "s-flaky" }
-		app.openSessionLink(DEFAULT_SERVER.appending(path: "s/missing"))
+		app.openLink(DEFAULT_SERVER.appending(path: "s/missing"))
 		await TestApp.wait("unavailable session") { !self.reported.isEmpty }
 		XCTAssertEqual(app.shown, "s-flaky")
 	}

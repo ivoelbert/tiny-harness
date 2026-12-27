@@ -6,7 +6,7 @@ import SwiftUI
 enum SideItem: Hashable {
 	// The session being written, which has no row of its own until its first message is sent.
 	case newSession
-	case projects, schedules
+	case projects, schedules, artifacts
 	case project(String)
 	case session(String)
 }
@@ -25,6 +25,7 @@ struct Sidebar: View {
 			switch app.place {
 			case .session: app.current.id.map(SideItem.session) ?? .newSession
 			case .schedules: .schedules
+			case .artifacts, .artifact: .artifacts
 			case .projects: .projects
 			case .project(let id): query.isEmpty ? .projects : .project(id)
 			}
@@ -39,6 +40,7 @@ struct Sidebar: View {
 				releaseAfterClick()
 				app.fresh(app.projectHere, carry: false)
 			case .schedules: if app.place != .schedules { app.showSchedules() }
+			case .artifacts: if app.place != .artifacts { app.show(.artifacts) }
 			case .projects: if app.place != .projects { app.show(.projects) }
 			case .project(let id): app.show(.project(id))
 			case nil: break
@@ -114,6 +116,7 @@ struct Sidebar: View {
 				.badge(waiting)
 				.help(waiting == 0 ? "Schedules" : waiting == 1 ? "1 proposed schedule waits for you" : "\(waiting) proposed schedules wait for you")
 				.tag(SideItem.schedules)
+			Label("Artifacts", systemImage: "macwindow").tag(SideItem.artifacts)
 		}
 		if let invitations = app.me?.invitations, !invitations.isEmpty {
 			Section("Invitations") {

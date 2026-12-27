@@ -24,7 +24,7 @@ enum Launch {
 	}
 
 	// Where the demo starts, so any state can be looked at without clicking to it: TH_DEMO_PLACE is schedules,
-	// projects, project, or joined, and TH_DEMO_SHEET is plans, claude, gemini, codex, preferences, settings, connections, billing, invitations, project-connections,
+	// projects, project, joined, artifacts, or artifact (TH_DEMO_ARTIFACT names which), and TH_DEMO_SHEET is plans, claude, gemini, codex, preferences, settings, connections, billing, invitations, project-connections,
 	// channels, picker, people, join, shared-schedule, secrets, new-secret, tools, project, new-project, schedule, or new-schedule.
 	static func arrange(_ app: AppModel) {
 		#if DEBUG
@@ -37,6 +37,8 @@ enum Launch {
 		case "project": if let project { app.show(.project(project)) }
 		// A new session in the project "joined" adds, as someone sees it who has just joined.
 		case "joined": app.fresh("p-atlas", carry: false)
+		case "artifacts": app.show(.artifacts)
+		case "artifact": app.showArtifact(env["TH_DEMO_ARTIFACT"] ?? "a-landing")
 		default: break
 		}
 		switch env["TH_DEMO_SHEET"] {

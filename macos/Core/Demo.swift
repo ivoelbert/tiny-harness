@@ -37,6 +37,8 @@ actor Demo: Transport {
 	// The demo's one Slack workspace, with its channel IDs by project. Nil until Tiny is installed.
 	private var slack: [String: Set<String>]?
 	private var schedules: [[String: Any]]
+	// Each artifact with its number of versions. Its page and picture are files (Fixtures/artifacts).
+	private var artifacts: [[String: Any]]
 	private var gathered: Bool
 	// The person's ID, and the coworker "team" puts in a project of theirs.
 	private static let me = "u-ada"
@@ -152,6 +154,7 @@ actor Demo: Transport {
 			}
 			return schedule
 		}
+		artifacts = empty ? [] : read("artifacts.json") as? [[String: Any]] ?? []
 		repos = read("repositories.json") as? [[String: Any]] ?? []
 		gathered = empty || !state.contains("team")
 	}
@@ -195,6 +198,8 @@ actor Demo: Transport {
 			["type": "harness.turn_end", "turn": 2, "exitCode": 0],
 			saved(2),
 		].enumerated().map { ($0.offset + 1, $0.element) }
+		artifacts.append(["id": "a-suite", "title": "Where the test suite spends nine minutes", "versions": 1, "createdAt": 1_797_334_900_000.0, "updatedAt": 1_797_334_900_000.0,
+			"projectId": "p-harness", "session": "s-max", "owner": owner])
 		if var schedule = schedules.first(where: { $0["id"] as? String == "sch-links" }), var settings = schedule["settings"] as? [String: Any] {
 			schedule["id"] = "sch-max"
 			settings["projectId"] = "p-harness"
@@ -235,6 +240,7 @@ actor Demo: Transport {
 		if paced { try? await Task.sleep(for: .milliseconds(30)) }
 		if !gathered { gather() }
 		do {
+			if let file = try artifactFile(request) { return (file, 200) }
 			let value = try answer(request)
 			return (try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]), 200)
 		} catch let refusal as Refusal {
@@ -564,6 +570,26 @@ actor Demo: Transport {
 			me["claude"] = info
 			return ["step": "connected", "claude": info]
 
+		case ("GET", "artifacts", 1):
+			if state.remove("artifacts-failed") != nil { throw Refusal(message: "Couldn’t load artifacts. Try again in a moment.", status: 502) }
+			return artifacts.filter { Self.mine($0) == (query["shared"] != "1") }.map(shownArtifact)
+		case (_, "artifacts", 2):
+			let index = try artifact(at(1)!)
+			if method == "GET" {
+				var row = shownArtifact(artifacts[index])
+				let count = row["version"] as? Int ?? 1, latest = row["updatedAt"] as? Double ?? 0
+				row["versions"] = (0 ..< count).map { back -> [String: Any] in
+					["version": count - back, "at": latest - Double(back) * 90_000_000, "title": row["title"] ?? ""]
+				}
+				return row
+			}
+			guard Self.mine(artifacts[index]) else { throw Refusal(message: "Only its owner can change this artifact.", status: 403) }
+			if method == "DELETE" {
+				artifacts.remove(at: index)
+				return ["deleted": true]
+			}
+			for key in ["title", "shared", "public"] where body[key] != nil { artifacts[index][key] = body[key] }
+			return shownArtifact(artifacts[index])
 		case ("GET", "schedules", 1): return schedules.filter { Self.mine($0) == (query["shared"] != "1") }.map(listed)
 		case ("PATCH", "schedules", 2):
 			guard let index = schedules.firstIndex(where: { $0["id"] as? String == at(1) && Self.mine($0) }), var settings = schedules[index]["settings"] as? [String: Any] else { throw none }
@@ -603,6 +629,49 @@ actor Demo: Transport {
 	private func id(_ prefix: String) -> String {
 		counter += 1
 		return "\(prefix)-\(counter)"
+	}
+
+	// ---- Artifacts ----
+
+	private func artifact(_ id: String) throws -> Int {
+		guard let index = artifacts.firstIndex(where: { $0["id"] as? String == id }) else { throw Refusal(message: "This artifact is no longer available.", status: 404) }
+		return index
+	}
+
+	private func shownArtifact(_ row: [String: Any]) -> [String: Any] {
+		var row = row
+		let id = row["id"] as! String
+		let session = sessions.first { $0["id"] as? String == row["session"] as? String }
+		row["version"] = row["versions"]
+		row["versions"] = nil
+		row["withSession"] = session?["shared"] as? Bool == true
+		row["shared"] = row["shared"] ?? false
+		row["session"] = session?["id"]
+		row["url"] = "\(DEFAULT_SERVER)/a/\(id)"
+		row["publicUrl"] = row["public"] as? Bool == true ? "\(DEFAULT_SERVER)/pub/demo-\(id)" : nil
+		return row
+	}
+
+	// Its page as HTML, or its picture. One published in the demo borrows another's.
+	private func artifactFile(_ request: URLRequest) throws -> Data? {
+		let path = request.url!.absoluteURL.path.split(separator: "/").map(String.init)
+		guard path.count == 4, path[1] == "artifacts", let index = try? artifact(path[2]) else { return nil }
+		let name = artifacts[index]["page"] as? String ?? path[2]
+		let version = URLComponents(url: request.url!, resolvingAgainstBaseURL: true)?.queryItems?.first { $0.name == "version" }?.value ?? "\(artifacts[index]["versions"]!)"
+		let file = try Data(contentsOf: dir.appending(path: "artifacts/\(name).\(path[3] == "page" ? "html" : "jpg")"))
+		return path[3] == "page" ? Data(String(decoding: file, as: UTF8.self).replacingOccurrences(of: "{{version}}", with: version).utf8) : file
+	}
+
+	// A message that says "publish" adds a version to the session's artifact, or makes its first.
+	private func publish(_ id: String) {
+		guard let session = sessions.first(where: { $0["id"] as? String == id }) else { return }
+		var row: [String: Any] = ["id": self.id("artifact"), "page": "a-signups", "title": "Signups this week", "versions": 0, "createdAt": now(), "session": id]
+		row["projectId"] = session["projectId"]
+		if let index = artifacts.firstIndex(where: { $0["session"] as? String == id }) { row = artifacts.remove(at: index) }
+		row["versions"] = (row["versions"] as? Int ?? 0) + 1
+		row["updatedAt"] = now()
+		artifacts.append(row)
+		emit(id, ["type": "harness.artifact", "artifact": row["id"]!, "version": row["versions"]!, "title": row["title"]!])
 	}
 
 	// ---- Sessions ----
@@ -725,7 +794,8 @@ actor Demo: Transport {
 	// A message gets a short scripted turn: one command, then a reply written a word at a time. A message that says
 	// "slow" runs until stopped, "wait for threads" or "wait for a job" waits for a follow-up or Stop,
 	// "background work" gives two results with a pause, "fail" ends in an error, "long reply" gets a long one,
-	// "no branch" is refused like a missing branch, and "delete thread" deletes the session's finished threads.
+	// "no branch" is refused like a missing branch, "delete thread" deletes the session's finished threads, and
+	// "publish" publishes an artifact, or its next version.
 	private func message(_ id: String, _ body: [String: Any]) throws -> [String: Any] {
 		let index = try session(id)
 		let root = try session(sessions[index]["parentId"] as? String ?? id)
@@ -797,6 +867,7 @@ actor Demo: Transport {
 		if !stopped {
 			emit(id, ["type": "user", "timestamp": stamp(), "message": ["content": [["type": "tool_result", "tool_use_id": tool, "content": "README.md\nsrc\ntest"]]]])
 			if text.contains("make changes"), let index = try? session(id) { sessions[index]["ephemeralUntil"] = nil }
+			if text.contains("publish") { publish(id) }
 			if text.contains("delete thread") {
 				// The Worker lets an agent delete only its own threads, and never one whose turn is running.
 				for thread in sessions.filter({ $0["parentId"] as? String == id && $0["running"] as? Bool != true }) {

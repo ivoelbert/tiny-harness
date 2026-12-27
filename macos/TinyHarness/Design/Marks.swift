@@ -93,6 +93,12 @@ struct Icon: View {
 			stroke.addArc(center: p(12, 8), radius: 3.5 * s, startAngle: .degrees(180), endAngle: .zero, clockwise: false)
 			stroke.addLine(to: p(15.5, 10.5))
 		case "external": line((14, 4.5), (19.5, 4.5), (19.5, 10)); line((19.5, 4.5), (11, 13)); line((17, 14), (17, 20), (4, 20), (4, 7), (10, 7))
+		case "artifact": stroke.addRect(CGRect(x: 3 * s, y: 4.5 * s, width: 18 * s, height: 15 * s)); line((3, 9.5), (21, 9.5)); dot(6.5, 7, 0.9); dot(9.5, 7, 0.9)
+		case "globe":
+			ring(12, 12, 8.75); line((3.5, 12), (20.5, 12))
+			for side in [7.0, 17.0] {
+				stroke.move(to: p(12, 3.5)); stroke.addCurve(to: p(12, 20.5), control1: p(side, 8.5), control2: p(side, 15.5))
+			}
 		case "plug":
 			line((9, 3), (9, 7)); line((15, 3), (15, 7)); line((7, 11), (7, 7), (17, 7), (17, 11))
 			stroke.addArc(center: p(12, 11), radius: 5 * s, startAngle: .zero, endAngle: .degrees(180), clockwise: false)

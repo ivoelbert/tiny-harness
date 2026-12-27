@@ -70,6 +70,9 @@ struct Home: View {
 						.accessibilityLabel(waiting == 1 ? "1 proposed schedule waits for you" : "\(waiting) proposed schedules wait for you")
 				}
 			}
+			GoRow { app.show(.artifacts) } title: {
+				Label { Text("Artifacts") } icon: { Image(systemName: "macwindow").foregroundStyle(.tint) }
+			}
 		}
 		let (groups, archived) = app.listing
 		ForEach(groups) { group in

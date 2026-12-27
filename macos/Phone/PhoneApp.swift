@@ -27,7 +27,7 @@ struct PhoneApp: App {
 	var body: some Scene {
 		WindowGroup {
 			RootView()
-				.onOpenURL { app.openSessionLink($0) }
+				.onOpenURL { app.openLink($0) }
 				.environment(app)
 				.environment(shell)
 		}
@@ -106,11 +106,11 @@ final class Shell {
 		case .session:
 			if app.place != .session || app.current !== top.session { app.open(top.session?.id, projectId: top.session?.projectId, history: false) }
 		case .schedules: app.showSchedules(app.schedules.filter, history: false)
-		case .projects, .project: app.show(top.place, history: false)
+		case .projects, .project, .artifacts, .artifact: app.show(top.place, history: false)
 		}
 	}
 
-	// A session or a project that was deleted takes its screens along. The session on show is left alone: the model
+	// A session, a project or an artifact that was deleted takes its screens along. The session on show is left alone: the model
 	// moves off a deleted one by itself, and one made a moment ago can be missing from a list read just before.
 	func prune(_ app: AppModel) {
 		let kept = path.filter { screen in
@@ -119,7 +119,8 @@ final class Shell {
 				guard let session = screen.session, let id = session.id, session !== app.current else { return true }
 				return app.sessions.contains { $0.id == id }
 			case .project(let id): return app.projects.contains { $0.id == id }
-			case .schedules, .projects: return true
+			case .artifact(let id): return !app.artifacts.deleted.contains(id)
+			case .schedules, .projects, .artifacts: return true
 			}
 		}
 		guard kept.count != path.count else { return }
@@ -185,6 +186,8 @@ private struct Screens: View {
 						case .schedules: SchedulesPlace()
 						case .projects: ProjectsPlace()
 						case .project(let id): ProjectPlace(id: id)
+						case .artifacts: ArtifactsPlace()
+						case .artifact(let id): ArtifactPlace(id: id)
 						}
 					}
 					.navigationBarTitleDisplayMode(.inline)
@@ -195,6 +198,7 @@ private struct Screens: View {
 		.onChange(of: app.moves, initial: true) { shell.pushed(app) }
 		.onChange(of: app.sessions.map(\.id)) { shell.prune(app) }
 		.onChange(of: app.projects.map(\.id)) { shell.prune(app) }
+		.onChange(of: app.artifacts.deleted) { shell.prune(app) }
 		// Rename, from any session's menu, asks for the name in the iPhone's own alert.
 		.onChange(of: app.renaming) {
 			guard let id = app.renaming else { return }
