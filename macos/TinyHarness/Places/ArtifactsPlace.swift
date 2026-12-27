@@ -135,7 +135,7 @@ struct ArtifactPlace: View {
 				}
 				.frame(maxWidth: 520, alignment: .leading)
 				.padding(.horizontal, Th.gutter).padding(.top, 16)
-				.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+				.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 			}
 		}
 		.onPaper()
@@ -240,44 +240,45 @@ private struct ArtifactActions: View {
 private struct ArtifactShare: View {
 	@Environment(AppModel.self) private var app
 	let artifact: Artifact
-	@State private var open = false
+	@State private var showing = false
 	@State private var copied: String?
 
 	var body: some View {
 		let project = app.projects.first { $0.id == artifact.projectId }
 		let words = artifact.owner?.name ?? artifact.audience.rawValue
-		let help = artifact.owner.map { "\($0.name)’s artifact" } ?? switch artifact.audience {
+		let open = switch artifact.audience {
 		case .everyone: "Anyone with its public link can open it"
 		case .project: "Shared with \(project?.name ?? "its project")"
 		case .person: "Only you can open it"
 		}
-		Button { open.toggle() } label: {
+		let help = artifact.owner.map { "\($0.name)’s artifact" } ?? open
+		Button { showing.toggle() } label: {
 			let label = Label(words, systemImage: artifact.audience == .everyone ? "globe" : artifact.audience == .project ? "person.2.fill" : "lock")
 			if Th.phone { label.labelStyle(.iconOnly) } else { label.labelStyle(.titleAndIcon) }
 		}
 		.help(help)
 		.accessibilityLabel(help)
 		.accessibilityIdentifier("artifact-share")
-		.popover(isPresented: $open, arrowEdge: .bottom) {
+		.popover(isPresented: $showing, arrowEdge: .bottom) {
 			VStack(alignment: .leading, spacing: 0) {
 				if let owner = artifact.owner {
-					MenuHint(text: "\(owner.name) shared this with \(project?.name ?? "your project"). This link opens for its members.").padding(.top, 8)
+					MenuNote(text: "\(owner.name) shared this with \(project?.name ?? "your project"). This link opens for its members.").padding(.top, 8)
 				} else {
 					Group {
 						if let project, project.isTeam {
 							if artifact.withSession {
-								MenuHint(text: "Shared with \(project.name), because its session is.").padding(.top, 8)
+								MenuNote(text: "Shared with \(project.name), because its session is.").padding(.top, 8)
 							} else {
 								Toggle(isOn: Binding { artifact.shared } set: { on in Task { await app.artifacts.share(artifact.id, on) } }) {
 									Text("Share with \(project.name)").lineLimit(1).truncationMode(.middle)
 								}
 								.accessibilityIdentifier("artifact-share-project")
-								MenuHint(text: "Members can open the latest version, and not the session.")
+								MenuNote(text: "Members can open the latest version, and not the session.")
 							}
 						}
 						Toggle("Public link", isOn: Binding { artifact.publicUrl != nil } set: { on in Task { await app.artifacts.publish(artifact.id, on) } })
 							.accessibilityIdentifier("artifact-share-public")
-						MenuHint(text: "Anyone with this link can open the page without signing in. It always shows the latest version, so what the agent publishes next appears there too.")
+						MenuNote(text: "Anyone with this link can open the page without signing in. It always shows the latest version, so what the agent publishes next appears there too.")
 					}
 					.toggleStyle(.paper(row: true))
 					.disabled(app.artifacts.changing.contains(artifact.id))

@@ -640,7 +640,7 @@ struct MenuRule: View {
 }
 
 // What a choice in a paper menu means, under it.
-struct MenuHint: View {
+struct MenuNote: View {
 	let text: String
 	var body: some View {
 		Text(text).font(.ui(11.5)).foregroundStyle(Th.ink3).fixedSize(horizontal: false, vertical: true)

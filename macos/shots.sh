@@ -18,7 +18,7 @@ typeset -A states=(
 	reconnect "TH_DEMO_STATE=gemini-ended TH_DEMO_SHEET=gemini"
 	connected "TH_DEMO_STATE=gemini TH_DEMO_SHEET=gemini"
 	empty "TH_DEMO_STATE=empty"
-	home ""
+	home "TH_DEMO_STATE="
 	ephemeral "TH_DEMO_STATE=ephemeral,archived TH_DEMO_OPEN=s-changelog"
 	archived "TH_DEMO_STATE=archived TH_DEMO_OPEN=s-hello"
 	session "TH_DEMO_OPEN=s-flaky"

@@ -24,6 +24,10 @@ The result is an ordinary PNG with the data in a text chunk right after its head
 
 `src/chart.ts` checks the data and makes the page, and `public/chart.js` draws both the page and the picture. The page is self-contained and runs in a sandbox without an origin, a network or storage. In [Slack](slack.md#charts) the chart is part of Tiny’s answer.
 
+## Pages
+
+An HTML file linked in a reply is a download. For a page people open, the agent publishes an [artifact](artifacts.md), which has a link of its own.
+
 ## Preparing files
 
 Paths start in `/workspace`. Use `%20` for spaces or wrap a path in angle brackets. Choose a regular file with a filename extension. Hidden files and directories, symlinks, parent paths and external URLs are excluded. Put examples inside fenced code blocks. A picture returned for inspection by a command stays with the command.
