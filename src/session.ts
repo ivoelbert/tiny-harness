@@ -982,7 +982,6 @@ export class Session extends DurableObject<Env> {
 	async archiveAfterTurn() {
 		const turn = this.turn;
 		if (!turn || turn.stopping || turn.waiting) return { error: "Only an active turn can request archiving." };
-		if (turn.n === 1 && this.kv.get("scheduled")) return { error: "This run belongs to its schedule." };
 		const threads = await this.env.REGISTRY.getByName(this.owner()!).threads(turn.id);
 		if (threads.some(thread => thread.running)) return { error: "Wait for your threads to finish before archiving." };
 		if (this.turn !== turn || turn.stopping || turn.watch) return { error: "Request archiving on your final turn." };

@@ -3277,6 +3277,18 @@ test("a run the person keeps or archives outlives its schedule, and one nobody t
 	assert.equal(row(untouched), undefined);
 });
 
+test("a scheduled run can archive itself on its first turn", async () => {
+	const { registry, get, finish } = family("owner");
+	const schedule = await registry.scheduleSave("owner", null, { ...daily, projectId: null, model: "opus", effort: "high", on: true, timezone: "UTC" });
+	const { session } = await registry.scheduleRun(schedule.id);
+	assert.match((await get(session).archiveAfterTurn()).message ?? "refused", /Will archive/);
+	await finish(session, result("fine"));
+	const row = registry.list().find(s => s.id === session);
+	assert.ok(row.deleteAt);
+	assert.equal(row.run, false);
+	assert.equal(row.scheduleId, schedule.id);
+});
+
 test("restoring cancels expiry and an archived session can be deleted immediately", async t => {
 	const { root, request, registry, registryStore } = await personalRunner();
 	const path = `sessions/${root}`;
