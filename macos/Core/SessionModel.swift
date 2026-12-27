@@ -552,8 +552,8 @@ final class SessionModel {
 				items.append(item)
 			}
 		case "thinking":
-			let text = block["thinking"] as? String ?? ""
-			if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { items.append(make(.thought, text: text)) }
+			let text = (block["thinking"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+			if !text.isEmpty { items.append(make(.thought, text: text)) }
 		case "tool_use":
 			let input = block["input"] as? [String: Any] ?? [:]
 			let command = input["command"] as? String

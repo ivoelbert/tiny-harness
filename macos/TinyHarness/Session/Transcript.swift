@@ -448,7 +448,7 @@ private struct ThoughtView: View {
 		VStack(alignment: .leading, spacing: 0) {
 			Button { withAnimation(Th.ease(0.2)) { session.fold(id) } } label: {
 				HStack(spacing: 8) {
-					Mark(.thread, size: 9)
+					Icon(name: "brain", size: 15)
 					Text("Thought").font(.ui(12.5))
 					Icon(name: "chevron-right", size: 12).rotationEffect(.degrees(open ? 90 : 0))
 				}
@@ -458,9 +458,8 @@ private struct ThoughtView: View {
 			.accessibilityValue(open ? "Expanded" : "Collapsed")
 			if open {
 				ProseText(text: Prose.plain(text, font: Fonts.text(Th.text), color: Th.Native.ink2, height: Th.textLine), maxWidth: Th.measure)
-					.padding(.leading, 16).padding(.vertical, 2)
-					.overlay(alignment: .leading) { Capsule().fill(Th.yellow).frame(width: 3) }
-					.padding(.leading, 3).padding(.top, 4).padding(.bottom, 8)
+					// The words begin under the word "Thought", past the brain, and nothing else sets them apart.
+					.padding(.leading, 23).padding(.top, 4).padding(.bottom, 10)
 					.transition(.opacity)
 			}
 		}
