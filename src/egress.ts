@@ -29,6 +29,8 @@ export class MacEgress extends WorkerEntrypoint<Env, { user: string; session: st
 		const url = new URL(request.url);
 		if (request.method === "POST" && url.pathname === "/request") return target.macCommand(user, "request");
 		if (request.method === "POST" && url.pathname === "/stop") return target.macCommand(user, "stop");
+		const run = request.method === "GET" && url.pathname.match(/^\/run\/([0-9a-f-]{36})$/)?.[1];
+		if (run) return target.macCommand(user, "wait", run);
 		if (request.method === "GET" && url.pathname === "/file") {
 			const path = url.searchParams.get("path");
 			if (path && path.length <= 4096 && !path.includes("\0")) return target.macCommand(user, "file", path);
