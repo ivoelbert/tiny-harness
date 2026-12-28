@@ -1,6 +1,6 @@
 // tiny-harness for the iPhone: the same cloud sessions as the page and the Mac app, in the iPhone's own navigation.
 // The list of sessions is the first screen, and every place the Mac shows in its window's main column (a session, the
-// calendar, the projects, one project) is a screen pushed over it. Those places, the sheets, and the design they are
+// calendar, the projects, the artifacts) is a screen pushed over it. Those places, the sheets, and the design they are
 // set in are the Mac app's own files (macos/TinyHarness); only this folder is the iPhone's.
 //
 // This file is the app's frame: the stack of screens and how it follows the model, and what Core asks of the iPhone
@@ -106,7 +106,7 @@ final class Shell {
 		case .session:
 			if app.place != .session || app.current !== top.session { app.open(top.session?.id, projectId: top.session?.projectId, history: false) }
 		case .schedules: app.showSchedules(app.schedules.filter, history: false)
-		case .projects, .project, .artifacts, .artifact: app.show(top.place, history: false)
+		case .projects, .artifacts, .artifact: app.show(top.place, history: false)
 		}
 	}
 
@@ -116,9 +116,10 @@ final class Shell {
 		let kept = path.filter { screen in
 			switch screen.place {
 			case .session:
-				guard let session = screen.session, let id = session.id, session !== app.current else { return true }
-				return app.sessions.contains { $0.id == id }
-			case .project(let id): return app.projects.contains { $0.id == id }
+				guard let session = screen.session, session !== app.current else { return true }
+				if let id = session.id { return app.sessions.contains { $0.id == id } }
+				// The page of a project that was archived or left.
+				return session.projectId.map { project in app.projects.contains { $0.id == project && !$0.archived } } ?? true
 			case .artifact(let id): return !app.artifacts.deleted.contains(id)
 			case .schedules, .projects, .artifacts: return true
 			}
@@ -186,7 +187,6 @@ private struct Screens: View {
 						case .session: if let session = screen.session { SessionPlace(session: session) }
 						case .schedules: SchedulesPlace()
 						case .projects: ProjectsPlace()
-						case .project(let id): ProjectPlace(id: id)
 						case .artifacts: ArtifactsPlace()
 						case .artifact(let id): ArtifactPlace(id: id)
 						}
@@ -198,7 +198,7 @@ private struct Screens: View {
 		// Also when the screens first show: the demo may have asked to go somewhere before they did.
 		.onChange(of: app.moves, initial: true) { shell.pushed(app) }
 		.onChange(of: app.sessions.map(\.id)) { shell.prune(app) }
-		.onChange(of: app.projects.map(\.id)) { shell.prune(app) }
+		.onChange(of: app.projects.filter { !$0.archived }.map(\.id)) { shell.prune(app) }
 		.onChange(of: app.artifacts.deleted) { shell.prune(app) }
 		// Rename, from any session's menu, asks for the name in the iPhone's own alert.
 		.onChange(of: app.renaming) {

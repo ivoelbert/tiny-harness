@@ -28,11 +28,11 @@ struct Sidebar: View {
 	private var selection: Binding<SideItem?> {
 		Binding {
 			switch app.place {
-			case .session: app.current.id.map(SideItem.session) ?? .newSession
+			// A project's page is a new session in it, and is found under Projects.
+			case .session: app.current.id.map(SideItem.session) ?? app.projectShown.map { query.isEmpty ? .projects : .project($0.id) } ?? .newSession
 			case .schedules: .schedules
 			case .artifacts, .artifact: .artifacts
 			case .projects: .projects
-			case .project(let id): query.isEmpty ? .projects : .project(id)
 			}
 		} set: { item in
 			switch item {
@@ -47,7 +47,7 @@ struct Sidebar: View {
 			case .schedules: if app.place != .schedules { app.showSchedules() }
 			case .artifacts: if app.place != .artifacts { app.show(.artifacts) }
 			case .projects: if app.place != .projects { app.show(.projects) }
-			case .project(let id): app.show(.project(id))
+			case .project(let id): app.showProject(id)
 			case nil: break
 			}
 		}
@@ -119,7 +119,12 @@ struct Sidebar: View {
 		Section {
 			writingRow(.newSession, open: writingNew) { Label("New Session", systemImage: "square.and.pencil") }
 				.help("New session (⌘N)")
-			Label("Projects", systemImage: "folder").tag(SideItem.projects)
+			// The list says nothing of a click on the row it has already chosen, so the way back from a project is a tap.
+			Label("Projects", systemImage: "folder")
+				.frame(maxWidth: .infinity, alignment: .leading)
+				.contentShape(Rectangle().inset(by: -8))
+				.simultaneousGesture(TapGesture().onEnded { app.show(.projects) }, isEnabled: app.projectShown != nil)
+				.tag(SideItem.projects)
 			// The count is of the schedules the agent proposed that wait for an answer.
 			Label("Schedules", systemImage: "calendar")
 				.badge(waiting)
@@ -259,7 +264,7 @@ private struct GroupHeader: View {
 		.onHover { hover = $0 }
 		.contextMenu {
 			Button("New Session") { shell.newSession(app, in: project?.id) }
-			if let project { Button("Show Project") { app.show(.project(project.id)) } }
+			if let project { Button("Show Project") { app.showProject(project.id) } }
 		}
 	}
 }

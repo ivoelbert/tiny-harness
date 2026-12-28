@@ -6009,6 +6009,48 @@ test("a shared project has one set of settings its admins change, and personal d
 	assert.equal(one.registry.projects()[0].name, "Glide");
 });
 
+// The smallest thing the Worker takes for an icon: a header that says 256 by 256, and an end.
+const ICON = Buffer.concat([Buffer.from("89504e470d0a1a0a0000000d49484452" + "00000100".repeat(2), "hex"), Buffer.from("0000000049454e44ae426082", "hex")]).toString("base64");
+
+test("a project's icon is its admins' to change, and only people in the project see it", async () => {
+	const { a, b, one, two, ana, ben, project, join, connections } = await team();
+	const at = path => `projects/${project.id}${path}`;
+	const mine = async as => (await body(as("projects")))[0];
+	const save = (as, change) => body(as(at(""), { name: "Glide", ...change }, "PUT"));
+	assert.equal((await ana(at("/icon"))).status, 404);
+	const { icon } = await save(ana, { image: ICON, icon: "made-up" });
+	assert.match(icon, /^[0-9a-f]{8}$/);
+	// Lists carry its version and never the picture.
+	assert.ok(!JSON.stringify(one.registry.projects()).includes(ICON));
+	assert.equal((await ben(at("/icon"))).status, 404);
+	await join("admin");
+	assert.equal((await mine(ben)).icon, icon);
+	for (const as of [ana, ben]) {
+		const answer = await as(at(`/icon?v=${icon}`));
+		assert.equal(Buffer.from(await answer.arrayBuffer()).toString("base64"), ICON);
+		assert.equal(answer.headers.get("content-type"), "image/png");
+		assert.match(answer.headers.get("cache-control"), /^private.*immutable/);
+	}
+	assert.equal((await ben(at("/icon"), {}, "POST")).status, 404);
+	// A client that knows nothing of icons leaves it, and an emblem chosen meanwhile waits behind it.
+	assert.equal((await save(ben, { emblem: "9048" })).icon, icon);
+	const next = (await save(ben, { image: ICON })).icon;
+	assert.notEqual(next, icon);
+	assert.equal((await mine(ana)).icon, next);
+	assert.ok("error" in await save(ana, { image: "bm8=" }));
+	assert.equal((await mine(ana)).icon, next);
+	const back = await save(ana, { image: null });
+	assert.deepEqual([back.icon, back.emblem, (await mine(ben)).icon], [undefined, "9048", undefined]);
+	assert.equal((await ben(at("/icon"))).status, 404);
+	assert.equal(one.registry.ctx.storage.kv.get("icon:" + project.id), undefined);
+	// It goes with the project to the next owner, and stops showing to someone who left.
+	await save(ana, { image: ICON });
+	two.registry.publishProject = async () => {};
+	await one.registry.handOver(a, project.id);
+	assert.equal(Buffer.from(await two.registry.projectIcon(b, project.id)).toString("base64"), ICON);
+	assert.equal(two.registry.iconFor(b, project.id, "someone"), undefined);
+});
+
 test("developers work in a project, and only its admins configure it and manage its people", async () => {
 	const { a, b, one, two, ana, ben, project, join, invite, start, directory } = await team();
 	const at = path => `projects/${project.id}${path}`;
@@ -6024,6 +6066,8 @@ test("developers work in a project, and only its admins configure it and manage 
 	// Everything the project shares is an admin's to change, whatever the client sends.
 	await refused(ben(at(""), { name: "Mine" }, "PUT"));
 	await refused(ben(at(""), { name: "Glide", suggested: [{ title: "X", url: "https://x.example/mcp" }] }, "PUT"));
+	await refused(ben(at(""), { name: "Glide", emblem: "9048" }, "PUT"));
+	await refused(ben(at(""), { name: "Glide", image: ICON }, "PUT"));
 	await refused(secret(ben, "EXTRA"));
 	const [{ version }] = (await body(ben(at("/secrets")))).secrets;
 	await refused(ben(at("/secrets"), { action: "delete", name: "TOKEN", version }));
@@ -6073,7 +6117,10 @@ test("developers work in a project, and only its admins configure it and manage 
 
 	assert.equal((await role(ana, b, "boss")).status, 400);
 	assert.equal((await role(ana, b, "admin")).status, 200);
-	assert.equal((await body(ben(at(""), { name: "Glide 2" }, "PUT"))).name, "Glide 2");
+	assert.equal((await body(ben(at(""), { name: "Glide 2", emblem: "9048" }, "PUT"))).emblem, "9048");
+	assert.equal((await body(ana("projects")))[0].emblem, "9048");
+	// A client that knows nothing of emblems leaves it as it was.
+	assert.equal((await body(ben(at(""), { name: "Glide 2" }, "PUT"))).emblem, "9048");
 	assert.equal((await secret(ben, "EXTRA")).status, 200);
 	assert.deepEqual(await body(ben(at("/tools/t-1"), undefined, "DELETE")), { tools: [] });
 	assert.equal(one.registry.projects()[0].tools, undefined);

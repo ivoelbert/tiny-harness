@@ -33,6 +33,7 @@ actor Demo: Transport {
 	private var secretVersions: [String: [String: String]] = [:]
 	// Each project's tools as its settings list them.
 	private var tools: [String: [[String: Any]]] = [:]
+	private var icons: [String: Data] = [:]
 	private let channels: [[String: Any]]
 	// The demo's one Slack workspace, with its channel IDs by project. Nil until Tiny is installed.
 	private var slack: [String: Set<String>]?
@@ -141,6 +142,10 @@ actor Demo: Transport {
 		projects = empty ? [] : read("projects.json") as? [[String: Any]] ?? []
 		if state.contains("mac") || state.contains("mac-enabled"), let index = projects.firstIndex(where: { $0["id"] as? String == "p-harness" }) {
 			projects[index]["mac"] = true
+		}
+		if state.contains("icon"), let index = projects.firstIndex(where: { $0["id"] as? String == "p-harness" }) {
+			icons["p-harness"] = try? Data(contentsOf: dir.appending(path: "icon.png"))
+			projects[index]["icon"] = "1"
 		}
 		if !empty && state.contains("tools") {
 			sessions.insert(["id": "s-tools", "title": "Move the build to Bun", "projectId": "p-harness", "updatedAt": Date().timeIntervalSince1970 * 1000], at: 0)
@@ -272,7 +277,7 @@ actor Demo: Transport {
 		if paced { try? await Task.sleep(for: .milliseconds(30)) }
 		if !gathered { gather() }
 		do {
-			if let file = try artifactFile(request) { return (file, 200) }
+			if let file = try artifactFile(request) ?? iconFile(request) { return (file, 200) }
 			let value = try answer(request)
 			return (try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]), 200)
 		} catch let refusal as Refusal {
@@ -700,6 +705,11 @@ actor Demo: Transport {
 		return row
 	}
 
+	private func iconFile(_ request: URLRequest) -> Data? {
+		let path = request.url!.absoluteURL.path.split(separator: "/").map(String.init)
+		return path.count == 4 && path[1] == "projects" && path[3] == "icon" ? icons[path[2]] : nil
+	}
+
 	// Its page as HTML, or its picture. One published in the demo borrows another's.
 	private func artifactFile(_ request: URLRequest) throws -> Data? {
 		let path = request.url!.absoluteURL.path.split(separator: "/").map(String.init)
@@ -1060,7 +1070,13 @@ actor Demo: Transport {
 			"defaultModel": body["defaultModel"] ?? index.flatMap { projects[$0]["defaultModel"] } ?? NSNull(),
 		]
 		saved["mac"] = body["mac"]
+		saved["emblem"] = body["emblem"] ?? index.flatMap { projects[$0]["emblem"] }
 		for key in ["owner", "members", "invites", "suggested", "tools"] { saved[key] = index.flatMap { projects[$0][key] } }
+		saved["icon"] = index.flatMap { projects[$0]["icon"] }
+		if let image = (body["image"] as? String).flatMap({ Data(base64Encoded: $0) }) {
+			icons[saved["id"] as! String] = image
+			saved["icon"] = self.id("icon")
+		} else if body["image"] is NSNull { saved["icon"] = nil }
 		if let suggested = body["suggested"] as? [[String: String]] {
 			saved["suggested"] = suggested.map { $0.merging(["name": MCP.key($0["title"] ?? "")]) { $1 } }
 		}

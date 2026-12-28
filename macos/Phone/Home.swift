@@ -143,7 +143,7 @@ struct Home: View {
 		if !found.projects.isEmpty {
 			Section("Projects") {
 				ForEach(found.projects) { project in
-					GoRow { app.show(.project(project.id)) } title: {
+					GoRow { app.showProject(project.id) } title: {
 						Label { Text(project.name).lineLimit(1) } icon: { Image(systemName: project.archived ? "archivebox" : "folder").foregroundStyle(.tint) }
 					}
 				}

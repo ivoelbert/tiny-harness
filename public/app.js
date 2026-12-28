@@ -14,7 +14,7 @@ import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { refreshToolCards } from "./tools.js";
-import { projectHooks, projectOf, showProjects, renderProjects, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
+import { projectHooks, projectOf, showProjects, renderProjects, openPage, onPage, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
 import { peopleHooks } from "./people.js";
 import { artifactHooks, artifactPath, artifactsPath, closeArtifact, openArtifact, openArtifacts, openTitle } from "./artifacts.js";
 import { scheduleHooks, setSchedules, openCalendar, calendarPath, muteMark, originMark, workMark, personMark, originText, runTime, timezone, refreshScheduleModels } from "./schedules.js";
@@ -536,7 +536,7 @@ stopMac.onclick = async () => {
 // ---- Sessions ----
 
 // Existing /s/ links and old hash links still open the session, wherever it is filed now.
-const pathOf = (id, projectId) => id ? `/s/${id}` : projectId ? `/p/${projectId}` : "/";
+const pathOf = (id, projectId) => id ? `/s/${id}` : projectId ? `/projects/${projectId}` : "/";
 function openLocation() {
 	const params = new URLSearchParams(location.search);
 	const filter = params.get("project") === "none" ? null : projectOf(params.get("project"))?.id;
@@ -548,10 +548,12 @@ function openLocation() {
 	if (place) {
 		const project = projectOf(place[1]);
 		// The project may be gone, or no longer shared.
-		if (!project) history.replaceState(null, "", "/projects");
-		return projectHooks.show(project, false);
+		if (project) return openSession(null, { projectId: project.id });
+		history.replaceState(null, "", "/projects");
+		return projectHooks.show(false);
 	}
 	const id = /^\/s\/([^/]+)$/.exec(location.pathname)?.[1] ?? location.hash.slice(1);
+	// Links to a new session in a project from before its page was one.
 	const project = projectOf(/^\/p\/([^/]+)$/.exec(location.pathname)?.[1]);
 	openSession(listed(id)?.id ?? null, { projectId: project?.id });
 }
@@ -612,9 +614,8 @@ function showArtifact(id, version, push = true) {
 	showPlace("artifact", openTitle(), artifactPath(id, version), push, { name: "Artifacts", path: "/artifacts", go: () => showArtifacts() });
 	openArtifact(id, version);
 }
-projectHooks.show = (project, push = true) => {
-	state.browsing = project?.id ?? null;
-	showPlace("projects", project?.name ?? "Projects", project ? `/projects/${project.id}` : "/projects", push, project && { name: "Projects", path: "/projects", go: () => showProjects() });
+projectHooks.show = (push = true) => {
+	showPlace("projects", "Projects", "/projects", push);
 	$("library").scrollTop = 0;
 };
 onPlainClick($("place-parent"), () => goToParent());
@@ -622,6 +623,8 @@ onPlainClick($("open-schedules"), () => showCalendar());
 onPlainClick($("open-artifacts"), () => showArtifacts());
 artifactHooks.list = (project) => showArtifacts(project);
 artifactHooks.open = (id) => showArtifact(id, null);
+projectHooks.artifacts = (project) => showArtifacts(project.id);
+scheduleHooks.changed = renderProjects;
 projectHooks.schedules = (project) => showCalendar(project.id);
 // A run the calendar knows, or an artifact's session, may have started after the page last listed sessions.
 scheduleHooks.openSession = artifactHooks.openSession = async (id) => {
@@ -643,7 +646,7 @@ let renaming = false;
 const folded = new Set(JSON.parse(localStorage.getItem("folded") ?? "[]"));
 
 // A session's entry in the list. `work` is what its mark says, which for a folded session includes its threads.
-function sessionLink(session, open, work = workOf(session)) {
+function sessionLink(session, open, work = workOf(session), dated = false) {
 	// A link, so it can open in another tab. A plain click switches here.
 	const link = el("a", "session");
 	link.href = pathOf(session.id);
@@ -656,6 +659,7 @@ function sessionLink(session, open, work = workOf(session)) {
 	const muted = muteMark(session);
 	if (muted) link.append(muted);
 	if (session.scheduleId) link.append(el("span", "run-time", runTime(session.createdAt)));
+	else if (dated) link.append(el("span", "run-time", runTime(session.updatedAt)));
 	const origin = originMark(session);
 	if (origin) link.append(origin);
 	// A thread's session already says who can see it. Beside other marks an empty place keeps them in one column.
@@ -671,17 +675,17 @@ function sessionLink(session, open, work = workOf(session)) {
 
 // A session with its threads under it, in the order the agent started them, so a thread keeps its place while
 // others work. The button at the end of the session's row counts them and folds them away.
-function family(session, threads, open) {
+function family(session, threads, open, dated = false) {
 	const node = el("div", "family");
 	const head = el("div", "family-head");
 	const inner = el("div");
 	const list = el("div", "threads");
 	list.append(inner);
-	inner.append(...threads.map((thread) => sessionLink(thread, open)));
+	inner.append(...threads.map((thread) => sessionLink(thread, open, undefined, dated)));
 	const fold = el("button", "fold");
 	fold.type = "button";
 	fold.append(el("span", "", String(threads.length)), icon("chevron-down", "icon-sm"));
-	const link = sessionLink(session, open);
+	const link = sessionLink(session, open, undefined, dated);
 	// The open thread always shows, whatever was folded. Unfolded, every row speaks for itself.
 	const set = (shut) => {
 		const work = shut ? familyWork([session, ...threads]) : workOf(session);
@@ -699,12 +703,31 @@ function family(session, threads, open) {
 		else folded.delete(session.id);
 		localStorage.setItem("folded", JSON.stringify([...folded].filter(listed)));
 		set(shut);
+		// The sidebar and a project's page fold the same threads.
+		for (const other of document.querySelectorAll(".family")) if (other !== node && other.session === session.id) other.fold(shut);
 		pointToUnread();
 	});
+	node.session = session.id;
+	node.fold = set;
 	head.append(link, fold);
 	node.append(head, list);
 	return node;
 }
+
+// Rows folded into one, which opens on demand and stays open while it holds the open session.
+function foldRows(id, name, rows, entry, holdsOpen = false) {
+	const group = el("details", `session-group ${name.toLowerCase()}`);
+	group.id = id;
+	group.open = $(id)?.open || holdsOpen;
+	const heading = el("summary", "group-label");
+	heading.append(name, el("span", "count", String(rows.length)), icon("chevron-right", "icon-sm"));
+	group.append(heading, ...rows.map(entry));
+	return group;
+}
+// The same rows on the projects' pages, where there is room to say when each was last written in.
+projectHooks.line = (session, threads = []) => sessionLink(session, null, familyWork([session, ...threads]), true);
+projectHooks.entry = (session, threads) => threads ? family(session, threads, null, true) : sessionLink(session, null, undefined, true);
+projectHooks.fold = foldRows;
 
 // Rows that arrive or leave on their own wait until the pointer has left the list, so none slides from under it.
 let held = false;
@@ -718,7 +741,7 @@ function renderSessions(byItself = false) {
 	if (renaming) return;
 	const { current, view } = state;
 	const open = view === "session" ? current.id : null;
-	for (const [id, here] of [["new", view === "session" && !current.id], ["projects", view === "projects"], ["open-schedules", view === "schedules"], ["open-artifacts", view.startsWith("artifact")]]) {
+	for (const [id, here] of [["new", view === "session" && !current.id && !onPage()], ["projects", view === "projects" || (view === "session" && onPage())], ["open-schedules", view === "schedules"], ["open-artifacts", view.startsWith("artifact")]]) {
 		if (here) $(id).setAttribute("aria-current", "page");
 		else $(id).removeAttribute("aria-current");
 	}
@@ -732,16 +755,7 @@ function renderSessions(byItself = false) {
 	if (held) return;
 	shape = next;
 	const entry = (session) => threads.has(session.id) ? family(session, threads.get(session.id), open) : sessionLink(session, open);
-	// Rows folded into one, which opens on demand and stays open while it holds the open session.
-	const fold = (id, name, rows) => {
-		const group = el("details", `session-group ${name.toLowerCase()}`);
-		group.id = id;
-		group.open = $(id)?.open || rows.includes(openEntry);
-		const heading = el("summary", "group-label");
-		heading.append(name, el("span", "count", String(rows.length)), icon("chevron-right", "icon-sm"));
-		group.append(heading, ...rows.map(entry));
-		return group;
-	};
+	const fold = (id, name, rows) => foldRows(id, name, rows, entry, rows.includes(openEntry));
 	const sections = groups.map(({ project, rows, older }) => {
 		const group = el("section");
 		const heading = el("h2", "group-label");
@@ -1039,6 +1053,7 @@ function openSession(id, { history: how = "replace", projectId = null, carryDraf
 	paintRunning();
 	renderWorkspace();
 	mount(session.ready ? session.log : loader);
+	openPage();
 	loadSessionServers();
 	if (matchMedia("(hover: hover)").matches) input.focus({ preventScroll: true });
 	input.setSelectionRange(session.draft.start ?? input.value.length, session.draft.end ?? input.value.length);
@@ -1147,12 +1162,7 @@ async function refreshProjects() {
 		return known ? replaceProject(known, item) : item;
 	});
 	if (state.project && !projectOf(state.project.id)) forgetProject(state.project);
-	leaveGoneProject();
 	renderWorkspace();
-}
-// The page of a project that is gone, or no longer shared, becomes the directory.
-function leaveGoneProject() {
-	if (state.view === "projects" && state.browsing && !projectOf(state.browsing)) openLocation();
 }
 function replaceProject(known, item) {
 	for (const key of Object.keys(known)) delete known[key];
@@ -1163,7 +1173,13 @@ function forgetProject(project) {
 	blanks.delete(project.id);
 	if (state.project?.id !== project.id) return;
 	state.project = null;
-	if (!state.current.id) underneath(() => openSession(null));
+	if (state.current.id) return;
+	// The page of a project that is gone, or no longer shared, becomes the directory.
+	const { view } = state;
+	underneath(() => openSession(null));
+	if (view !== "session") return;
+	history.replaceState(null, "", "/projects");
+	projectHooks.show(false);
 }
 document.addEventListener("visibilitychange", () => {
 	if (state.me && !document.hidden) void refreshProjects().catch(() => {});
@@ -1176,7 +1192,6 @@ peopleHooks.left = (project) => {
 	closeDialogs();
 	forgetProject(project);
 	renderWorkspace();
-	leaveGoneProject();
 	refreshSoon();
 	toast(`You left ${project.name}`);
 };
@@ -1225,7 +1240,6 @@ projectHooks.updated = (project, modelChanged) => {
 		blank.setup = startingPoint(project);
 		if (modelChanged) blank.model = sessionModel(blank, project, localStorage.getItem("model"), { projectChanged: true });
 	}
-	if (state.current === blank && project.archived) return underneath(() => openSession(null));
 	renderWorkspace();
 };
 projectHooks.move = async (row, projectId) => {
@@ -1250,7 +1264,7 @@ projectHooks.move = async (row, projectId) => {
 onPlainClick(document.querySelector(".brand"), () => openSession(null, { history: "push" }));
 // A new session starts in the project the person is in. It can still be changed there.
 $("new").addEventListener("click", () => {
-	const id = state.view === "projects" ? state.browsing : state.view === "session" ? state.current.projectId : null;
+	const id = state.view === "session" ? state.current.projectId : null;
 	projectHooks.fresh(projectOf(id)?.archived ? null : id);
 });
 $("menu").addEventListener("click", () => $("app").classList.toggle("menu-open"));

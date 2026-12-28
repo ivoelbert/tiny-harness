@@ -1,13 +1,24 @@
 // Creating a project, changing its settings, and archiving it. Choosing a repository
 // opens a second sheet over this one, as an Open panel would. Core/Projects.swift saves the project and searches
 // GitHub.
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ProjectEditorSheet: View {
 	@Environment(AppModel.self) private var app
 	@Environment(\.dismiss) private var dismiss
 	let projectId: String?
 	@State private var name = ""
+	@State private var emblem = Emblem.more(1)[0]
+	@State private var icon = IconChange.none
+	@State private var choosing = false
+	// Where the person said the icon is, which opens once the popover is gone.
+	@State private var source: IconSource?
+	@State private var browsing = false
+	@State private var photos = false
+	@State private var photo: PhotosPickerItem?
+	@State private var reading = false
 	@State private var repo = ""
 	@State private var branch = "main"
 	@State private var accountCheckout = false
@@ -53,7 +64,7 @@ struct ProjectEditorSheet: View {
 			}
 			ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
 			ToolbarItem(placement: .confirmationAction) {
-				Button(projectId == nil ? "Create" : "Save", action: submit).disabled(saving)
+				Button(projectId == nil ? "Create" : "Save", action: submit).disabled(saving || reading)
 			}
 		}
 		.sheet(isPresented: $showingTools) { if let projectId { SheetStack { ToolsSheet(projectId: projectId) } } }
@@ -61,6 +72,7 @@ struct ProjectEditorSheet: View {
 		.onAppear {
 			if let project {
 				name = project.name
+				emblem = project.shownEmblem
 				repo = project.repo
 				branch = project.branch
 				accountCheckout = project.accountCheckout
@@ -83,6 +95,36 @@ struct ProjectEditorSheet: View {
 				.onSubmit(submit)
 				.onChange(of: name) { if name.count > 64 { name = String(name.prefix(64)) } }
 				.accessibilityIdentifier("project-name")
+			LabeledContent("Icon") {
+				HStack(spacing: 10) {
+					switch icon {
+					case .new(let png): IconMark(image: ProjectIcon.read(png))
+					case .none where project?.icon != nil: if let project { ProjectMark(project: project) }
+					default: EmblemMark(emblem: emblem)
+					}
+					Button("Change…") { choosing = true }
+						.accessibilityLabel("Change the icon")
+						.accessibilityIdentifier("choose-emblem")
+						.popover(isPresented: $choosing) {
+							EmblemPicker(emblem: emblem, pictured: pictured, choose: { emblem = $0; dropIcon() }, remove: dropIcon) { source = $0 }
+								.onDisappear(perform: browse)
+						}
+				}
+			}
+			.fileImporter(isPresented: $browsing, allowedContentTypes: [.image]) { result in
+				guard case .success(let file) = result else { return }
+				read {
+					let opened = file.startAccessingSecurityScopedResource()
+					defer { if opened { file.stopAccessingSecurityScopedResource() } }
+					return try? Data(contentsOf: file)
+				}
+			}
+			.photosPicker(isPresented: $photos, selection: $photo, matching: .images)
+			.onChange(of: photo) {
+				guard let photo else { return }
+				self.photo = nil
+				read { try? await photo.loadTransferable(type: Data.self) }
+			}
 		}
 		Section {
 			LabeledContent("Repository") {
@@ -124,6 +166,47 @@ struct ProjectEditorSheet: View {
 				SheetNote(text: "Everyone in the project is asked to connect their own account to these.")
 			}
 		}
+	}
+
+	private var pictured: Bool {
+		switch icon {
+		case .none: project?.icon != nil
+		case .new: true
+		case .remove: false
+		}
+	}
+
+	private func dropIcon() { icon = project?.icon == nil ? .none : .remove }
+
+	private func browse() {
+		switch source {
+		case .file: browsing = true
+		case .photos: photos = true
+		case nil: break
+		}
+		source = nil
+	}
+
+	private func read(_ bytes: @escaping @Sendable () async -> Data?) {
+		reading = true
+		error = nil
+		Task {
+			let png = await Task.detached { await bytes().flatMap { ProjectIcon.make(from: $0) ?? Self.vector($0) } }.value
+			if let png { icon = .new(png) } else { error = "Couldn’t read that image. Try a PNG or JPEG." }
+			reading = false
+		}
+	}
+
+	// ImageIO reads no SVG. The Mac can draw one.
+	nonisolated private static func vector(_ data: Data) -> Data? {
+		#if os(macOS)
+		guard let image = NSImage(data: data), image.size.width > 0, image.size.height > 0 else { return nil }
+		let scale = 1024 / max(image.size.width, image.size.height)
+		var box = CGRect(x: 0, y: 0, width: image.size.width * scale, height: image.size.height * scale)
+		return image.cgImage(forProposedRect: &box, context: nil, hints: nil).flatMap(ProjectIcon.make)
+		#else
+		return nil
+		#endif
 	}
 
 	// Where its sessions run.
@@ -182,11 +265,16 @@ struct ProjectEditorSheet: View {
 	private func submit() {
 		guard !saving else { return }
 		if let project, !managed { return finish { try await app.chooseModel(defaultModel, in: project) } }
-		save([
+		// One its id gives stays unsaved, as it was.
+		let chosen = emblem == project?.shownEmblem ? project?.emblem : emblem
+		var data: [String: Any] = [
 			"name": name, "repo": repo, "accountCheckout": accountCheckout, "branch": branch.trimmingCharacters(in: .whitespacesAndNewlines),
 			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine, "mac": mac,
 			"suggested": offered.filter { uses.contains($0.name) }.map(\.json),
-		])
+		]
+		data["emblem"] = chosen
+		data["image"] = icon.field
+		save(data)
 	}
 
 	// Archiving keeps the project as it was saved, not what is in the form.
@@ -217,6 +305,75 @@ struct ProjectEditorSheet: View {
 			saving = false
 		}
 	}
+}
+
+// ---- Choosing an icon ----
+
+private enum IconSource { case file, photos }
+
+// A dozen emblems to choose from, the one it has first, or a picture of the person's own. The emblems stay put until the
+// person asks for others.
+private struct EmblemPicker: View {
+	@Environment(\.dismiss) private var dismiss
+	let emblem: String
+	// A picture shows instead of the emblem.
+	let pictured: Bool
+	let choose: (String) -> Void
+	let remove: () -> Void
+	let browse: (IconSource) -> Void
+	@State private var offered: [String] = []
+
+	var body: some View {
+		// Words alone need room between them for a finger.
+		VStack(spacing: Th.phone ? 20 : 12) {
+			Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+				ForEach(0 ..< 3) { row in
+					GridRow {
+						ForEach(0 ..< 4) { column in
+							let index = row * 4 + column
+							if index < offered.count { option(offered[index], index) }
+						}
+					}
+				}
+			}
+			Button("Show Others", action: offer).accessibilityIdentifier("more-emblems")
+			Divider()
+			#if os(macOS)
+			Button("Choose an Image…") { from(.file) }.accessibilityIdentifier("upload-icon")
+			#else
+			Button("Choose a Photo…") { from(.photos) }.accessibilityIdentifier("upload-photo")
+			Button("Choose a File…") { from(.file) }.accessibilityIdentifier("upload-icon")
+			#endif
+			if pictured {
+				Button("Remove the Image") { remove(); dismiss() }.accessibilityIdentifier("remove-icon")
+			}
+		}
+		.fixedSize(horizontal: true, vertical: false)
+		.padding(14)
+		.presentationCompactAdaptation(.popover)
+		.onAppear(perform: offer)
+	}
+
+	private func from(_ source: IconSource) {
+		browse(source)
+		dismiss()
+	}
+
+	private func option(_ value: String, _ index: Int) -> some View {
+		Button {
+			choose(value)
+			dismiss()
+		} label: {
+			EmblemMark(emblem: value, size: 44)
+				.overlay { if value == emblem && !pictured { EmblemMark.corner(44).inset(by: -1.5).stroke(Th.blueMark, lineWidth: 2) } }
+		}
+		.buttonStyle(.borderless)
+		.accessibilityLabel("Emblem \(index + 1)")
+		.accessibilityAddTraits(value == emblem && !pictured ? .isSelected : [])
+		.accessibilityIdentifier("emblem-\(index + 1)")
+	}
+
+	private func offer() { offered = [emblem] + Emblem.more(11, besides: [emblem]) }
 }
 
 // ---- Choosing a GitHub repository ----

@@ -1,12 +1,15 @@
 import { api } from "./api.js";
-import { state, listed, hostOf, canManage, archivedBy, workOf, modelText, planFor } from "./state.js";
-import { $, el, icon, plural, toast, titleText, fillModels, onPlainClick } from "./ui.js";
+import { state, listed, hostOf, canManage, archivedBy, workOf, familyWork, sessionListing, modelText, planFor } from "./state.js";
+import { $, el, icon, toast, titleText, fillModels, onPlainClick, anchorPopover } from "./ui.js";
+import { emblemOf, drawEmblem, moreEmblems } from "./emblem.js";
+import { drawIcon, drawProject, iconUrl, makeIcon } from "./icon.js";
+import { projectArtifacts } from "./artifacts.js";
 import { MARKS, enabledServers, openConnections, startOAuth, titleOf, toKey } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { openSecrets } from "./secrets.js";
 import { openPeople } from "./people.js";
 import { openTools, toolNames, hooks as toolHooks } from "./tools.js";
-import { muteMark, originMark, workMark, personMark, runDetail } from "./schedules.js";
+import { runDetail, nextRun } from "./schedules.js";
 
 export const projectHooks = {};
 const unfiled = { id: null, name: "No project" };
@@ -18,16 +21,18 @@ const above = () => listed(listed(state.current.id)?.parentId);
 export function renderProjectHeader() {
 	const { project, current } = state;
 	// A thread is read under its session, and a session under its project.
-	const session = above();
+	const session = above(), page = onPage();
 	$("parent").hidden = !project && !session;
-	$("parent").textContent = session ? titleText(session.title) : project?.name ?? "";
-	$("choose-project").hidden = !!current.id || current.sending;
+	$("parent").textContent = session ? titleText(session.title) : page ? "Projects" : project?.name ?? "";
+	if (!current.id) $("title").textContent = page ? project.name : titleText();
+	$("choose-project").hidden = !!current.id || current.sending || !!project?.archived;
 	$("choose-project").replaceChildren(icon("folder"), project ? "Change project" : "Choose project", icon("chevron-down", "icon-sm"));
 	$("poster").textContent = project?.name ?? "what should we work on?";
-	$("welcome").classList.toggle("in-project", !!project);
+	$("welcome").classList.toggle("project-page", !!project && !current.id);
 	const start = $("starting-point");
 	const { repo, branch } = current.setup ?? {};
 	start.hidden = !repo;
+	start.disabled = !!project?.archived;
 	if (repo) {
 		start.title = `Starting point: ${repo} · ${branch}`;
 		start.replaceChildren(icon("github"), el("span", "cut", repo), icon("branch"), el("span", "cut branch", branch), icon("chevron-down", "icon-sm"));
@@ -47,88 +52,207 @@ function row(label, detail, action, mark) {
 	return button;
 }
 
-// ---- The directory of projects, and one project with its sessions ----
+// ---- The directory of projects ----
 
-// Both take the open session's place, as the calendar does. app.js goes there and keeps the address.
-export const showProjects = (project = null) => projectHooks.show(project);
-const browsing = () => projectOf(state.browsing);
+// The directory takes the open session's place, as the calendar does. A project's page is a new session in it, so what
+// someone writes there is already in the right place.
+export const showProjects = (project = null) => project ? projectHooks.fresh(project.id) : projectHooks.show();
+export const onPage = () => !!state.project && !state.current.id && !state.current.sending;
 
-function pageRow(href, go, ...content) {
-	const row = el("a", "page-row");
-	row.href = href;
-	row.append(...content);
-	onPlainClick(row, go);
-	return row;
+// Whose sessions a project lists, as the sidebar does. An archived project still shows its own.
+function sessionsOf(project) {
+	const { groups: [group], threads } = sessionListing(state.sessions.filter((s) => s.projectId === project.id && !s.deleteAt), [{ ...project, archived: false }], null);
+	return { rows: group?.rows ?? [], older: group?.older ?? [], threads };
 }
 
+function projectLink(project, size) {
+	const link = el("a", "project-link");
+	link.href = `/projects/${project.id}`;
+	const text = el("span", "project-names");
+	text.append(el("strong", "cut", project.name));
+	const about = [project.owner && `${project.owner.name}’s`, project.repo].filter(Boolean).join(" · ");
+	if (about) text.append(el("small", "cut", about));
+	link.append(drawProject(project, size), text);
+	onPlainClick(link, () => showProjects(project));
+	return link;
+}
+
+// Who is in a project, the person reading first. A project of one says nothing.
+function peopleMarks({ owner, members = [] }, room = 4) {
+	const others = [owner, ...members].filter((person) => person && person.id !== state.me.id);
+	const marks = el("span", "people-marks");
+	const mark = (text, name, mine) => {
+		const node = el("span", `person-mark${mine ? " mine" : ""}`, text);
+		node.title = name;
+		marks.append(node);
+	};
+	const initial = (name) => name.slice(0, 1).toUpperCase();
+	mark(initial(state.me.profile?.name ?? "Owner"), "You", true);
+	const shown = others.length > room - 1 ? others.slice(0, room - 2) : others;
+	for (const { name } of shown) mark(initial(name), name);
+	if (shown.length < others.length) mark(`+${others.length - shown.length}`, others.slice(shown.length).map(({ name }) => name).join(", "));
+	return marks;
+}
+
+const CARD_ROWS = 3;
+// A project with sessions is a card with the few most worth a look: what works or waits to be read, then the newest.
+// They stand in the order they started, as everywhere, so none trades places with another.
+function projectCard(project, { rows, older, threads }) {
+	const all = [...rows, ...older];
+	const work = (row) => familyWork([row, ...threads.get(row.id) ?? []]);
+	const picked = new Set([...all.filter(work), ...all.filter((row) => !work(row))].slice(0, CARD_ROWS));
+	const card = el("section", "project-card");
+	const link = projectLink(project, "medium");
+	if (project.owner || project.members?.length) link.append(peopleMarks(project));
+	const list = el("div", "session-rows");
+	list.append(...all.filter((row) => picked.has(row)).map((row) => projectHooks.line(row, threads.get(row.id))));
+	card.setAttribute("aria-label", project.name);
+	card.append(link, startIn(project), list);
+	return card;
+}
 function projectRow(project) {
-	const text = el("span", "page-row-text");
-	text.append(el("span", "cut", project.name));
-	if (project.owner) text.append(el("small", "cut", `${project.owner.name}’s`));
-	if (project.repo) text.append(el("code", "cut", project.repo));
-	return pageRow(`/projects/${project.id}`, () => showProjects(project), icon("folder"), text, el("small", "", plural(sessionsIn(project).length, "session")), icon("chevron-right", "icon-sm"));
-}
-
-function sessionRow(session) {
-	const date = new Date(session.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-	const row = pageRow(`/s/${session.id}`, () => projectHooks.open(session.id), workMark(workOf(session)), el("span", "cut grow", titleText(session.title)),
-		el("small", "", date), ...[muteMark(session), originMark(session), personMark(session)].filter(Boolean));
-	row.classList.toggle("unread", workOf(session) === "unread");
-	row.addEventListener("contextmenu", (event) => projectHooks.menu(event, row, session.id));
+	const row = el("div", "project-row");
+	row.append(projectLink(project, "small"));
+	if (!project.archived) row.append(startIn(project));
 	return row;
 }
+function startIn(project) {
+	const button = el("button", "icon-btn");
+	button.type = "button";
+	button.append(icon("compose"));
+	button.setAttribute("aria-label", button.title = `New session in ${project.name}`);
+	button.onclick = () => projectHooks.fresh(project.id);
+	return button;
+}
 
-const sessionsIn = (project) => state.sessions.filter((s) => s.projectId === project.id && !s.parentId && !s.deleteAt);
+function renderDirectory() {
+	const listed = new Map(state.projects.map((project) => [project, sessionsOf(project)]));
+	const used = ({ rows, older }) => rows.length + older.length > 0;
+	const active = state.projects.filter((project) => !project.archived);
+	const group = (className, nodes) => {
+		const list = el("div", className);
+		list.append(...nodes);
+		return list;
+	};
+	const cards = active.filter((project) => used(listed.get(project)));
+	const quiet = active.filter((project) => !used(listed.get(project)));
+	const archived = state.projects.filter((project) => project.archived);
+	const nodes = [];
+	if (cards.length) nodes.push(group("project-cards", cards.map((project) => projectCard(project, listed.get(project)))));
+	if (quiet.length) {
+		if (cards.length) nodes.push(el("p", "group-label", "No sessions yet"));
+		nodes.push(group("project-rows", quiet.map(projectRow)));
+	}
+	if (archived.length) nodes.push(el("p", "group-label", "Archived"), group("project-rows", archived.map(projectRow)));
+	if (!nodes.length) nodes.push(el("p", "sheet-lede", "Group related sessions and give them their own repository and connections."));
+	$("library-list").replaceChildren(...nodes);
+}
+
+// ---- One project's page ----
+
+// What only the Worker knows of a project's setup. It is kept, so coming back shows it at once.
+const known = new Map();
+async function loadFacts(project) {
+	if (!known.has(project.id)) known.set(project.id, {});
+	const facts = known.get(project.id);
+	const read = async (path, take) => {
+		try {
+			take(await api("GET", path));
+			renderProjects();
+		} catch {} // Its sheet says what went wrong.
+	};
+	const id = encodeURIComponent(project.id);
+	await Promise.all([
+		read(`/projects/${id}/secrets`, ({ secrets }) => { facts.secrets = secrets.length; }),
+		read(`/slack?project=${id}`, ({ workspaces }) => { facts.channels = workspaces.flatMap(({ channels }) => channels.map(({ name }) => `#${name}`)); }),
+		projectArtifacts.load().then(renderProjects),
+	]);
+}
+export function openPage() {
+	$("conversation").scrollTop = 0;
+	if (onPage()) void loadFacts(state.project);
+}
+for (const id of ["secrets", "channels"]) $(id).addEventListener("close", () => { if (state.view === "session" && onPage()) void loadFacts(state.project); });
+
+const MACHINE = { "standard-1": "½ vCPU · 4 GiB", "standard-2": "1 vCPU · 6 GiB", "standard-3": "2 vCPU · 8 GiB", "standard-4": "4 vCPU · 12 GiB" };
+function fact(id, value, none = "") {
+	const node = $(id).querySelector(".fact-value");
+	node.textContent = value || none;
+	node.classList.toggle("none", !value);
+	$(id).title = value || "";
+}
+function renderPage(project) {
+	const manage = canManage(project) && !project.archived;
+	const emblem = $("project-emblem");
+	emblem.hidden = false;
+	emblem.replaceChildren(drawProject(project, "large"));
+	emblem.disabled = !manage;
+	emblem.title = manage ? "Change the icon" : "";
+	emblem.setAttribute("aria-label", manage ? "Change the icon" : `${project.name}’s icon`);
+	$("project-archived").hidden = !project.archived;
+	// Only its owner can bring back an archived project.
+	$("restore-project").hidden = !!project.owner;
+
+	const { rows, older, threads } = sessionsOf(project);
+	const list = el("div", "session-rows");
+	list.classList.toggle("with-threads", threads.size > 0);
+	// Older sessions fold away only behind newer ones.
+	list.append(...(rows.length ? rows : older).map((row) => projectHooks.entry(row, threads.get(row.id))));
+	if (rows.length && older.length) list.append(projectHooks.fold(`page-older-${project.id}`, "Older", older, (row) => projectHooks.entry(row, threads.get(row.id))));
+	$("project-sessions").replaceChildren(...(rows.length + older.length ? [el("p", "group-label", "Sessions"), list] : []));
+
+	const { shown, more } = projectArtifacts.of(project.id, 3);
+	$("project-artifacts").hidden = !shown.length;
+	if (shown.length) {
+		const head = el("p", "group-label", "Artifacts");
+		if (more) {
+			const all = el("button", "link-btn", "Show all");
+			all.type = "button";
+			all.onclick = () => projectHooks.artifacts(project);
+			head.append(el("span", "grow"), all);
+		}
+		const grid = el("div", "project-artifacts");
+		grid.append(...shown);
+		$("project-artifacts").replaceChildren(head, grid);
+	}
+
+	const { members = [], owner, invites = [] } = project;
+	const { secrets, channels } = known.get(project.id) ?? {};
+	$("project-people").querySelector(".people-marks")?.remove();
+	const alone = !owner && !members.length;
+	if (!alone) $("project-people").append(peopleMarks(project));
+	fact("project-people", alone ? "" : ["You", ...[owner, ...members].filter((person) => person && person.id !== state.me.id).map(({ name }) => name.split(" ")[0])].join(", ") + (invites.length ? ` · ${invites.length} invited` : ""), invites.length ? `Only you · ${invites.length} invited` : "Only you");
+	fact("project-schedules", nextRun(project.id), state.schedules ? "Nothing scheduled" : "");
+	fact("project-services", [project.repo && "GitHub", ...(project.suggested ?? []).filter(({ name }) => name !== "github").map(({ title }) => title)].filter(Boolean).join(", "), "None yet");
+	fact("project-channels", channels?.join(", "), channels ? "No Slack channels" : "");
+	fact("project-secrets", secrets ? `${secrets} saved` : "", secrets === undefined ? "" : "None saved");
+	const model = planFor(project.defaultModel)?.models.find(({ value }) => value === project.defaultModel)?.label;
+	fact("edit-project", [model ?? "Last used model", MACHINE[project.machine ?? defaultMachine]].join(" · "));
+	$("edit-project").hidden = project.archived;
+}
 
 let drawn;
 export function renderProjects() {
-	if (state.view !== "projects") return drawn = null;
-	const project = browsing();
+	const project = state.view === "session" && onPage() ? state.project : null;
+	if (state.view !== "projects" && !project) return drawn = null;
 	// Drawing again would take the focus from what the person is on, so the page is drawn only when it differs.
-	const drawing = JSON.stringify([state.browsing, state.projects, state.sessions.map((s) => [s.id, s.projectId, s.parentId, s.deleteAt, s.title, s.running, s.updatedAt, s.unread, s.muted, s.shared, s.owner?.name])]);
+	const drawing = JSON.stringify([project?.id, state.projects, state.sessions.map((s) => [s.id, s.projectId, s.parentId, s.deleteAt, s.title, s.running, s.updatedAt, s.unread, s.kept, s.muted, s.shared, s.owner?.name]),
+		project && [known.get(project.id), projectArtifacts.key(project.id), nextRun(project.id), !!state.schedules, state.me.providers?.length]]);
 	if (drawing === drawn) return;
 	drawn = drawing;
-	$("library").classList.toggle("directory", !project);
-	$("place-title").textContent = project?.name ?? "Projects";
-	$("library-title").textContent = project?.name ?? "projects";
-	$("library-repo").hidden = !project?.repo;
-	$("library-repo").replaceChildren(icon("github"), el("span", "cut", project?.repo), icon("branch"), el("span", "cut", project?.branch));
-	$("edit-project").hidden = !project || project.archived;
-	for (const id of ["people", "schedules", "services", "channels", "secrets"]) $(`project-${id}`).hidden = !project;
-	const start = $("project-start");
-	// Only its owner can bring back an archived project.
-	start.hidden = !!(project?.archived && project.owner);
-	start.replaceChildren(...(project?.archived ? ["Restore project"] : [icon("plus"), project ? "New session" : "New project"]));
-	const group = (rows) => {
-		const list = el("div", "page-rows");
-		list.append(...rows);
-		return list;
-	};
-	const list = $("library-list");
-	if (project) {
-		const sessions = sessionsIn(project);
-		list.replaceChildren(el("p", "group-label", "Sessions"), sessions.length ? group(sessions.map(sessionRow)) : el("p", "sessions-empty", project.archived ? "No sessions." : "No sessions yet."));
-		return;
-	}
-	const active = state.projects.filter((p) => !p.archived);
-	const archived = state.projects.filter((p) => p.archived);
-	list.replaceChildren(...(active.length ? [group(active.map(projectRow))] : []), ...(archived.length ? [el("p", "group-label", "Archived"), group(archived.map(projectRow))] : []));
-	if (!state.projects.length) list.append(el("p", "sheet-lede", "Group related sessions and give them their own repository and connections."));
+	if (project) renderPage(project);
+	else renderDirectory();
 }
-$("project-start").onclick = () => {
-	const project = browsing();
-	if (!project) edit(null);
-	else if (project.archived) void saveProject(project, { ...project, archived: false });
-	else projectHooks.fresh(project.id);
-};
+$("new-project").onclick = () => edit(null);
+$("restore-project").onclick = () => saveProject(state.project, { ...state.project, archived: false });
 onPlainClick($("projects"), () => showProjects());
-$("parent").onclick = () => (above() ? projectHooks.open(above().id) : showProjects(state.project));
-$("project-services").onclick = () => openConnections(null, browsing());
-$("project-secrets").onclick = () => openSecrets(browsing());
-$("project-channels").onclick = () => openChannels(browsing());
-$("project-people").onclick = () => openPeople(browsing());
-$("project-schedules").onclick = () => projectHooks.schedules(browsing());
-$("edit-project").onclick = () => edit(browsing());
+$("parent").onclick = () => (above() ? projectHooks.open(above().id) : showProjects(onPage() ? null : state.project));
+$("project-services").onclick = () => openConnections(null, state.project);
+$("project-secrets").onclick = () => openSecrets(state.project);
+$("project-channels").onclick = () => openChannels(state.project);
+$("project-people").onclick = () => openPeople(state.project);
+$("project-schedules").onclick = () => projectHooks.schedules(state.project);
+$("edit-project").onclick = $("project-emblem").onclick = () => edit(state.project);
 
 // ---- Project settings ----
 
@@ -139,6 +263,8 @@ const projectSettings = () => ({
 	defaultModel: fields.defaultModel.value || null,
 	machine: fields.machine.value,
 	mac: state.me.mac ? fields.mac.ariaChecked === "true" : undefined,
+	emblem: editing && emblem === emblemOf(editing) ? editing.emblem : emblem,
+	image,
 	suggested: [...$("project-connections").children].filter((chip) => chip.ariaPressed === "true").map(({ dataset }) => ({ title: dataset.title, url: dataset.url })),
 });
 // The built-in services, this project's, and those of the person's other projects, each once.
@@ -157,6 +283,62 @@ function fillConnections(chosen = []) {
 		return chip;
 	}));
 }
+// The emblem on the form, and the ones to choose from, which stay put until the person asks for others. `image` is what
+// the form does to the project's own icon: a new one, null to go back to the emblem, or nothing.
+let emblem, emblems, image, reading;
+function chooseEmblem(value) {
+	emblem = value;
+	const own = image ? `data:image/png;base64,${image}` : image === undefined && editing && iconUrl(editing);
+	$("choose-emblem").replaceChildren(own ? drawIcon(own, "medium") : drawEmblem(value, "medium"));
+	$("remove-icon").hidden = !own;
+	for (const option of $("emblem-options").children) option.ariaChecked = String(!own && option.dataset.emblem === value);
+}
+function dropIcon(value) {
+	reading = undefined;
+	image = editing?.icon ? null : undefined;
+	chooseEmblem(value);
+	$("emblem-menu").hidePopover();
+}
+async function readIcon(file) {
+	const mine = reading = {};
+	$("emblem-menu").hidePopover();
+	$("project-error").textContent = "";
+	$("project-submit").disabled = true;
+	try {
+		const made = await makeIcon(file);
+		if (reading !== mine) return;
+		image = made;
+		chooseEmblem(emblem);
+	} catch {
+		if (reading === mine) $("project-error").textContent = "Couldn’t read that image. Try a PNG, JPEG or SVG.";
+	} finally {
+		$("project-submit").disabled = false;
+	}
+}
+function offerEmblems() {
+	emblems = [emblem, ...moreEmblems(11, [emblem])];
+	$("emblem-options").replaceChildren(...emblems.map((value, index) => {
+		const option = el("button");
+		option.type = "button";
+		option.dataset.emblem = value;
+		option.setAttribute("role", "radio");
+		option.setAttribute("aria-label", `Emblem ${index + 1}`);
+		option.append(drawEmblem(value, "medium"));
+		option.onclick = () => dropIcon(value);
+		return option;
+	}));
+	chooseEmblem(emblem);
+}
+anchorPopover($("emblem-menu"), $("choose-emblem"));
+$("more-emblems").onclick = offerEmblems;
+$("upload-icon").onclick = () => $("icon-file").click();
+$("remove-icon").onclick = () => dropIcon(emblem);
+$("icon-file").onchange = ({ target }) => {
+	const [file] = target.files;
+	// Picking the same file again counts too.
+	target.value = "";
+	if (file) void readIcon(file);
+};
 fields.mac.onclick = () => { fields.mac.ariaChecked = String(fields.mac.ariaChecked !== "true"); };
 let editing, repository;
 export function refreshProjectModels(model = fields.defaultModel.value) {
@@ -172,6 +354,10 @@ function edit(project, name = project?.name ?? "", settings = project) {
 	// A developer changes only what is their own.
 	form.classList.toggle("personal", !canManage(project));
 	fields.name.value = name;
+	emblem = settings?.emblem ?? (project ? emblemOf(project) : moreEmblems(1)[0]);
+	image = settings?.image;
+	reading = undefined;
+	offerEmblems();
 	refreshProjectModels(settings?.defaultModel ?? "");
 	fillConnections(settings?.suggested);
 	fields.machine.value = settings?.machine ?? defaultMachine;
@@ -221,14 +407,14 @@ async function saveModel(project, defaultModel) {
 
 async function saveProject(project, data) {
 	const dialog = $("project-editor");
-	$("project-submit").disabled = $("archive").disabled = $("project-start").disabled = true;
+	$("project-submit").disabled = $("archive").disabled = $("restore-project").disabled = true;
 	try {
 		// Leave an unchanged model in place even if its plan is no longer available.
 		if (project && project.defaultModel === data.defaultModel) delete data.defaultModel;
 		if (!state.me.mac) delete data.mac;
 		const saved = await api(project ? "PUT" : "POST", project ? `/projects/${project.id}` : "/projects", data);
 		const modelChanged = project?.defaultModel !== saved.defaultModel;
-		if (project) Object.assign(project, { defaultModel: undefined, machine: undefined, mac: undefined, tools: undefined, suggested: undefined }, saved);
+		if (project) Object.assign(project, { defaultModel: undefined, machine: undefined, mac: undefined, emblem: undefined, icon: undefined, tools: undefined, suggested: undefined }, saved);
 		else state.projects.push(saved);
 		projectHooks.updated(project ?? saved, modelChanged);
 		if (dialog.open && editing === project) {
@@ -238,12 +424,12 @@ async function saveProject(project, data) {
 				return projectHooks.fresh(saved.id, changing && state.view === "session");
 			}
 		}
-		if (saved.archived && state.browsing === saved.id && state.view === "projects") showProjects();
+		if (saved.archived && state.view === "session" && onPage() && state.project === project) showProjects();
 	} catch (error) {
 		if (dialog.open) $("project-error").textContent = error.message;
 		else toast(error.message, "alert");
 	} finally {
-		$("project-submit").disabled = $("archive").disabled = $("project-start").disabled = false;
+		$("project-submit").disabled = $("archive").disabled = $("restore-project").disabled = false;
 	}
 }
 

@@ -18,7 +18,6 @@ struct MainWindow: View {
 				case .session: SessionPlace(session: app.current).id(ObjectIdentifier(app.current))
 				case .schedules: SchedulesPlace()
 				case .projects: ProjectsPlace()
-				case .project(let id): ProjectPlace(id: id).id(id)
 				case .artifacts: ArtifactsPlace()
 				case .artifact(let id): ArtifactPlace(id: id).id(id)
 				}

@@ -16,7 +16,7 @@ Kandinsky's 1923 Bauhaus questionnaire paired the yellow triangle, the red squar
 |---|---|---|
 | Blue circle | **The person** | Their messages, their avatar, the Send button, the button that confirms a dialog, the focus ring, numbered steps they follow, switches that are on, the chosen option in a menu, "connected" |
 | Yellow triangle | **The agent at work** | The working shape, a thread it set to work, a quotation in its reply, text selection, server marks |
-| Red square | **Act, stop, or fail** | The one primary action of a place, such as New project or Start schedule, Stop, a failed step, the logo |
+| Red square | **Act, stop, or fail** | The one primary action of a place, such as Start schedule or Restore project, Stop, a failed step, the logo |
 
 Everything else is **black on white by day, white on near-black at night**, and the greys between: text, controls, the open session in the list, and finished steps.
 
@@ -24,7 +24,7 @@ How to apply it:
 
 - Before you add something, decide what it means. If it belongs to the person, the agent's work, or an action, use that shape and color. Otherwise it is black or a neutral.
 - Never use a primary only to make something livelier. A red that does not act, or a blue that is not the person, teaches the reader the wrong thing.
-- A view has one red primary action. **A dialog's confirming button is blue**, as the system's default button is in the apps, so red in a dialog always means danger. The exceptions act on the page itself: New project, and the cards of what the agent asks for.
+- A view has one red primary action. **A dialog's confirming button is blue**, as the system's default button is in the apps, so red in a dialog always means danger. The exceptions act on the page itself: Restore project, and the cards of what the agent asks for. New project is plain, since the directory is there to open projects and making one is rare.
 - At night, blue marks use `--blue-mark`, which is lighter, because the plain blue does not read on black. Anything with white words on it, such as a message or a button, keeps `--blue`.
 
 ## Signature moments
@@ -55,7 +55,11 @@ These are the places where the system shows its character. Keep them, and keep t
 
 - **Corners are rounded by role**, from the `--r-*` tokens: the composer 20 pixels, a message 18, a card 12, and a control 8. A menu has 14 and a dialog 16. A thing inside another has the smaller corner. The person's message keeps one square corner, the one it is spoken from.
 - **Settings is one dialog with its pages beside them in a sidebar**, as in the Mac's window (`settings.js`): General, AI providers, Connections, Spending, and Invitations. It keeps one size from page to page, and a page shows all it has: a plan's usage and Disconnect are on its card. Signing in to a provider is a dialog of its own that comes back here. Below 760 pixels the first page also lists the others, and Back and Esc return to it, as on the iPhone. The account's connections are only here. A project's connections are a dialog, which shows the same view.
-- **Projects are a place, not a dialog.** The directory (`/projects`) and a project's page (`/projects/<id>`) take the open session's place, as the calendar does, on the conversation's column. The browser's Back returns to the session where the person left it. `/p/<id>` is a new session in the project.
+- **Projects are a place, not a dialog.** The directory (`/projects`) takes the open session's place, as the calendar does. A project with sessions is a card with the three most worth a look: what works or waits to be read, then the newest, in the order they started. A project without any is a short row, and so is an archived one. The browser's Back returns to the session where the person left it.
+- **A project's page is a new session in it** (`/projects/<id>`, and `/p/<id>` from before): the composer first, then its sessions and artifacts, with what is set up beside them. What someone writes there is already in the right place, and sending turns the page into the conversation. It offers no prompts to start from: people come with work of their own. On an archived project the composer gives way to Restore project.
+- **The setup says what it holds**: who is in the project, what runs next, its connections, channels and secrets. Nobody opens a dialog to learn that it is empty.
+- **A project has an emblem** (`emblem.js`, `Emblem.swift`): four shapes, each one of ten cuts of a square. It is always ink on a quiet ground, because a color here means something, so its form alone tells projects apart. A new project gets one, and an admin can choose another in its settings. A project from before has the one its id gives, the same on every device and after a rename.
+- **A project can have its own icon instead** (`icon.js`, `ProjectIcon.swift`), which an admin uploads. It keeps its own colors, as a photo does. The client that uploads it makes every picture one opaque square: a photo or a finished app icon fills it, and a mark with nothing behind it stands on white, or on black when the mark is light, so it reads in both themes. A thin edge keeps a white icon from dissolving into the page. While an icon loads only its ground shows, never the emblem.
 - **An edge is a hairline** in `--line` or `--edge`, never black. Areas are divided by tone and space first: the sidebar is a shade off the ground, group labels stand alone above their rows, and content fades out under the header instead of meeting a line.
 - **Rows answer the pointer with a quiet fill** (`--fill`), and what is open or pressed has the stronger one (`--fill-strong`). A row never turns black, yellow, or blue.
 - **Shadows are soft and only under what floats**: the composer, menus, and dialogs (`--shadow-*`).
@@ -169,6 +173,8 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
   - `transcript.js` draws a session's events, with `markdown.js` for replies, `message.js` for what people sent, and `code.js` for the colors in code.
   - `schedules.js` draws the calendar, a schedule and its runs, and the card of a proposed schedule.
   - `connections.js` holds MCP servers, and those a project uses.
+  - `emblem.js` draws a project's emblem, and `macos/Core/Emblem.swift` is its twin.
+  - `icon.js` makes and draws the icon someone uploads, and `macos/Core/ProjectIcon.swift` is its twin.
   - `projects.js` draws the directory and a project's page, and holds project settings, Find, and a session's starting point.
   - `ready.js` holds the card of what a new session still needs.
   - `join.js` holds invitations, on the sign-in page and in the app.

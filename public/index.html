@@ -224,21 +224,12 @@
 			<button type="button" id="share-link" class="menu-item"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>Copy session link</button>
 		</div>
 
-		<!-- The directory of projects, or one project with its sessions, in place of the open session. -->
+		<!-- The directory of projects, in place of the open session. A project's own page is a new session in it. -->
 		<section id="library" aria-labelledby="library-title">
 			<div class="library-page">
 				<header class="library-head">
-					<h2 id="library-title"></h2>
-					<p id="library-repo"></p>
-					<div class="library-actions">
-						<button id="project-start" class="btn btn-primary"></button>
-						<button id="project-people" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-people"/></svg>People</button>
-						<button id="project-schedules" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>Schedules</button>
-						<button id="project-services" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>Connections</button>
-						<button id="project-channels" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-hash"/></svg>Channels</button>
-						<button id="project-secrets" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Secrets</button>
-						<button id="edit-project" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Settings</button>
-					</div>
+					<h2 id="library-title">projects</h2>
+					<button id="new-project" type="button" class="btn btn-secondary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New project</button>
 				</header>
 				<div id="library-list"></div>
 			</div>
@@ -308,15 +299,22 @@
 			<button type="button" class="menu-item danger" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete artifact</button>
 		</div>
 
+		<!-- A new session in a project is the project's page: its name, the composer, its sessions, and what is set up. -->
+		<div id="conversation">
 		<div id="scroll">
 			<div id="column">
 				<section id="welcome" hidden>
 					<div class="composition" aria-hidden="true">
 						<span class="shape circle"></span><span class="shape square"></span><span class="shape triangle"></span><span class="shape bar"></span>
 					</div>
+					<button id="project-emblem" type="button" hidden></button>
 					<h2 id="poster">what should we work on?</h2>
 					<button id="starting-point" class="chip" hidden></button>
 					<div id="welcome-invitations"></div>
+					<div id="project-archived" hidden>
+						<p>This project is archived. Its sessions stay here to read.</p>
+						<button id="restore-project" type="button" class="btn btn-primary">Restore project</button>
+					</div>
 					<section id="ready" class="ready" aria-label="Connect to get started" hidden></section>
 				</section>
 				<div class="transcript"></div>
@@ -389,6 +387,20 @@
 					</button>
 				</div>
 			</form>
+		</div>
+		<div id="project-work">
+			<section id="project-sessions" aria-label="Sessions"></section>
+			<section id="project-artifacts" aria-label="Artifacts" hidden></section>
+		</div>
+		<aside id="project-facts" aria-label="In this project">
+			<p class="group-label">In this project</p>
+			<button id="project-people" type="button" class="fact"><svg class="icon" aria-hidden="true"><use href="#i-people"/></svg><strong>People</strong><span class="fact-value cut"></span></button>
+			<button id="project-schedules" type="button" class="fact"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg><strong>Schedules</strong><span class="fact-value cut"></span></button>
+			<button id="project-services" type="button" class="fact"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg><strong>Connections</strong><span class="fact-value cut"></span></button>
+			<button id="project-channels" type="button" class="fact"><svg class="icon" aria-hidden="true"><use href="#i-hash"/></svg><strong>Channels</strong><span class="fact-value cut"></span></button>
+			<button id="project-secrets" type="button" class="fact"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><strong>Secrets</strong><span class="fact-value cut"></span></button>
+			<button id="edit-project" type="button" class="fact"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><strong>Settings</strong><span class="fact-value cut"></span></button>
+		</aside>
 		</div>
 	</main>
 </div>
@@ -503,7 +515,18 @@
 		<button class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
 	</header>
 	<form class="sheet-body" id="project-form" autocomplete="off">
-		<label class="field"><span class="field-label">Project name</span><input name="name" required maxlength="64" spellcheck="false" autofocus></label>
+		<div class="name-row">
+			<button id="choose-emblem" type="button" popovertarget="emblem-menu" aria-haspopup="menu" aria-label="Choose an icon" title="Choose an icon"></button>
+			<label class="field"><span class="field-label">Project name</span><input name="name" required maxlength="64" spellcheck="false" autofocus></label>
+		</div>
+		<div id="emblem-menu" class="menu" popover>
+			<div id="emblem-options" role="radiogroup" aria-label="Icon"></div>
+			<button id="more-emblems" type="button" class="menu-item"><svg class="icon" aria-hidden="true"><use href="#i-retry"/></svg>Show others</button>
+			<div class="menu-sep"></div>
+			<button id="upload-icon" type="button" class="menu-item"><svg class="icon" aria-hidden="true"><use href="#i-arrow-up"/></svg>Upload an image…</button>
+			<button id="remove-icon" type="button" class="menu-item"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>Remove the image</button>
+			<input id="icon-file" type="file" accept="image/*" hidden>
+		</div>
 		<div class="field">
 			<span class="field-label">Repository <span class="field-optional">optional</span></span>
 			<div class="repo-field">

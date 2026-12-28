@@ -159,16 +159,20 @@ extension ButtonStyle where Self == ChipStyle {
 
 // The whole row is the button. It fills on hover and darkens while pressed. `inset` is for rows that already sit on a
 // filled block, where the hover has to be one tone stronger to show.
+// `corner` is for a row that stands free on its paper.
 struct RowStyle: ButtonStyle {
 	var inset = false
 	var active = false
+	var corner: CGFloat = 0
 
 	func makeBody(configuration: Configuration) -> some View {
 		ControlStyle(active: active) { label, state in
 			label
 				.frame(maxWidth: .infinity, alignment: .leading)
-				.background(state.down ? Th.fillStrong : state.lit ? (inset ? Th.fillStrong.opacity(0.6) : Th.fill) : .clear)
+				.environment(\.rowLit, state.lit || state.down)
+				.background(state.down ? Th.fillStrong : state.lit ? (inset ? Th.fillStrong.opacity(0.6) : Th.fill) : .clear, in: RoundedRectangle(cornerRadius: corner, style: .continuous))
 				.opacity(state.enabled ? 1 : 0.5)
+				.focusShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
 		}
 		.makeBody(configuration: configuration)
 	}
@@ -176,7 +180,30 @@ struct RowStyle: ButtonStyle {
 
 extension ButtonStyle where Self == RowStyle {
 	static var row: RowStyle { RowStyle() }
-	static func row(inset: Bool = false, active: Bool = false) -> RowStyle { RowStyle(inset: inset, active: active) }
+	static func row(inset: Bool = false, active: Bool = false, corner: CGFloat = 0) -> RowStyle { RowStyle(inset: inset, active: active, corner: corner) }
+}
+
+extension EnvironmentValues {
+	// Whether the row a mark stands in is filled, so a mark with a quiet ground of its own still shows on it.
+	@Entry var rowLit = false
+}
+
+// ---- A project's emblem or icon that opens its settings ----
+
+struct EmblemStyle: ButtonStyle {
+	let size: CGFloat
+	// A picture covers the ground, so its edge answers instead.
+	var covered = false
+
+	func makeBody(configuration: Configuration) -> some View {
+		ControlStyle { label, state in
+			label
+				.background(state.lit || state.down ? Th.fillStrong : Th.fill, in: EmblemMark.corner(size))
+				.overlay { if covered, state.lit || state.down { EmblemMark.corner(size).strokeBorder(Th.ink3) } }
+				.focusShape(EmblemMark.corner(size))
+		}
+		.makeBody(configuration: configuration)
+	}
 }
 
 // ---- A row of a paper menu ----

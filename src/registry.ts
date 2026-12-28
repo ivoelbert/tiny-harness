@@ -6,7 +6,7 @@ import type { ArtifactInfo, ArtifactVersion } from "./artifacts";
 import { CATALOG, catalogEntry, ready, type CatalogEntry, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
-import { builderKey, builderName, connectionRegistry, declarable, manages, startingPoint, type Project, type NewSession, type Setup, type Suggestion } from "./projects";
+import { builderKey, builderName, connectionRegistry, declarable, manages, startingPoint, type Project, type ProjectSettings, type NewSession, type Setup, type Suggestion } from "./projects";
 import { PROVIDERS, LEGACY_MODEL, enabled, planFor, plansFor, type Preferences, type Provider } from "./providers";
 import { privateHome } from "./runner";
 import { describe, nextAfter, occurrences, PAST_DATE, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
@@ -427,20 +427,20 @@ export class Registry extends DurableObject<Env> {
 		if (this.ctx.storage.kv.get("erased")) return [];
 		return this.sql.exec<{ settings: string }>("SELECT settings FROM projects ORDER BY rowid").toArray().map((row) => {
 			// Only projects that already opted into GitHub keep authenticated checkout on upgrade.
-			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, mac, tools, suggested, members, owner } = JSON.parse(row.settings);
+			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, mac, emblem, icon, tools, suggested, members, owner } = JSON.parse(row.settings);
 			const offered = (suggested as Suggestion[] | undefined)?.filter(declarable);
 			// Everyone in a project could configure it before there were roles, so members from then are admins.
 			const people = (members as (Omit<Member, "role"> & { role?: Role })[] | undefined)?.map(member => ({ ...member, role: member.role ?? "admin" }));
-			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, mac, ...(tools?.length && { tools }), ...(offered?.length && { suggested: offered }), ...(people?.length && { members: people }), ...(owner && { owner }) };
+			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, mac, ...(emblem && { emblem }), ...(icon && { icon }), ...(tools?.length && { tools }), ...(offered?.length && { suggested: offered }), ...(people?.length && { members: people }), ...(owner && { owner }) };
 		});
 	}
 
-	saveProject(id: string | null, settings: Omit<Project, "id">): Project | { error: string } {
+	saveProject(id: string | null, settings: ProjectSettings): Project | { error: string } {
 		if (this.ctx.storage.kv.get("revoked") || this.ctx.storage.kv.get("erased")) return { error: "This account no longer has access." };
 		return this.writeProject(id, settings);
 	}
 
-	private writeProject(id: string | null, { owner: _owner, members: _members, tools: _tools, ...settings }: Omit<Project, "id">): Project | { error: string } {
+	private writeProject(id: string | null, { owner: _owner, members: _members, tools: _tools, image, icon: _icon, ...settings }: ProjectSettings): Project | { error: string } {
 		const projects = this.projects();
 		if (id && !projects.some((project) => project.id === id)) return { error: "No such project." };
 		const others = projects.filter((project) => project.id !== id);
@@ -451,8 +451,15 @@ export class Registry extends DurableObject<Env> {
 		if (previous && (previous.repo !== settings.repo || previous.accountCheckout !== settings.accountCheckout)) {
 			this.ctx.storage.kv.put("builder:" + builderKey(previous), true);
 		}
-		const project = { defaultModel: previous?.defaultModel, machine: previous?.machine, mac: previous?.mac, suggested: previous?.suggested, ...settings,
+		const project = { defaultModel: previous?.defaultModel, machine: previous?.machine, mac: previous?.mac, emblem: previous?.emblem, icon: previous?.icon, suggested: previous?.suggested, ...settings,
 			members: previous?.members, tools: previous?.tools, vault: id ? this.projectVault(id) : undefined, id: id ?? crypto.randomUUID() };
+		if (image) {
+			project.icon = crypto.randomUUID().slice(0, 8);
+			this.ctx.storage.kv.put("icon:" + project.id, Uint8Array.from(atob(image), char => char.charCodeAt(0)));
+		} else if (image === null) {
+			project.icon = undefined;
+			this.ctx.storage.kv.delete("icon:" + project.id);
+		}
 		this.sql.exec("INSERT INTO projects VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings", project.id, JSON.stringify(project));
 		return project;
 	}
@@ -488,6 +495,16 @@ export class Registry extends DurableObject<Env> {
 		return !!project && (caller === host || !!project.members?.some(m => m.id === caller && m.role === "admin"));
 	}
 
+	// Only the owner's registry holds the picture. Members ask it, so one who left no longer gets it.
+	projectIcon(user: string, id: string): Uint8Array | undefined | Promise<Uint8Array | undefined> {
+		const project = this.projects().find(p => p.id === id);
+		return project?.owner ? this.env.REGISTRY.getByName(project.owner.id).iconFor(project.owner.id, id, user) : project && this.iconFor(user, id, user);
+	}
+
+	iconFor(host: string, id: string, caller: string): Uint8Array | undefined {
+		return this.people(id, host, caller).length ? this.ctx.storage.kv.get<Uint8Array>("icon:" + id) : undefined;
+	}
+
 	// The default model is each person's own, so developers choose theirs too.
 	setDefaultModel(id: string, defaultModel: Project["defaultModel"]): Project | { error: string } {
 		const project = this.projects().find(p => p.id === id);
@@ -497,7 +514,7 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	// Admins change what everyone shares. The default model is each person's own.
-	async editProject(user: string, id: string, settings: Omit<Project, "id">): Promise<Project | { error: string }> {
+	async editProject(user: string, id: string, settings: ProjectSettings): Promise<Project | { error: string }> {
 		if (this.ctx.storage.kv.get("revoked") || this.ctx.storage.kv.get("erased")) return { error: "This account no longer has access." };
 		const mine = this.projects().find(p => p.id === id);
 		if (!mine) return { error: "No such project." };
@@ -515,7 +532,7 @@ export class Registry extends DurableObject<Env> {
 		return this.projects().find(p => p.id === id)!;
 	}
 
-	async editShared(host: string, by: string, id: string, settings: Omit<Project, "id">): Promise<Project | { error: string }> {
+	async editShared(host: string, by: string, id: string, settings: ProjectSettings): Promise<Project | { error: string }> {
 		if (!this.people(id, host, by).length) return { error: "You’re no longer in this project." };
 		if (!this.manages(id, host, by)) return { error: "Only an admin can change this project’s settings." };
 		const saved = this.writeProject(id, settings);
@@ -699,16 +716,17 @@ export class Registry extends DurableObject<Env> {
 			const next = project.members.find(m => m.role === "admin") ?? project.members[0];
 			const members = project.members.filter(m => m !== next);
 			const secrets = Array.from(kv.list<StoredSecret>({ prefix: `secret:${id}:` }), ([, secret]) => secret);
-			await this.env.REGISTRY.getByName(next.id).adoptProject(next.id, { ...project, members, vault: this.projectVault(id) ?? user }, secrets);
+			await this.env.REGISTRY.getByName(next.id).adoptProject(next.id, { ...project, members, vault: this.projectVault(id) ?? user }, secrets, kv.get<Uint8Array>("icon:" + id));
 		}
 		kv.put("handed:" + id, true);
 	}
 
-	async adoptProject(user: string, { defaultModel: _model, ...project }: Project & { vault: string }, secrets: StoredSecret[]) {
+	async adoptProject(user: string, { defaultModel: _model, ...project }: Project & { vault: string }, secrets: StoredSecret[], icon?: Uint8Array) {
 		const mine = this.projects().find(p => p.id === project.id);
 		// A retry must not undo what the new owner has changed since.
 		if (!mine || mine.owner) {
 			for (const secret of secrets) this.ctx.storage.kv.put(`secret:${project.id}:${secret.name}`, secret);
+			if (icon) this.ctx.storage.kv.put("icon:" + project.id, icon);
 			this.storeProject({ ...project, defaultModel: mine?.defaultModel });
 		}
 		// Anyone still pointing at the old owner would lose the project.

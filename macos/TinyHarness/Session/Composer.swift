@@ -36,9 +36,12 @@ struct Composer: View {
 	@Environment(AppModel.self) private var app
 	@Environment(Shell.self) private var shell
 	@Bindable var session: SessionModel
+	// Whether it has the keyboard.
+	@Binding var focused: Bool
+	// On a project's page it takes the column's own edges.
+	var flush = false
 	@Environment(\.scenePhase) private var scenePhase
 	@State private var voice = Dictation()
-	@State private var focused = false
 	@State private var height: CGFloat = Th.messageLine + 4
 
 	var body: some View {
@@ -131,8 +134,8 @@ struct Composer: View {
 		}
 		.animation(Th.ease(0.2), value: focused)
 		// Its words begin where the conversation's do, so its edge stands a little outside them.
-		.frame(maxWidth: Th.column + (Th.phone ? 0 : 36))
-		.padding(.horizontal, Th.phone ? 10 : Th.gutter - 18).padding(.bottom, Th.phone ? 10 : 18)
+		.frame(maxWidth: Th.column + (Th.phone || flush ? 0 : 36))
+		.padding(.horizontal, flush ? 0 : Th.phone ? 10 : Th.gutter - 18).padding(.bottom, flush ? 0 : Th.phone ? 10 : 18)
 		.frame(maxWidth: .infinity)
 	}
 }

@@ -54,7 +54,7 @@ struct SessionActions: View {
 			}
 		}
 		if let above = parent { Button("Open “\(Words.title(above.title))”") { app.open(above.id) } }
-		else if let project = row.projectId, app.projects.contains(where: { $0.id == project }) { Button("Show Project") { app.show(.project(project)) } }
+		else if let project = row.projectId, app.projects.contains(where: { $0.id == project }) { Button("Show Project") { app.showProject(project) } }
 		if let link = root.slackThread { Button("Open Slack Thread") { Platform.open(link) } }
 		let address = URL(string: "/s/\(row.id)", relativeTo: app.api.base)!.absoluteURL
 		Button("Copy Session Link") { Clipboard.copy(address.absoluteString) }

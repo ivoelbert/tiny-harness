@@ -7,8 +7,8 @@ import Observation
 import UserNotifications
 
 // What the window's main column shows: the open session (or the new one being written), the calendar of schedules,
-// the directory of projects, one project's page, the artifacts, or one of them.
-enum Place: Hashable { case session, schedules, projects, project(String), artifacts, artifact(String) }
+// the directory of projects, the artifacts, or one of them. A project's page is the new session being written in it.
+enum Place: Hashable { case session, schedules, projects, artifacts, artifact(String) }
 
 // The sheet over the window, one at a time.
 enum Sheet: Hashable, Identifiable {
@@ -87,6 +87,7 @@ final class AppModel {
 	@ObservationIgnored var schedules: Schedules!
 	// Artifacts: the pages agents published, and the one that is open (Artifacts.swift).
 	@ObservationIgnored var artifacts: Artifacts!
+	@ObservationIgnored let icons: ProjectIcons
 	@ObservationIgnored private var opened: [String: SessionModel] = [:]
 	@ObservationIgnored private var blanks: [String: SessionModel] = [:]
 	@ObservationIgnored private var poller: Task<Void, Never>?
@@ -104,6 +105,8 @@ final class AppModel {
 	// Older until the next time.
 	var openOlder: Set<String> = []
 	private(set) var justRead: Set<String> = []
+	// What each project's page read of its setup (Facts.swift).
+	var setups: [String: ProjectSetup] = [:]
 	// Whether the model's place is on screen. Over the iPhone's list it is not.
 	@ObservationIgnored var onScreen: () -> Bool = { true }
 	// Sessions the person marked unread while they were open. They stay unread until opened again.
@@ -177,6 +180,7 @@ final class AppModel {
 		if token == nil { post = Self.postNotification }
 		let server = defaults.string(forKey: "server").flatMap(URL.init(string:)) ?? DEFAULT_SERVER
 		api = API(base: server, token: token ?? SavedSignIn.read(server.absoluteString), transport: transport)
+		icons = ProjectIcons(api: api)
 		folded = Set(defaults.stringArray(forKey: "folded") ?? [])
 		api.onSignedOut = { [weak self] in self?.signedOut() }
 		current = blank(nil)
@@ -394,6 +398,7 @@ final class AppModel {
 		avatar = nil
 		sessions = []
 		openOlder = []
+		setups = [:]
 		justRead = []
 		keptUnread = []
 		failedTurns = []
@@ -403,6 +408,7 @@ final class AppModel {
 		mcp.reset()
 		schedules.reset()
 		artifacts.reset()
+		icons.reset()
 		place = .session
 		back = []
 		forward = []
@@ -507,6 +513,9 @@ final class AppModel {
 		current.effort = from.effort
 	}
 
+	// A project's page is a new session in it, so what someone writes there is already in the right place.
+	func showProject(_ id: String) { fresh(id, carry: false) }
+
 	// Moving files the session elsewhere; its machine keeps its files and the connections it started with.
 	func move(_ id: String, to projectId: String?) async {
 		do { try await api.call("PATCH", "/sessions/\(id)", ["projectId": projectId.map { $0 as Any } ?? NSNull()]) } catch { return report(error) }
@@ -557,7 +566,7 @@ final class AppModel {
 
 	// ---- Places ----
 
-	// The directory of projects, one project's page, or the artifacts.
+	// The directory of projects, or the artifacts.
 	func show(_ place: Place, history: Bool = true) {
 		if place == .schedules { return showSchedules(schedules.filter, history: history) }
 		if place == .session { return open(current.id, projectId: current.projectId, history: history) }
@@ -597,11 +606,13 @@ final class AppModel {
 
 	private func go(_ stop: Stop) {
 		switch stop.place {
-		case .session: open(sessions.contains { $0.id == stop.id } ? stop.id : nil, projectId: stop.projectId, history: false)
+		case .session:
+			let id = sessions.contains { $0.id == stop.id } ? stop.id : nil
+			// A project the person left leaves the directory.
+			if id == nil, let project = stop.projectId, !projects.contains(where: { $0.id == project }) { return show(.projects, history: false) }
+			open(id, projectId: stop.projectId, history: false)
 		case .schedules: showSchedules(schedules.filter, history: false)
 		case .projects, .artifacts, .artifact: show(stop.place, history: false)
-		// A project deleted elsewhere leaves the directory.
-		case .project(let id): show(projects.contains { $0.id == id } ? stop.place : .projects, history: false)
 		}
 	}
 
