@@ -4,6 +4,11 @@ import { appsOf, catalogEntry } from "./catalog.ts";
 import { connectionRegistry } from "./projects.ts";
 
 export const GIT_HOST = "git.internal";
+// gh takes a repository from a remote's fetch address if it reads as host/owner/repo, even on a host it doesn't know.
+// The extra segment keeps it from matching, so gh uses the push address, which is on GitHub.
+const GIT_ROOT = `http://${GIT_HOST}/github.com`;
+// Sessions and project snapshots from before that segment still read from here.
+const OLD_GIT_ROOT = `http://${GIT_HOST}`;
 
 // The token of the person's GitHub connection, when it is signed in and not limited to some tools. The repository
 // picker and checkout name no project; they do not grant the agent GitHub or use the person's sign-in to the page.
@@ -50,7 +55,7 @@ export async function repositories(env: Env, user: string, page: number, search:
 // Only the project builder clones. Keep a populated tree and all remote branches, no local branch.
 export const PREBUILD = `
 set -eu
-git clone -q -- "http://${GIT_HOST}/$1.git" ../.project
+git clone -q -- "${GIT_ROOT}/$1.git" ../.project
 cd ../.project
 branch=$(git branch --show-current)
 git checkout -q --detach
@@ -61,19 +66,24 @@ git branch -q -D -- "$branch"
 // snapshot is unavailable, the same git pull --ff-only will populate an unborn branch later.
 export const CHECKOUT = `
 set -eu
-origin="http://${GIT_HOST}/$1.git"
-if [ "\${3:-}" = account ]; then origin="https://github.com/$1.git"; fi
+origin="${GIT_ROOT}/$1.git"
+old="${OLD_GIT_ROOT}/$1.git"
+if [ "\${3:-}" = account ]; then origin="https://github.com/$1.git"; old=$origin; fi
+reads_origin() {
+	url=$(git -C "$1" config --local remote.origin.url) && { [ "$url" = "$origin" ] || [ "$url" = "$old" ]; }
+}
 workspace=$PWD
 if [ -d .git ]; then
-	[ "$(git config --local remote.origin.url)" = "$origin" ]
+	reads_origin .
 	[ "$(git symbolic-ref -q HEAD)" = "refs/heads/$2" ]
 	exit 0
 fi
 cd ..
-if [ -d .project ] && [ "$(git -C .project config --local remote.origin.url)" = "$origin" ] &&
+if [ -d .project ] && reads_origin .project &&
 	git -C .project show-ref --verify --quiet "refs/remotes/origin/$2" &&
 	curl -fsS --max-time 3 -H 'Git-Protocol: version=2' -o /dev/null "$origin/info/refs?service=git-upload-pack"; then
 	stage=.project
+	git -C "$stage" remote set-url origin "$origin"
 	git -C "$stage" checkout -q -b "$2" --track "refs/remotes/origin/$2" --
 else
 	# Never expose an inaccessible cached repository, even outside /workspace.
@@ -99,7 +109,8 @@ export class GitEgress extends WorkerEntrypoint<Env, { user: string; repo: strin
 		const requestType = "application/x-git-upload-pack-request";
 		const post = request.method === "POST" && request.headers.get("content-type") === requestType;
 		const path = `/${setup.repo}.git/` + (post ? "git-upload-pack" : "info/refs?service=git-upload-pack");
-		if ((!post && request.method !== "GET") || request.url !== `http://${GIT_HOST}${path}` || !await canWork(this.env, setup.user)) {
+		const known = [GIT_ROOT, OLD_GIT_ROOT].some((root) => request.url === root + path);
+		if ((!post && request.method !== "GET") || !known || !await canWork(this.env, setup.user)) {
 			return new Response(null, { status: 403 });
 		}
 
