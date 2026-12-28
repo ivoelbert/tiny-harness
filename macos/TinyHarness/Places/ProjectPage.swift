@@ -99,9 +99,10 @@ private struct ProjectHead: View {
 				} else {
 					ProjectMark(project: project, size: emblem)
 				}
-				VStack(alignment: .leading, spacing: 4) {
+				VStack(alignment: .leading, spacing: Th.phone ? 4 : 8) {
 					// A project's name keeps its case, and wraps whole rather than being cut.
 					Text(project.name).font(.jost(Th.phone ? 30 : 46, 700)).tracking(Th.phone ? -1.05 : -1.8).lineHeight(.exact(points: Th.phone ? 32 : 48))
+						.textRenderer(WholeLetters(room: Th.phone ? 10 : 16))
 						.fixedSize(horizontal: false, vertical: true)
 						.accessibilityAddTraits(.isHeader)
 					if let setup = session.setup, !setup.repo.isEmpty { StartingPoint(setup: setup, fixed: project.archived) }
