@@ -41,7 +41,8 @@ struct Sidebar: View {
 				releaseAfterClick()
 				app.open(id)
 			case .newSession:
-				guard !writingNew else { return }
+				// The second click of a double click stays on the project's page that the first one opened.
+				guard !writingNew, NSApp.currentEvent?.repeatsClick != true else { return }
 				releaseAfterClick()
 				app.fresh(app.projectHere, carry: false)
 			case .schedules: if app.place != .schedules { app.showSchedules() }
@@ -53,7 +54,8 @@ struct Sidebar: View {
 		}
 	}
 
-	private var writingNew: Bool { app.place == .session && app.current.id == nil }
+	// A project's page is found under Projects, so New Session still leads somewhere from it.
+	private var writingNew: Bool { app.place == .session && app.current.id == nil && app.projectShown == nil }
 
 	// Release the list for the incoming composer while the click is still the current event.
 	// By MainWindow's onChange it can already be a mouse exit. Arrows keep focus here.
