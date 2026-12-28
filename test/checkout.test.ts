@@ -21,7 +21,8 @@ const { CHECKOUT, PREBUILD, GitEgress, GIT_HOST, repositories } = await import("
 hooks.deregister();
 
 const repo = "owner/example";
-const base = `http://${GIT_HOST}/${repo}.git`;
+const base = `http://${GIT_HOST}/github.com/${repo}.git`;
+const oldBase = `http://${GIT_HOST}/${repo}.git`;
 const refs = `${base}/info/refs?service=git-upload-pack`;
 const connected = { url: catalogEntry("github")!.url, signedIn: true, tools: null, headers: { "x-key": "not for git" } };
 const token = "fixture-token";
@@ -59,6 +60,7 @@ test("only upload-pack for the chosen repository can reach GitHub or the account
 	const upstream = t.mock.method(globalThis, "fetch", () => new Response());
 	for (const request of [
 		new Request(refs.replace(GIT_HOST, "other.example")), new Request(refs.replace(repo, "owner/other")),
+		new Request(refs.replace("github.com", "other.example")), new Request(refs.replace(base, oldBase).replace(repo, "owner/other")),
 		new Request(refs + "&extra=1"), new Request(refs.replace("upload", "receive")), new Request(refs, { method: "POST" }),
 		new Request(`${base}/git-receive-pack`, { method: "POST" }), new Request(`${base}/git-upload-pack`),
 		new Request(`${base}/git-upload-pack`, { method: "POST", body: "not git" }),
@@ -170,11 +172,17 @@ test("real Git only updates the requested branch when Bash pulls through the gat
 	rmSync(join(workspace, ".example"));
 	await pull(workspace);
 	assert.equal(readFileSync(join(workspace, ".example"), "utf8"), "original");
+	// gh stops at the dropped connection, after it has worked out which repository to ask GitHub about.
+	await assert.rejects(run(workspace, "GH_TOKEN=fixture https_proxy=$http_proxy gh browse --no-browser"), new RegExp(`https://api\\.github\\.com/repos/${repo}"`));
+	git(workspace, "remote", "set-url", "origin", oldBase);
+	await pull(workspace);
 	const requests = upstream.mock.callCount();
 	assert.ok(requests > 0);
 	writeFileSync(join(workspace, ".example"), "edited");
 	await checkout("topic/work");
 	await assert.rejects(checkout("main"));
+	git(workspace, "remote", "set-url", "origin", base.replace(repo, "owner/other"));
+	await assert.rejects(checkout("topic/work"));
 	assert.equal(upstream.mock.callCount(), requests);
 	assert.equal(readFileSync(join(workspace, ".example"), "utf8"), "edited");
 
@@ -196,6 +204,12 @@ test("real Git only updates the requested branch when Bash pulls through the gat
 		assert.equal(packRequests, packs);
 		assert.equal(readFileSync(join(first, ".example"), "utf8"), "original");
 		writeFileSync(join(first, ".example"), "private edit");
+
+		const older = restore("older");
+		git(join(older, "../.project"), "remote", "set-url", "origin", oldBase);
+		await run(older, CHECKOUT, repo, "main");
+		assert.equal(readFileSync(join(older, ".example"), "utf8"), "original");
+		assert.equal(git(older, "remote", "get-url", "origin"), base);
 
 		git(source, "branch", "-D", "topic/work");
 		writeFileSync(join(source, ".example"), "updated");
