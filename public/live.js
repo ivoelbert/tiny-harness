@@ -14,7 +14,7 @@ export function setPreview(info) {
 	const session = state.current;
 	if (hostOf(session)) info = undefined;
 	const fresh = info && info.preview !== session.live?.preview;
-	session.live = info && { preview: info.preview, kind: info.kind, name: info.name };
+	session.live = info && { preview: info.preview, kind: info.kind, name: info.name, folds: info.folds };
 	if (fresh && shown) close();
 	if (fresh && roomy.matches && !session.liveClosed) open();
 	paint();
@@ -34,7 +34,7 @@ function open() {
 	frame.title = "Live preview";
 	frame.src = `/preview.html#${id}`;
 	$("preview-name").textContent = live.name;
-	pane.dataset.kind = live.kind;
+	pane.dataset.kind = live.folds ? "folds" : live.kind;
 	pane.append(frame);
 	pane.hidden = false;
 	$("app").classList.add("previewing");

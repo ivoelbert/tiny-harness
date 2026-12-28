@@ -106,7 +106,7 @@ private extension View {
 		inspector(isPresented: Binding { session.previewBeside != nil } set: { if !$0, session.previewBeside != nil { session.previewClosed = true } }) {
 			if let preview = session.previewBeside {
 				// It opens again as narrow as it may be, so that is the width it should have.
-				let width: CGFloat = preview.kind == .mac ? 460 : 360
+				let width: CGFloat = preview.kind == .mac || preview.folds ? 460 : 360
 				PreviewView(session: session).id(preview.id)
 					.inspectorColumnWidth(min: width, ideal: width, max: 1100)
 			}

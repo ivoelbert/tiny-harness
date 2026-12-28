@@ -1040,7 +1040,8 @@ actor Demo: Transport {
 		if id == "s-flaky", state.contains("mac") { snapshot["mac"] = "starting" }
 		if id == "s-flaky", let kind = ["phone", "mac"].first(where: { state.contains("preview-\($0)") }) {
 			snapshot["mac"] = "ready"
-			let info = ["preview": "demo", "kind": kind, "name": kind == "phone" ? "iPhone 17 Pro" : "tiny-harness"]
+			let folds = state.contains("preview-folds")
+			let info: [String: Any] = ["preview": "demo", "kind": kind, "name": folds ? "iPhone Duo" : kind == "phone" ? "iPhone 17 Pro" : "tiny-harness", "folds": folds]
 			Self.send(listener, nil, info.merging(["type": "harness.preview"]) { $1 })
 			snapshot["preview"] = info
 		}

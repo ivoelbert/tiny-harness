@@ -56,13 +56,33 @@ function decode(tag, data) {
 	}
 	decoder.decode(new EncodedVideoChunk({ type: tag === 2 ? "key" : "delta", timestamp: time += 16_667, data }));
 }
+// The pictures stand as the glass is built. How far they are turned to be read, in quarter turns to the right.
+const TURNS = { landscape_left: 1, portrait_upside_down: 2, landscape_right: 3 };
+let turns = 0;
+// A phone that folds goes on on its other screen, which wakes up black and still turned like the last one. Until it has
+// its own way up, the last picture stays. `drawn` is the screen that picture is of.
+let drawn = {}, folding = 0;
+function wakes(height) {
+	if (info.hinge === undefined || !drawn.height || (drawn.height === height && !folding)) return false;
+	folding ||= performance.now();
+	return performance.now() - folding < (drawn.orientation === info.orientation ? 1500 : 350);
+}
 function draw(frame) {
-	const { displayWidth: width, displayHeight: height } = frame;
-	if (screen.width !== width || screen.height !== height) {
+	const { displayWidth, displayHeight } = frame;
+	const wait = wakes(displayHeight);
+	screen.classList.toggle("folding", wait);
+	if (wait) return frame.close();
+	folding = 0;
+	drawn = { height: displayHeight, orientation: info.orientation };
+	const turned = phone && TURNS[info.orientation] || 0;
+	const [width, height] = turned % 2 ? [displayHeight, displayWidth] : [displayWidth, displayHeight];
+	if (screen.width !== width || screen.height !== height || turns !== turned) {
+		turns = turned;
 		screen.width = width;
 		screen.height = height;
 		fit();
 	}
+	picture.setTransform(...[[1, 0, 0, 1, 0, 0], [0, 1, -1, 0, width, 0], [-1, 0, 0, -1, width, height], [0, -1, 1, 0, 0, height]][turns]);
 	picture.drawImage(frame, 0, 0);
 	frame.close();
 	if (screen.hidden) {
@@ -81,7 +101,15 @@ function fit() {
 	screen.style.height = `${height * scale}px`;
 	// The glass of a phone without a home button, an iPad, and a Mac window.
 	const long = Math.max(width, height) / Math.min(width, height);
-	screen.style.borderRadius = `${phone ? (long > 2 ? Math.min(shown, height * scale) * 0.137 : long > 1.7 ? 2 : shown * 0.03) : 52 * scale}px`;
+	const folds = info.hinge !== undefined, open = folds && Math.max(width, height) > 2400;
+	const round = phone ? (folds ? 177 * scale : long > 2 ? Math.min(shown, height * scale) * 0.137 : long > 1.7 ? 2 : shown * 0.03) : 52 * scale;
+	const corners = [round, round, round, round];
+	// Folded, an iPhone Duo is nearly square along its hinge, which is on the left.
+	if (folds && !open) corners[0] = corners[3] = 24 * scale;
+	screen.style.borderRadius = corners.map((_, i) => `${corners[(i + 4 - turns) % 4]}px`).join(" ");
+	const crease = $("crease"), bend = open ? Math.min(1, (180 - info.hinge) / 50) : 0;
+	crease.hidden = !bend;
+	crease.style.cssText = `width: ${shown}px; height: ${height * scale}px; border-radius: ${screen.style.borderRadius}; --bend: ${bend}; --across: ${turns % 2 ? "90deg" : "180deg"}`;
 }
 new ResizeObserver(() => { if (!screen.hidden) fit(); }).observe(stage);
 
@@ -106,7 +134,10 @@ function connect() {
 			phone = info.kind === "phone";
 			screen.classList.toggle("phone", phone);
 			$("controls").hidden = !phone && !matchMedia("(pointer: coarse)").matches;
-			$("home").hidden = !phone;
+			$("home").hidden = $("turn").hidden = !phone;
+			$("fold").hidden = info.hinge === undefined;
+			for (const button of $("fold").children) button.setAttribute("aria-checked", String(button.value === (info.hinge < 45 ? "0" : info.hinge > 165 ? "180" : "130")));
+			if (!screen.hidden) fit();
 			screen.setAttribute("aria-label", info.name);
 		}
 		if (info.state === "waiting") say(`Waiting for ${info.name} to open`);
@@ -141,6 +172,10 @@ const at = (event) => {
 	const place = (value) => Math.round(Math.min(1, Math.max(0, value)) * 1e5) / 1e5;
 	return { x: place((event.clientX - box.left) / box.width), y: place((event.clientY - box.top) / box.height) };
 };
+// The same place, movement and edge on the glass as it is built, for a screen that is shown turned.
+const onGlass = ({ x, y }) => [{ x, y }, { x: y, y: 1 - x }, { x: 1 - x, y: 1 - y }, { x: 1 - y, y: x }][turns];
+const alongGlass = (dx, dy) => [[dx, dy], [dy, -dx], [-dx, -dy], [-dy, dx]][turns];
+const BOTTOM = [3, 4, 2, 1];
 const modifiers = ({ metaKey: meta, ctrlKey: ctrl, altKey: alt, shiftKey: shift }) => ({ meta, ctrl, alt, shift });
 const fingers = new Map();
 // Moves go out once a frame, however often the pointer reports them.
@@ -160,7 +195,7 @@ screen.addEventListener("pointerdown", (event) => {
 	event.preventDefault();
 	screen.setPointerCapture(event.pointerId);
 	if (document.activeElement !== typing) screen.focus({ preventScroll: true });
-	const point = at(event);
+	const point = onGlass(at(event));
 	fingers.set(event.pointerId, point);
 	if (phone) {
 		if (fingers.size === 2) {
@@ -170,7 +205,7 @@ screen.addEventListener("pointerdown", (event) => {
 			now({ type: "touch", phase: "begin", ...one, x2: two.x, y2: two.y });
 		} else if (fingers.size === 1) {
 			// Holding Option pinches around the middle, as in the Simulator. A swipe from the bottom edge goes home.
-			press = { pinch: event.altKey, mirror: event.altKey, edge: point.y > 0.975 ? 3 : undefined };
+			press = { pinch: event.altKey, mirror: event.altKey, edge: at(event).y > 0.965 ? BOTTOM[turns] : undefined };
 			now({ type: "touch", phase: "begin", ...point, ...mirrored(point), edge: press.edge });
 		}
 		return;
@@ -194,7 +229,7 @@ function clicks({ timeStamp, clientX, clientY }) {
 	return lastClick.count;
 }
 screen.addEventListener("pointermove", (event) => {
-	const point = at(event);
+	const point = onGlass(at(event));
 	if (!fingers.has(event.pointerId)) {
 		if (!phone && event.pointerType === "mouse") soon({ type: "touch", phase: "hover", ...point });
 		return;
@@ -215,7 +250,7 @@ screen.addEventListener("pointermove", (event) => {
 });
 function lift(event) {
 	if (!fingers.has(event.pointerId)) return;
-	const all = [...fingers.values()], point = at(event);
+	const all = [...fingers.values()], point = onGlass(at(event));
 	fingers.delete(event.pointerId);
 	if (phone) {
 		if (!press) return;
@@ -252,7 +287,7 @@ function turn(dx, dy, point) {
 screen.addEventListener("wheel", (event) => {
 	event.preventDefault();
 	const unit = event.deltaMode === 1 ? 16 : 1;
-	turn(event.deltaX * unit / screen.clientWidth, event.deltaY * unit / screen.clientHeight, at(event));
+	turn(...alongGlass(event.deltaX * unit / screen.clientWidth, event.deltaY * unit / screen.clientHeight), onGlass(at(event)));
 }, { passive: false });
 
 // ---- Keys ----
@@ -309,5 +344,7 @@ typing.addEventListener("compositionend", ({ data }) => {
 });
 typing.addEventListener("focus", () => { typing.value = " "; });
 $("home").onclick = () => act({ type: "home" });
+$("turn").onclick = () => act({ type: "turn" });
+$("fold").onclick = ({ target }) => { if (target.value) act({ type: "fold", hinge: Number(target.value) }); };
 
 connect();

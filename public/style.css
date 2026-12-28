@@ -1161,6 +1161,7 @@ details.sub .form-grid { margin-top: 12px; }
 
 /* An app on the cloud Mac stands beside the conversation, on the sidebar's shade. A phone needs less room than a window. */
 #app.previewing { grid-template-columns: var(--side-w) minmax(0, 1fr) var(--preview-w); --preview-w: clamp(340px, 30vw, 480px); }
+#app.previewing:has(#preview-pane[data-kind="folds"]) { --preview-w: clamp(420px, 42vw, 760px); }
 #app.previewing:has(#preview-pane[data-kind="mac"]) { --preview-w: clamp(420px, 46vw, 1000px); }
 #preview-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--side); border-left: var(--hair); }
 #preview-pane header { display: flex; align-items: center; gap: 4px; height: 52px; flex: none; padding: 0 8px 0 16px; }

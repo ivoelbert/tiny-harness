@@ -12,12 +12,19 @@
 <body>
 	<div id="stage">
 		<canvas id="screen" tabindex="0" role="application" aria-label="The app" hidden></canvas>
+		<div id="crease" hidden></div>
 		<div id="status">
 			<span role="status">Connecting…</span>
 			<button type="button" class="btn btn-secondary" hidden>Reconnect</button>
 		</div>
 	</div>
 	<div id="controls" hidden>
+		<div class="segmented" id="fold" role="radiogroup" aria-label="Fold" hidden>
+			<button type="button" role="radio" value="0">Folded</button>
+			<button type="button" role="radio" value="130">Half open</button>
+			<button type="button" role="radio" value="180">Unfolded</button>
+		</div>
+		<button type="button" class="chip" id="turn">Rotate</button>
 		<button type="button" class="chip" id="home">Home</button>
 		<button type="button" class="chip" id="keyboard">Keyboard</button>
 	</div>

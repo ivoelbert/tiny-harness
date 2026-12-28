@@ -43,9 +43,10 @@ The agent builds and launches an app with `tiny mac run`, then runs `tiny mac pr
 - **A Mac app** is its largest window with the menus and sheets over it, captured by a small Swift program compiled on the Mac. It moves the window to the right edge of the screen, so that menus open over it, and hides the Dock. What reaches past the window's left or bottom edge is cut off; the whole desktop shows it.
 - **The pictures are H.264**, decoded by the browser or the app's web view (`public/preview.js`). A viewer whose connection can't keep up skips pictures until the next whole one, so what it sees is never old. The stream rests while nobody watches.
 - **Someone who watches keeps the Mac awake** as long as they used the preview in the last 15 minutes. After that the usual five idle minutes apply.
-- A simulator can't be turned to landscape from the preview.
+- **Rotate** turns a simulator on its side and back. Its pictures always arrive the way the screen is built, so the viewer turns them, and turns taps and swipes back (`public/preview.js`).
+- **An iPhone Duo folds.** With one booted (Xcode 27.1 or later), the viewer has Folded, Half open and Unfolded, and shows whichever screen is in use. The agent can fold it too: `tiny mac --help` says how, and the viewer follows. Between the two screens iOS goes dark for a moment, and the last picture stays until the next screen is awake. Half open is drawn flat, with a shadow along the hinge.
 
-Use Xcode 26 or 27. It was built on Xcode 27.3 with iOS 27.3.
+Use Xcode 26 or 27. It was built on Xcode 27.3 with iOS 27.3. serve-sim moves the hinge through private interfaces, so check it again when either changes.
 
 ## Ownership and cleanup
 

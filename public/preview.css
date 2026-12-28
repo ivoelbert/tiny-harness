@@ -2,17 +2,22 @@
 html, body { overflow: hidden; overscroll-behavior: none; }
 body { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--side); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 #stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; margin: 16px; }
+#screen, #crease { grid-area: 1 / 1; }
 #screen { display: block; background: var(--fill); touch-action: none; cursor: default; box-shadow: 0 0 0 1px var(--line), var(--shadow-menu); }
 #screen:focus { outline: none; }
 /* Phones have a dark rim around the glass. */
 #screen.phone { box-shadow: 0 0 0 5px #111, 0 0 0 6px #4a4a4a, var(--shadow-menu); }
 #screen.old { opacity: 0.45; }
+#screen.folding { opacity: 0.6; }
 #screen { transition: opacity 0.2s var(--ease); }
 #status { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; text-wrap: balance; color: var(--ink-2); pointer-events: none; }
 #status button { pointer-events: auto; }
 #screen:not([hidden]) + #status > span { padding: 8px 14px; border-radius: var(--r-card); background: var(--surface); color: var(--ink); box-shadow: var(--shadow-menu); }
-#controls { display: flex; justify-content: center; gap: 4px; padding: 0 12px max(12px, env(safe-area-inset-bottom)); }
+/* Where a phone that is not quite flat bends. */
+#crease { position: relative; z-index: 1; pointer-events: none; opacity: var(--bend); background: linear-gradient(var(--across), transparent 34%, rgb(0 0 0 / 0.16) 49.6%, rgb(0 0 0 / 0.34) 50%, rgb(255 255 255 / 0.22) 50.4%, transparent 64%); }
+#controls { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px 8px; padding: 0 12px max(12px, env(safe-area-inset-bottom)); }
 #controls .chip { height: 36px; }
+#fold button { height: 32px; }
 #keyboard { display: none; }
 @media (pointer: coarse) { #keyboard { display: inline-flex; } }
 /* It holds the keyboard on a touch screen. 16 pixels keeps Safari from zooming in. */

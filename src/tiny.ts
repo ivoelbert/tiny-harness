@@ -97,6 +97,10 @@ Edit on Linux. Each run mirrors the workspace to ~/workspace on the Mac.
 Keep build products in /tmp and secrets and signing keys off the Mac.
 Use tiny job start for long runs. The Mac stops after ${MAC_IDLE_MINUTES} idle minutes.
 
+An iPhone Duo (Xcode 27.1 or later) folds, and the user has buttons for it.
+While its preview runs, fold it yourself with 0 (folded), 130 or 180 (open):
+tiny mac run '/tmp/tiny-preview/node_modules/.bin/serve-sim fold 180'
+
 Preview opens the app live beside the conversation, where the user can tap and
 type in it. Build and launch it first. It stays through rebuilds: install and
 launch again, and the user sees the new version. For an iPhone app, boot the

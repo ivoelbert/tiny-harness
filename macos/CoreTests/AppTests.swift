@@ -1707,6 +1707,9 @@ final class AppTests: XCTestCase {
 		XCTAssertNil(session.preview)
 		session.apply(["type": "harness.caught_up", "mac": "ready", "preview": ["preview": "four", "kind": "mac", "name": "Notes"]])
 		XCTAssertEqual(session.preview?.kind, .mac)
+		XCTAssertEqual(session.preview?.folds, false)
+		session.apply(["type": "harness.preview", "preview": "five", "kind": "phone", "name": "iPhone Duo", "folds": true])
+		XCTAssertEqual(session.preview?.folds, true)
 		// Without room it is a sheet, which only the person opens.
 		app.previewsBeside = false
 		XCTAssertNil(session.previewBeside)

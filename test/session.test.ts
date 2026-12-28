@@ -638,8 +638,15 @@ test("a preview comes from the Mac that holds its key, and only the session's ow
 	assert.deepEqual(f.events(f.id).at(-1), { type: "harness.preview_ended", preview: shown.preview });
 	assert.equal(await (await tiny("GET")).text(), "It quit.");
 
+	const again = tiny("POST", "{}");
+	while (f.store(f.id).get("mac").preview.key === key) await new Promise(setImmediate);
+	const duo = (await mac(f.store(f.id).get("mac").preview.key)).webSocket;
+	for (const hinge of [0, 90, 180]) duo.receive(JSON.stringify({ state: "ready", kind: "phone", name: "iPhone Duo", hinge }));
+	await again;
+	assert.deepEqual(f.events(f.id).filter(event => event.type === "harness.preview").map(event => [event.name, event.folds]), [["Notes", undefined], ["iPhone Duo", true]]);
+
 	await f.get(f.id).stopMac();
-	assert.ok(source.closed && viewer.closed);
+	assert.ok(source.closed && viewer.closed && duo.closed);
 	assert.equal((await mac(key)).status, 403);
 	assert.equal((await tiny("GET")).status, 409);
 });

@@ -8,12 +8,15 @@ struct PreviewInfo: Equatable {
 	let kind: Kind
 	// The simulated device, or the Mac app.
 	let name: String
+	// An iPhone Duo, which needs the room of its open screen.
+	let folds: Bool
 
 	init?(_ event: [String: Any]?) {
 		guard let event, let id = event["preview"] as? String, let kind = (event["kind"] as? String).flatMap(Kind.init(rawValue:)), let name = event["name"] as? String else { return nil }
 		self.id = id
 		self.kind = kind
 		self.name = name
+		folds = event["folds"] as? Bool == true
 	}
 
 	var label: String { kind == .phone ? "iPhone preview" : "Mac app preview" }

@@ -4,11 +4,12 @@
 import { BRIDGE, KEYBOARD, SERVE_SIM, WINDOW } from "./macPreview.ts";
 
 export type PreviewKind = "phone" | "mac";
-export type PreviewInfo = { preview: string; kind: PreviewKind; name: string };
+// `folds` is an iPhone Duo, which needs the room of its open screen.
+export type PreviewInfo = { preview: string; kind: PreviewKind; name: string; folds?: boolean };
 // Kept with the Mac. `key` lets that Mac connect to this session and nothing else.
 export type Preview = PreviewInfo & { key: string; state: "starting" | "live" | "failed"; error?: string };
 export type PreviewChoice = { kind: PreviewKind; app?: string; device?: string };
-type FromMac = { state?: unknown; name?: unknown; message?: unknown };
+type FromMac = { state?: unknown; name?: unknown; message?: unknown; hinge?: unknown };
 
 // What the agent asked for, or nothing if it can't be shown.
 export function parsePreview(text: string): PreviewChoice | undefined {
@@ -42,6 +43,8 @@ const MAX_INPUT = 4096;
 export class Relay {
 	private source?: WebSocket;
 	private said?: string;
+	// Whether this connection of the Mac has said that its app can be seen. It says so again whenever the device is turned.
+	private ready = false;
 	private readonly viewers = new Map<WebSocket, { ahead: number; behind: boolean }>();
 	private readonly heard: (message: FromMac) => void;
 	constructor(heard: (message: FromMac) => void) { this.heard = heard; }
@@ -51,6 +54,7 @@ export class Relay {
 		return this.accept((socket) => {
 			const last = this.source;
 			this.source = socket;
+			this.ready = false;
 			this.end(last);
 		}, (socket, data) => {
 			if (socket !== this.source) return;
@@ -60,7 +64,9 @@ export class Relay {
 			if (!message) return;
 			this.tell(data);
 			this.heard(message);
-			if (message.state === "ready") this.ask();
+			const ready = message.state === "ready";
+			if (ready && !this.ready) this.ask();
+			this.ready = ready;
 		}, (socket) => {
 			if (socket !== this.source) return;
 			this.source = undefined;

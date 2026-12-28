@@ -120,8 +120,34 @@ class Phone {
 		this.id = booted[0].udid;
 		this.name = booted[0].name;
 		await this.freeInput();
+		this.folds = booted[0].deviceTypeIdentifier?.endsWith(".iPhone-Duo");
 		await Promise.all([this.serve(), this.keyboard()]);
-		tell({ state: "ready", kind, name: this.name });
+		// What moves the hinge inside the simulator takes a while to start, and refuses until then.
+		for (let tries = 0; this.folds && tries < 10 && !await this.fold(this.config?.hingeDegrees ?? 0); tries++) await wait(500);
+		this.ready = true;
+		this.stands();
+	}
+
+	// How the device is held, which changes when the person or the agent turns or folds it. The pictures don't turn with it.
+	stands() {
+		const { orientation, hingeDegrees, duoViewOrientation } = this.config ?? {};
+		this.upright = !(duoViewOrientation ?? orientation)?.startsWith("landscape");
+		if (this.ready) tell({ state: "ready", kind, name: this.name, orientation, ...(this.folds ? { hinge: hingeDegrees ?? 0 } : {}) });
+	}
+	// The hinge moves through every angle on its way, each a message.
+	heardHelper(tag, data) {
+		if (tag === 130) {
+			this.config = JSON.parse(data);
+			this.standing ??= setTimeout(() => { this.standing = undefined; this.stands(); }, 50);
+		}
+		if (tag === 14) this.folded?.(JSON.parse(data).ok);
+	}
+	fold(hinge) {
+		return new Promise((resolve) => {
+			this.folded = resolve;
+			setTimeout(resolve, 5000);
+			this.send(14, { hinge });
+		});
 	}
 
 	// Device Hub in Xcode 27 takes the simulator's input for itself while it is open, and leaves it cut off when it closes.
@@ -153,6 +179,11 @@ class Phone {
 		return new Promise((resolve) => {
 			const open = () => {
 				this.input = new WebSocket(this.at.replace("http", "ws") + "/ws");
+				this.input.binaryType = "arraybuffer";
+				this.input.onmessage = ({ data }) => {
+					const message = Buffer.from(data);
+					this.heardHelper(message[0], message.subarray(1).toString());
+				};
 				this.input.onopen = resolve;
 				this.input.onerror = () => {};
 				this.input.onclose = () => setTimeout(open, 500);
@@ -183,12 +214,18 @@ class Phone {
 
 	send(tag, data) { if (this.input?.readyState === 1) this.input.send(Buffer.concat([Buffer.from([tag]), Buffer.from(JSON.stringify(data))])); }
 
-	heard({ type, phase, x, y, x2, y2, edge, dx, dy, name, down, meta, ctrl, alt, shift, text }) {
+	heard({ type, phase, x, y, x2, y2, edge, dx, dy, name, down, meta, ctrl, alt, shift, text, hinge }) {
 		if (type === "touch") {
 			if (x2 === undefined) this.send(3, { type: phase, x, y, ...(edge ? { edge } : {}) });
 			else this.send(5, { type: phase, x1: x, y1: y, x2, y2 });
 		} else if (type === "scroll") this.send(11, { dx, dy, x, y });
 		else if (type === "home") this.send(4, { button: "home" });
+		else if (type === "turn") {
+			this.send(7, { orientation: this.upright ? "landscape_left" : "portrait" });
+			// A busy simulator says so late, and the next turn may come first.
+			this.upright = !this.upright;
+		}
+		else if (type === "fold" && this.folds && hinge >= 0 && hinge <= 180) void this.fold(hinge);
 		else if (type === "text") this.write(text);
 		else if (type === "key") {
 			const found = keyFor(name);

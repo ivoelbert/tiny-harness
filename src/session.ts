@@ -92,7 +92,7 @@ type TemporarySecrets = { records: StoredSecret[]; pendingUntil?: number };
 type MacLease = { tag: string; instanceId?: string; uncertainUntil?: number; ready?: Mac; used: number; stopping?: boolean; run?: { id: string; until: number; ended?: boolean }; preview?: Preview };
 type MacRequest = { request: string; projectId: string; projectName: string; turn: number };
 
-const previewInfo = ({ preview, kind, name }: Preview): PreviewInfo => ({ preview, kind, name });
+const previewInfo = ({ preview, kind, name, folds }: Preview): PreviewInfo => ({ preview, kind, name, folds });
 
 const TURN_TICK_MS = 15_000;
 // A container with no turn running is saved and stopped after this long.
@@ -1596,7 +1596,7 @@ export class Session extends DurableObject<Env> {
 	}
 
 	// What the Mac says about the app it shows. The card comes once there is something to see.
-	private previewSaid({ state, name, message }: { state?: unknown; name?: unknown; message?: unknown }) {
+	private previewSaid({ state, name, message, hinge }: { state?: unknown; name?: unknown; message?: unknown; hinge?: unknown }) {
 		const lease = this.mac, preview = lease?.preview;
 		if (!preview || lease.stopping || preview.state === "failed") return;
 		if (state === "failed") {
@@ -1606,6 +1606,7 @@ export class Session extends DurableObject<Env> {
 			if (shown) this.append({ type: "harness.preview_ended", preview: preview.preview });
 		} else if (state === "ready" && preview.state === "starting") {
 			if (typeof name === "string" && name) preview.name = name.slice(0, 200);
+			if (hinge !== undefined) preview.folds = true;
 			preview.state = "live";
 			this.append({ type: "harness.preview", ...previewInfo(preview) });
 		} else return;

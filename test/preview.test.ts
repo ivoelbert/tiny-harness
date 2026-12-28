@@ -54,11 +54,15 @@ test("the Mac rests while nobody watches, and one that connects again takes over
 	assert.deepEqual(first.sent, []);
 	const viewer = end(relay.view());
 	assert.deepEqual(first.sent, ['{"type":"refresh"}']);
+	// A device that is turned or folded says so, and its pictures go on.
+	first.receive('{"state":"ready","hinge":130}');
+	assert.deepEqual(first.sent, ['{"type":"refresh"}']);
+	assert.equal(viewer.sent.at(-1), '{"state":"ready","hinge":130}');
 	const second = end(relay.attach());
 	assert.ok(first.closed);
 	first.receive('{"state":"failed"}');
 	second.receive("not JSON");
-	assert.deepEqual(heard, [{ state: "ready" }]);
+	assert.deepEqual(heard, [{ state: "ready" }, { state: "ready", hinge: 130 }]);
 	viewer.receive("x".repeat(5000));
 	viewer.receive('{"type":"pause"}');
 	assert.deepEqual(second.sent, []);
