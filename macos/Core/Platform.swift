@@ -23,8 +23,6 @@ enum Platform {
 	// Shows a page of the app's settings, or their first page. The Mac has a window for them, and without one they are a
 	// sheet.
 	static var showSettings: ((Sheet?) -> Void)?
-	// Whether a preview has room beside the conversation, where it opens by itself.
-	static var previewsBeside = false
 	// The window a browser sign-in sheet attaches to.
 	static var anchor: () -> ASPresentationAnchor = { preconditionFailure("The app sets Platform.anchor when it starts.") }
 	// Asks for the person's attention when the app is in the background, as a bouncing Dock icon does.

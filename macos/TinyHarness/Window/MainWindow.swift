@@ -41,6 +41,7 @@ struct MainWindow: View {
 			}
 		}
 		.sheet(item: $app.sheet) { SheetView(sheet: $0) }
+		.onGeometryChange(for: Bool.self) { $0.size.width >= 1080 } action: { app.previewsBeside = $0 }
 		// A click opens a session for writing. Arrow keys keep the keyboard in the list.
 		.onChange(of: app.shown) { _, id in
 			guard id != nil, let event = NSApp.currentEvent, event.type == .leftMouseDown || event.type == .leftMouseUp else { return }

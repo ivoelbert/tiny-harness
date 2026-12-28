@@ -176,9 +176,8 @@ final class SessionModel {
 		// A late confirmation or DELETE response must not stop or hide a replacement Mac.
 		didSet { if mac == nil { macStop = nil } }
 	}
-	// The app its Mac shows now, and the one on screen beside the conversation (Preview.swift).
-	private(set) var preview: PreviewInfo? { didSet { previewChanged(from: oldValue) } }
-	var watching: PreviewInfo?
+	// The app its Mac shows now (Preview.swift).
+	private(set) var preview: PreviewInfo?
 	var previewClosed = false
 	private var macStop: UUID?
 	var stoppingMac: Bool { macStop != nil }

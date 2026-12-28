@@ -21,17 +21,11 @@ struct PreviewInfo: Equatable {
 }
 
 extension SessionModel {
-	// The Mac shows it beside the conversation. An iPhone has no room there, so it is a sheet.
-	func togglePreview() {
-		if Platform.previewsBeside {
-			previewClosed = watching != nil
-			watching = watching == nil ? preview : nil
-		} else if preview != nil { app?.sheet = .preview }
-	}
+	// The preview on screen beside the conversation.
+	var previewBeside: PreviewInfo? { app?.previewsBeside == true && !previewClosed ? preview : nil }
 
-	// A new preview opens by itself where there is room, until the person closes one. One that ended stays, and says so.
-	func previewChanged(from last: PreviewInfo?) {
-		guard let preview, preview.id != last?.id, Platform.previewsBeside, watching != nil || !previewClosed else { return }
-		watching = preview
+	// A preview opens by itself where there is room, until the person closes one. Where there is none, it is a sheet.
+	func togglePreview() {
+		if app?.previewsBeside == true { previewClosed.toggle() } else if preview != nil { app?.sheet = .preview }
 	}
 }

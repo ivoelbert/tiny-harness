@@ -15,7 +15,7 @@ struct PreviewCard: View {
 			}
 			Spacer(minLength: 0)
 			if live {
-				Button(session.watching?.id == info.id ? "Close" : "Open") { session.togglePreview() }
+				Button(session.previewBeside != nil ? "Close" : "Open") { session.togglePreview() }
 					.buttonStyle(.paper(.plain, height: Th.chip)).fixedSize()
 					.accessibilityIdentifier("preview-open")
 			}

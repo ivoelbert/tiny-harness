@@ -107,6 +107,9 @@ final class ProseTextView: NSTextView {
 		super.setFrameSize(newSize)
 		if let container = textContainer, container.size.width != newSize.width, newSize.width > 0 {
 			container.size = CGSize(width: newSize.width, height: .greatestFiniteMagnitude)
+			// While a column beside the text slides open, SwiftUI can settle on the height of a width before the last
+			// one, and the blocks under this text then stand over it. So it is asked to measure again, once a width.
+			if used(in: newSize.width).height > newSize.height + 1 { DispatchQueue.main.async { [weak self] in self?.invalidateIntrinsicContentSize() } }
 		}
 	}
 
@@ -116,6 +119,16 @@ final class ProseTextView: NSTextView {
 		setSelectedRange(NSRange(location: 0, length: 0))
 		return super.resignFirstResponder()
 	}
+
+	// After the window or a column was resized, AppKit scrolls every text to its selection, also one that has none. The
+	// transcript would leave its end for that.
+	private var resized = false
+	override func viewDidEndLiveResize() {
+		resized = true
+		super.viewDidEndLiveResize()
+		resized = false
+	}
+	override func scrollToVisible(_ rect: NSRect) -> Bool { !resized && super.scrollToVisible(rect) }
 
 	// The transcript scrolls, not this text.
 	override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }

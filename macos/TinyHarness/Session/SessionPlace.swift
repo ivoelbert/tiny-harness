@@ -56,7 +56,7 @@ struct SessionPlace: View {
 			if let preview = session.preview {
 				ToolbarItem(placement: .primaryAction) {
 					Button("Preview", systemImage: preview.symbol) { session.togglePreview() }
-						.help(session.watching == nil ? "Show preview" : "Close preview")
+						.help(session.previewBeside == nil ? "Show preview" : "Close preview")
 						.accessibilityIdentifier("session-preview")
 				}
 			}
@@ -103,11 +103,12 @@ private extension View {
 	// The Mac's inspector, which the person can make wider. An iPhone shows the preview as a sheet instead.
 	@ViewBuilder func previewBeside(_ session: SessionModel) -> some View {
 		#if os(macOS)
-		let window = session.watching?.kind == .mac
-		inspector(isPresented: Binding { session.watching != nil } set: { if !$0, session.watching != nil { session.togglePreview() } }) {
-			if let watching = session.watching {
-				PreviewView(session: session).id(watching.id)
-					.inspectorColumnWidth(min: 280, ideal: window ? 560 : 380, max: 1100)
+		inspector(isPresented: Binding { session.previewBeside != nil } set: { if !$0, session.previewBeside != nil { session.previewClosed = true } }) {
+			if let preview = session.previewBeside {
+				// It opens again as narrow as it may be, so that is the width it should have.
+				let width: CGFloat = preview.kind == .mac ? 460 : 360
+				PreviewView(session: session).id(preview.id)
+					.inspectorColumnWidth(min: width, ideal: width, max: 1100)
 			}
 		}
 		#else
