@@ -10,9 +10,8 @@ import { pack } from "../src/chart.ts";
 import { INSTALL_TINY, TINY } from "../src/tiny.ts";
 import { INSTALL_TOOL, LIST_INSTALLED } from "../src/tools.ts";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
-import { registerHooks } from "node:module";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { storage } from "../scripts/worker.ts";
 import { within } from "../src/process.ts";
 import { sha256 } from "../src/signin.ts";
 import { CodexTranscript } from "../src/codex.ts";
@@ -22,13 +21,6 @@ import { GEMINI_TITLE } from "../src/privateGemini.ts";
 
 // Run the actual gateway, registry and session against SQLite. Only the Worker runtime and machine are
 // stand-ins. The machine can hold a follower open indefinitely and deliver late bytes after an alarm.
-const hooks = registerHooks({
-	resolve(name, context, next) {
-		if (name === "cloudflare:workers") return { shortCircuit: true, url: "data:text/javascript,export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env } } export class DurableObject extends WorkerEntrypoint {}" };
-		if (context.parentURL?.endsWith(".ts") && /^\.\/\w+$/.test(name)) name += ".ts";
-		return next(name, context);
-	},
-});
 const { Accounts } = await import("../src/accounts.ts");
 const { Session } = await import("../src/session.ts");
 const { Registry } = await import("../src/registry.ts");
@@ -37,7 +29,6 @@ const { Artifact } = await import("../src/artifacts.ts");
 const { CHECKOUT, GitEgress, GIT_HOST } = await import("../src/checkout.ts");
 const { catalogEntry } = await import("../src/catalog.ts");
 const { default: worker, Spending, Claude, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
-hooks.deregister();
 
 test("Apple can associate session paths with both apps without signing in or redirecting the web page", async () => {
 	const origin = "https://tiny-harness.ivo-elbert1.workers.dev";
@@ -56,42 +47,6 @@ test("Apple can associate session paths with both apps without signing in or red
 
 const message = (text: string) => ({ text, model: "opus", effort: "high", queue: true } as const);
 const result = (text: string) => JSON.stringify({ type: "result", result: text }) + "\n";
-
-function storage() {
-	const db = new DatabaseSync(":memory:");
-	const records = new Map();
-	return {
-		kv: {
-			put: (key, value) => records.set(key, structuredClone(value)),
-			get: (key) => structuredClone(records.get(key)),
-			list: ({ prefix }) => structuredClone([...records].filter(([key]) => key.startsWith(prefix))),
-			delete: (key) => records.delete(key),
-		},
-		sql: { exec(query, ...values) {
-			const args = values.map((v) => v instanceof ArrayBuffer ? new Uint8Array(v) : v);
-			const stmt = db.prepare(query);
-			const rows = stmt.all(...args).map((row) => Object.fromEntries(Object.entries(row).map(([k,v]) => [k, v instanceof Uint8Array ? v.buffer : v])));
-			return { [Symbol.iterator]: () => rows.values(), one: () => rows[0], toArray: () => rows, rowsWritten: db.prepare("SELECT changes() AS n").get().n };
-		} },
-		transactionSync(task) {
-			const before = new Map(records);
-			db.exec("BEGIN");
-			try {
-				const value = task();
-				db.exec("COMMIT");
-				return value;
-			} catch (error) {
-				db.exec("ROLLBACK");
-				records.clear();
-				for (const [key, value] of before) records.set(key, value);
-				throw error;
-			}
-		},
-		setAlarm(at) { this.alarm = at; },
-		deleteAlarm() { delete this.alarm; },
-		deleteAll() { records.clear(); if (db.isOpen) db.close(); this.deleted = true; },
-	};
-}
 
 function spending(env = {}) {
 	const instance = new Spending({ storage: storage() }, env);

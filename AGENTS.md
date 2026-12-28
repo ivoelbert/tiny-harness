@@ -36,6 +36,7 @@ The Mac and iPhone apps share views in `macos/`. See `macos/AGENTS.md` for the n
 # Development
 
 - Exercise the feature while you build it. Use the smallest check that would catch a mistake in the changed behavior. For example, `node --test test/schedules.test.ts` checks scheduling without starting a browser or a Mac.
+- `npm run demo` serves the web page with saved sessions, no sign-in and no network. It runs the real Worker, so don't write a stand-in server. It prints an address for each person: one with everything, a coworker in the same project, a new account, and signed out. Messages with "slow", "fail" and "long reply" show those states. Open it with Playwright. The Mac and iPhone apps have their own demo (`macos/AGENTS.md`).
 - Try UI changes in the app during development. Keep regression tests at the logic layer so the suite runs in seconds. The full test suite is `npm test` and `macos/check.sh`. Benchmarks are for performance investigations only.
 - Fix failures caused by your change. Report unrelated problems separately rather than turning the task into a second investigation.
 
