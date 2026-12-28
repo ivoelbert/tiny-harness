@@ -4,6 +4,7 @@ import { render } from "./markdown.js";
 import { renderMessage } from "./message.js";
 import { colorCode } from "./code.js";
 import { state, hostOf, modelText, readyToSend, beginTurn } from "./state.js";
+import { toWords } from "./mentions.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { recordUsage } from "./plans.js";
 import { connectionCard, settleConnection, sessionServers, titleOf, MARKS } from "./connections.js";
@@ -14,14 +15,15 @@ import { macRequestCard, settleMacRequest } from "./projects.js";
 import { toolCard, settleTool } from "./tools.js";
 
 // What the rest of the page does when the transcript learns something; app.js sets them.
-export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {}, threads: () => {}, openThread: () => {}, fork: () => {} };
+export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {}, threads: () => {}, openThread: () => {}, fork: () => {}, audience: () => null, ask: () => {} };
 
 // A session as the page shows it: its ID, the last stored event shown, the request that carries its event stream,
 // and its transcript element. `connections` is the choice of servers, which a new session keeps until it is
 // created. `pending` holds tool calls waiting for their result, by tool_use ID. `startedAt` is when the running
 // turn started, for the timer next to the status. A session is `ready` once its history is drawn: until then its
 // transcript is built off the page, so it appears complete in one step instead of piece by piece. `sent` is the
-// message the person just sent, already on the page before the Worker stores it. `artifacts` holds this turn's cards.
+// message the person just sent, already on the page before the Worker stores it. `said` is who wrote the last message and
+// the people it went to, which decides whom the next one answers. `artifacts` holds this turn's cards.
 export function blankSession(id) {
 	const log = el("div", "transcript");
 	// A finished entrance animation is removed, so it does not play again when the transcript is shown again.
@@ -45,9 +47,11 @@ narrow.addEventListener("change", updateAct);
 
 export function updateAct() {
 	const { current } = state;
-	$("input").placeholder = current.running && current.ready ? "Send a follow-up" : narrow.matches ? "Ask the agent to build or fix something" : "Ask the agent to build, fix, or explore something";
+	const people = hooks.audience();
+	$("input").placeholder = people ? `Message ${people}` : current.running && current.ready ? "Send a follow-up" : narrow.matches ? "Ask the agent to build or fix something" : "Ask the agent to build, fix, or explore something";
 	const empty = !readyToSend(current.draft);
 	$("retry").disabled = empty;
+	$("act").setAttribute("aria-label", people ? `Send to ${people}` : "Send");
 	$("act").disabled = !current.ready || current.sending || current.stopping || empty;
 	$("stop").hidden = !current.running || !current.ready;
 	$("stop").disabled = !current.id || (current.sending && !current.started) || current.stopping;
@@ -290,12 +294,28 @@ function showFollowup(event) {
 	const sent = followups.get(event.followupId);
 	if (sent) sent.confirmed = true;
 	else if (!followups.has(event.followupId)) showUserMessage(event);
+	// What went to people is the agent's too once it was asked.
+	else if (event.type !== "harness.chat") asked(event.followupId);
 	followups.set(event.followupId, null);
 }
 
+function asked(id) {
+	const line = state.current.log.querySelector(`.turn-meta[data-chat="${CSS.escape(id)}"]`);
+	if (!line) return;
+	line.firstChild.textContent = line.dataset.asked;
+	line.querySelector(".ask")?.remove();
+}
+
 // A schedule sends the person's saved words. Messages between agents aren't the person's, in either direction.
-export function showUserMessage({ text, previews, model, effort, by, scheduled, agent, fromThread, fromJob, queuedId }) {
+export function showUserMessage({ type, text, previews, model, effort, by, to, scheduled, agent, fromThread, fromJob, queuedId, followupId }) {
 	$("welcome").hidden = true;
+	const chat = type === "harness.chat";
+	const from = by?.id ?? hostOf()?.id ?? state.me?.id;
+	if (!agent && !scheduled) {
+		state.current.said = { from, to: (to ?? []).map((person) => person.id) };
+		// The agent is asked about the last thing someone said, not about something since answered.
+		state.current.log.querySelector(".ask")?.remove();
+	}
 	const turn = el("div", "turn-start");
 	if (previews?.length) {
 		const strip = el("div", "sent-images");
@@ -323,9 +343,23 @@ export function showUserMessage({ text, previews, model, effort, by, scheduled, 
 	const choice = modelText({ model, effort });
 	const before = [...state.current.log.querySelectorAll(":scope > .turn-start[data-choice]")].at(-1);
 	const said = (!sender || person) && before?.dataset.choice === choice;
-	if (!agent) turn.dataset.choice = choice;
-	const meta = [sender, !said && choice].filter(Boolean).join(" · ");
-	if (meta) turn.append(el("div", "turn-meta", meta));
+	if (!agent && !chat) turn.dataset.choice = choice;
+	const words = (tiny) => [sender, to?.length && toWords(to, state.me?.id, tiny), !chat && !said && choice].filter(Boolean).join(" · ");
+	const meta = words(!chat);
+	if (meta) {
+		const line = el("div", "turn-meta");
+		line.append(el("span", "", meta));
+		if (chat) Object.assign(line.dataset, { chat: followupId, asked: words(true) });
+		// Only one's own words, and only as they were sent: the log keeps no full pictures.
+		if (chat && from === state.me?.id && !previews?.length) {
+			const ask = el("button", "ask", "Ask Tiny");
+			ask.type = "button";
+			ask.title = "Send this to the agent too";
+			ask.addEventListener("click", () => hooks.ask(state.current, { text, followupId }, ask));
+			line.append(ask);
+		}
+		turn.append(line);
+	}
 	append(state.current.log, turn);
 	if (state.current.ready && !agent && !queuedId) toBottom();
 	return turn;
@@ -671,8 +705,13 @@ export function show(event, live) {
 		setStatus("Working");
 	}
 	switch (event.type) {
+		case "harness.chat":
 		case "harness.followup":
 			showFollowup(event);
+			if (event.type === "harness.chat") {
+				current.started = true;
+				updateAct();
+			}
 			break;
 		case "harness.queued":
 			showQueued(event);

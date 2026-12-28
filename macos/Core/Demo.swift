@@ -235,6 +235,7 @@ actor Demo: Transport {
 			["type": "harness.turn_end", "turn": 2, "exitCode": 0],
 			saved(2),
 		].enumerated().map { ($0.offset + 1, $0.element) }
+		if state.contains("mention") { mention() }
 		artifacts.append(["id": "a-suite", "title": "Where the test suite spends nine minutes", "versions": 1, "createdAt": 1_797_334_900_000.0, "updatedAt": 1_797_334_900_000.0,
 			"projectId": "p-harness", "session": "s-max", "owner": owner])
 		if var schedule = schedules.first(where: { $0["id"] as? String == "sch-links" }), var settings = schedule["settings"] as? [String: Any] {
@@ -450,6 +451,7 @@ actor Demo: Transport {
 			return sessions[index]
 		case ("PUT", "sessions", 3) where at(2) == "mark":
 			let index = try session(at(1)!)
+			sessions[index]["mention"] = nil
 			if let unread = body["unread"] as? Bool { sessions[index]["unread"] = unread }
 			if let muted = body["muted"] as? Bool {
 				let row = sessions[index]
@@ -828,6 +830,14 @@ actor Demo: Transport {
 		return row
 	}
 
+	// Max asks the person something in his session, as the Worker tells it.
+	func mention(_ text: String = "@Ada does every night sound right, or is once a week enough?") {
+		guard let index = sessions.firstIndex(where: { $0["id"] as? String == "s-max" }) else { return }
+		sessions[index]["unread"] = true
+		sessions[index]["mention"] = ["by": "Max Weber", "at": now()]
+		emit("s-max", ["type": "harness.chat", "followupId": UUID().uuidString, "to": [["id": Self.me, "name": "Ada Morgan"]], "text": text])
+	}
+
 	private func emit(_ id: String, _ event: [String: Any]) {
 		var log = log(id)
 		let seq = (log.last?.seq ?? 0) + 1
@@ -861,6 +871,25 @@ actor Demo: Transport {
 			throw Refusal(message: "Restore the session before sending a message.", status: 409)
 		}
 		let text = body["text"] as? String ?? ""
+		// Who it names, whom the Worker tells. With `chat` it is for them alone and starts nothing.
+		let named = body["mentions"] as? [String] ?? []
+		let project = projects.first { $0["id"] as? String == sessions[index]["projectId"] as? String }
+		let people = ([project?["owner"] as? [String: Any]].compactMap { $0 } + (project?["members"] as? [[String: Any]] ?? [])).filter { named.contains($0["id"] as? String ?? "") }
+		if !named.isEmpty, sessions[root]["shared"] as? Bool != true { throw Refusal(message: "Share this session so the people you mention can open it.", code: "private", status: 409) }
+		if people.count < named.count { throw Refusal(message: "Someone you mentioned isn’t in this project.", status: 409) }
+		let to = people.map { ["id": $0["id"] ?? "", "name": $0["name"] ?? ""] }
+		if body["chat"] as? Bool == true {
+			var event: [String: Any] = ["type": "harness.chat", "followupId": body["followupId"] ?? "", "to": to, "text": text]
+			if let images = body["images"] as? [[String: String]] { event["previews"] = images.compactMap { $0["preview"] } }
+			if !Self.mine(sessions[index]) { event["by"] = ["id": Self.me, "name": "Ada Morgan"] }
+			sessions[index]["updatedAt"] = now()
+			emit(id, event)
+			if sessions[index]["title"] as? String == "" {
+				sessions[index]["title"] = String(text.prefix(48))
+				emit(id, ["type": "harness.title", "title": String(text.prefix(48))])
+			}
+			return ["accepted": true]
+		}
 		guard let provider = provider(of: sessions[index]) else { throw Refusal(message: "This model is unavailable.") }
 		if Self.mine(sessions[index]), (me[provider.id] as? [String: Any])?["state"] as? String != "connected" {
 			return ["accepted": false, "reason": "Connect your \(provider.name) plan to send messages.", "code": "\(provider.id)-missing"]
@@ -874,6 +903,7 @@ actor Demo: Transport {
 		var message: [String: Any] = ["text": text, "model": body["model"] ?? sessions[index]["model"] ?? SessionRow.legacyModel, "effort": body["effort"] ?? sessions[index]["effort"] ?? "high"]
 		if let images = body["images"] as? [[String: String]] { message["previews"] = images.compactMap { $0["preview"] } }
 		message["followupId"] = body["followupId"]
+		if !to.isEmpty { message["to"] = to }
 		if !Self.mine(sessions[index]) { message["by"] = ["id": Self.me, "name": "Ada Morgan"] }
 		if busy {
 			// The demo answers follow-ups in a new turn, but shows them immediately.

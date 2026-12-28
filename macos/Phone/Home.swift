@@ -215,7 +215,7 @@ private struct SessionLine: View {
 		}
 		.contextMenu { SessionActions(app: app, row: row) }
 		.swipeActions(edge: .leading) {
-			if app.archive(for: row.id) == nil && !row.running && !row.muted {
+			if app.archive(for: row.id) == nil && row.marks {
 				Button(row.unread ? "Read" : "Unread", systemImage: row.unread ? "envelope.open" : "envelope.badge") { Task { await app.setUnread(row.id, !row.unread) } }.tint(Th.blue)
 			}
 		}

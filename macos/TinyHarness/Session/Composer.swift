@@ -43,9 +43,13 @@ struct Composer: View {
 	@Environment(\.scenePhase) private var scenePhase
 	@State private var voice = Dictation()
 	@State private var height: CGFloat = Th.messageLine + 4
+	@State private var picker = MentionPicker()
 
 	var body: some View {
+		let route = session.route
+		let people = route.choice == .people ? Mentions.list(route.audience.map(\.handle)) : nil
 		VStack(alignment: .leading, spacing: 8) {
+			if !route.audience.isEmpty { AudienceLine(session: session, route: route) }
 			if !session.draftImages.isEmpty {
 				HStack(spacing: 6) {
 					ForEach(Array(session.draftImages.enumerated()), id: \.element.id) { index, image in
@@ -58,12 +62,12 @@ struct Composer: View {
 			ZStack(alignment: .topLeading) {
 				if session.draft.isEmpty {
 					// A phone has room for fewer words, and the composer must not grow to hold its own hint.
-					Text(session.running && session.ready ? "Send a follow-up" : Th.phone ? "Ask the agent to build or fix something" : "Ask the agent to build, fix, or explore something")
+					Text(people.map { "Message \($0)" } ?? (session.running && session.ready ? "Send a follow-up" : Th.phone ? "Ask the agent to build or fix something" : "Ask the agent to build, fix, or explore something"))
 						.font(.text(Th.text)).foregroundStyle(Th.ink3).lineLimit(1).frame(height: Th.messageLine).padding(.top, 2)
 						.allowsHitTesting(false).accessibilityHidden(true)
 				}
 				// Only the session on show answers a request to write. An iPhone keeps the screens under it alive.
-				ComposerText(text: $session.draft, focused: $focused, height: $height, writing: app.current === session ? shell.writing : 0, onPaste: session.paste) { Task { await session.send() } }
+				ComposerText(text: $session.draft, focused: $focused, height: $height, writing: app.current === session ? shell.writing : 0, onPaste: session.paste, mentions: picker, crowd: session.crowd) { Task { await session.send() } }
 					.frame(height: height)
 			}
 			HStack(spacing: 4) {
@@ -109,9 +113,9 @@ struct Composer: View {
 				}
 				Button { Task { await session.send() } } label: { Icon(name: "arrow-up", size: 16, weight: 2.4) }
 					.buttonStyle(ActStyle(stop: false))
-					.disabled(session.dictating || !session.ready || session.sending || session.stopping || !session.hasDraft || (session.planUnavailable && session.host == nil))
-					.help("Send (Return)")
-					.accessibilityLabel("Send")
+					.disabled(session.dictating || !session.ready || session.sending || session.stopping || !session.hasDraft || (session.planUnavailable && session.host == nil && route.tiny))
+					.help(people.map { "Send to \($0) (Return)" } ?? "Send (Return)")
+					.accessibilityLabel(people.map { "Send to \($0)" } ?? "Send")
 					.accessibilityIdentifier("act")
 			}
 			.padding(.leading, -8)
@@ -119,7 +123,8 @@ struct Composer: View {
 			.task(id: app.mcp.scope(of: session)) { if session.host == nil { await app.mcp.ensure(app.mcp.scope(of: session)) } }
 		}
 		.onDisappear { voice.cancel() }
-		.onChange(of: ObjectIdentifier(session)) { voice.cancel() }
+		.onChange(of: ObjectIdentifier(session)) { voice.cancel(); picker.close() }
+		.onChange(of: focused) { if !focused { picker.close() } }
 		.onChange(of: app.current === session) { if app.current !== session { voice.cancel() } }
 		.onChange(of: scenePhase) { if scenePhase == .background { voice.cancel() } }
 		.onChange(of: shell.dictationRequest) {
@@ -133,10 +138,96 @@ struct Composer: View {
 				.shadow(color: .black.opacity(0.07), radius: 14, y: 5).shadow(color: .black.opacity(0.04), radius: 2, y: 1)
 		}
 		.animation(Th.ease(0.2), value: focused)
+		// It floats over what is above the composer, in the paper of a menu.
+		.overlay(alignment: .topLeading) {
+			if !picker.found.isEmpty { MentionMenu(picker: picker).offset(x: 8, y: -MentionMenu.height(picker.found.count) - 8) }
+		}
 		// Its words begin where the conversation's do, so its edge stands a little outside them.
 		.frame(maxWidth: Th.column + (Th.phone || flush ? 0 : 36))
 		.padding(.horizontal, flush ? 0 : Th.phone ? 10 : Th.gutter - 18).padding(.bottom, flush ? 0 : Th.phone ? 10 : 18)
 		.frame(maxWidth: .infinity)
+	}
+}
+
+// Who the message is for, when that is not only the agent. A message for the agent goes without saying.
+private struct AudienceLine: View {
+	let session: SessionModel
+	let route: Route
+
+	private struct Style: ButtonStyle {
+		let chosen: Bool
+
+		func makeBody(configuration: Configuration) -> some View {
+			ControlStyle { label, state in
+				label
+					.font(.ui(12, chosen ? .medium : .regular)).lineLimit(1)
+					.foregroundStyle(chosen ? Th.ink : Th.ink2)
+					.padding(.horizontal, Th.phone ? 12 : 8).frame(height: Th.phone ? 34 : 24)
+					.background(chosen || state.down ? Th.fillStrong : state.lit ? Th.fill : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+			}
+			.makeBody(configuration: configuration)
+		}
+	}
+
+	var body: some View {
+		HStack(spacing: 2) {
+			Text("To").font(.ui(12)).foregroundStyle(Th.ink3).padding(.trailing, 4).accessibilityHidden(true)
+			ForEach(Route.Choice.allCases, id: \.self) { choice in
+				let label = switch choice {
+				case .people: Mentions.list(route.audience.map(\.handle))
+				case .tiny: Addressee.tiny.name
+				case .both: "Both"
+				}
+				Button { session.sendTo = choice } label: { Text(label) }
+					.buttonStyle(Style(chosen: choice == route.choice))
+					.layoutPriority(choice == .people ? 0 : 1)
+					.accessibilityLabel("Send to \(choice == .both ? "both" : label)")
+					.accessibilityAddTraits(choice == route.choice ? .isSelected : [])
+			}
+			Spacer(minLength: 0)
+		}
+		.padding(.top, -4).padding(.bottom, -2)
+	}
+}
+
+// The people an @ could mean. The arrow keys move in it and Return takes one, while the keyboard stays in the text.
+private struct MentionMenu: View {
+	let picker: MentionPicker
+
+	static func height(_ people: Int) -> CGFloat { min(CGFloat(people) * Th.row, Th.row * 5.5) + 12 }
+
+	var body: some View {
+		ScrollViewReader { list in
+			ScrollView {
+				VStack(spacing: 0) {
+					ForEach(Array(picker.found.enumerated()), id: \.element.id) { index, person in
+						Button { picker.choose(person) } label: {
+							HStack(spacing: 10) {
+								if person == .tiny { Mark(.thread, size: 12).frame(width: 20, height: 20) }
+								else { PersonMark(person: Person(id: person.id, name: person.name), size: 20) }
+								Text(person.name).lineLimit(1)
+								Spacer(minLength: 0)
+								if person == .tiny { MenuHint(text: "The agent") }
+							}
+						}
+						.buttonStyle(.menuRow)
+						.background(index == picker.index ? Th.fill : .clear, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
+						.onHover { if $0 { picker.index = index } }
+						.accessibilityLabel(person.name)
+						.accessibilityAddTraits(index == picker.index ? .isSelected : [])
+						.accessibilityIdentifier("mention-\(person.handle)")
+						.id(person.id)
+					}
+				}
+				.padding(6)
+			}
+			.scrollBounceBehavior(.basedOnSize)
+			.onChange(of: picker.index) { if picker.found.indices.contains(picker.index) { list.scrollTo(picker.found[picker.index].id) } }
+		}
+		.frame(width: 248, height: Self.height(picker.found.count))
+		.background(Th.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+		.overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Th.line) }
+		.shadow(color: .black.opacity(0.16), radius: 16, y: 8)
 	}
 }
 
@@ -193,6 +284,8 @@ struct ComposerText: NSViewRepresentable {
 	// Changes when the person asked to write: a new session, or Return on a session in the list.
 	let writing: Int
 	let onPaste: ([Data]) -> Void
+	let mentions: MentionPicker
+	let crowd: [Addressee]
 	let onSubmit: () -> Void
 
 	final class Field: NSTextView {
@@ -268,6 +361,11 @@ struct ComposerText: NSViewRepresentable {
 		field.string = text
 		field.setAccessibilityLabel("Message")
 		field.setAccessibilityIdentifier("composer")
+		mentions.type = { [weak field] range, text in
+			guard let field, NSMaxRange(range) <= (field.string as NSString).length else { return }
+			field.window?.makeFirstResponder(field)
+			field.insertText(text, replacementRange: range)
+		}
 
 		let scroll = NSScrollView()
 		scroll.drawsBackground = false
@@ -302,9 +400,30 @@ struct ComposerText: NSViewRepresentable {
 			guard let field = notification.object as? NSTextView else { return }
 			parent.text = field.string
 			measure(field)
+			suggest(field)
+		}
+
+		func textViewDidChangeSelection(_ notification: Notification) {
+			if let field = notification.object as? NSTextView { suggest(field) }
+		}
+
+		// The names an @ could mean, while it is being typed.
+		@MainActor private func suggest(_ field: NSTextView) {
+			let place = field.selectedRange()
+			parent.mentions.update(field.string, caret: place.length == 0 && field.window?.firstResponder === field && !field.hasMarkedText() ? place.location : nil, parent.crowd)
 		}
 
 		func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+			if !parent.mentions.found.isEmpty {
+				switch selector {
+				case #selector(NSResponder.moveUp(_:)): parent.mentions.move(-1); return true
+				case #selector(NSResponder.moveDown(_:)): parent.mentions.move(1); return true
+				case #selector(NSResponder.cancelOperation(_:)): parent.mentions.decline(); return true
+				case #selector(NSResponder.insertTab(_:)): parent.mentions.choose(); return true
+				case #selector(NSResponder.insertNewline(_:)) where NSApp.currentEvent?.modifierFlags.contains(.shift) != true: parent.mentions.choose(); return true
+				default: break
+				}
+			}
 			guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
 			if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
 				textView.insertNewlineIgnoringFieldEditor(nil)
@@ -336,6 +455,8 @@ struct ComposerText: UIViewRepresentable {
 	// Grows when the person asked to write: a new session.
 	let writing: Int
 	let onPaste: ([Data]) -> Void
+	let mentions: MentionPicker
+	let crowd: [Addressee]
 	let onSubmit: () -> Void
 
 	// The newest request to write that a composer answered. A new session's composer comes on screen after the request
@@ -400,7 +521,14 @@ struct ComposerText: UIViewRepresentable {
 		let field = Field(usingTextLayoutManager: false)
 		field.delegate = coordinator
 		field.onPaste = { coordinator.parent.onPaste($0) }
-		field.onSubmit = { coordinator.parent.onSubmit() }
+		field.onSubmit = {
+			if coordinator.parent.mentions.found.isEmpty { coordinator.parent.onSubmit() } else { coordinator.parent.mentions.choose() }
+		}
+		mentions.type = { [weak field] range, text in
+			guard let field, NSMaxRange(range) <= (field.text as NSString).length else { return }
+			field.selectedRange = range
+			field.insertText(text)
+		}
 		field.onWidth = { [weak field] in
 			guard let field else { return }
 			DispatchQueue.main.async { coordinator.measure(field) }
@@ -458,6 +586,15 @@ struct ComposerText: UIViewRepresentable {
 			// Text an input method is still composing keeps the attributes that mark it.
 			if field.markedTextRange == nil { dress(field) }
 			measure(field)
+			suggest(field)
+		}
+
+		func textViewDidChangeSelection(_ field: UITextView) { suggest(field) }
+
+		// The names an @ could mean, while it is being typed.
+		@MainActor private func suggest(_ field: UITextView) {
+			let place = field.selectedRange
+			parent.mentions.update(field.text, caret: place.length == 0 && field.isFirstResponder ? place.location : nil, parent.crowd)
 		}
 
 		func textViewDidBeginEditing(_ field: UITextView) { DispatchQueue.main.async { self.parent.focused = true } }

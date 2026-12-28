@@ -351,6 +351,7 @@
 			</div>
 			<form id="composer">
 				<div id="attachments" aria-live="polite"></div>
+				<div id="audience" role="radiogroup" aria-label="Send to" hidden></div>
 				<textarea id="input" rows="1" placeholder="Ask the agent to build, fix, or explore something" aria-label="Message"></textarea>
 				<div class="composer-row">
 					<button id="model-button" type="button" class="chip" popovertarget="model-menu" aria-haspopup="menu">
@@ -404,6 +405,8 @@
 		</div>
 	</main>
 </div>
+
+<div id="mention-menu" class="menu" role="listbox" aria-label="People" popover="manual"></div>
 
 <div id="model-menu" class="menu menu-wide" popover>
 	<div id="model-choices">

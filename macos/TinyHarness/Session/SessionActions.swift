@@ -17,7 +17,7 @@ struct SessionActions: View {
 		let mine = row.owner == nil
 		// What a person read or muted is theirs, whoever's session it is.
 		if archive == nil {
-			if !row.running && !row.muted {
+			if row.marks {
 				Button(row.unread ? "Mark as Read" : "Mark as Unread") { Task { await app.setUnread(row.id, !row.unread) } }
 			}
 			Button("\(row.muted ? "Unmute" : "Mute") \(row.mutesSchedule ? "Schedule" : thread ? "Thread" : "Session")") { Task { await app.setMuted(row.id, !row.muted) } }

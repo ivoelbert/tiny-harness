@@ -25,14 +25,17 @@ import { seal, unseal } from "./vault";
 // `shared` lets the project's members read a session, write in it and fork it. Threads follow their session.
 // `unread` and `muted` are what the person asking has done with it, and nobody else's list shows them (see marked()).
 // `answeredAt` is when work they asked for last ended. It only travels between registries.
+// `mention` is the last message there that named them, until they read it.
 // Slack sessions stay writable while ephemeral. Keeping one removes its deadline, not its thread link.
-export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean; parentId: string | null; deleteAt?: number; ephemeralUntil?: number; slackThread?: string; shared?: true; unread?: true; muted?: true; answeredAt?: number };
+export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean; parentId: string | null; deleteAt?: number; ephemeralUntil?: number; slackThread?: string; shared?: true; unread?: true; muted?: true; answeredAt?: number; mention?: Mention };
+// `by` is the name of whoever wrote it.
+export type Mention = { by: string; at: number };
 // How a turn ended, and who was waiting for it: people's IDs, with "" for the account that owns the session.
 export type Outcome = { ok: boolean; stopped: boolean; archive?: boolean; asked?: string[]; at?: number };
 export type Profile = { name: string; email: string; provider: Identity["provider"]; avatar: string | null };
 type PlanState = { state: string; connectedAt: number; expiresAt?: number } | null;
 
-type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number; parent_id: string | null; delete_at: number | null; ephemeral_until: number | null; slack_thread: string | null; shared: number; answered?: number | null };
+type Row = { id: string; title: string; created_at: number; updated_at: number; project_id: string | null; preferences: string | null; running: number; schedule_id: string | null; run: number; parent_id: string | null; delete_at: number | null; ephemeral_until: number | null; slack_thread: string | null; shared: number; answered?: number | null; mentioned?: string | null };
 type McpRow = { requires_oauth: number; name: string; title: string | null; url: string; header_names: string; tools: string | null };
 // `app` and `scope` are set for a built-in server. Every method that may use the deployment's OAuth apps
 // takes them from its caller as `apps`; see appsOf() for why the Registry does not read them itself.
@@ -81,6 +84,7 @@ const info = (row: Row): SessionInfo => ({
 	id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at, projectId: row.project_id, running: Boolean(row.running),
 	deleteAt: row.delete_at ?? undefined,
 	ephemeralUntil: row.ephemeral_until ?? undefined, slackThread: row.slack_thread ?? undefined, ...(row.shared && { shared: true as const }), ...(row.answered && { answeredAt: row.answered }),
+	...(row.mentioned && { mention: JSON.parse(row.mentioned) as Mention }),
 	scheduleId: row.schedule_id, run: Boolean(row.run), parentId: row.parent_id, ...(row.preferences && JSON.parse(row.preferences)),
 });
 
@@ -126,6 +130,8 @@ export class Registry extends DurableObject<Env> {
 		)`);
 		// When the work each person asked for last ended. `person` is a member of the project, or "" for this account.
 		this.sql.exec("CREATE TABLE IF NOT EXISTS answers (session TEXT REFERENCES sessions(id) ON DELETE CASCADE, person TEXT, at INTEGER NOT NULL, PRIMARY KEY(session, person))");
+		// The last message that named each person, with `person` as in `answers`.
+		this.sql.exec("CREATE TABLE IF NOT EXISTS mentions (session TEXT REFERENCES sessions(id) ON DELETE CASCADE, person TEXT, sender TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(session, person))");
 		// What this person read and muted, by the ID of a session, theirs or a coworker's, or of a schedule they muted.
 		// `unread` is a dot they put back themselves. Without a row, a session is read and not muted.
 		this.sql.exec("CREATE TABLE IF NOT EXISTS marks (id TEXT PRIMARY KEY, read_at INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0, muted INTEGER NOT NULL DEFAULT 0)");
@@ -736,11 +742,12 @@ export class Registry extends DurableObject<Env> {
 	// Sessions here that `projects` share, for the other members. Threads follow their session. `person` is who asks.
 	sharedIn(projects: string[], { id, person, before, limit = 500 }: { id?: string; person?: string; before?: { at: number; id: string }; limit?: number } = {}): SessionInfo[] {
 		if (this.ctx.storage.kv.get("erased")) return [];
-		return this.sql.exec<Row>(`SELECT s.*, (SELECT at FROM answers WHERE session = s.id AND person = ?) AS answered
+		return this.sql.exec<Row>(`SELECT s.*, (SELECT at FROM answers WHERE session = s.id AND person = ?1) AS answered,
+			(SELECT json_object('by', sender, 'at', at) FROM mentions WHERE session = s.id AND person = ?1) AS mentioned
 			FROM sessions s JOIN sessions root ON root.id = COALESCE(s.parent_id, s.id)
-			WHERE root.shared = 1 AND s.project_id IN (SELECT value FROM json_each(?)) AND s.delete_at IS NULL AND root.delete_at IS NULL
-			AND (? IS NULL OR s.id = ?) AND (s.updated_at, s.id) < (?, ?) ORDER BY s.updated_at DESC, s.id DESC LIMIT ?`,
-			person ?? null, JSON.stringify(projects), id ?? null, id ?? null, before?.at ?? Number.MAX_SAFE_INTEGER, before?.id ?? "", limit).toArray().map(info);
+			WHERE root.shared = 1 AND s.project_id IN (SELECT value FROM json_each(?2)) AND s.delete_at IS NULL AND root.delete_at IS NULL
+			AND (?3 IS NULL OR s.id = ?3) AND (s.updated_at, s.id) < (?4, ?5) ORDER BY s.updated_at DESC, s.id DESC LIMIT ?6`,
+			person ?? null, JSON.stringify(projects), id ?? null, before?.at ?? Number.MAX_SAFE_INTEGER, before?.id ?? "", limit).toArray().map(info);
 	}
 
 	async share(id: string, shared: boolean): Promise<{ shared: boolean } | { error: string }> {
@@ -751,6 +758,21 @@ export class Registry extends DurableObject<Env> {
 		this.sql.exec("UPDATE sessions SET shared = ? WHERE id = ?", Number(shared), id);
 		if (!shared) await this.dropGuests(id);
 		return { shared };
+	}
+
+	// Who a message in one of `user`'s sessions names. Only people in its project can open it, and only once it is shared.
+	async named(user: string, id: string, from: string, ids: string[]): Promise<{ people: Person[] } | { error: string; code?: string }> {
+		const project = this.sharedScope(id);
+		if (!project) return { error: "Share this session so the people you mention can open it.", code: "private" };
+		const host = this.projects().find(p => p.id === project)?.owner?.id ?? user;
+		const people = host === user ? this.people(project, user, user) : await this.env.REGISTRY.getByName(host).people(project, host, user);
+		const named = people.filter(person => person.id !== from && ids.includes(person.id));
+		return named.length && named.length === new Set(ids).size ? { people: named } : { error: "Someone you mentioned isn’t in this project." };
+	}
+
+	mention(user: string, id: string, people: Person[], by: string): void {
+		if (!this.sessionRow(id)) return;
+		for (const person of people) this.sql.exec("INSERT INTO mentions VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET sender = excluded.sender, at = excluded.at", id, person.id === user ? "" : person.id, by, Date.now());
 	}
 
 	private async dropGuests(id: string) {
@@ -941,20 +963,24 @@ export class Registry extends DurableObject<Env> {
 
 	list(): SessionInfo[] {
 		if (this.ctx.storage.kv.get("erased")) return [];
-		return this.marked(this.sql.exec<Row>(`SELECT *, (SELECT at FROM answers WHERE session = id AND person = '') AS answered
+		return this.marked(this.sql.exec<Row>(`SELECT *, (SELECT at FROM answers WHERE session = id AND person = '') AS answered,
+			(SELECT json_object('by', sender, 'at', at) FROM mentions WHERE session = id AND person = '') AS mentioned
 			FROM sessions ORDER BY updated_at DESC`).toArray().map(info));
 	}
 
 	// Puts what this person read and muted on a list of sessions, their own or shared with them. Work they asked for
-	// that ended since they last looked is unread. Muting a schedule covers its runs until the person writes in one.
+	// that ended since they last looked is unread, and so is a message that names them, which gets through a mute.
+	// Muting a schedule covers its runs until the person writes in one.
 	marked<T extends SessionInfo & { owner?: Person }>(sessions: T[]): T[] {
 		const marks = new Map(this.sql.exec<{ id: string; read_at: number; unread: number; muted: number }>("SELECT * FROM marks").toArray().map(mark => [mark.id, mark]));
 		const archived = new Set(sessions.filter(session => session.deleteAt).map(session => session.id));
-		return sessions.map(({ answeredAt = 0, ...session }) => {
+		return sessions.map(({ answeredAt = 0, mention, ...session }) => {
 			const mark = marks.get(session.id);
 			const muted = !!(mark?.muted || (session.run && !session.owner && marks.get(session.scheduleId!)?.muted));
-			const unread = !muted && !archived.has(session.id) && !archived.has(session.parentId!) && (!!mark?.unread || answeredAt > (mark?.read_at ?? 0));
-			return { ...session, ...(unread && { unread }), ...(muted && { muted }) } as T;
+			const news = (at = 0) => at > (mark?.read_at ?? 0) && !archived.has(session.id) && !archived.has(session.parentId!);
+			const named = news(mention?.at);
+			const unread = named || (!muted && (news(answeredAt) || (!!mark?.unread && news(Infinity))));
+			return { ...session, ...(unread && { unread }), ...(named && { mention }), ...(muted && { muted }) } as T;
 		});
 	}
 

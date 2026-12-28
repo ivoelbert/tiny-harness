@@ -51,11 +51,13 @@ export function toast(text, iconName = "check") {
 }
 
 // An in-page replacement for confirm(). Resolves true when the person confirms.
-export function confirmAction({ title, text, ok }) {
+// `safe` is for a question about something that loses nothing, so its button is not red.
+export function confirmAction({ title, text, ok, safe = false }) {
 	const dialog = $("confirm");
 	$("confirm-title").textContent = title;
 	$("confirm-text").textContent = text;
 	$("confirm-ok").textContent = ok;
+	$("confirm-ok").className = `btn ${safe ? "btn-primary" : "btn-danger"}`;
 	dialog.returnValue = "";
 	dialog.showModal();
 	$("confirm-ok").focus();

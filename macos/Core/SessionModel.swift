@@ -76,6 +76,10 @@ struct Item: Identifiable, Equatable {
 	var macRequest: MacRequest?
 	var tool: ToolProposal?
 	var artifact: ArtifactInfo?
+	// Set when it went to people and not to the agent. `asked` is the line under it once the agent was asked too, which
+	// `canAsk` offers on the person's own while nobody has said anything since.
+	struct Chat: Equatable { var asked: String; var canAsk: Bool }
+	var chat: Chat?
 	// Messages between a session and a thread are not the person's, so they are not set in their blue.
 	var fromAgent = false
 	// The model and effort it went out with. When the message before it had the same, they go without saying.
@@ -172,6 +176,9 @@ final class SessionModel {
 	private(set) var forking: Int?
 	var started = false
 	var draft = ""
+	// Whom the next message is for, when the person picked it (Mentions.swift), and who said the last thing here.
+	var sendTo: Route.Choice?
+	private var said: Mentions.Said?
 	var dictating = false
 	var draftImages: [PastedImage] = []
 	@ObservationIgnored private var sendingImages = 0
@@ -379,6 +386,10 @@ final class SessionModel {
 				removable: host == nil || (event["by"] as? [String: Any])?["id"] as? String == app?.me?.id))
 		case "harness.unqueued":
 			if let id = event["id"] as? String { queued.removeAll { $0.id == id } }
+		case "harness.chat":
+			// People writing to each other. The turn that may be running is not touched.
+			if let id = event["followupId"] as? String { _ = showMessage(event, followupId: id) }
+			started = true
 		case "harness.followup":
 			if let id = event["followupId"] as? String { _ = showMessage(event, followupId: id) }
 		case "harness.user":
@@ -745,14 +756,83 @@ final class SessionModel {
 		}
 	}
 
-	private var lastChoice: String? { items.last { $0.kind == .user && !$0.fromAgent }?.choice }
+	private var lastChoice: String? { items.last { $0.kind == .user && !$0.fromAgent && $0.chat == nil }?.choice }
+
+	// ---- Who a message is for ----
+
+	private var project: Project? { app?.projects.first { $0.id == projectId } }
+	// The people a message can name: whoever else is in the session's project.
+	var crowd: [Addressee] { Mentions.people(in: project, me: app?.me?.id) }
+	var route: Route {
+		let crowd = crowd
+		return Mentions.route(draft, crowd, replyTo: Mentions.answering(said, me: app?.me?.id, crowd), chosen: sendTo)
+	}
+
+	// A thread is shared with its session.
+	private var root: SessionRow? {
+		let row = app?.sessions.first { $0.id == id }
+		return row?.parentId.flatMap { parent in app?.sessions.first { $0.id == parent } } ?? row
+	}
+	private var isPrivate: Bool { host == nil && root?.shared != true }
+
+	// Nobody can open a private session, so naming someone there asks to share it first.
+	private func agreeToShare(with people: [Addressee]) async -> Bool {
+		await Platform.confirm(Question(
+			title: "Only you can see this session",
+			message: "Share it with \(project?.name ?? "the project") so \(Mentions.list(people.map(\.handle))) can open it? Everyone in the project will be able to read all of it and direct the agent on your plan and connections.",
+			confirm: "Share and Send", destructive: false
+		))
+	}
+
+	private func say(from: String?, to: [String]) {
+		said = Mentions.Said(from: from, to: to)
+		// The agent is asked about the last thing someone said, not about something since answered.
+		for index in items.indices where items[index].chat?.canAsk == true { items[index].chat?.canAsk = false }
+	}
+
+	// The agent takes on something that went to people. It is the same message, so it keeps its place.
+	func ask(_ item: Item) async {
+		guard let app, let id, let message = item.followupId, item.chat?.canAsk == true, !sending, !stopping else { return }
+		if host == nil {
+			guard let plan else { return app.report("This model is no longer available.") }
+			guard connected else { app.sheet = .plan(plan); return }
+		}
+		sending = true
+		defer { sending = false }
+		let queue = running
+		if !queue {
+			status = "Starting"
+			startedAt = Date()
+			setRunning(true)
+		}
+		do {
+			var body: [String: Any] = ["text": item.text, "model": model, "effort": effort, "timezone": TimeZone.current.identifier, "followupId": message]
+			if queue { body["queue"] = true }
+			let answer = try await app.api.object("POST", "/sessions/\(id)/messages", body)
+			if answer["accepted"] as? Bool != true { throw APIError(message: answer["reason"] as? String ?? "The message was not accepted.") }
+			app.touched(id)
+		} catch is SignedOut {
+		} catch {
+			// The stream may have confirmed it even if the reply was lost.
+			guard items.contains(where: { $0.id == item.id && $0.chat?.canAsk == true }) else { return }
+			if !queue { setRunning(false) }
+			app.report(error)
+		}
+	}
 
 	// Returns true only when this event confirms the message that started the local timer.
 	private func showMessage(_ event: [String: Any], followupId: String?) -> Bool {
 		// The optimistic send, the stored follow-up and a possible next turn all share one row.
 		if let followupId {
 			if submittingFollowup == followupId { submittingFollowup = nil }
-			if items.contains(where: { $0.followupId == followupId }) { return false }
+			if let index = items.firstIndex(where: { $0.followupId == followupId }) {
+				// What went to people is the agent's too once it was asked.
+				if event["type"] as? String != "harness.chat", let chat = items[index].chat {
+					items[index].meta = chat.asked
+					items[index].chat?.canAsk = false
+				}
+				return false
+			}
 		}
 		let text = event["text"] as? String ?? ""
 		let previews = Self.previews(event)
@@ -781,12 +861,22 @@ final class SessionModel {
 			else { person = host?.name }
 		}
 		let said = sender.isEmpty && choice == lastChoice
-		var item = make(.user, text: text, meta: [person ?? sender, person != nil && said ? "" : choice].filter { !$0.isEmpty }.joined(separator: " · "))
+		let chat = event["type"] as? String == "harness.chat"
+		let to = (event["to"] as? [[String: Any]] ?? []).compactMap { person in (person["id"] as? String).map { (id: $0, name: person["name"] as? String ?? "") } }
+		func meta(tiny: Bool) -> String {
+			[person ?? sender, to.isEmpty ? "" : Mentions.words(to: to, me: app?.me?.id, tiny: tiny), chat || said && (person != nil || !to.isEmpty) ? "" : choice]
+				.filter { !$0.isEmpty }.joined(separator: " · ")
+		}
+		let from = (event["by"] as? [String: Any])?["id"] as? String ?? host?.id ?? app?.me?.id
+		if sender.isEmpty { say(from: from, to: to.map(\.id)) }
+		var item = make(.user, text: text, meta: meta(tiny: !chat))
+		// The log keeps no full pictures, so the agent can't be asked about those later.
+		if chat { item.chat = .init(asked: meta(tiny: true), canAsk: person == nil && previews.isEmpty) }
 		item.choice = choice
 		item.previews = previews
 		item.followupId = followupId
 		item.fromAgent = agent
-		item.usual = said && person == nil
+		item.usual = said && person == nil && to.isEmpty
 		items.append(item)
 		return false
 	}
@@ -802,14 +892,18 @@ final class SessionModel {
 
 	func send() async {
 		guard let app, hasDraft, !dictating, ready, !sending, !stopping, app.archive(for: id) == nil else { return }
-		// A shared session runs on its owner's plan, so only one's own needs one.
-		if host == nil {
+		let route = route, people = route.to
+		// A shared session runs on its owner's plan, so only one's own needs one. What is for people alone needs none.
+		if host == nil, route.tiny {
 			guard let plan else { return }
 			guard connected else { app.sheet = .plan(plan); return }
 			if id == nil { guard await app.hasRepository(for: self), !sending else { return } }
 		}
-		if !draftImages.isEmpty && provider?.images != true { return app.report("This model doesn’t accept images. Remove the images or choose another model.") }
-		let followupId = running ? UUID().uuidString : nil
+		if route.tiny, !draftImages.isEmpty && provider?.images != true { return app.report("This model doesn’t accept images. Remove the images or choose another model.") }
+		let sharing = !people.isEmpty && isPrivate
+		if sharing { guard await agreeToShare(with: people), !sending, hasDraft else { return } }
+		let followupId = running || !route.tiny ? UUID().uuidString : nil
+		let saidBefore = said, chosen = sendTo
 		let text = draft
 		let images = draftImages
 		let previews = images.map(\.preview)
@@ -823,11 +917,19 @@ final class SessionModel {
 		checkoutError = nil
 		draft = ""
 		draftImages = []
-		var shown = make(.user, text: text, meta: app.meta(model, effort))
+		sendTo = nil
+		let choice = app.meta(model, effort)
+		var shown = make(.user, text: text, meta: choice)
 		shown.previews = previews
 		shown.followupId = followupId
-		shown.choice = shown.meta
-		shown.usual = shown.choice == lastChoice
+		shown.choice = choice
+		shown.usual = choice == lastChoice && people.isEmpty
+		say(from: app.me?.id, to: people.map(\.id))
+		if !people.isEmpty {
+			func words(tiny: Bool) -> String { Mentions.words(to: people.map { ($0.id, $0.name) }, me: app.me?.id, tiny: tiny) }
+			shown.meta = route.tiny && choice != lastChoice ? "\(words(tiny: true)) · \(choice)" : words(tiny: route.tiny)
+			if !route.tiny { shown.chat = .init(asked: words(tiny: true), canAsk: previews.isEmpty) }
+		}
 		items.append(shown)
 		if followupId == nil {
 			status = branch == nil ? "Starting" : "Preparing workspace"
@@ -854,15 +956,20 @@ final class SessionModel {
 				let row = try JSONDecoder().decode(SessionRow.self, from: data)
 				id = row.id
 				app.mcp.created(self, view: (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:])
-				app.created(self, row)
+				app.created(self, row, running: route.tiny)
 				follow()
 			}
+			if sharing, let root {
+				try await app.api.call("PATCH", "/sessions/\(root.id)", ["shared": true])
+				app.shared(root.id)
+			}
 			// Where the person is, for the times of a schedule the agent proposes in this session.
-			var body: [String: Any] = ["text": text, "model": model, "effort": effort, "timezone": TimeZone.current.identifier]
+			var body: [String: Any] = !route.tiny ? ["text": text, "chat": true] : ["text": text, "model": model, "effort": effort, "timezone": TimeZone.current.identifier]
 			if !attachments.isEmpty { body["images"] = attachments }
-			if let branch { body["branch"] = branch }
+			if !people.isEmpty { body["mentions"] = people.map(\.id) }
+			if let branch, route.tiny { body["branch"] = branch }
 			if let followupId {
-				body["queue"] = true
+				if route.tiny { body["queue"] = true }
 				body["followupId"] = followupId
 			}
 			let answer = try await app.api.object("POST", "/sessions/\(id!)/messages", body)
@@ -880,6 +987,8 @@ final class SessionModel {
 				sent = nil
 			}
 			removeMessage(shown.id)
+			said = saidBefore
+			sendTo = sendTo ?? chosen
 			if !text.isEmpty { draft = draft.isEmpty ? text : text + "\n" + draft }
 			draftImages.insert(contentsOf: images, at: 0)
 			let code = (error as? APIError)?.code

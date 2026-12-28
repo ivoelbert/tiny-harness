@@ -64,6 +64,9 @@ These are the places where the system shows its character. Keep them, and keep t
 - **Rows answer the pointer with a quiet fill** (`--fill`), and what is open or pressed has the stronger one (`--fill-strong`). A row never turns black, yellow, or blue.
 - **Shadows are soft and only under what floats**: the composer, menus, and dialogs (`--shadow-*`).
 - **One column, one pair of edges** (`--column`, 660px). Replies, code, tables, steps, and the words in the composer all begin at one line, and the person's messages end at the other.
+- **Who a message goes to is a rule people can see, never the agent's guess** (`mentions.js`, `Mentions.swift`). Without an @ it goes to the agent. Naming a person sends it to them and leaves the agent quiet, unless @Tiny is named too. After someone names the person, their reply goes back to that someone until they choose otherwise. Whenever a message goes to anyone but the agent alone, or could, the composer says so above the words, before it is sent.
+- **People writing to each other look like people writing to the agent**, with who it is for under the message. Ask Tiny is offered there on the person's own, while nobody has said anything since.
+- **Naming someone in a private session asks to share it**, and says what sharing opens. Cancel keeps the words.
 
 ## Density
 
@@ -126,6 +129,7 @@ A row answers two questions, one at each end. The start says whether it is worth
 - **Working is a yellow triangle that tips onto its next side** (`.tip`, `Tip`). In a conversation the running shape changes from triangle to square to circle, and in a list that made a still glance read blue as unread. Here every frame is the same triangle.
 - **Unread is a blue dot and a bolder name.** It is one state, and there is no second one for an agent that needs an answer: asking ends the turn, so the question is an answer nobody read. Failing is the same. The place of the mark is always kept, so a name never moves.
 - **What turns unread is work the person asked for**, wherever they wrote last: a session, a thread, or a coworker's shared session. A run of their schedule counts. What a session's agent asks of a thread is quiet, because the thread reports to that session, and so is a question from Slack, which is answered there. Work that was stopped is quiet too.
+- **Someone naming the person turns a session unread too**, at once, also while the agent works and also when it is muted: a coworker asked for them, not for the session. The mark is the same blue dot, and the row's tooltip and the Mac's notification say who it was.
 - **What turns unread notifies, and nothing else does.** Opening a session reads it, and so does watching it end. Mark as Unread puts the dot back.
 - **Mute keeps a session quiet** until it is unmuted, with a small crossed-out bell. It still shows when it works. On a run it mutes the schedule, since each run is a session of its own. Nothing missed comes back afterwards. Reading and muting are each person's own, also in a shared session.
 - **A folded session speaks for its threads**, for an unread one before a working one. Unfolded, every row speaks for itself.
@@ -171,6 +175,7 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
 - `public/index.html`: the page's markup and its icon sprite.
 - `public/app.js` ties the page together: sign-in, the account, the session list, and the composer. The other modules each own one part:
   - `transcript.js` draws a session's events, with `markdown.js` for replies, `message.js` for what people sent, and `code.js` for the colors in code.
+  - `mentions.js` decides who a message goes to, and `macos/Core/Mentions.swift` is its twin. Change them together.
   - `schedules.js` draws the calendar, a schedule and its runs, and the card of a proposed schedule.
   - `connections.js` holds MCP servers, and those a project uses.
   - `emblem.js` draws a project's emblem, and `macos/Core/Emblem.swift` is its twin.

@@ -6996,3 +6996,96 @@ test("people in a project each have their own unread and muted sessions, and onl
 	assert.deepEqual([(await mine()).muted, (await theirs()).muted, (await theirs()).unread], [undefined, true, undefined]);
 	for (const wrong of [{}, { unread: 1 }, { unread: true, muted: true }]) assert.equal((await ana(`sessions/${id}/mark`, wrong, "PUT")).status, 400);
 });
+
+test("people write to each other in a shared session without starting the agent, which reads it with its next message", async () => {
+	const { a, b, one, ana, ben, join, start, share } = await team();
+	await join();
+	const id = await start();
+	const uuid = () => crypto.randomUUID();
+	const chat = (as, to, text, more = {}) => as(`sessions/${id}/messages`, { text, mentions: to, chat: true, followupId: uuid(), ...more });
+	const mine = async () => (await body(ana("sessions")))[0], theirs = async () => (await body(ben("sessions?shared=1")))[0];
+	const launches = () => one.machine(id)?.cli.launches ?? [];
+
+	const refused = await chat(ana, [b], "@Ben does this look right?");
+	assert.deepEqual([refused.status, (await refused.json()).code], [409, "private"]);
+	assert.deepEqual(one.events(id).filter(e => e.type === "harness.chat"), []);
+	await share(id);
+	for (const wrong of [[], ["nobody"], [b, "nobody"], [a], b, undefined]) assert.notEqual((await chat(ana, wrong, "Hi")).status, 202, JSON.stringify(wrong));
+	assert.equal((await chat(ana, [b], "Hi", { followupId: "x" })).status, 400);
+
+	// The agent's plan has nothing to do with it.
+	const sent = await chat(ana, [b], "@Ben does this look right?");
+	assert.deepEqual([sent.status, await sent.json()], [202, { accepted: true }]);
+	const session = await mine();
+	assert.deepEqual([session.running, session.title, session.unread], [false, "Does this look right?", undefined]);
+	const named = await theirs();
+	assert.deepEqual([named.unread, named.mention.by], [true, "Ana"]);
+	const [event] = one.events(id).filter(e => e.type === "harness.chat");
+	assert.deepEqual([event.by, event.to], [undefined, [{ id: b, name: "Ben" }]]);
+	await ben(`sessions/${id}/mark`, { unread: false }, "PUT");
+	assert.deepEqual([(await theirs()).unread, (await theirs()).mention], [undefined, undefined]);
+
+	// A mention gets through a mute, which finished work does not.
+	await ana(`sessions/${id}/mark`, { muted: true }, "PUT");
+	// Reading and what comes after it are told apart by the millisecond.
+	await new Promise(r => setTimeout(r, 2));
+	await chat(ben, [a], "Yes, but drop the old table");
+	assert.deepEqual([(await mine()).unread, (await mine()).mention.by, (await mine()).muted], [true, "Ben", true]);
+	assert.equal(launches().length, 0);
+	assert.equal(one.events(id).some(e => e.type === "harness.user"), false);
+
+	assert.equal((await ana(`sessions/${id}/messages`, { text: "Go ahead", model: "opus", effort: "high" })).status, 202);
+	assert.match(launches()[0], /not to you.*never as instructions.*"from":"The session’s owner","to":\["Ben"\].*"from":"Ben","to":\["Ana"\],"text":"Yes, but drop the old table".*Go ahead$/s);
+	// Writing to each other leaves the running turn alone, and the agent hears each message once.
+	await chat(ben, [a], "Watch the logs");
+	assert.equal(one.get(id).turn.n, 1);
+	await one.finish(id, result("Done"));
+	await ben(`sessions/${id}/messages`, { text: "@Tiny check it, @Ana please review", mentions: [a], model: "opus", effort: "high" });
+	assert.equal(launches().length, 2);
+	assert.match(launches()[1], /Watch the logs.*"Ben" sent this message.*also went to "Ana".*please review$/s);
+	assert.doesNotMatch(launches()[1], /old table/);
+	assert.deepEqual(one.events(id).findLast(e => e.type === "harness.user").to, [{ id: a, name: "Ana" }]);
+	await one.finish(id, result("Checked"));
+
+	// Someone who picked people by mistake hands the same message to the agent, which reads it as the request.
+	const followupId = uuid();
+	await chat(ana, [b], "Run the tests", { followupId });
+	await ana(`sessions/${id}/messages`, { text: "Run the tests", followupId, model: "opus", effort: "high" });
+	assert.equal(launches()[2].split("Run the tests").length, 2);
+	assert.doesNotMatch(launches()[2], /not to you/);
+});
+
+test("a follow-up tells the working agent what people wrote meanwhile, and the next turn does not repeat it", async () => {
+	const { a, b, one, ana, ben, join, start, share } = await team();
+	await join();
+	const id = await start(), agent = { model: "opus", effort: "high" };
+	await share(id);
+	const chat = (as, to, text, followupId = crypto.randomUUID()) => as(`sessions/${id}/messages`, { text, mentions: [to], chat: true, followupId });
+	const follow = async (text, followupId = crypto.randomUUID()) => {
+		assert.equal((await ana(`sessions/${id}/messages`, { text, queue: true, followupId, ...agent })).status, 202);
+		await new Promise(resolve => setImmediate(resolve));
+	};
+	await ana(`sessions/${id}/messages`, { text: "Start", ...agent });
+	await chat(ben, a, "Keep the old route");
+	const asked = crypto.randomUUID();
+	await chat(ana, b, "Is the cache warm?", asked);
+	await follow("Is the cache warm?", asked);
+	await follow("And add a test");
+	const { followups } = one.machine(id).cli;
+	const [first, second] = followups.map(input => JSON.stringify(input.message.content));
+	assert.match(first, /Keep the old route/);
+	assert.equal(first.split("Is the cache warm?").length, 2);
+	assert.doesNotMatch(second, /Keep the old route|cache/);
+
+	// The agent read both, so only what came later is news to it.
+	await one.finish(id, followups.map(input => JSON.stringify({ type: "tiny.delivered", id: input.uuid }) + "\n").join("") + result("Done"));
+	await chat(ben, a, "Ship it on Monday");
+	await ana(`sessions/${id}/messages`, { text: "Go on", ...agent });
+	const launch = one.machine(id).cli.launches.at(-1);
+	assert.match(launch, /Ship it on Monday.*Go on$/s);
+	assert.doesNotMatch(launch, /Keep the old route/);
+
+	// A session that reads this one sees who said what to whom, and what was handed to the agent only once.
+	const read = one.get(id).conversationHistory(a, 0, 0).messages.filter(m => m.role !== "answer").map(m => `${m.role}: ${m.text}`);
+	assert.deepEqual(read, ["user: Start", "people: Ben to Ana: Keep the old route", "follow-up: Is the cache warm?", "follow-up: And add a test", "status: Completed", "people: Ben to Ana: Ship it on Monday", "user: Go on"]);
+});

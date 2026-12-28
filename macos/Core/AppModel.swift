@@ -548,6 +548,11 @@ final class AppModel {
 		}
 	}
 
+	// Sending to someone shared it.
+	func shared(_ id: String) {
+		if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index].shared = true }
+	}
+
 	// A session's stream says it is gone: deleted, or no longer shared with this person.
 	func lost(_ id: String) {
 		let row = sessions.first { $0.id == id }
@@ -683,9 +688,10 @@ final class AppModel {
 		}
 	}
 
-	func created(_ session: SessionModel, _ row: SessionRow) {
+	// `running` is false when the first message is for people and the agent has nothing to do yet.
+	func created(_ session: SessionModel, _ row: SessionRow, running: Bool = true) {
 		var row = row
-		row.running = true
+		row.running = running
 		sessions.insert(row, at: 0)
 		opened[row.id] = session
 		blanks[session.projectId ?? ""] = nil
@@ -822,13 +828,17 @@ final class AppModel {
 	private func pollOthers() {
 		poller?.cancel()
 		poller = Task { [weak self] in
+			var ticks = 0
 			while !Task.isCancelled {
 				try? await Task.sleep(for: .seconds(4))
+				ticks += 1
 				guard let self, !Task.isCancelled else { return }
 				if self.schedules.due { await self.schedules.load() }
 				if self.sessions.contains(where: { $0.running && ($0.id != self.current.id || $0.ephemeralUntil != nil) }) {
 					await self.refreshActivity()
 				}
+				// A coworker can mention someone while nothing runs.
+				if ticks % 5 == 0, self.projects.contains(where: \.isTeam) { self.refreshSessionsSoon() }
 			}
 		}
 	}
@@ -1031,17 +1041,22 @@ final class AppModel {
 			if let local, changed[item.id, default: 0] > asked {
 				fresh[index].unread = sessions[local].unread
 				fresh[index].muted = sessions[local].muted
+				fresh[index].mention = sessions[local].mention
 				continue
 			}
 			if item.unread, watching(item.id), !keptUnread.contains(item.id) {
 				fresh[index].unread = false
+				fresh[index].mention = nil
 				Task { await setUnread(item.id, false) }
-			} else if item.unread, !item.running, local.map({ !sessions[$0].unread }) ?? true {
+			} else if let mention = item.mention, mention.at > local.flatMap({ sessions[$0].mention?.at }) ?? 0 {
+				notify(item.id, title: item.title, body: "\(mention.by) mentioned you.")
+			} else if item.unread, item.mention == nil, !item.running, local.map({ !sessions[$0].unread }) ?? true {
 				notify(item.id, title: item.title, body: failedTurns.contains(item.id) ? "The turn failed." : "The agent finished.")
 			}
-			if let local, sessions[local].unread != fresh[index].unread || sessions[local].muted != item.muted {
+			if let local, sessions[local].unread != fresh[index].unread || sessions[local].muted != item.muted || sessions[local].mention != fresh[index].mention {
 				sessions[local].unread = fresh[index].unread
 				sessions[local].muted = item.muted
+				sessions[local].mention = fresh[index].mention
 			}
 		}
 		return fresh
@@ -1050,14 +1065,14 @@ final class AppModel {
 	func setUnread(_ id: String, _ unread: Bool) async {
 		if unread, shown == id { keptUnread.insert(id) }
 		if !unread, sessions.contains(where: { $0.id == id && $0.unread }) { justRead.insert(id) }
-		await mark([id], ["unread": unread]) { $0.unread = unread }
+		await mark([id], ["unread": unread]) { $0.unread = unread; $0.mention = nil }
 	}
 
 	func setMuted(_ id: String, _ muted: Bool) async {
 		guard let row = sessions.first(where: { $0.id == id }) else { return }
 		let covered = row.mutesSchedule ? sessions.filter { $0.mutesSchedule && $0.scheduleId == row.scheduleId }.map(\.id) : []
 		justRead.formUnion(sessions.filter { ($0.id == id || covered.contains($0.id)) && $0.unread }.map(\.id))
-		await mark([id] + covered.filter { $0 != id }, ["muted": muted]) { $0.muted = muted; $0.unread = false }
+		await mark([id] + covered.filter { $0 != id }, ["muted": muted]) { $0.muted = muted; $0.unread = false; $0.mention = nil }
 	}
 
 	// Shows the change at once. Failing to say that something was read is worth no alert: the next look says it again.
@@ -1074,6 +1089,7 @@ final class AppModel {
 			guard let index = sessions.firstIndex(where: { $0.id == row.id }) else { continue }
 			sessions[index].unread = row.unread
 			sessions[index].muted = row.muted
+			sessions[index].mention = row.mention
 		}
 		if body["unread"] != false { report(failure) }
 	}
