@@ -267,17 +267,18 @@ function key(event, isDown) {
 	// Pasting brings the person's own clipboard along, as text.
 	if ((event.metaKey || event.ctrlKey) && name.toLowerCase() === "v") return;
 	event.preventDefault();
-	if (isDown) down.set(event.code, name);
-	else down.delete(event.code);
 	const held = modifiers(event);
+	// macOS tells nothing of a key let go while Command is down, so such a key goes up again at once.
+	const once = isDown && held.meta;
+	if (isDown && !once) down.set(event.code, name);
+	else if (!isDown && !down.delete(event.code)) return;
 	// Option writes other letters on a Mac's keyboard. The letter is what counts then.
 	if ([...name].length === 1 && !held.meta && !held.ctrl) held.alt = held.shift = false;
 	act({ type: "key", name, down: isDown, ...held });
+	if (once) act({ type: "key", name, down: false, ...held });
 }
 screen.addEventListener("keydown", (event) => key(event, true));
 screen.addEventListener("keyup", (event) => key(event, false));
-// macOS tells nothing of a key let go while Command is down.
-screen.addEventListener("keyup", (event) => { if (event.key === "Meta") release(); });
 function release() {
 	for (const name of down.values()) act({ type: "key", name, down: false });
 	down.clear();

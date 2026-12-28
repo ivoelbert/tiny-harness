@@ -95,6 +95,17 @@ function keyFor(name) {
 	return plain && { key: KEYS[plain], shift: true };
 }
 const NAMED = { "\n": "Enter", "\t": "Tab" };
+// The keys that write a letter on a US keyboard: Option and a letter for the accent, then the letter under it.
+const ACCENTS = { "\u0301": ["e", "aeiou"], "\u0300": ["\x60", "aeiou"], "\u0302": ["i", "aeiou"], "\u0308": ["u", "aeiou"], "\u0303": ["n", "ano"] };
+const OPTION = { "¡": "1", "¿": "?", "€": "@", "ç": "c", "Ç": "C" };
+function strokesFor(letter) {
+	const stroke = (name, alt) => { const found = keyFor(NAMED[name] ?? name); return found && { usage: found.key[0], shift: found.shift, alt }; };
+	const plain = stroke(letter);
+	if (plain) return [plain];
+	if (OPTION[letter]) return [stroke(OPTION[letter], true)];
+	const [base, accent, more] = letter.normalize("NFD"), [key, over] = ACCENTS[accent] ?? [];
+	return key && !more && over.includes(base.toLowerCase()) ? [stroke(key, true), stroke(base)] : undefined;
+}
 
 // ---- The iPhone Simulator ----
 
@@ -188,27 +199,29 @@ class Phone {
 				const extra = [[227, meta], [224, ctrl], [226, alt], [225, shift || found.shift]].filter(([, on]) => on).map(([modifier]) => modifier);
 				this.held.set(usage, extra);
 				this.press([...extra.map((modifier) => [modifier, 1]), [usage, 1]]);
-			} else if (this.held.has(usage)) {
-				const extra = this.held.get(usage);
-				this.held.delete(usage);
-				this.press([[usage, 0], ...extra.map((modifier) => [modifier, 0])]);
-			}
+			} else if (this.held.has(usage)) this.release(usage);
 		}
 	}
+	release(usage) {
+		const extra = this.held.get(usage);
+		this.held.delete(usage);
+		this.press([[usage, 0], ...extra.map((modifier) => [modifier, 0])]);
+	}
 
-	// Letters go in as keys. What a US keyboard can't write is pasted.
+	// Letters go in as keys, with their accents, and what a US keyboard can't write is pasted. So is a longer text: iOS
+	// puts spaces around what is pasted next to a word, so it goes in as one piece.
 	write(text) {
 		this.writing = (this.writing ?? Promise.resolve()).then(async () => {
-			for (const part of text.match(/[\n\t -~]+|[^\n\t -~]+/g) ?? []) {
-				if (/^[\n\t -~]/.test(part)) for (const letter of part) {
-					const { key: [usage], shift } = keyFor(NAMED[letter] ?? letter);
-					this.press([...(shift ? [[225, 1]] : []), [usage, 1], [usage, 0], ...(shift ? [[225, 0]] : [])]);
-					await wait(12);
-				} else {
-					await new Promise((resolve) => spawn("xcrun", ["simctl", "pbcopy", this.id], { stdio: ["pipe", "ignore", "ignore"], env: { ...process.env, LANG: "en_US.UTF-8" } }).on("exit", resolve).stdin.end(part));
-					this.press([[227, 1], [25, 1], [25, 0], [227, 0]]);
-					await wait(150);
-				}
+			const strokes = [...text].map(strokesFor);
+			if (text.length > 40 || strokes.includes(undefined)) {
+				await new Promise((resolve) => spawn("xcrun", ["simctl", "pbcopy", this.id], { stdio: ["pipe", "ignore", "ignore"], env: { ...process.env, LANG: "en_US.UTF-8" } }).on("exit", resolve).stdin.end(text));
+				this.press([[227, 1], [25, 1], [25, 0], [227, 0]]);
+				return wait(150);
+			}
+			for (const { usage, shift, alt } of strokes.flat()) {
+				const extra = [...(shift ? [225] : []), ...(alt ? [226] : [])];
+				this.press([...extra.map((modifier) => [modifier, 1]), [usage, 1], [usage, 0], ...extra.map((modifier) => [modifier, 0])]);
+				await wait(12);
 			}
 		}).catch(console.error);
 	}
@@ -246,7 +259,11 @@ class Desktop {
 const source = kind === "phone" ? new Phone() : new Desktop();
 function heard(message) {
 	if (message.type === "refresh") source.refresh();
-	else if (message.type === "pause") source.pause();
+	else if (message.type === "pause") {
+		source.pause();
+		// Whoever left can't let go of a key any more.
+		if (kind === "phone") for (const usage of [...source.held.keys()]) source.release(usage);
+	}
 	else if (state?.state === "ready") source.heard(message);
 }
 connect();
