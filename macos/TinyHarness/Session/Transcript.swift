@@ -288,7 +288,7 @@ private struct ItemView: View, Equatable {
 	var body: some View {
 		switch item.kind {
 		case .user:
-			VStack(alignment: .trailing, spacing: 6) {
+			VStack(alignment: item.theirs ? .leading : .trailing, spacing: 6) {
 				if !item.previews.isEmpty {
 					HStack(spacing: 8) {
 						ForEach(item.previews) { picture in
@@ -301,11 +301,11 @@ private struct ItemView: View, Equatable {
 					.enter(item, session, from: CGSize(width: 0, height: 14), duration: 0.4)
 				}
 				// The person's message: their blue, round but for the corner it is spoken from. One agent's message to
-				// another is the same shape without the color.
+				// another is the same shape without the color, and so is someone else's, which stands on the other side.
 				if !item.text.isEmpty {
-					MessageView(text: item.text, fromAgent: item.fromAgent)
+					MessageView(text: item.text, tone: item.fromAgent ? .agent : item.theirs ? .theirs : .mine, people: item.to)
 						.padding(.vertical, 9).padding(.horizontal, 15)
-						.background(UnevenRoundedRectangle(topLeadingRadius: Th.messageCorner, bottomLeadingRadius: Th.messageCorner, bottomTrailingRadius: 3, topTrailingRadius: Th.messageCorner, style: .continuous).fill(item.fromAgent ? Th.fill : Th.blue))
+						.background(UnevenRoundedRectangle(topLeadingRadius: Th.messageCorner, bottomLeadingRadius: item.theirs ? 3 : Th.messageCorner, bottomTrailingRadius: item.theirs ? Th.messageCorner : 3, topTrailingRadius: Th.messageCorner, style: .continuous).fill(item.fromAgent || item.theirs ? Th.fill : Th.blue))
 						.enter(item, session, from: CGSize(width: 0, height: 14), duration: 0.4)
 				}
 				if !item.meta.isEmpty && !item.usual {
@@ -319,10 +319,10 @@ private struct ItemView: View, Equatable {
 								.accessibilityIdentifier("ask-tiny")
 						}
 					}
-					.font(.ui(11)).padding(.trailing, 2).enter(item, session, duration: 0.4)
+					.font(.ui(11)).padding(item.theirs ? .leading : .trailing, 2).enter(item, session, duration: 0.4)
 				}
 			}
-			.frame(maxWidth: .infinity, alignment: .trailing)
+			.frame(maxWidth: .infinity, alignment: item.theirs ? .leading : .trailing)
 			.padding(.top, first ? 4 : 28).padding(.bottom, 18)
 		case .reply:
 			if item.files.isEmpty {

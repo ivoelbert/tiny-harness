@@ -40,15 +40,13 @@ final class MentionTests: XCTestCase {
 		XCTAssertEqual(Mentions.named(in: "@Ana or @Ana Gil", twins).people.map(\.id), ["2"])
 		XCTAssertFalse(Mentions.named(in: "@Tiny Tim", twins).tiny)
 
-		let replyTo = Mentions.answering(.init(from: "ivo", to: ["me", "ana"]), me: "me", crowd)
-		XCTAssertEqual(replyTo.map(\.id), ["ivo", "ana"])
-		for (text, replies, chosen, expected) in [
-			("Fix it", false, nil, "tiny"), ("@Ana look", false, nil, "ana"), ("@Tiny fix it, @Ana review", false, nil, "ana,tiny"), ("Looks good", true, nil, "ivo,ana"),
-			("@Bo what do you think?", true, nil, "bo"), ("@Tiny go ahead", true, nil, "tiny"), ("Go", true, .tiny, "tiny"), ("Go", true, .both, "ivo,ana,tiny"), ("Go", false, .people, "tiny"),
-		] as [(String, Bool, Route.Choice?, String)] {
-			let route = Mentions.route(text, crowd, replyTo: replies ? replyTo : [], chosen: chosen)
+		for (text, expected) in [("Fix it", "tiny"), ("@Ana look", "ana"), ("@Tiny fix it, @Ana review", "ana,tiny"), ("@Tiny go ahead", "tiny")] {
+			let route = Mentions.route(text, crowd)
 			XCTAssertEqual((route.to.map(\.id) + (route.tiny ? ["tiny"] : [])).joined(separator: ","), expected, text)
 		}
+
+		let sent = "🙂 `@Ana` @ana, @Ana Ruiz and @Tiny, not @Bo or @ana/ui"
+		XCTAssertEqual(Mentions.all(in: sent, Mentions.recipients([("ana", "Ana Ruiz")])).map { (sent as NSString).substring(with: $0.range) }, ["@ana", "@Ana Ruiz", "@Tiny"])
 
 		func at(_ text: String) -> String? { Mentions.mention(in: text, before: (text as NSString).length).map { "\($0.start) \($0.query)" } }
 		XCTAssertEqual(at("Hey @an"), "4 an")
@@ -87,7 +85,7 @@ final class MentionTests: XCTestCase {
 		await TestApp.wait("history") { app.current.ready }
 		let session = app.current!, row = { app.sessions.first { $0.id == "s-flaky" }! }
 		session.draft = "@Max does this look right?"
-		XCTAssertEqual(session.route.choice, .people)
+		XCTAssertFalse(session.route.tiny)
 		agree = false
 		await session.send()
 		XCTAssertEqual(asked.last?.confirm, "Share and Send")
@@ -99,8 +97,8 @@ final class MentionTests: XCTestCase {
 		XCTAssertFalse(session.running)
 		let sent = try XCTUnwrap(session.items.last)
 		XCTAssertEqual(sent.meta, "To Max Weber")
+		XCTAssertFalse(sent.theirs)
 		XCTAssertEqual(sent.chat?.canAsk, true)
-		XCTAssertEqual(session.route.choice, .tiny, "One's own message is nobody to answer.")
 
 		// Asking the agent about it adds no second message.
 		let count = session.items.filter { $0.kind == .user }.count
@@ -118,7 +116,7 @@ final class MentionTests: XCTestCase {
 		XCTAssertTrue(reported.isEmpty)
 	}
 
-	func testAMentionNotifiesAndItsReaderAnswersThePerson() async throws {
+	func testAMentionNotifiesAndCanBeAnswered() async throws {
 		let (app, demo) = await TestApp.pair(["team"])
 		var posted: [String] = []
 		app.post = { posted.append("\($0): \($2)") }
@@ -140,12 +138,13 @@ final class MentionTests: XCTestCase {
 		await TestApp.wait("history") { app.current.ready && row().mention == nil }
 		let session = app.current!
 		XCTAssertEqual(session.items.last?.meta, "Max Weber · To you")
-		XCTAssertEqual(session.route, Route(audience: [Addressee(id: "u-max", name: "Max Weber", handle: "Max")], choice: .people))
+		XCTAssertEqual(session.items.last?.theirs, true)
 		session.draft = "Every night is fine"
+		XCTAssertTrue(session.route.tiny, "An answer names the person, as any message to them does.")
+		session.draft = "@Max every night is fine"
 		await session.send()
 		XCTAssertFalse(session.running)
 		XCTAssertEqual(session.items.last?.meta, "To Max Weber")
-		XCTAssertEqual(session.route.audience, [])
 	}
 
 	func testANewSessionCanStartWithAMessageToSomeone() async throws {

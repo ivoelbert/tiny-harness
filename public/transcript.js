@@ -4,7 +4,7 @@ import { render } from "./markdown.js";
 import { renderMessage } from "./message.js";
 import { colorCode } from "./code.js";
 import { state, hostOf, modelText, readyToSend, beginTurn } from "./state.js";
-import { toWords } from "./mentions.js";
+import { recipients, toWords } from "./mentions.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { recordUsage } from "./plans.js";
 import { connectionCard, settleConnection, sessionServers, titleOf, MARKS } from "./connections.js";
@@ -22,8 +22,7 @@ export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: ()
 // created. `pending` holds tool calls waiting for their result, by tool_use ID. `startedAt` is when the running
 // turn started, for the timer next to the status. A session is `ready` once its history is drawn: until then its
 // transcript is built off the page, so it appears complete in one step instead of piece by piece. `sent` is the
-// message the person just sent, already on the page before the Worker stores it. `said` is who wrote the last message and
-// the people it went to, which decides whom the next one answers. `artifacts` holds this turn's cards.
+// message the person just sent, already on the page before the Worker stores it. `artifacts` holds this turn's cards.
 export function blankSession(id) {
 	const log = el("div", "transcript");
 	// A finished entrance animation is removed, so it does not play again when the transcript is shown again.
@@ -48,7 +47,7 @@ narrow.addEventListener("change", updateAct);
 export function updateAct() {
 	const { current } = state;
 	const people = hooks.audience();
-	$("input").placeholder = people ? `Message ${people}` : current.running && current.ready ? "Send a follow-up" : narrow.matches ? "Ask the agent to build or fix something" : "Ask the agent to build, fix, or explore something";
+	$("input").placeholder = current.running && current.ready ? "Send a follow-up" : narrow.matches ? "Ask the agent to build or fix something" : "Ask the agent to build, fix, or explore something";
 	const empty = !readyToSend(current.draft);
 	$("retry").disabled = empty;
 	$("act").setAttribute("aria-label", people ? `Send to ${people}` : "Send");
@@ -311,12 +310,12 @@ export function showUserMessage({ type, text, previews, model, effort, by, to, s
 	$("welcome").hidden = true;
 	const chat = type === "harness.chat";
 	const from = by?.id ?? hostOf()?.id ?? state.me?.id;
-	if (!agent && !scheduled) {
-		state.current.said = { from, to: (to ?? []).map((person) => person.id) };
-		// The agent is asked about the last thing someone said, not about something since answered.
-		state.current.log.querySelector(".ask")?.remove();
-	}
-	const turn = el("div", "turn-start");
+	// The agent is asked about the last thing someone said, not about something since answered.
+	if (!agent && !scheduled) state.current.log.querySelector(".ask")?.remove();
+	// A message without a name is from the session's owner.
+	let sender = scheduled ? "Sent by its schedule" : (by ? by.id !== state.me?.id && by.name : hostOf()?.name) || "";
+	const person = !!sender && !scheduled && !agent;
+	const turn = el("div", person ? "turn-start theirs" : "turn-start");
 	if (previews?.length) {
 		const strip = el("div", "sent-images");
 		for (const [i, preview] of previews.entries()) {
@@ -325,14 +324,11 @@ export function showUserMessage({ type, text, previews, model, effort, by, to, s
 		turn.append(strip);
 	}
 	if (text) {
-		const message = el("div", agent ? "user from-agent" : "user");
-		renderMessage(message, text);
+		const message = el("div", agent || person ? "user plain" : "user");
+		renderMessage(message, text, agent ? undefined : recipients(to));
 		decorateCode(message);
 		turn.append(message);
 	}
-	// A message without a name is from the session's owner.
-	let sender = scheduled ? "Sent by its schedule" : (by ? by.id !== state.me?.id && by.name : hostOf()?.name) || "";
-	const person = !!sender && !scheduled && !agent;
 	if (fromJob) sender = "Resumed after a background job";
 	else if (fromThread) sender = `From thread “${fromThread}”`;
 	else if (agent) {

@@ -80,6 +80,10 @@ struct Item: Identifiable, Equatable {
 	// `canAsk` offers on the person's own while nobody has said anything since.
 	struct Chat: Equatable { var asked: String; var canAsk: Bool }
 	var chat: Chat?
+	// The people it went to, whom its text names.
+	var to: [Addressee] = []
+	// Someone else in the project wrote it.
+	var theirs = false
 	// Messages between a session and a thread are not the person's, so they are not set in their blue.
 	var fromAgent = false
 	// The model and effort it went out with. When the message before it had the same, they go without saying.
@@ -176,9 +180,6 @@ final class SessionModel {
 	private(set) var forking: Int?
 	var started = false
 	var draft = ""
-	// Whom the next message is for, when the person picked it (Mentions.swift), and who said the last thing here.
-	var sendTo: Route.Choice?
-	private var said: Mentions.Said?
 	var dictating = false
 	var draftImages: [PastedImage] = []
 	@ObservationIgnored private var sendingImages = 0
@@ -763,10 +764,7 @@ final class SessionModel {
 	private var project: Project? { app?.projects.first { $0.id == projectId } }
 	// The people a message can name: whoever else is in the session's project.
 	var crowd: [Addressee] { Mentions.people(in: project, me: app?.me?.id) }
-	var route: Route {
-		let crowd = crowd
-		return Mentions.route(draft, crowd, replyTo: Mentions.answering(said, me: app?.me?.id, crowd), chosen: sendTo)
-	}
+	var route: Route { Mentions.route(draft, crowd) }
 
 	// A thread is shared with its session.
 	private var root: SessionRow? {
@@ -784,9 +782,8 @@ final class SessionModel {
 		))
 	}
 
-	private func say(from: String?, to: [String]) {
-		said = Mentions.Said(from: from, to: to)
-		// The agent is asked about the last thing someone said, not about something since answered.
+	// The agent is asked about the last thing someone said, not about something since answered.
+	private func endAsking() {
 		for index in items.indices where items[index].chat?.canAsk == true { items[index].chat?.canAsk = false }
 	}
 
@@ -867,8 +864,7 @@ final class SessionModel {
 			[person ?? sender, to.isEmpty ? "" : Mentions.words(to: to, me: app?.me?.id, tiny: tiny), chat || said && (person != nil || !to.isEmpty) ? "" : choice]
 				.filter { !$0.isEmpty }.joined(separator: " · ")
 		}
-		let from = (event["by"] as? [String: Any])?["id"] as? String ?? host?.id ?? app?.me?.id
-		if sender.isEmpty { say(from: from, to: to.map(\.id)) }
+		if sender.isEmpty { endAsking() }
 		var item = make(.user, text: text, meta: meta(tiny: !chat))
 		// The log keeps no full pictures, so the agent can't be asked about those later.
 		if chat { item.chat = .init(asked: meta(tiny: true), canAsk: person == nil && previews.isEmpty) }
@@ -876,6 +872,8 @@ final class SessionModel {
 		item.previews = previews
 		item.followupId = followupId
 		item.fromAgent = agent
+		item.to = Mentions.recipients(to)
+		item.theirs = person != nil
 		item.usual = said && person == nil && to.isEmpty
 		items.append(item)
 		return false
@@ -903,7 +901,6 @@ final class SessionModel {
 		let sharing = !people.isEmpty && isPrivate
 		if sharing { guard await agreeToShare(with: people), !sending, hasDraft else { return } }
 		let followupId = running || !route.tiny ? UUID().uuidString : nil
-		let saidBefore = said, chosen = sendTo
 		let text = draft
 		let images = draftImages
 		let previews = images.map(\.preview)
@@ -917,14 +914,14 @@ final class SessionModel {
 		checkoutError = nil
 		draft = ""
 		draftImages = []
-		sendTo = nil
 		let choice = app.meta(model, effort)
 		var shown = make(.user, text: text, meta: choice)
 		shown.previews = previews
 		shown.followupId = followupId
 		shown.choice = choice
 		shown.usual = choice == lastChoice && people.isEmpty
-		say(from: app.me?.id, to: people.map(\.id))
+		shown.to = people
+		endAsking()
 		if !people.isEmpty {
 			func words(tiny: Bool) -> String { Mentions.words(to: people.map { ($0.id, $0.name) }, me: app.me?.id, tiny: tiny) }
 			shown.meta = route.tiny && choice != lastChoice ? "\(words(tiny: true)) · \(choice)" : words(tiny: route.tiny)
@@ -987,8 +984,6 @@ final class SessionModel {
 				sent = nil
 			}
 			removeMessage(shown.id)
-			said = saidBefore
-			sendTo = sendTo ?? chosen
 			if !text.isEmpty { draft = draft.isEmpty ? text : text + "\n" + draft }
 			draftImages.insert(contentsOf: images, at: 0)
 			let code = (error as? APIError)?.code

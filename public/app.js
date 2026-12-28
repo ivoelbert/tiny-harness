@@ -8,7 +8,7 @@ import { state, listed, hostOf, isTeam, workOf, familyWork, sessionListing, fami
 import "./invitations.js";
 import { agree, greet, invitationIn, joinHooks, openInvitation, renderInvitations } from "./join.js";
 import { connectedReady, missingGithub, nudgeReady, renderReady } from "./ready.js";
-import { TINY, answering, listNames, mentionAt, peopleIn, route, suggested } from "./mentions.js";
+import { TINY, listNames, mentionAt, mentionsIn, peopleIn, route, suggested } from "./mentions.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, titleText, plural, closeDialogs, onPlainClick } from "./ui.js";
 import { offerPage, onSettingsPage, openSettings, settingsPages } from "./settings.js";
 import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
@@ -1618,6 +1618,7 @@ function resizeInput() {
 	input.style.height = `${input.scrollHeight}px`;
 	// The box scrolls only once it reaches its maximum height, so a short message shows no scrollbar.
 	input.classList.toggle("full", input.scrollHeight > input.clientHeight);
+	paintMentions();
 }
 window.addEventListener("resize", resizeInput);
 input.addEventListener("input", () => {
@@ -1646,34 +1647,31 @@ const crowd = () => {
 	const project = projectOf(state.current.projectId);
 	return isTeam(project) ? peopleIn(project, state.me?.id) : [];
 };
-const whoTo = (current = state.current, text = input.value) => {
+// Shows the names the text holds while it is written, so a name that reaches someone is told from one that doesn't.
+const inputWords = $("input-words");
+function paintMentions() {
 	const people = crowd();
-	return route(text, people, { replyTo: answering(current.said, state.me?.id, people), chosen: current.draft?.to });
-};
-// A message for the agent goes without saying, so the line shows only when there is someone else it could be for.
-// Answers their names when the message is for them alone.
-hooks.audience = () => {
-	const { audience, choice } = whoTo();
-	const line = $("audience");
-	const names = listNames(audience.map((person) => person.handle));
-	if (line.hidden !== !audience.length) line.hidden = !audience.length;
-	if (line.dataset.names !== names) {
-		line.dataset.names = names;
-		line.replaceChildren(el("span", "", "To"), ...[["people", names], ["tiny", TINY.name], ["both", "Both"]].map(([value, label]) => {
-			const option = el("button", "cut", label);
-			option.type = "button";
-			option.value = value;
-			option.setAttribute("role", "radio");
-			option.addEventListener("click", () => {
-				state.current.draft.to = value;
-				updateAct();
-				if (matchMedia("(hover: hover)").matches) input.focus({ preventScroll: true });
-			});
-			return option;
-		}));
+	const found = people.length ? mentionsIn(input.value, people) : [];
+	inputWords.hidden = !found.length;
+	if (!found.length) return;
+	let at = 0;
+	const words = [];
+	for (const { start, end } of found) {
+		words.push(input.value.slice(at, start), el("span", "mention", input.value.slice(start, end)));
+		at = end;
 	}
-	for (const option of line.querySelectorAll("button")) option.setAttribute("aria-checked", String(option.value === choice));
-	return choice === "people" ? names : null;
+	// A last line without a letter would have no height.
+	inputWords.replaceChildren(...words, `${input.value.slice(at)}\u200b`);
+	// A scroll bar takes its width from the words.
+	inputWords.style.width = `${input.clientWidth}px`;
+	inputWords.scrollTop = input.scrollTop;
+}
+input.addEventListener("scroll", () => { inputWords.scrollTop = input.scrollTop; });
+
+// The names of the people a message is for when the agent doesn't get it.
+hooks.audience = () => {
+	const { to, tiny } = route(input.value, crowd());
+	return tiny ? null : listNames(to.map((person) => person.handle));
 };
 
 // The people an @ could mean, in a menu over the composer. The keyboard stays in the text.
@@ -1892,7 +1890,7 @@ $("composer").addEventListener("submit", async (event) => {
 	const plan = planFor(current.model);
 	const host = hostOf();
 	// What is for people alone needs no plan and starts nothing.
-	const { to, tiny } = whoTo(current, text);
+	const { to, tiny } = route(text, crowd());
 	if (tiny && !plan && !host) return toast("This model is no longer available. Choose another model to send this draft.", "alert");
 	if (tiny && images?.length && !plan?.images) return toast("Choose a model that accepts images or remove the pictures.", "alert");
 	if (tiny && !host && !connected(plan)) return openPlan(plan.id);
@@ -1903,8 +1901,7 @@ $("composer").addEventListener("submit", async (event) => {
 	const sharing = to.length > 0 && isPrivate(current);
 	if (sharing && (!await agreeToShare(current, to) || state.current !== current || current.sending)) return;
 	const followupId = current.running || !tiny ? crypto.randomUUID() : undefined;
-	const { projectId, model, effort, connections, said } = current;
-	const chosen = current.draft.to;
+	const { projectId, model, effort, connections } = current;
 	const branch = !current.started && current.setup?.repo ? current.setup.branch : undefined;
 	current.sending = true;
 	current.sendingImages = images?.length;
@@ -1915,7 +1912,6 @@ $("composer").addEventListener("submit", async (event) => {
 	if (!followupId) setRunning(true, branch ? "Preparing workspace" : "Starting");
 	// A follow-up leaves the running turn, its status and its clock alone, even if the request fails.
 	delete current.draft.images;
-	delete current.draft.to;
 	renderImages();
 	input.value = "";
 	input.dispatchEvent(new Event("input"));
@@ -1983,8 +1979,6 @@ $("composer").addEventListener("submit", async (event) => {
 			}
 		}
 		if (images?.length) current.draft.images = [...images, ...(current.draft.images ?? [])];
-		current.said = said;
-		current.draft.to ??= chosen;
 		if (text) current.draft.text = current.draft.text ? `${text}\n${current.draft.text}` : text;
 		current.draft.start = current.draft.end = text.length;
 		if (error.code === "checkout") current.checkoutError = error.message;
