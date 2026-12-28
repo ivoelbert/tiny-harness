@@ -1262,9 +1262,11 @@ projectHooks.move = async (row, projectId) => {
 	}
 };
 onPlainClick(document.querySelector(".brand"), () => openSession(null, { history: "push" }));
-// A new session starts in the project the person is in. It can still be changed there.
-$("new").addEventListener("click", () => {
-	const id = state.view === "session" ? state.current.projectId : null;
+// A new session starts in the project the person is in. It can still be changed there. A project's page is already a new
+// session in it, so from there it starts without a project. The second click of a double click
+// stays on the page the first one opened.
+$("new").addEventListener("click", (event) => {
+	const id = state.view === "session" && (!onPage() || event.detail > 1) ? state.current.projectId : null;
 	projectHooks.fresh(projectOf(id)?.archived ? null : id);
 });
 $("menu").addEventListener("click", () => $("app").classList.toggle("menu-open"));

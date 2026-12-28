@@ -135,7 +135,7 @@ A row answers two questions, one at each end. The start says whether it is worth
 ## What can be done with a session
 
 - **A session's menu has the same actions in the same order as in the apps** (`SessionActions.swift`), from the header and on a right click in the sidebar or on a project's page. Change them together. The page has “Open in app” where the Mac has “Open in Browser”.
-- **New session starts in the project the person is in**, with the project to change in the header. A project's name in the sidebar has a plus that starts one there, shown under the pointer and always on a touch screen. A right click on the name also shows the project.
+- **New session starts in the project the person is in**, with the project to change in the header. A project's page is already a new session in it, so from there New session starts one without a project, and the draft stays on the page. A project's name in the sidebar has a plus that starts one there, shown under the pointer and always on a touch screen. A right click on the name also shows the project.
 
 ## Where a session came from
 

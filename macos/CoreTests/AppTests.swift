@@ -257,16 +257,26 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(app.place, .projects)
 	}
 
-	func testANewSessionStartsInTheProjectTheWindowShows() async {
+	func testANewSessionStartsInTheProjectOfTheOpenSession() async {
 		let app = await TestApp.make()
-		app.showProject("p-site")
-		XCTAssertEqual(app.projectHere, "p-site")
+		app.open("s-flaky")
+		XCTAssertEqual(app.projectHere, "p-harness")
+		// The project's page is already a new session in it, so the next one has no project. The draft stays behind.
+		app.fresh(app.projectHere, carry: false)
+		XCTAssertEqual(app.projectShown?.id, "p-harness")
+		app.current.draft = "Make the header smaller"
+		XCTAssertNil(app.projectHere)
+		app.fresh(app.projectHere, carry: false)
+		XCTAssertNil(app.current.projectId)
+		XCTAssertEqual(app.current.draft, "")
+		app.goBack()
+		XCTAssertEqual(app.projectShown?.id, "p-harness")
+		XCTAssertEqual(app.current.draft, "Make the header smaller")
 		// An archived project takes no new sessions.
 		app.showProject("p-old")
 		XCTAssertNil(app.projectHere)
 		XCTAssertEqual(app.projectShown?.id, "p-old", "Its page still opens, to read and to restore it.")
 		app.open("s-flaky")
-		XCTAssertEqual(app.projectHere, "p-harness")
 		app.showSchedules()
 		XCTAssertNil(app.projectHere)
 	}

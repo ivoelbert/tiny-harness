@@ -34,7 +34,7 @@ struct MainWindow: View {
 				// New Session is the sidebar's first row, so the toolbar offers it only while the sidebar is hidden.
 				if columns == .detailOnly {
 					ToolbarItem(placement: .navigation) {
-						Button { shell.newSession(app, in: app.projectHere) } label: { Label("New Session", systemImage: "square.and.pencil") }
+						Button { if NSApp.currentEvent?.repeatsClick != true { shell.newSession(app, in: app.projectHere) } } label: { Label("New Session", systemImage: "square.and.pencil") }
 							.help("New session (⌘N)")
 					}
 				}
@@ -50,4 +50,9 @@ struct MainWindow: View {
 		.onChange(of: app.renaming) { if app.renaming != nil { columns = .all } }
 		.onChange(of: shell.finding) { columns = .all }
 	}
+}
+
+extension NSEvent {
+	// The second click of a double click, or a later one. Only a mouse event may be asked for its count.
+	var repeatsClick: Bool { (type == .leftMouseDown || type == .leftMouseUp) && clickCount > 1 }
 }
