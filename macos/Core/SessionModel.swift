@@ -80,7 +80,7 @@ struct Item: Identifiable, Equatable {
 	// `canAsk` offers on the person's own while nobody has said anything since.
 	struct Chat: Equatable { var asked: String; var canAsk: Bool }
 	var chat: Chat?
-	// The people it went to, whom its text names.
+	// The people it went to, whom its text names. On the end of a turn, those its answer told.
 	var to: [Addressee] = []
 	// Someone else in the project wrote it.
 	var theirs = false
@@ -531,6 +531,14 @@ final class SessionModel {
 			else {
 				var end = make(.end, text: summary ?? "")
 				end.turn = event["turn"] as? Int
+				let told = Mentions.recipients(Self.people(event), in: project)
+				if !told.isEmpty {
+					for index in items.indices.reversed() {
+						if items[index].kind == .end { break }
+						if items[index].kind == .reply { items[index].to = told }
+					}
+					end.to = told.filter { $0.id != app?.me?.id }
+				}
 				items.append(end)
 			}
 			summary = nil
@@ -771,15 +779,25 @@ final class SessionModel {
 		let row = app?.sessions.first { $0.id == id }
 		return row?.parentId.flatMap { parent in app?.sessions.first { $0.id == parent } } ?? row
 	}
-	private var isPrivate: Bool { host == nil && root?.shared != true }
+	var isPrivate: Bool { host == nil && root?.shared != true }
 
 	// Nobody can open a private session, so naming someone there asks to share it first.
-	private func agreeToShare(with people: [Addressee]) async -> Bool {
+	private func agreeToShare(with people: [Addressee], confirm: String = "Share and Send") async -> Bool {
 		await Platform.confirm(Question(
 			title: "Only you can see this session",
 			message: "Share it with \(project?.name ?? "the project") so \(Mentions.list(people.map(\.handle))) can open it\(people.allSatisfy(\.invited) ? " once they join" : "")? Everyone in the project will be able to read all of it and direct the agent on your plan and connections.",
-			confirm: "Share and Send", destructive: false
+			confirm: confirm, destructive: false
 		))
+	}
+
+	// Tiny named them in a private session. They are told as soon as it is shared.
+	func share(with people: [Addressee]) async {
+		guard await agreeToShare(with: people, confirm: "Share and Notify"), isPrivate, let app, let root else { return }
+		await app.setShared(root.id, true)
+	}
+
+	private static func people(_ event: [String: Any]) -> [(id: String, name: String)] {
+		(event["to"] as? [[String: Any]] ?? []).compactMap { person in (person["id"] as? String).map { (id: $0, name: person["name"] as? String ?? "") } }
 	}
 
 	// The agent is asked about the last thing someone said, not about something since answered.
@@ -859,7 +877,7 @@ final class SessionModel {
 		}
 		let said = sender.isEmpty && choice == lastChoice
 		let chat = event["type"] as? String == "harness.chat"
-		let to = (event["to"] as? [[String: Any]] ?? []).compactMap { person in (person["id"] as? String).map { (id: $0, name: person["name"] as? String ?? "") } }
+		let to = Self.people(event)
 		func meta(tiny: Bool) -> String {
 			[person ?? sender, to.isEmpty ? "" : Mentions.words(to: Mentions.joined(to, in: project), me: app?.me?.id, tiny: tiny), chat || said && (person != nil || !to.isEmpty) ? "" : choice]
 				.filter { !$0.isEmpty }.joined(separator: " · ")

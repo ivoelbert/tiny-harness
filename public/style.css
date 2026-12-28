@@ -488,7 +488,8 @@ input:read-only { color: var(--ink-2); }
 .user.plain::selection, .user.plain ::selection { background: var(--selection); color: var(--ink); }
 /* A name after an @. */
 .mention { font-weight: 600; }
-.user .mention { padding: 1px 4px; margin: 0 -1px; border-radius: 4px; background: color-mix(in srgb, currentColor 16%, transparent); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.assistant .mention { color: var(--blue-mark); }
+.user .mention, .assistant .mention { padding: 1px 4px; margin: 0 -1px; border-radius: 4px; background: color-mix(in srgb, currentColor 16%, transparent); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .user.plain .mention { color: var(--blue-mark); }
 .ask { margin-left: 8px; font-weight: 500; color: var(--ink-2); }
 .ask:hover:not(:disabled) { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
@@ -623,6 +624,8 @@ button.file-error { text-decoration: underline; }
 .turn-end.stopped::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--red); }
 .note { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 14px; font-size: 12.5px; color: var(--ink-3); }
 .note .icon { margin-top: 1px; }
+.note.untold { display: none; gap: 0; margin: 0 0 4px; }
+.private .note.untold { display: flex; }
 .note.divider { align-items: center; gap: 12px; margin: 24px 0; font-size: 11.5px; }
 .note.divider::before, .note.divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .problem { display: flex; gap: 10px; margin: 0 0 16px; padding: 12px 14px; border-radius: var(--r-card); background: var(--danger-soft); font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }

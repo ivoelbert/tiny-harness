@@ -402,11 +402,14 @@ enum Prose {
 
 	// A transcript draws the same replies again whenever it changes, so each text is set once.
 	private static var set: [String: [Part]] = [:]
-	static func parts(of text: String) -> [Part] {
-		if let parts = set[text] { return parts }
+	// `people` are those it told.
+	static func parts(of text: String, people: [Addressee] = []) -> [Part] {
+		let key = people.isEmpty ? text : "\(people.map { $0.now ?? $0.name }) \(text)"
+		if let parts = set[key] { return parts }
 		if set.count > 400 { set.removeAll() }
-		let parts = parts(Markdown.parse(text))
-		set[text] = parts
+		var parts = parts(Markdown.parse(text))
+		if !people.isEmpty { parts = parts.map { if case .quote = $0 { $0 } else { marked($0, people, mine: false, reply: true) } } }
+		set[key] = parts
 		return parts
 	}
 
@@ -467,7 +470,7 @@ enum Prose {
 
 	// Sets the names of `people` and Tiny apart, in words but not in code or a link. Someone named by their address who
 	// has joined since shows by their name.
-	private static func marked(_ part: Part, _ people: [Addressee], mine: Bool) -> Part {
+	private static func marked(_ part: Part, _ people: [Addressee], mine: Bool, reply: Bool = false) -> Part {
 		switch part {
 		case .text(let text):
 			let found = Mentions.all(in: text.string, people)
@@ -480,7 +483,9 @@ enum Prose {
 				let name = person.now.map { "@\($0)" } ?? (text.string as NSString).substring(with: range)
 				out.replaceCharacters(in: range, with: name)
 				let range = NSRange(location: range.location, length: (name as NSString).length)
-				out.addAttributes([.font: Fonts.text(Th.text, .semibold), .backgroundColor: mine ? Th.Native.onBlue : Th.Native.blueSoft], range: range)
+				out.addAttribute(.font, value: Fonts.text(Th.text, .semibold), range: range)
+				// Replies on the iPhone draw without `ProseLayout`, so a tint there would have square corners.
+				if !reply || !Th.phone { out.addAttribute(.backgroundColor, value: mine ? Th.Native.onBlue : Th.Native.blueSoft, range: range) }
 				if !mine { out.addAttribute(.foregroundColor, value: Th.Native.blueMark, range: range) }
 			}
 			return .text(out)
@@ -496,9 +501,10 @@ struct MarkdownView: View {
 	let text: String
 	// A reply still being written changes with every word, so its settings are not kept.
 	var kept = true
+	var people: [Addressee] = []
 
 	var body: some View {
-		PartsView(parts: kept ? Prose.parts(of: text) : Prose.parts(Markdown.parse(text))).frame(maxWidth: .infinity, alignment: .leading)
+		PartsView(parts: kept ? Prose.parts(of: text, people: people) : Prose.parts(Markdown.parse(text))).frame(maxWidth: .infinity, alignment: .leading)
 	}
 }
 
