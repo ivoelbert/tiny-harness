@@ -61,4 +61,8 @@ test("someone who was invited is named by their address until they join", () => 
 	assert.equal(toWords(joined(sent, project), "me", false), "To cy.lee@example.org");
 	assert.equal(toWords(joined(sent, now), "me", false), "To Cy Lee");
 	assert.equal(toWords(joined(sent, now), "cy", false), "To you");
+	assert.deepEqual(recipients(sent, project), recipients(sent), "until they join, their address is all there is");
+	assert.deepEqual(mentionsIn("Hello @cy.lee !", recipients(sent, now)).map(({ person }) => person.now), ["Cy"]);
+	const twins = { members: [...now.members, { id: "cy2", name: "Cy Gil" }] };
+	assert.equal(recipients(sent, twins)[0].now, "Cy Lee", "as the project names them");
 });

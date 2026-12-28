@@ -67,7 +67,7 @@ These are the places where the system shows its character. Keep them, and keep t
 - **Who a message goes to is a rule people can see, never the agent's guess** (`mentions.js`, `Mentions.swift`). Without an @ it goes to the agent. Naming a person sends it to them and leaves the agent quiet, unless @Tiny is named too. Only the words decide, also when answering someone, so the composer has no switch for it.
 - **A name after an @ is set apart** (`mentionsIn`, `Mentions.all`): blue in the composer as soon as it is one that reaches someone, and semibold on a tint of its own in a sent message, in white on the reader's blue.
 - **Only the reader's own messages are blue.** Someone else's is grey and stands on the left, with their name under it, whether it is for the agent or for a person. The line under a message to people also says who it is for. Ask Tiny is offered there on the person's own, while nobody has said anything since.
-- **Someone invited can be named before they join**, by what their address has before the @. The menu lists them last, with an outlined initial and the word “Invited”. The message shows their name once they have one.
+- **Someone invited can be named before they join**, by what their address has before the @. The menu lists them last, with an outlined initial and the word “Invited”. Once they join, the message shows their name in place of the address, there and in the line under it. The text itself is kept, and the agent reads it as it was typed.
 - **Naming someone in a private session asks to share it**, and says what sharing opens. Cancel keeps the words.
 
 ## Density

@@ -456,7 +456,7 @@ enum Prose {
 
 	private static var sent: [String: [Part]] = [:]
 	static func parts(ofMessage text: String, tone: MessageView.Tone, people: [Addressee]) -> [Part] {
-		let key = "\(tone) \(people.map(\.name)) \(text)"
+		let key = "\(tone) \(people.map { $0.now ?? $0.name }) \(text)"
 		if let parts = sent[key] { return parts }
 		if sent.count > 400 { sent.removeAll() }
 		var parts = parts(MessageText.parse(text), tone: tone == .mine ? .sent : .plain)
@@ -465,16 +465,21 @@ enum Prose {
 		return parts
 	}
 
-	// Sets the names of `people` and Tiny apart, in words but not in code or a link.
+	// Sets the names of `people` and Tiny apart, in words but not in code or a link. Someone named by their address who
+	// has joined since shows by their name.
 	private static func marked(_ part: Part, _ people: [Addressee], mine: Bool) -> Part {
 		switch part {
 		case .text(let text):
 			let found = Mentions.all(in: text.string, people)
 			if found.isEmpty { return part }
 			let out = NSMutableAttributedString(attributedString: text)
-			for (range, _) in found {
+			// From the end, so the places before stay right.
+			for (range, person) in found.reversed() {
 				let set = text.attributes(at: range.location, effectiveRange: nil)
 				if set[.link] != nil || set[.backgroundColor] != nil { continue }
+				let name = person.now.map { "@\($0)" } ?? (text.string as NSString).substring(with: range)
+				out.replaceCharacters(in: range, with: name)
+				let range = NSRange(location: range.location, length: (name as NSString).length)
 				out.addAttributes([.font: Fonts.text(Th.text, .semibold), .backgroundColor: mine ? Th.Native.onBlue : Th.Native.blueSoft], range: range)
 				if !mine { out.addAttribute(.foregroundColor, value: Th.Native.blueMark, range: range) }
 			}

@@ -76,6 +76,20 @@ final class MentionTests: XCTestCase {
 		project.members.append(Person(id: "cy", name: "Cy Lee", invite: "i1"))
 		XCTAssertEqual(Mentions.words(to: Mentions.joined(sent, in: project), me: "me", tiny: false), "To Cy Lee")
 		XCTAssertEqual(Mentions.words(to: Mentions.joined(sent, in: project), me: "cy", tiny: false), "To you")
+		XCTAssertNil(Mentions.recipients(sent)[0].now, "Until they join, their address is all there is.")
+		XCTAssertEqual(Mentions.all(in: "Hello @cy.lee !", Mentions.recipients(sent, in: project)).map(\.person.now), ["Cy"])
+		project.members.append(person("cy2", "Cy Gil"))
+		XCTAssertEqual(Mentions.recipients(sent, in: project)[0].now, "Cy Lee", "As the project names them.")
+	}
+
+	func testAMessageFromBeforeSomeoneJoinedShowsTheirName() async throws {
+		let app = await TestApp.make(["team", "answered"])
+		app.open("s-changelog")
+		await TestApp.wait("history") { app.current.ready }
+		let sent = try XCTUnwrap(app.current.items.last)
+		XCTAssertEqual(sent.meta, "To Max Weber")
+		XCTAssertEqual(sent.to.map(\.now), ["Max"])
+		XCTAssertTrue(sent.text.hasPrefix("Hello @m.weber!"), "What was typed is kept.")
 	}
 
 	func testAMessageCanGoToSomeoneInvitedToAProjectOfOne() async throws {

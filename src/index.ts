@@ -111,8 +111,8 @@ function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | 
 	return message;
 }
 
-// A message can name people in the session's project, or invited to it, with `mentions`. With `chat` it is for them alone. The agent does
-// not run, so it needs no plan, model or machine. `owner` is the account that has the session.
+// A message can name people in the session's project, or invited to it, with `mentions`. With `chat` it is for them
+// alone. The agent does not run, so it needs no plan, model or machine. `owner` is the account that has the session.
 type Named = { to?: Person[]; chat: boolean; tell: () => Promise<void> };
 async function namedIn(env: Env, owner: string, id: string, from: string, body: unknown): Promise<Named | Response> {
 	const { mentions, chat = false } = (body ?? {}) as Record<string, unknown>;

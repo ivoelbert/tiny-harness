@@ -11,6 +11,8 @@ struct Addressee: Identifiable, Hashable {
 	let name: String
 	let handle: String
 	var invited = false
+	// Someone a sent message named by an invitation, who joined with it since: this shows in place of what was typed.
+	var now: String?
 	static let tiny = Addressee(id: "", name: "Tiny", handle: "Tiny")
 }
 
@@ -65,8 +67,12 @@ enum Mentions {
 	}
 
 	// The people a sent message went to, as its text may name them.
-	static func recipients(_ to: [(id: String, name: String)]) -> [Addressee] {
-		to.map { Addressee(id: $0.id, name: $0.name, handle: short($0.name)) }
+	static func recipients(_ to: [(id: String, name: String)], in project: Project? = nil) -> [Addressee] {
+		to.map { person in
+			let member = project?.members.first { $0.invite == person.id }
+			let now = member.flatMap { member in people(in: project, me: nil).first { $0.id == member.id }?.handle }
+			return Addressee(id: person.id, name: person.name, handle: short(person.name), now: now)
+		}
 	}
 
 	// The same people as they are now: whoever was named by an invitation has a name once they joined with it.

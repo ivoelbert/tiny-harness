@@ -39,8 +39,13 @@ export function namedIn(text, people) {
 	return { people: people.filter((person) => found.has(person)), tiny: found.has(TINY) };
 }
 
-// The people a sent message went to, as its text may name them.
-export const recipients = (to = []) => to.map(({ id, name }) => ({ id, name, handle: short(name) }));
+// The people a sent message went to, as its text may name them. Whoever was named by an invitation and joined with it
+// since has a handle in the project `now`, which shows in place of what was typed.
+export const recipients = (to = [], project) => to.map(({ id, name }) => {
+	const member = project?.members?.find(({ invite }) => invite === id);
+	const now = member && peopleIn(project).find((person) => person.id === member.id).handle;
+	return { id, name, handle: short(name), ...(now && { now }) };
+});
 // The same people as they are now: whoever was named by an invitation has a name once they joined with it.
 export const joined = (to, project) => to?.map((person) => project?.members?.find(({ invite }) => invite === person.id) ?? person);
 

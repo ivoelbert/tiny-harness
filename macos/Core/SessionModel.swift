@@ -872,7 +872,7 @@ final class SessionModel {
 		item.previews = previews
 		item.followupId = followupId
 		item.fromAgent = agent
-		item.to = Mentions.recipients(to)
+		item.to = Mentions.recipients(to, in: project)
 		item.theirs = person != nil
 		item.usual = said && person == nil && to.isEmpty
 		items.append(item)

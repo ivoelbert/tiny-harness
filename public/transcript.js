@@ -325,7 +325,7 @@ export function showUserMessage({ type, text, previews, model, effort, by, to, s
 	}
 	if (text) {
 		const message = el("div", agent || person ? "user plain" : "user");
-		renderMessage(message, text, agent ? undefined : recipients(to));
+		renderMessage(message, text, agent ? undefined : recipients(to, projectOf(state.current.projectId)));
 		decorateCode(message);
 		turn.append(message);
 	}
