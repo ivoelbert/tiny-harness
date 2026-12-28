@@ -7027,6 +7027,8 @@ test("people write to each other in a shared session without starting the agent,
 
 	// A mention gets through a mute, which finished work does not.
 	await ana(`sessions/${id}/mark`, { muted: true }, "PUT");
+	// Reading and what comes after it are told apart by the millisecond.
+	await new Promise(r => setTimeout(r, 2));
 	await chat(ben, [a], "Yes, but drop the old table");
 	assert.deepEqual([(await mine()).unread, (await mine()).mention.by, (await mine()).muted], [true, "Ben", true]);
 	assert.equal(launches().length, 0);
