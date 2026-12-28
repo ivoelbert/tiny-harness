@@ -5,6 +5,7 @@ const API = "/namespace.cloud.compute.v1beta.";
 export const MAC_LIMIT = 32 * 1024 * 1024;
 export const MAC_IDLE_MINUTES = 5;
 export const MAC_LEASE = 60 * 60_000;
+export const MAC_RUN_MINUTES = 30;
 
 // Deployment capability only. The Worker authenticates the account and the
 // session checks its project grant. Cleanup must work after access is revoked.
@@ -23,7 +24,38 @@ type Output = { stdout?: string; stderr?: string; exitCode?: number };
 type Desktop = { endpoint: string; username: string; password: string };
 
 export class MacError extends Error {}
+// The session gave the Mac up, or lost the right to it.
+export class MacEnded extends MacError {}
+// Asking again won't help: Namespace has no such Mac, or has none to give.
 export class MacRefused extends MacError {}
+
+// What a command printed, once it has ended.
+export type MacRun = { exitCode: number; stdout: string; stderr: string };
+
+// A command runs on the Mac by itself, because Namespace drops a request that takes about two minutes. It leaves its
+// output and exit code in a directory, so asking again after a lost answer is safe. The process leads a session of
+// its own: END can stop all of it, and it outlives the request that started it. XCTest and Simulator need the
+// logged-in user's Aqua session, which launchctl gives it.
+const START = `rm -rf /tmp/tiny-run-*(N)
+mkdir "$2" || exit 1
+perl -MPOSIX -e 'setsid; exec @ARGV' /bin/zsh -c "$3" mac "$1" "$2" >"$2/out" 2>"$2/err" </dev/null &
+echo $! >"$2/pid"`;
+const COMMAND = `sudo -n launchctl asuser "$(id -u)" sudo -H -u "$(id -un)" /bin/zsh -lc 'cd ~/workspace && /bin/zsh -c "$1"' mac "$1"
+echo $? >"$2/code" && mv "$2/code" "$2/exit"`;
+// Answers when the command ends, or after $2 tenths of a second. The first line is "missing", "running" or the exit
+// code, and the output follows that code.
+const WAIT = `[[ -f "$1/pid" ]] || { echo missing; exit }
+for ((i = 0; i < $2; i++)); do
+	[[ -f "$1/exit" ]] && break
+	kill -0 "$(<"$1/pid")" 2>/dev/null || break
+	sleep 0.1
+done
+if kill -0 "$(<"$1/pid")" 2>/dev/null && [[ ! -f "$1/exit" ]]; then echo running; exit
+elif [[ -f "$1/exit" ]]; then cat "$1/exit"
+else echo 137; fi
+tail -c 100000 "$1/out"
+tail -c 100000 "$1/err" >&2`;
+const END = `sudo -n kill -KILL -- "-$(<"$1/pid")"`;
 
 function bytes(value = "") {
 	const raw = atob(value);
@@ -43,7 +75,7 @@ export class Namespace {
 		const response = await fetch(`${endpoint}${API}${service}/${method}`, {
 			method: "POST", redirect: "manual", body: JSON.stringify(data),
 			headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json", "connect-protocol-version": "1" },
-			signal: AbortSignal.timeout(method === "RunCommandSync" ? 900_000 : method === "WaitInstanceSync" ? 120_000 : 30_000),
+			signal: AbortSignal.timeout(method === "WaitInstanceSync" ? 120_000 : method === "RunCommandSync" ? 90_000 : 30_000),
 		});
 		if (!response.ok) {
 			if (response.status === 404 && method === "DestroyInstance") return {} as T;
@@ -141,18 +173,23 @@ rsync -a --delete --checksum "$dir/" ~/workspace/`, archive);
 		if (result.exitCode) throw new MacError("Couldn’t unpack the workspace on the Mac.");
 	}
 
-	async run(mac: Mac, command: string) {
-		// XCTest and Simulator need the logged-in user's Aqua session. Bound the output
-		// without closing the command's pipes early or changing its exit status.
-		const result = await this.exec(mac, `dir=$(mktemp -d) || exit 1
-trap 'rm -rf "$dir"' EXIT
-sudo -n launchctl asuser "$(id -u)" sudo -H -u "$(id -un)" /bin/zsh -lc 'cd ~/workspace && /bin/zsh -c "$1"' mac "$1" >"$dir/out" 2>"$dir/err"
-code=$?
-tail -c 100000 "$dir/out"
-tail -c 100000 "$dir/err" >&2
-exit $code`, command);
+	async start(mac: Mac, id: string, command: string) {
+		const result = await this.exec(mac, START, command, `/tmp/tiny-run-${id}`, COMMAND);
+		if (result.exitCode) throw new MacError("Couldn’t start the command on the Mac.");
+	}
+
+	async wait(mac: Mac, id: string, seconds: number): Promise<MacRun | "running" | "missing"> {
+		const result = await this.exec(mac, WAIT, `/tmp/tiny-run-${id}`, String(seconds * 10));
 		const decoder = new TextDecoder();
-		return { exitCode: result.exitCode ?? 0, stdout: decoder.decode(bytes(result.stdout)), stderr: decoder.decode(bytes(result.stderr)) };
+		const output = bytes(result.stdout), line = output.indexOf(10);
+		const state = decoder.decode(output.subarray(0, Math.max(line, 0)));
+		if (state === "running" || state === "missing") return state;
+		if (!/^\d+$/.test(state)) throw new MacError("Couldn’t read the command’s result.");
+		return { exitCode: Number(state), stdout: decoder.decode(output.subarray(line + 1)), stderr: decoder.decode(bytes(result.stderr)) };
+	}
+
+	async end(mac: Mac, id: string) {
+		await this.exec(mac, END, `/tmp/tiny-run-${id}`);
 	}
 
 	async file(mac: Mac, path: string) {

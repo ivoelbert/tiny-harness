@@ -344,6 +344,10 @@ function family(account = "owner") {
 	return { env, get, root, machine, events, registry, finish, api, store, claude, home, routes, privateStore, registryStore: ctx.storage, rootStore: store(), restart(id = root) { sessions.delete(id); return get(id); } };
 }
 
+// The Mac's answer when it's asked about a command: its state or exit code on the first line, then its output.
+const isMacWait = data => data.command?.command[2].includes("echo missing");
+const macAnswer = (state, stdout = "", stderr = "") => Response.json({ stdout: btoa(`${state}\n${stdout}`), stderr: btoa(stderr) });
+
 async function macSession(t, { mac = true, respond = () => undefined } = {}) {
 	const user = crypto.randomUUID(), token = crypto.randomUUID();
 	const f = family(user);
@@ -362,7 +366,7 @@ async function macSession(t, { mac = true, respond = () => undefined } = {}) {
 		assert.equal(options.headers.authorization, `Bearer ${token}`);
 		const op = url.split("/").at(-1), data = JSON.parse(options.body);
 		methods.push(op);
-		const response = await respond(op);
+		const response = await respond(op, data);
 		if (response) return response;
 		if (op === "CreateInstance") {
 			assert.deepEqual(data.workloadPermissions, [{ resourceType: "instance", actions: ["get"], resourceId: `unused-${data.experimental.uniqueTag.slice(3)}` }]);
@@ -377,11 +381,12 @@ async function macSession(t, { mac = true, respond = () => undefined } = {}) {
 		if (op === "GetVNCConfig") return Response.json({ endpoint: "wss://internal.nscluster.cloud", username: "user", password: "temporary" });
 		if (op === "RunCommandSync") {
 			commands.push(data.command.command);
-			if (data.command.command.at(-1) === "echo ☀") return Response.json({ stdout: btoa("ok"), stderr: btoa("warning"), exitCode: 9 });
+			if (isMacWait(data)) return macAnswer(9, "ok", "warning");
 		}
 		return Response.json({});
 	});
 	await f.get(id).send(message("build"), id);
+	const wait = (run, session = id) => f.machine(session).mac.fetch(new Request(`http://mac.internal/run/${run}`));
 	const run = (session = id) => f.machine(session).mac.fetch(new Request("http://mac.internal/run", { method: "POST", body: "archive", headers: { "X-Mac-Command": Buffer.from("echo ☀").toString("base64") } }));
 	const api = (path, method = "POST", headers = {}, body?) => worker.fetch(new Request(`https://h.example/api/sessions/${id}/mac${path}`, {
 		method, headers: { cookie: `__Host-th-session=${user}.${secret}`, ...headers }, body: JSON.stringify(body),
@@ -394,7 +399,7 @@ async function macSession(t, { mac = true, respond = () => undefined } = {}) {
 		assert.equal(child.state, "running");
 		return child.id;
 	};
-	return { ...f, id, user, project, instance, methods, commands, run, api, request, answer, thread, revoke: () => f.registry.saveProject(project.id, { ...settings, mac: false }) };
+	return { ...f, id, user, project, instance, methods, commands, run, wait, api, request, answer, thread, revoke: () => f.registry.saveProject(project.id, { ...settings, mac: false }) };
 }
 
 test("a project thread gets its own Mac and loses access on revocation", async t => {
@@ -578,11 +583,11 @@ test("Mac startup is lazy, the checkout precedes every command, and the desktop 
 	f.restart(f.id);
 	assert.equal((await f.run()).status, 200);
 	assert.equal(f.methods.filter(m => m === "CreateInstance").length, 1);
-	assert.equal(f.commands.length, 6);
-	for (const i of [0, 3]) {
+	assert.equal(f.commands.length, 8);
+	for (const i of [0, 4]) {
 		assert.equal(atob(f.commands[i].at(-2)), "archive");
 		assert.match(f.commands[i+1][2], /rsync .*--delete/);
-		assert.equal(f.commands[i+2].at(-1), "echo ☀");
+		assert.ok(f.commands[i+2].includes("echo ☀"));
 	}
 	assert.equal((await f.api("/socket", "GET", { upgrade: "websocket", origin: "https://elsewhere.example" })).status, 403);
 	assert.deepEqual(await (await f.api("/desktop")).json(), { username: "user", password: "temporary" });
@@ -593,6 +598,63 @@ test("Mac startup is lazy, the checkout precedes every command, and the desktop 
 	await f.get(f.id).alarm();
 	assert.equal(f.methods.at(-1), "DestroyInstance");
 	assert.deepEqual(f.events(f.id).filter(e => e.type === "harness.mac").map(e => e.state), ["starting", "ready", "stopped"]);
+});
+
+test("a long Mac command survives a lost answer and a deploy, and nothing replaces its files meanwhile", async t => {
+	let answer = () => new Response(null, { status: 524 });
+	const f = await macSession(t, { respond: (op, data) => op === "RunCommandSync" && isMacWait(data) ? answer() : undefined });
+	const { running, exitCode } = await (await f.run()).json();
+	assert.equal(exitCode, 124); // What a turn that began before this version reads.
+	answer = () => macAnswer("running");
+	assert.equal((await (await f.wait(running)).json()).running, running);
+	assert.equal((await f.run()).status, 409);
+	assert.equal((await f.wait(crypto.randomUUID())).status, 409);
+	answer = () => new Response(null, { status: 524 });
+	assert.equal((await f.wait(running)).status, 502);
+	assert.equal((await f.run()).status, 502);
+	answer = () => macAnswer(0, "built");
+	f.restart(f.id);
+	for (const _ of [1, 2]) assert.deepEqual(await (await f.wait(running)).json(), { exitCode: 0, stdout: "built", stderr: "" });
+	assert.equal(f.commands.filter(command => command.includes("echo ☀")).length, 1);
+	assert.equal((await f.run()).status, 200);
+	assert.equal(f.methods.filter(op => op === "CreateInstance").length, 1);
+	assert.ok(!f.methods.includes("DestroyInstance"));
+});
+
+test("a Mac command that never ends is stopped after half an hour, and the Mac stays", async t => {
+	let ended = false;
+	const f = await macSession(t, { respond: (op, data) => {
+		if (op !== "RunCommandSync") return;
+		if (data.command.command[2].includes("kill -KILL")) ended = true;
+		else if (isMacWait(data)) return ended ? macAnswer(137, "partial") : macAnswer("running");
+	} });
+	const { running } = await (await f.run()).json();
+	const now = Date.now() + 30 * 60_000;
+	f.store(f.id).get("mac").ready.deadline = now + 60_000;
+	t.mock.method(Date, "now", () => now);
+	const result = await (await f.wait(running)).json();
+	assert.equal(result.exitCode, 124);
+	assert.equal(result.stdout, "partial");
+	assert.match(result.stderr, /30 minutes/);
+	assert.ok(f.store(f.id).get("mac").ready);
+});
+
+test("a Mac that Namespace no longer has is forgotten, so the next command starts another", async t => {
+	let gone = true;
+	const f = await macSession(t, { respond: (op, data) => op === "RunCommandSync" && isMacWait(data) && gone ? new Response(null, { status: 404 }) : undefined });
+	assert.equal((await f.run()).status, 502);
+	assert.equal(f.store(f.id).get("mac"), undefined);
+	gone = false;
+	assert.equal((await f.run()).status, 200);
+	assert.equal(f.methods.filter(op => op === "CreateInstance").length, 2);
+});
+
+test("Stop during a long Mac command destroys the Mac", async t => {
+	const f = await macSession(t, { respond: (op, data) => op === "RunCommandSync" && isMacWait(data) ? macAnswer("running") : undefined });
+	const { running } = await (await f.run()).json();
+	await f.get(f.id).stop();
+	assert.equal(f.methods.at(-1), "DestroyInstance");
+	assert.ok((await f.wait(running)).status < 500);
 });
 
 test("unexpected Namespace grants destroy the Mac before the first byte of the checkout", async t => {
@@ -725,6 +787,7 @@ test("two invited accounts sync files, fetch artifacts and control independent M
 		if (op === "RunCommandSync") {
 			const command = data.command.command;
 			if (command[2].includes("base64 -D")) machine.file = atob(command.at(-2));
+			if (isMacWait(data)) return macAnswer(0);
 			if (command.at(-1) === "/tmp/result") return Response.json({ stdout: btoa(machine.file) });
 		}
 		return Response.json({});

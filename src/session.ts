@@ -11,7 +11,7 @@ import { ARTIFACTS_HOST, GITHUB_HOSTS, MAC_HOST, SCHEDULES_HOST, SECRETS_HOST, T
 import { LineReader, shellCall, shellResult, turnOutput, type Line } from "./events";
 import { Media, references, turnBytes } from "./media";
 import { MCP_HOST } from "./mcp";
-import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MacError, MacRefused, macToken, Namespace, type Mac } from "./mac";
+import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MAC_RUN_MINUTES, MacEnded, MacError, MacRefused, macToken, Namespace, type Mac } from "./mac";
 import { INSTALL_TINY } from "./tiny";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR, within } from "./process";
 import { builderKey, builderName, MACHINES, type Project, type Setup } from "./projects";
@@ -86,7 +86,8 @@ type Turn = {
 
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number; guest?: { user: string; session: string } };
 type TemporarySecrets = { records: StoredSecret[]; pendingUntil?: number };
-type MacLease = { tag: string; instanceId?: string; uncertainUntil?: number; ready?: Mac; used: number; stopping?: boolean };
+// `run` is the command the Mac was last given. It stays until the next one, so a lost result can be read again.
+type MacLease = { tag: string; instanceId?: string; uncertainUntil?: number; ready?: Mac; used: number; stopping?: boolean; run?: { id: string; until: number; ended?: boolean } };
 type MacRequest = { request: string; projectId: string; projectName: string; turn: number };
 
 const TURN_TICK_MS = 15_000;
@@ -514,7 +515,7 @@ export class Session extends DurableObject<Env> {
 		turn.stopping = true;
 		this.kv.put("turn", turn);
 		this.cancelToolTest();
-		if (this.macBusy) this.ctx.waitUntil(this.stopMac());
+		if (this.macBusy || (this.mac?.run && !this.mac.run.ended)) this.ctx.waitUntil(this.stopMac());
 		// The alarm retries on a machine that does not answer, and ends it if it stays silent.
 		await this.exclusive(() => this.turn === turn ? this.settle() : Promise.resolve()).catch(error => this.problem("stopping", error));
 		return { stopping: true };
@@ -1433,8 +1434,10 @@ export class Session extends DurableObject<Env> {
 
 	// Don't hold the turn lock across startup, uploads or a build. Stop and the
 	// desktop remain available, but a second sync can't replace a running build's files.
+	// "run" starts a command and "wait" asks for its result. Each answers within half a minute, so no request
+	// between the machine, this object and Namespace lasts as long as a build, and a deploy in between loses nothing.
 	// A job the agent waits for is still this turn's work, so it keeps its Mac.
-	async macCommand(user: string, action: "request" | "run" | "file" | "stop", value = "", body?: ReadableStream<Uint8Array>): Promise<Response> {
+	async macCommand(user: string, action: "request" | "run" | "wait" | "file" | "stop", value = "", body?: ReadableStream<Uint8Array>): Promise<Response> {
 		const token = macToken(this.env);
 		const turn = this.turn;
 		const stops = this.macStops;
@@ -1445,7 +1448,7 @@ export class Session extends DurableObject<Env> {
 		if (stops !== this.macStops) return new Response("Mac stopped.", { status: 409 });
 		if (action === "stop") return await this.stopMac() ? new Response("Mac stopped.\n") : new Response("Couldn’t stop the Mac. Retrying.", { status: 502 });
 		if (!access.enabled) {
-			if (action === "file") return new Response("The Mac isn’t running.", { status: 409 });
+			if (action === "file" || action === "wait") return new Response("The Mac isn’t running.", { status: 409 });
 			if (!access.admin) return new Response("Cloud Macs are off in this project and only its admins can allow them. Tell the user to ask one, and continue without a Mac.", { status: 403 });
 			if (this.kv.get("macDismissed") === turn.n) return new Response("The user dismissed the Mac request. Continue without a Mac.", { status: 403 });
 			const { projectId, projectName } = access;
@@ -1459,20 +1462,21 @@ export class Session extends DurableObject<Env> {
 			return new Response("No Mac started. Tell the user what you can test if they enable Mac access on the card in this conversation. End the turn. Approval can continue the conversation.\n", { status: action === "request" ? 200 : 403 });
 		}
 		if (action === "request") return new Response("Mac access is enabled. Use tiny mac run 'command'.\n");
-		if (this.macBusy || this.mac?.stopping || (this.mac?.uncertainUntil && !this.mac.instanceId)) return new Response("The Mac is busy. Wait for the previous command to finish.", { status: 409 });
+		if (action === "wait" && (!this.mac?.ready || this.mac.stopping || this.mac.run?.id !== value)) return new Response("The Mac stopped before the command ended.", { status: 409 });
+		if ((this.macBusy && action === "run") || this.mac?.stopping || (this.mac?.uncertainUntil && !this.mac.instanceId)) return new Response("The Mac is busy. Wait for the previous command to finish.", { status: 409 });
 		if (action === "file" && !this.mac?.ready) return new Response("The Mac isn’t running.", { status: 409 });
-		this.macBusy = true;
+		if (action === "run") this.macBusy = true;
 		const provider = new Namespace(token);
 		const lease: MacLease = this.mac ??= { tag: crypto.randomUUID(), used: Date.now() };
 		const check = () => {
-			if (lease.stopping || this.mac !== lease || this.turn !== turn || turn.stopping || (lease.ready && lease.ready.deadline <= Date.now())) throw new MacError("Mac stopped.");
+			if (lease.stopping || this.mac !== lease || this.turn !== turn || turn.stopping || (lease.ready && lease.ready.deadline <= Date.now())) throw new MacEnded("Mac stopped.");
 		};
 		this.touchMac(lease);
 		try {
 			const reason = await checkSpending(this.env);
 			if (reason) {
 				if (this.mac === lease) await this.stopMac();
-				throw new MacError(reason);
+				throw new MacEnded(reason);
 			}
 			check();
 			if (!lease.ready) {
@@ -1500,22 +1504,59 @@ export class Session extends DurableObject<Env> {
 				this.touchMac(lease);
 				this.append({ type: "harness.mac", state: "ready" });
 			}
-			if (action === "run") {
-				await provider.sync(lease.ready, body!, check);
-				if (!(await this.macAccess())?.enabled) throw new MacError("Mac stopped.");
-				check();
+			let response: Response;
+			if (action === "file") response = new Response(await provider.file(lease.ready, value));
+			else {
+				if (action === "run") {
+					if (lease.run && !lease.run.ended && await provider.wait(lease.ready, lease.run.id, 0) === "running") {
+						return new Response("The Mac is still running the last command. Try again when it ends, or start over with tiny mac stop.", { status: 409 });
+					}
+					await provider.sync(lease.ready, body!, check);
+					if (!(await this.macAccess())?.enabled) throw new MacEnded("Mac stopped.");
+					check();
+					lease.run = { id: crypto.randomUUID(), until: Date.now() + MAC_RUN_MINUTES * 60_000 };
+					this.touchMac(lease);
+					await provider.start(lease.ready, lease.run.id, value);
+				}
+				const run = lease.run!;
+				response = await this.macResult(provider, lease.ready, run).catch(error => {
+					// The command has started, so tiny can ask for its result again.
+					if (action === "run" && !(error instanceof MacRefused)) return this.macRunning(run.id);
+					throw error;
+				});
 			}
-			const response = action === "file" ? new Response(await provider.file(lease.ready, value)) : Response.json(await provider.run(lease.ready, value));
-			if (!(await this.macAccess())?.enabled) throw new MacError("Mac stopped.");
+			if (!(await this.macAccess())?.enabled) throw new MacEnded("Mac stopped.");
 			check();
 			return response;
 		} catch (error) {
-			if (this.mac === lease && !lease.stopping && (!lease.ready || action === "run")) await this.stopMac();
-			return new Response(error instanceof MacError ? error.message : "Lost contact with the Mac.", { status: 502 });
+			// A Mac that is ready keeps its builds through a failed upload or a lost answer.
+			const ended = !lease.ready || (action !== "file" && (error instanceof MacEnded || error instanceof MacRefused));
+			if (this.mac === lease && !lease.stopping && ended) await this.stopMac();
+			return new Response(error instanceof MacError ? error.message : "Lost contact with the Mac.", { status: ended && action === "wait" ? 409 : 502 });
 		} finally {
 			if (this.mac === lease && !lease.stopping) this.touchMac(lease);
-			this.macBusy = false;
+			if (action === "run") this.macBusy = false;
 		}
+	}
+
+	private async macResult(provider: Namespace, mac: Mac, run: NonNullable<MacLease["run"]>) {
+		let result = await provider.wait(mac, run.id, 20);
+		if (result === "running" && Date.now() < run.until) return this.macRunning(run.id);
+		if (result === "running") {
+			await provider.end(mac, run.id);
+			result = await provider.wait(mac, run.id, 5);
+			if (typeof result === "object") {
+				result.exitCode = 124;
+				result.stderr += `\nStopped after ${MAC_RUN_MINUTES} minutes. The Mac is still running.\n`;
+			}
+		}
+		run.ended = true;
+		return typeof result === "object" ? Response.json(result) : new Response("The Mac lost the command.", { status: 409 });
+	}
+
+	private macRunning(id: string) {
+		// A turn that began before this version reads only the first three.
+		return Response.json({ exitCode: 124, stdout: "", stderr: "Still running on the Mac.\n", running: id });
 	}
 
 	private async maintainMac() {
