@@ -47,9 +47,8 @@ struct Composer: View {
 
 	var body: some View {
 		let route = session.route
-		let people = route.choice == .people ? Mentions.list(route.audience.map(\.handle)) : nil
+		let people = route.tiny ? nil : Mentions.list(route.to.map(\.handle))
 		VStack(alignment: .leading, spacing: 8) {
-			if !route.audience.isEmpty { AudienceLine(session: session, route: route) }
 			if !session.draftImages.isEmpty {
 				HStack(spacing: 6) {
 					ForEach(Array(session.draftImages.enumerated()), id: \.element.id) { index, image in
@@ -62,7 +61,7 @@ struct Composer: View {
 			ZStack(alignment: .topLeading) {
 				if session.draft.isEmpty {
 					// A phone has room for fewer words, and the composer must not grow to hold its own hint.
-					Text(people.map { "Message \($0)" } ?? (session.running && session.ready ? "Send a follow-up" : Th.phone ? "Ask the agent to build or fix something" : "Ask the agent to build, fix, or explore something"))
+					Text(session.running && session.ready ? "Send a follow-up" : Th.phone ? "Ask the agent to build or fix something" : "Ask the agent to build, fix, or explore something")
 						.font(.text(Th.text)).foregroundStyle(Th.ink3).lineLimit(1).frame(height: Th.messageLine).padding(.top, 2)
 						.allowsHitTesting(false).accessibilityHidden(true)
 				}
@@ -146,47 +145,6 @@ struct Composer: View {
 		.frame(maxWidth: Th.column + (Th.phone || flush ? 0 : 36))
 		.padding(.horizontal, flush ? 0 : Th.phone ? 10 : Th.gutter - 18).padding(.bottom, flush ? 0 : Th.phone ? 10 : 18)
 		.frame(maxWidth: .infinity)
-	}
-}
-
-// Who the message is for, when that is not only the agent. A message for the agent goes without saying.
-private struct AudienceLine: View {
-	let session: SessionModel
-	let route: Route
-
-	private struct Style: ButtonStyle {
-		let chosen: Bool
-
-		func makeBody(configuration: Configuration) -> some View {
-			ControlStyle { label, state in
-				label
-					.font(.ui(12, chosen ? .medium : .regular)).lineLimit(1)
-					.foregroundStyle(chosen ? Th.ink : Th.ink2)
-					.padding(.horizontal, Th.phone ? 12 : 8).frame(height: Th.phone ? 34 : 24)
-					.background(chosen || state.down ? Th.fillStrong : state.lit ? Th.fill : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-			}
-			.makeBody(configuration: configuration)
-		}
-	}
-
-	var body: some View {
-		HStack(spacing: 2) {
-			Text("To").font(.ui(12)).foregroundStyle(Th.ink3).padding(.trailing, 4).accessibilityHidden(true)
-			ForEach(Route.Choice.allCases, id: \.self) { choice in
-				let label = switch choice {
-				case .people: Mentions.list(route.audience.map(\.handle))
-				case .tiny: Addressee.tiny.name
-				case .both: "Both"
-				}
-				Button { session.sendTo = choice } label: { Text(label) }
-					.buttonStyle(Style(chosen: choice == route.choice))
-					.layoutPriority(choice == .people ? 0 : 1)
-					.accessibilityLabel("Send to \(choice == .both ? "both" : label)")
-					.accessibilityAddTraits(choice == route.choice ? .isSelected : [])
-			}
-			Spacer(minLength: 0)
-		}
-		.padding(.top, -4).padding(.bottom, -2)
 	}
 }
 
@@ -385,6 +343,7 @@ struct ComposerText: NSViewRepresentable {
 			context.coordinator.writing = writing
 			DispatchQueue.main.async { field.window?.makeFirstResponder(field) }
 		}
+		defer { context.coordinator.paint(field) }
 		guard field.string != text else { return }
 		field.string = text
 		field.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
@@ -400,7 +359,17 @@ struct ComposerText: NSViewRepresentable {
 			guard let field = notification.object as? NSTextView else { return }
 			parent.text = field.string
 			measure(field)
+			paint(field)
 			suggest(field)
+		}
+
+		// The names the text holds are blue while it is written, so one that reaches someone is told from one that
+		// doesn't. Only the drawing changes, so Undo knows nothing of it.
+		@MainActor func paint(_ field: NSTextView) {
+			guard let layout = field.layoutManager else { return }
+			layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: (field.string as NSString).length))
+			guard !parent.crowd.isEmpty else { return }
+			for (range, _) in Mentions.all(in: field.string, parent.crowd) { layout.addTemporaryAttribute(.foregroundColor, value: Th.Native.blueMark, forCharacterRange: range) }
 		}
 
 		func textViewDidChangeSelection(_ notification: Notification) {
@@ -578,6 +547,10 @@ struct ComposerText: UIViewRepresentable {
 			let font = Fonts.text(Th.text)
 			let attributes: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: style, .foregroundColor: Th.Native.ink, .baselineOffset: (Th.messageLine - (font.ascender - font.descender + font.leading)) / 2]
 			field.textStorage.addAttributes(attributes, range: NSRange(location: 0, length: field.textStorage.length))
+			// The names the text holds are blue while it is written, so one that reaches someone is told from one that doesn't.
+			if !parent.crowd.isEmpty {
+				for (range, _) in Mentions.all(in: field.text, parent.crowd) { field.textStorage.addAttribute(.foregroundColor, value: Th.Native.blueMark, range: range) }
+			}
 			field.typingAttributes = attributes
 		}
 

@@ -64,8 +64,9 @@ These are the places where the system shows its character. Keep them, and keep t
 - **Rows answer the pointer with a quiet fill** (`--fill`), and what is open or pressed has the stronger one (`--fill-strong`). A row never turns black, yellow, or blue.
 - **Shadows are soft and only under what floats**: the composer, menus, and dialogs (`--shadow-*`).
 - **One column, one pair of edges** (`--column`, 660px). Replies, code, tables, steps, and the words in the composer all begin at one line, and the person's messages end at the other.
-- **Who a message goes to is a rule people can see, never the agent's guess** (`mentions.js`, `Mentions.swift`). Without an @ it goes to the agent. Naming a person sends it to them and leaves the agent quiet, unless @Tiny is named too. After someone names the person, their reply goes back to that someone until they choose otherwise. Whenever a message goes to anyone but the agent alone, or could, the composer says so above the words, before it is sent.
-- **People writing to each other look like people writing to the agent**, with who it is for under the message. Ask Tiny is offered there on the person's own, while nobody has said anything since.
+- **Who a message goes to is a rule people can see, never the agent's guess** (`mentions.js`, `Mentions.swift`). Without an @ it goes to the agent. Naming a person sends it to them and leaves the agent quiet, unless @Tiny is named too. Only the words decide, also when answering someone, so the composer has no switch for it.
+- **A name after an @ is set apart** (`mentionsIn`, `Mentions.all`): blue in the composer as soon as it is one that reaches someone, and semibold on a tint of its own in a sent message, in white on the reader's blue.
+- **Only the reader's own messages are blue.** Someone else's is grey and stands on the left, with their name under it, whether it is for the agent or for a person. The line under a message to people also says who it is for. Ask Tiny is offered there on the person's own, while nobody has said anything since.
 - **Naming someone in a private session asks to share it**, and says what sharing opens. Cancel keeps the words.
 
 ## Density
@@ -147,7 +148,7 @@ Every session is listed in its project, in the order they started, whoever start
 
 - **A grey mark at the end of the row names the origin**: a calendar for a schedule's run, Slack's own mark for a Slack thread. The person's sessions have none, because theirs is the usual case. The mark is grey, since an origin is neither the person, the agent at work, nor something that acts.
 - **Who can see it is last.** People mark one's own session that is shared with the project, and nothing marks a private one.
-- **A coworker's session ends in their initial**, which also says it is shared, in a small grey circle (`.person-mark`, `PersonMark`). It is grey because blue is the person reading. Their shared sessions stand among one's own, in the same order. In a conversation, someone else's message has their name under it.
+- **A coworker's session ends in their initial**, which also says it is shared, in a small grey circle (`.person-mark`, `PersonMark`). It is grey because blue is the person reading. Their shared sessions stand among one's own, in the same order. In a conversation, someone else's message is grey too, with their name under it.
 - **A run also shows when it started**, because the runs of one schedule share a name: the time today, the date before that.
 - **What goes by itself says so** in the row's tooltip and over the composer, beside Keep session.
 

@@ -1,6 +1,5 @@
 // Who a message is for. A session belongs to the agent, so a message goes to Tiny unless it names someone in the
-// project: “@Ana look at this” is for Ana alone, and “@Tiny fix it, @Ana review” is for both. Someone who was named
-// answers the person who named them. The composer shows the choice before it sends, and the person can change it there.
+// project: “@Ana look at this” is for Ana alone, and “@Tiny fix it, @Ana review” is for both. Only the text decides.
 // public/mentions.js is this file's twin; change them together.
 import Foundation
 import Observation
@@ -14,13 +13,10 @@ struct Addressee: Identifiable, Hashable {
 	static let tiny = Addressee(id: "", name: "Tiny", handle: "Tiny")
 }
 
-// `audience` is who a message could go to besides Tiny. Without anyone there is nothing to choose.
+// Where a message goes: the people it names, and whether Tiny gets it.
 struct Route: Equatable {
-	enum Choice: CaseIterable { case people, tiny, both }
-	var audience: [Addressee]
-	var choice: Choice
-	var to: [Addressee] { choice == .tiny ? [] : audience }
-	var tiny: Bool { choice != .people }
+	var to: [Addressee]
+	var tiny: Bool
 }
 
 enum Mentions {
@@ -38,37 +34,36 @@ enum Mentions {
 
 	private static let code = try! NSRegularExpression(pattern: #"```[\s\S]*?(?:```|\z)|`[^`\n]*`"#)
 
-	// The people a text names, and whether it names Tiny. An address, a package such as @ana/ui and code name nobody.
-	static func named(in text: String, _ people: [Addressee]) -> (people: [Addressee], tiny: Bool) {
-		guard text.contains("@") else { return ([], false) }
+	// Where a text names people or Tiny. An address, a package such as @ana/ui and code name nobody.
+	static func all(in text: String, _ people: [Addressee]) -> [(range: NSRange, person: Addressee)] {
+		guard text.contains("@") else { return [] }
 		var names = ["tiny": Addressee.tiny]
 		for person in people {
-			for name in [person.name.trimmingCharacters(in: .whitespacesAndNewlines), person.handle] where names[name.lowercased()] == nil { names[name.lowercased()] = person }
+			for name in [person.name.trimmingCharacters(in: .whitespacesAndNewlines), person.handle] where !name.isEmpty && names[name.lowercased()] == nil { names[name.lowercased()] = person }
 		}
 		let any = names.keys.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern).joined(separator: "|")
-		guard let mark = try? NSRegularExpression(pattern: #"(?<![\p{L}\p{N}_@./-])@("# + any + #")(?![\p{L}\p{N}_/-]|\.[\p{L}\p{N}])"#, options: .caseInsensitive) else { return ([], false) }
-		let words = code.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: " ")
-		let found = Set(mark.matches(in: words, range: NSRange(words.startIndex..., in: words)).compactMap { match in
-			Range(match.range(at: 1), in: words).flatMap { names[words[$0].lowercased()] }
-		})
+		guard let mark = try? NSRegularExpression(pattern: #"(?<![\p{L}\p{N}_@./-])@("# + any + #")(?![\p{L}\p{N}_/-]|\.[\p{L}\p{N}])"#, options: .caseInsensitive) else { return [] }
+		// Code gives way to as many spaces, so every place stays where it was.
+		let words = NSMutableString(string: text)
+		for match in code.matches(in: text, range: NSRange(location: 0, length: words.length)) { words.replaceCharacters(in: match.range, with: String(repeating: " ", count: match.range.length)) }
+		return mark.matches(in: words as String, range: NSRange(location: 0, length: words.length)).compactMap { match in
+			names[words.substring(with: match.range(at: 1)).lowercased()].map { (match.range, $0) }
+		}
+	}
+
+	static func named(in text: String, _ people: [Addressee]) -> (people: [Addressee], tiny: Bool) {
+		let found = Set(all(in: text, people).map(\.person))
 		return (people.filter(found.contains), found.contains(.tiny))
 	}
 
-	// Who wrote the last thing someone said here, and the people it went to.
-	struct Said: Equatable { var from: String?; var to: [String] }
-
-	// Who the person would answer: whoever named them there, and the others it went to.
-	static func answering(_ said: Said?, me: String?, _ people: [Addressee]) -> [Addressee] {
-		guard let said, let me, said.from != me, said.to.contains(me) else { return [] }
-		return people.filter { $0.id == said.from || said.to.contains($0.id) }
+	// The people a sent message went to, as its text may name them.
+	static func recipients(_ to: [(id: String, name: String)]) -> [Addressee] {
+		to.map { Addressee(id: $0.id, name: $0.name, handle: $0.name.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? "") }
 	}
 
-	// Where a message goes. `chosen` is what the person picked, if they did.
-	static func route(_ text: String, _ people: [Addressee], replyTo: [Addressee] = [], chosen: Route.Choice? = nil) -> Route {
+	static func route(_ text: String, _ people: [Addressee]) -> Route {
 		let named = named(in: text, people)
-		let audience = named.people.isEmpty ? replyTo : named.people
-		let usual: Route.Choice = named.people.isEmpty ? (named.tiny || replyTo.isEmpty ? .tiny : .people) : named.tiny ? .both : .people
-		return Route(audience: audience, choice: audience.isEmpty ? .tiny : chosen ?? usual)
+		return Route(to: named.people, tiny: named.tiny || named.people.isEmpty)
 	}
 
 	private static let typed = try! NSRegularExpression(pattern: #"(?:^|[^\p{L}\p{N}_@./`-])@([\p{L}\p{N}_'’-]*(?: [\p{L}\p{N}_'’-]+)?)\z"#)

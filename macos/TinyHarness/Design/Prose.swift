@@ -12,6 +12,26 @@ import SwiftUI
 
 // ---- The text view ----
 
+// Rounds the block of color behind code or a name in a line, which the text system draws as a bare rectangle as tall as
+// the line.
+private final class ProseLayout: NSLayoutManager {
+	override func fillBackgroundRectArray(_ rectArray: UnsafePointer<CGRect>, count: Int, forCharacterRange charRange: NSRange, color: NativeColor) {
+		let behind = textStorage?.attribute(.backgroundColor, at: charRange.location, effectiveRange: nil) as? NativeColor
+		guard Prose.Tone.fills.contains(where: { $0 === behind }), color != Th.Native.selection else {
+			return super.fillBackgroundRectArray(rectArray, count: count, forCharacterRange: charRange, color: color)
+		}
+		color.setFill()
+		for index in 0 ..< count {
+			let box = rectArray[index].insetBy(dx: -2, dy: 2)
+			#if os(macOS)
+			NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4).fill()
+			#else
+			UIBezierPath(roundedRect: box, cornerRadius: 4).fill()
+			#endif
+		}
+	}
+}
+
 #if os(macOS)
 
 // Selectable text that takes the height its words need at the width it is given.
@@ -43,21 +63,6 @@ struct ProseText: NSViewRepresentable {
 		let used = nsView.used(in: limit)
 		let width = hugs || limit == .greatestFiniteMagnitude ? ceil(used.width) : limit
 		return CGSize(width: width, height: ceil(used.height))
-	}
-}
-
-// Rounds the block of color behind code in a line, which the text system draws as a bare rectangle as tall as the line.
-private final class ProseLayout: NSLayoutManager {
-	override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count: Int, forCharacterRange charRange: NSRange, color: NSColor) {
-		let behind = textStorage?.attribute(.backgroundColor, at: charRange.location, effectiveRange: nil) as? NSColor
-		guard Prose.Tone.fills.contains(where: { $0 === behind }), color != Th.Native.selection else {
-			return super.fillBackgroundRectArray(rectArray, count: count, forCharacterRange: charRange, color: color)
-		}
-		color.setFill()
-		for index in 0 ..< count {
-			let box = rectArray[index].insetBy(dx: -2, dy: 2)
-			NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4).fill()
-		}
 	}
 }
 
@@ -154,6 +159,8 @@ struct ProseText: UIViewRepresentable {
 
 final class ProseTextView: UITextView, UITextViewDelegate {
 	weak var app: AppModel?
+	// Nothing else holds on to the text's storage.
+	private var kept: NSTextStorage?
 
 	func textView(_ textView: UITextView, primaryActionFor item: UITextItem, defaultAction: UIAction) -> UIAction? {
 		guard case .link(let url) = item.content, app?.link(for: url) != nil else { return defaultAction }
@@ -162,7 +169,14 @@ final class ProseTextView: UITextView, UITextViewDelegate {
 
 	static func make() -> ProseTextView {
 		// TextKit 1, whose layout manager says exactly how much room the text used.
-		let view = ProseTextView(usingTextLayoutManager: false)
+		let storage = NSTextStorage()
+		let layout = ProseLayout()
+		let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+		container.widthTracksTextView = true
+		layout.addTextContainer(container)
+		storage.addLayoutManager(layout)
+		let view = ProseTextView(frame: .zero, textContainer: container)
+		view.kept = storage
 		view.isEditable = false
 		view.isSelectable = true
 		// The transcript scrolls, not this text.
@@ -252,10 +266,10 @@ enum Prose {
 		var underlined = false
 		static let reply = Tone()
 		static let quoted = Tone(ink: Th.Native.ink2)
-		// The person's message, and one agent's message to another.
+		// The person's message, and one from someone else or between agents.
 		static let sent = Tone(ink: Th.Native.white, fill: Th.Native.onBlue, link: Th.Native.white, underlined: true)
-		static let sentByAgent = Tone(fill: Th.Native.fillStrong, link: Th.Native.ink, underlined: true)
-		static let fills = [Th.Native.fill, Th.Native.onBlue, Th.Native.fillStrong]
+		static let plain = Tone(fill: Th.Native.fillStrong, link: Th.Native.ink, underlined: true)
+		static let fills = [Th.Native.fill, Th.Native.onBlue, Th.Native.fillStrong, Th.Native.blueSoft]
 	}
 
 	// A paragraph whose lines are `height` apart, with the letters centered in each line as CSS line-height sets them.
@@ -430,13 +444,33 @@ enum Prose {
 	}
 
 	private static var sent: [String: [Part]] = [:]
-	static func parts(ofMessage text: String, fromAgent: Bool) -> [Part] {
-		let key = (fromAgent ? "agent " : "person ") + text
+	static func parts(ofMessage text: String, tone: MessageView.Tone, people: [Addressee]) -> [Part] {
+		let key = "\(tone) \(people.map(\.name)) \(text)"
 		if let parts = sent[key] { return parts }
 		if sent.count > 400 { sent.removeAll() }
-		let parts = parts(MessageText.parse(text), tone: fromAgent ? .sentByAgent : .sent)
+		var parts = parts(MessageText.parse(text), tone: tone == .mine ? .sent : .plain)
+		if tone != .agent { parts = parts.map { marked($0, people, mine: tone == .mine) } }
 		sent[key] = parts
 		return parts
+	}
+
+	// Sets the names of `people` and Tiny apart, in words but not in code or a link.
+	private static func marked(_ part: Part, _ people: [Addressee], mine: Bool) -> Part {
+		switch part {
+		case .text(let text):
+			let found = Mentions.all(in: text.string, people)
+			if found.isEmpty { return part }
+			let out = NSMutableAttributedString(attributedString: text)
+			for (range, _) in found {
+				let set = text.attributes(at: range.location, effectiveRange: nil)
+				if set[.link] != nil || set[.backgroundColor] != nil { continue }
+				out.addAttributes([.font: Fonts.text(Th.text, .semibold), .backgroundColor: mine ? Th.Native.onBlue : Th.Native.blueSoft], range: range)
+				if !mine { out.addAttribute(.foregroundColor, value: Th.Native.blueMark, range: range) }
+			}
+			return .text(out)
+		case .quote(let inner): return .quote(inner.map { marked($0, people, mine: mine) })
+		default: return part
+		}
 	}
 }
 
@@ -456,13 +490,16 @@ struct MarkdownView: View {
 
 // What a person or another agent sent, as wide as its widest line or block. The bubble around it is the transcript's.
 struct MessageView: View {
+	enum Tone { case mine, theirs, agent }
 	let text: String
-	let fromAgent: Bool
+	let tone: Tone
+	// Those it may name.
+	let people: [Addressee]
 
 	var body: some View {
-		let parts = Prose.parts(ofMessage: text, fromAgent: fromAgent)
+		let parts = Prose.parts(ofMessage: text, tone: tone, people: people)
 		if parts.count == 1, case .text(let words) = parts[0] { ProseText(text: words, maxWidth: MessageStack.limit, hugs: true) }
-		else { MessageParts(parts: parts, ink: fromAgent ? Th.ink : Th.white, bleed: 7) }
+		else { MessageParts(parts: parts, ink: tone == .mine ? Th.white : Th.ink, bleed: 7) }
 	}
 }
 

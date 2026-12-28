@@ -3,6 +3,7 @@
 // numbers. A heading, a table, a backslash or __init__ is shown as typed. macos/Core/Message.swift is this file's twin,
 // with the same patterns; change them together.
 import { element, renderInline } from "./markdown.js";
+import { mentionsIn } from "./mentions.js";
 
 const FENCE = /^(\s*)(`{3,}|~{3,})(.*)$/;
 const LANG = /^\s*([\w+#.-]*)\s*$/;
@@ -178,8 +179,25 @@ function renderBlocks(parent, blocks) {
 	}
 }
 
-// Replaces the content of `parent` with the message.
-export function renderMessage(parent, text) {
+// Sets the names of `people` and Tiny apart, in words but not in code or a link.
+function markMentions(parent, people) {
+	for (const node of [...parent.childNodes]) {
+		if (node.nodeType === Node.ELEMENT_NODE && !node.matches("pre, code, a")) markMentions(node, people);
+		if (node.nodeType !== Node.TEXT_NODE) continue;
+		// From the end, so the places before stay right.
+		for (const { start, end } of mentionsIn(node.data, people).reverse()) {
+			node.splitText(end);
+			const words = node.splitText(start);
+			const name = element("span", words.data);
+			name.className = "mention";
+			words.replaceWith(name);
+		}
+	}
+}
+
+// Replaces the content of `parent` with the message. `people` are those it may name.
+export function renderMessage(parent, text, people) {
 	parent.replaceChildren();
 	renderBlocks(parent, parseMessage(text));
+	if (people) markMentions(parent, people);
 }
