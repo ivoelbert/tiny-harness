@@ -195,6 +195,11 @@ def usage(group=None):
     print(f'Invalid command or arguments. See {hint}.', file=sys.stderr)
     sys.exit(2)
 
+class Refused(ValueError):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
 def request(service, method, path, body=None, headers=None):
     conn = http.client.HTTPConnection(service + '.internal')
     conn.request(method, path, body, headers or {})
@@ -204,7 +209,7 @@ def request(service, method, path, body=None, headers=None):
         if response.headers.get_content_type() == 'application/json':
             problem = json.loads(message)
             message = problem.get('error') or message
-        raise ValueError(message or f'HTTP {response.status} {response.reason}')
+        raise Refused(response.status, message or f'HTTP {response.status} {response.reason}')
     return response
 
 def api(service, path='/', method='GET', body=None, **query):

@@ -70,6 +70,17 @@ def mac_command(args):
             result = json.load(request('mac', 'POST', '/run', archive(), {
                 'Content-Type': 'application/gzip', 'X-Mac-Command': base64.b64encode(data),
             }))
+            # The command runs on the Mac by itself, so a lost answer costs nothing and asking again is
+            # safe. Give up when the harness refuses, or after two minutes without an answer.
+            heard = time.monotonic()
+            while name := result.get('running'):
+                try:
+                    result = json.load(request('mac', 'GET', '/run/' + name))
+                    heard = time.monotonic()
+                except (OSError, http.client.HTTPException, ValueError) as e:
+                    if getattr(e, 'status', 500) < 500 or time.monotonic() - heard > 120:
+                        raise
+                    time.sleep(2)
             sys.stdout.write(result['stdout'])
             sys.stderr.write(result['stderr'])
             return result['exitCode']
