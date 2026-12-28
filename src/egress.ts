@@ -658,7 +658,8 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 		}
 
 		const text = await request.text();
-		if (text.length > 2 * MAX_THREAD_PROMPT_CHARS) return reply(413, { error: `A thread's prompt holds up to ${MAX_THREAD_PROMPT_CHARS} characters.` });
+		// A batch can hold any number of threads. parseThread checks the length of each prompt.
+		if (id !== "batch" && text.length > 2 * MAX_THREAD_PROMPT_CHARS) return reply(413, { error: `A thread's prompt holds up to ${MAX_THREAD_PROMPT_CHARS} characters.` });
 		let body: unknown;
 		try {
 			body = JSON.parse(text);
@@ -681,7 +682,7 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 			return { id, name: thread.name, state: started.failed ? "failed" : "running" };
 		};
 		if (id === "batch") {
-			if (!Array.isArray(body) || body.length < 1 || body.length > 6) return reply(400, { error: "Send an array of 1 to 6 threads." });
+			if (!Array.isArray(body) || body.length < 1) return reply(400, { error: "Send an array of one or more threads." });
 			const threads: NewThread[] = [];
 			for (const item of body) {
 				const thread = parseThread(item, base.preferences);

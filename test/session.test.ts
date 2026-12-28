@@ -4914,12 +4914,12 @@ test("a failed save retries the checkpoint, never the work or a continuation on 
 test("twenty concurrent threads wake a sleeping parent once, including failures, stops and a queued follow-up", async () => {
 	const { get, root, api, machine, finish, restart } = family();
 	await get(root).send(message("coordinate"), root);
-	const ids = [];
-	for (let i = 0; i < 4; i++) {
-		const group = Array.from({ length: 5 }, (_, j) => ({ name: `${i}/${j}`, prompt: "work" }));
-		const { threads } = await (await api(root, "batch", group)).json();
-		ids.push(...threads.map(t => t.id));
-	}
+	assert.equal((await api(root, "batch", [])).status, 400);
+	// One batch, whose prompts together are longer than any single request to a thread may be.
+	const group = Array.from({ length: 20 }, (_, i) => ({ name: `Part ${i}`, prompt: "work ".repeat(4_000) }));
+	const { threads } = await (await api(root, "batch", group)).json();
+	assert.ok(threads.every(t => t.state === "running"));
+	const ids = threads.map(t => t.id);
 	assert.equal(new Set(ids).size, 20);
 	await api(root, ids[0], { prompt: "follow-up" });
 	await api(root, "wake", { mode: "all" });
