@@ -127,17 +127,14 @@ class Phone {
 
 	async serve() {
 		await access("node_modules/serve-sim/package.json").catch(() => run("npm", ["install", "--no-save", "--ignore-scripts", "--no-audit", "--no-fund", tool]));
-		const server = spawn("node_modules/.bin/serve-sim", ["--no-preview", "--quiet", "--port", "3917", "--max-bitrate", "6", this.id], { stdio: ["ignore", "pipe", "inherit"] });
+		const server = spawn("node_modules/.bin/serve-sim", ["--no-preview", "--quiet", "--port", "3917", "--max-bitrate", "6", this.id], { stdio: ["ignore", "ignore", "inherit"] });
 		server.on("exit", () => fail("The simulator’s stream ended. Run tiny mac preview again."));
-		this.at = await new Promise((resolve, reject) => {
-			let text = "";
-			server.stdout.on("data", (data) => {
-				text += data;
-				const found = /"streamUrl":\s*"([^"]+)\/stream\.mjpeg"/.exec(text);
-				if (found) resolve(found[1]);
-			});
-			setTimeout(() => reject(new Error("The simulator’s stream didn’t start.\n" + text.slice(-500))), 40_000);
-		});
+		const at = "http://127.0.0.1:3917/helper/" + this.id;
+		for (let tries = 0; !await fetch(at + "/health").then((response) => response.ok, () => false); tries++) {
+			if (tries > 150) throw new Error("The simulator’s stream didn’t start.");
+			await wait(200);
+		}
+		this.at = at;
 		await this.control();
 	}
 
@@ -175,13 +172,12 @@ class Phone {
 
 	send(tag, data) { if (this.input?.readyState === 1) this.input.send(Buffer.concat([Buffer.from([tag]), Buffer.from(JSON.stringify(data))])); }
 
-	heard({ type, phase, x, y, x2, y2, edge, dx, dy, name, down, meta, ctrl, alt, shift, text, to }) {
+	heard({ type, phase, x, y, x2, y2, edge, dx, dy, name, down, meta, ctrl, alt, shift, text }) {
 		if (type === "touch") {
 			if (x2 === undefined) this.send(3, { type: phase, x, y, ...(edge ? { edge } : {}) });
 			else this.send(5, { type: phase, x1: x, y1: y, x2, y2 });
 		} else if (type === "scroll") this.send(11, { dx, dy, x, y });
 		else if (type === "home") this.send(4, { button: "home" });
-		else if (type === "rotate") this.send(7, { orientation: to });
 		else if (type === "text") this.write(text);
 		else if (type === "key") {
 			const found = keyFor(name);

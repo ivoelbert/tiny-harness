@@ -264,6 +264,8 @@ function key(event, isDown) {
 	// The key's own name can change while it is down, when Shift is let go first.
 	const name = isDown ? event.key : down.get(event.code) ?? event.key;
 	if (!NAMED.test(name) && [...name].length !== 1) return;
+	// Pasting brings the person's own clipboard along, as text.
+	if ((event.metaKey || event.ctrlKey) && name.toLowerCase() === "v") return;
 	event.preventDefault();
 	if (isDown) down.set(event.code, name);
 	else down.delete(event.code);
