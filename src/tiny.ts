@@ -108,7 +108,7 @@ tiny threads delete ID                   Delete a finished thread permanently
 Only archive or delete on explicit request. Archived threads are deleted after
 seven days.
 
-Start up to six independent threads in one batch. Check each result before
+Start any number of independent threads in one batch. Check each result before
 retrying. Give each a self-contained prompt. Optional model and effort default
 to the parent's for new threads and the thread's for follow-ups. Each has its
 own checkout. When only replies remain, use wake and end with a progress update.
