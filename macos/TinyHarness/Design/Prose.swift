@@ -42,6 +42,8 @@ struct ProseText: NSViewRepresentable {
 	var maxWidth: CGFloat = .infinity
 	// Takes only the width its longest line needs, rather than all it is offered.
 	var hugs = false
+	// For the iPhone. Here the corners behind code and names are always round.
+	var rounds = false
 
 	func makeNSView(context: Context) -> ProseTextView {
 		let view = ProseTextView.make()
@@ -136,9 +138,11 @@ struct ProseText: UIViewRepresentable {
 	var maxWidth: CGFloat = .infinity
 	// Takes only the width its longest line needs, rather than all it is offered.
 	var hugs = false
+	// Whether what stands behind code and names has round corners.
+	var rounds = false
 
 	func makeUIView(context: Context) -> ProseTextView {
-		let view = ProseTextView.make()
+		let view = ProseTextView.make(rounds: rounds)
 		view.app = app
 		view.textStorage.setAttributedString(text)
 		return view
@@ -167,16 +171,9 @@ final class ProseTextView: UITextView, UITextViewDelegate {
 		return UIAction { [weak self] _ in self?.app?.openLink(url) }
 	}
 
-	static func make() -> ProseTextView {
-		// TextKit 1, whose layout manager says exactly how much room the text used.
-		let storage = NSTextStorage()
-		let layout = ProseLayout()
-		let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
-		container.widthTracksTextView = true
-		layout.addTextContainer(container)
-		storage.addLayoutManager(layout)
-		let view = ProseTextView(frame: .zero, textContainer: container)
-		view.kept = storage
+	// TextKit 1, whose layout manager says exactly how much room the text used.
+	static func make(rounds: Bool) -> ProseTextView {
+		let view = rounds ? rounding() : ProseTextView(usingTextLayoutManager: false)
 		view.isEditable = false
 		view.isSelectable = true
 		// The transcript scrolls, not this text.
@@ -191,6 +188,20 @@ final class ProseTextView: UITextView, UITextViewDelegate {
 		view.linkTextAttributes = [:]
 		view.setContentHuggingPriority(.defaultLow, for: .horizontal)
 		view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+		return view
+	}
+
+	// Only for a message, which is short and stays as it is. In a long reply being written, a text view with a layout
+	// manager of its own missed 43% of the frames, and the system's 7% (macos/check.sh perf phone).
+	private static func rounding() -> ProseTextView {
+		let storage = NSTextStorage()
+		let layout = ProseLayout()
+		let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+		container.widthTracksTextView = true
+		layout.addTextContainer(container)
+		storage.addLayoutManager(layout)
+		let view = ProseTextView(frame: .zero, textContainer: container)
+		view.kept = storage
 		return view
 	}
 
@@ -498,7 +509,7 @@ struct MessageView: View {
 
 	var body: some View {
 		let parts = Prose.parts(ofMessage: text, tone: tone, people: people)
-		if parts.count == 1, case .text(let words) = parts[0] { ProseText(text: words, maxWidth: MessageStack.limit, hugs: true) }
+		if parts.count == 1, case .text(let words) = parts[0] { ProseText(text: words, maxWidth: MessageStack.limit, hugs: true, rounds: true) }
 		else { MessageParts(parts: parts, ink: tone == .mine ? Th.white : Th.ink, bleed: 7) }
 	}
 }
@@ -513,7 +524,7 @@ private struct MessageParts: View {
 		MessageStack {
 			ForEach(parts.indices, id: \.self) { index in
 				switch parts[index] {
-				case .text(let text): ProseText(text: text, maxWidth: MessageStack.limit, hugs: true)
+				case .text(let text): ProseText(text: text, maxWidth: MessageStack.limit, hugs: true, rounds: true)
 				case .code(let lang, let text):
 					CodeBlock(lang: lang, text: text, corner: 10)
 						.padding(.horizontal, -bleed)
