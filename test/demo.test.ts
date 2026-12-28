@@ -16,6 +16,7 @@ test("the web demo serves the saved sessions to each person, and its agent answe
 	assert.match(await (await fetch(people.Nobody)).text(), /<!doctype html>/i);
 	assert.equal((await fetch(people.Nobody + "/api/me")).status, 401);
 	assert.ok((await get("Ada", "/api/sessions?runs=1")).length > 10);
+	assert.equal((await get("Ada", "/api/mcp")).find((server: { name: string }) => server.name === "github").oauth.signedIn, true);
 	assert.deepEqual((await get("Max", "/api/sessions?shared=1")).map((row: { id: string }) => row.id), ["s-changelog"]);
 	assert.equal((await get("Jin", "/api/me")).invitations.length, 1);
 

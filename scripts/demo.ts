@@ -173,6 +173,7 @@ env.CLAUDE.getByName(jin.id).disconnect();
 
 const registry = env.REGISTRY.getByName(ada.id);
 const sql = registry.ctx.storage.sql;
+sql.exec("INSERT INTO mcp_servers (name, url, sealed, header_names) VALUES ('github', 'https://api.githubcopilot.com/mcp/', ?, '[]')", await seal(env.MCP_KEY, "github", "{}"));
 sql.exec("INSERT INTO mcp_oauth (name, sealed) VALUES ('github', ?)", await seal(env.MCP_KEY, "oauth:github", JSON.stringify({ clients: {}, tokens: { issuer: "https://github.com", access_token: "demo", token_type: "bearer" } })));
 for (const project of fixture("projects.json")) sql.exec("INSERT INTO projects VALUES (?, ?)", project.id, JSON.stringify(project));
 for (const { id, settings, proposal } of fixture("schedules.json")) {
