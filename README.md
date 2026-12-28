@@ -311,9 +311,26 @@ You need a Cloudflare account on the Workers Paid plan, Docker running locally, 
 
 ```sh
 npm install
-echo "MCP_KEY=$(openssl rand -hex 32)" > .env.secrets
+cat > .env.secrets <<EOF
+MCP_KEY=$(openssl rand -hex 32)
+OPERATOR_KEY=$(openssl rand -hex 32)
+EOF
 npx wrangler deploy --secrets-file .env.secrets
 ```
+
+Create these keys only once. `MCP_KEY` encrypts saved connections and secrets, so replacing it makes them unreadable. `OPERATOR_KEY` opens the [operator API](#operator-api), which can read every session. Git ignores `.env.secrets`. Keep a copy of both keys somewhere safe, such as a password manager. To add an operator key to an existing deployment, run `npx wrangler secret put OPERATOR_KEY`.
+
+Sign-in is invite-only, so set the owner next, with the email address they verify with Google or GitHub:
+
+```sh
+. ./.env.secrets
+curl https://<your address>/ops/access/owner \
+  -H "Authorization: Bearer $OPERATOR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"email":"ana@example.com"}'
+```
+
+It answers `{"configured":true}`. A 404 means the key is missing or wrong.
 
 Then offer at least one way to sign in. Each runs once per deployment and asks for an OAuth app you register with the provider:
 
@@ -322,7 +339,7 @@ npm run sign-in google   # redirect URI: <your address>/auth/google/callback
 npm run sign-in github   # callback URL: <your address>/auth/github/callback
 ```
 
-**Sign-in is invite-only on web, Mac and iPhone.** On a new installation, set the owner with an operator-authenticated `POST /ops/access/owner` and a body such as `{"email":"ana@example.com"}`. Keep `OPERATOR_KEY` with the operator. Only the verified owner and individually invited addresses can sign in. The same endpoint can recover ownership. A previous owner retains ordinary access only if invited separately.
+**Sign-in is invite-only on web, Mac and iPhone.** Only the verified owner and individually invited addresses can sign in. To recover or transfer ownership, send the owner request above again with the new address. A previous owner retains ordinary access only if invited separately.
 
 **The owner manages access in Account → Invitations.** To invite someone straight into a project, use [People](#share-a-project-with-your-team) instead. Enter the email address the person verifies with Google or GitHub and choose **Invite**. Choose **Copy Link** to share the app. The app sends no email. Cancel unused invitations or revoke access to stop work and sign the person out everywhere. **Past access** lists previous revocations for reinviting. If a shutdown fails, choose **Retry**. The Worker also retries every 30 minutes.
 
@@ -344,6 +361,8 @@ GitHub signs in only apps that were registered with it, so the GitHub button say
 The button works a few seconds later. The harness asks GitHub for the scopes `gh` itself asks for, `repo`, `read:org` and `gist`, and for `workflow`, without which GitHub refuses a push that changes `.github/workflows/`. A session allowed to use GitHub can therefore change a repository's workflows, which run with its Actions secrets. Someone who connected before a scope was added gets it by pressing Disconnect, then Connect. `npm run oauth-app github remove` deletes the app's secrets again.
 
 ### Slack, once per deployment
+
+Slack has two separate apps, and you can set up either or both. The one below lets a session use Slack as the person who connected it. To mention `@Tiny` in Slack channels, run `npm run slack` and follow [Enable Tiny once per deployment](docs/slack.md#enable-tiny-once-per-deployment).
 
 Slack's MCP server also signs in only apps registered with it, and only apps that stay inside one Slack workspace. Run `npm run oauth-app slack`: it asks for your harness's address and prints a link that creates the app with everything filled in, which are the callback URL, MCP access, and the user scopes Slack's tools need. Pick the workspace, create the app, and enter its client ID and secret from Basic Information. They are stored as `OAUTH_SLACK_CLIENT_ID` and `OAUTH_SLACK_CLIENT_SECRET`, apart from the Slack Channels bot's own. People of that workspace can then connect Slack. Until the deployment has the app, Slack is not offered.
 
@@ -411,7 +430,7 @@ To show Mac runtime and compute unit minutes in Spending, set the optional [`NAM
 
 ## API
 
-Every `/api` route needs the sign-in cookie, and requests that change something need the page's own `Origin`.
+Every `/api` route needs a sign-in: the cookie on the web, or `Authorization: Bearer` with the token the [Mac and iPhone apps](#mac-app) keep. Requests that change something are refused if their `Origin` is another site.
 
 For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/oauth/finish`. Without it, these routes manage account connections. GitHub always belongs to the account.
 
@@ -425,7 +444,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `GET /api/invitations`, `POST /api/invitations` | Owner only. Read the directory or send `invite`, `revoke` or `retry` as the action with the email and current revision. |
 | `GET /api/billing/namespace` | Owner only. Read Mac usage for the current month. |
 | `GET /api/billing/cloudflare` | Owner only. Returns the Cloudflare cycle, reported charges, shared limit and pause reason. |
-| `PUT /api/billing/cloudflare` | Administrator only. Send `{"limitCents":0}` to pause, a positive integer in USD cents to set the shared limit, or `{"limitCents":null}` to remove it. Returns the updated billing view. |
+| `PUT /api/billing/cloudflare` | Owner only. Send `{"limitCents":0}` to pause, a positive integer in USD cents to set the shared limit, or `{"limitCents":null}` to remove it. Returns the updated billing view. |
 | `POST /api/claude/start` | Start Claude Code and return its sign-in link and attempt ID, or the connected plan |
 | `GET /api/claude/terminal/<id>/ws` | Upgrade to the owner’s temporary ttyd connection for one paste. Requires a matching origin |
 | `POST /api/claude/status` | Check this attempt and save the home after successful CLI sign-in |
@@ -438,9 +457,10 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `GET /api/projects/<id>/icon?v=<icon>` | The icon someone uploaded, for people in the project. A project with one has an `icon`, which changes with the picture, so an answer with `v` can be kept for good |
 | `PATCH /api/projects/<id>` | Choose your own `defaultModel` for the project, or `null` for the last used |
 | `POST /api/projects/<id>/members`, `PUT /api/projects/<id>/members/<member>`, `DELETE /api/projects/<id>/members/<member>` | Admins only: invite someone by `email` with a `role`, which is `developer` unless given, change a member’s `role`, or remove a member by ID. A member can delete their own ID to leave |
-| `DELETE /api/projects/<id>/invites/<invite>` | Owner only: take back an invitation |
+| `DELETE /api/projects/<id>/invites/<invite>` | Admins only: take back an invitation |
 | `GET /api/projects/<id>/secrets`, `POST /api/projects/<id>/secrets` | List names and versions, save or delete a secret, or answer a request with `action: "ephemeral"` or `"dismiss"`. Supply the version you saw, or `null` to create. |
 | `GET /api/projects/<id>/tools`, `DELETE /api/projects/<id>/tools/<tool>` | List the project’s tools with their scripts and a `state` of `ready`, `preparing` or `failed`, or remove one (admins only). Projects themselves name only each tool’s `name` and `version` |
+| `POST /api/dictation` | Transcribe up to two minutes of speech and return its `text`. The body is mono, signed 16-bit little-endian PCM at 16 kHz, sent as `audio/pcm`. Needs a connected plan |
 | `GET /api/repositories?page=1` | List your GitHub repositories. Add `&q=<name>` to search public repositories instead |
 | `GET /api/sessions`, `POST /api/sessions` | List sessions, or create one with an optional `projectId`. Supply `connections` to choose a subset of the project's services. The list leaves out the sessions of scheduled runs unless you add `?runs=1`. `?shared=1` lists coworkers’ shared sessions instead, each with its `owner`. A session where someone named the person asking has `mention`, with `by` and `at`, until they read it |
 | `GET /api/sessions/<id>`, `DELETE /api/sessions/<id>` | A session's state; delete it with its container |
@@ -450,6 +470,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `POST /api/sessions/<id>/messages` | Start a turn: `{"text", "model", "effort"}`. Choose a `models[].value` and one of the `efforts` listed for the session’s provider in `/api/me`. Optional `images` holds up to four `{data, preview}` pairs of base64 JPEGs (up to 750,000 and 18,000 bytes before encoding). With images, `text` can be `""`. An optional `timezone`, such as `Europe/Berlin`, is the one a schedule proposed in this session is set in. `mentions` lists the IDs of people in the project the message names. An admin can also name someone by the ID of an invitation in `invites`, and the session is unread for them once they join. A member’s `invite` is the ID they joined with |
 | `POST /api/sessions/<id>/messages` to people only | Send `{"text", "mentions", "chat": true}` with a fresh UUID in `followupId`. No turn starts, and the transcript gets `harness.chat`. Send the same text and `followupId` again without `chat` to hand it to the agent. Naming someone in a session that isn’t shared answers 409 with the code `private` |
 | `POST /api/sessions/<id>/messages` while busy | Include `queue: true` and a fresh UUID in `followupId` to send into the running turn. Render `harness.followup` and any subsequent `harness.user` with that ID as one message. Without the UUID, `queue: true` requests a separate turn |
+| `POST /api/sessions/<id>/fork` | Copy the conversation and files as they were at a reply into a new session: `{"turn"}`, the number of a completed turn. Forking a coworker’s shared session also accepts `model` and `effort`, and runs on your own plan. Answers 409 when that reply can’t be restored |
 | `DELETE /api/sessions/<id>/queue/<message>` | Remove a queued message by its `harness.queued` event's `id` |
 | `POST /api/sessions/<id>/stop` | Stop the running turn or wait and cancel pending messages |
 | `POST /api/sessions/<id>/connection` | Answer a pending connection card with its `request` and `action` of `use` or `dismiss`. The server checks connection status and scope before granting access |
@@ -472,6 +493,10 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `PUT /api/mcp/<name>`, `DELETE /api/mcp/<key>` | Add a server of your own under any name, such as `GlideOS` (`{"url", "headers", "tools"}`), which the agent calls by a key made from it (`glideos`); remove one by its key |
 | `PUT /api/mcp/github?project=<id>` | Choose with `{"use": true}` or `{"use": false}` whether new sessions in the project can use your GitHub |
 | `POST /api/mcp/<name>/signin`, `POST /api/mcp/<name>/signout` | Connect a server with OAuth (answers `{"url"}` for the browser to visit); forget its tokens |
+| `GET /api/slack?project=<id>` | Whether the deployment has the Tiny bot (`ready`), and the Slack `workspaces` you connected |
+| `POST /api/slack/install`, `DELETE /api/slack/install` | Connect a workspace from a `project` (answers `{"url"}` for the browser to visit), or disconnect your account from a `team` |
+| `GET /api/slack/callback`, `POST /api/slack/finish` | Finish connecting a workspace: Slack sends the browser to the first, and the apps send the second the `query` Slack returned |
+| `GET /api/slack/channels?team=<id>`, `PUT /api/slack/channels`, `DELETE /api/slack/channels` | List a workspace’s channels, a page at a time with `cursor`, or add or remove one with `{"project", "team", "channel"}`. Changing them takes a project admin |
 | `POST /api/oauth/finish` | Finish a sign-in with the query string the provider sent back: `{"query"}`. The page at `/oauth/callback` calls it |
 
 A public artifact needs no sign-in either: `GET /pub/<token>` is its latest page and `/pub/<token>.jpg` its picture.
@@ -480,7 +505,19 @@ A public artifact needs no sign-in either: `GET /pub/<token>` is its latest page
 
 ### Operator API
 
-Whoever runs the harness reads any session under `/ops`, with `Authorization: Bearer <OPERATOR_KEY>`, a Worker secret. Without the secret, or with another key, `/ops` answers 404. It lists sessions, shows one session's state and stored log, and runs a command in its machine; AGENTS.md lists the routes. An operator with root access can read project secrets from running processes or files. Each request is logged.
+Whoever runs the harness can read any session and manage access under `/ops`, with `Authorization: Bearer <OPERATOR_KEY>`, a Worker secret from [Set up](#set-up). Without the secret, or with another key, `/ops` answers 404. An operator with root access can read project secrets from running processes or files. Each request is logged.
+
+| Route | What it does |
+|---|---|
+| `GET /ops/sessions` | Every account’s sessions, the most recently used first |
+| `GET /ops/sessions/<id>` | One session’s account, state, machine and recent problems |
+| `GET /ops/sessions/<id>/events?after=<seq>&limit=<n>` | Its stored log, up to 1000 events per request |
+| `POST /ops/sessions/<id>/shell` | Run a command as root in its machine: `{"command", "timeoutMs"}`, for at most ten minutes |
+| `POST /ops/access/owner` | Set or recover the deployment’s owner: `{"email"}` |
+| `POST /ops/access` | Check every account’s access now and retry outstanding shutdowns |
+| `POST /ops/accounts/preview`, `POST /ops/accounts/delete` | Preview and permanently delete an account. Use the [deletion procedure](docs/account-deletion.md) rather than calling these directly |
+| `GET /ops/snapshot-cleanup` | The [latest snapshot cleanup](docs/snapshot-cleanup.md) and its status |
+| `POST /ops/codex` | Check the deployed Codex runner with scripted replies (see [Develop](#develop)) |
 
 ## Mac app
 
