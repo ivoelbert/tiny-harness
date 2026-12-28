@@ -46,6 +46,7 @@ enum Launch {
 		case "preferences": app.showSettings()
 		case "settings": app.sheet = .settings
 		case "mac": if app.me?.mac == true, app.shown == "s-flaky" { app.sheet = .mac }
+		case "preview": app.sheet = .preview
 		case "connections": app.sheet = .connections(nil)
 		case "invitations": if app.me?.admin == true { app.showSettings(.invitations) }
 		case "billing": if app.me?.billing == true { app.showSettings(.billing) }

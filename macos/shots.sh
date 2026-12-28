@@ -25,6 +25,9 @@ typeset -A states=(
 	session "TH_DEMO_OPEN=s-flaky"
 	mac "TH_DEMO_STATE=mac TH_DEMO_OPEN=s-flaky"
 	mac-sheet "TH_DEMO_STATE=mac TH_DEMO_OPEN=s-flaky TH_DEMO_SHEET=mac"
+	preview-phone "TH_DEMO_STATE=preview-phone TH_DEMO_OPEN=s-flaky"
+	preview-mac "TH_DEMO_STATE=preview-mac TH_DEMO_OPEN=s-flaky"
+	preview-sheet "TH_DEMO_STATE=preview-mac TH_DEMO_OPEN=s-flaky TH_DEMO_SHEET=preview"
 	mac-project "TH_DEMO_STATE=mac TH_DEMO_PLACE=project TH_DEMO_SHEET=project"
 	connect "TH_DEMO_STATE=connect TH_DEMO_OPEN=s-connect"
 	mac-request "TH_DEMO_STATE=mac-request TH_DEMO_OPEN=s-mac"
@@ -92,7 +95,7 @@ typeset -A states=(
 	newschedule "TH_DEMO_SHEET=new-schedule"
 	newproject "TH_DEMO_SHEET=new-project"
 )
-order=(signin plans claude gemini codex chatgpt reconnect connected empty home ephemeral archived marks session mac mac-sheet mac-project mac-request mac-enabled mac-dismissed long steps working schedules schedule-deletion schedules-deletion schedule-sheet-deletion projects artifacts artifacts-empty artifacts-failed artifact artifact-long artifact-theirs artifact-gone artifact-card project team mention answered told team-project team-schedules team-schedule team-connections invited join joined joined-later joined-connections people developer-people developer-project developer-secrets developer-picker secrets secrets-empty new-secret secret-request tool-card tools tools-empty tools-project developer-tools channels picker slack-empty slack-disabled connections invitations billing namespace-failed pending failed preferences settings newschedule newproject)
+order=(signin plans claude gemini codex chatgpt reconnect connected empty home ephemeral archived marks session mac mac-sheet preview-phone preview-mac preview-sheet mac-project mac-request mac-enabled mac-dismissed long steps working schedules schedule-deletion schedules-deletion schedule-sheet-deletion projects artifacts artifacts-empty artifacts-failed artifact artifact-long artifact-theirs artifact-gone artifact-card project team mention answered told team-project team-schedules team-schedule team-connections invited join joined joined-later joined-connections people developer-people developer-project developer-secrets developer-picker secrets secrets-empty new-secret secret-request tool-card tools tools-empty tools-project developer-tools channels picker slack-empty slack-disabled connections invitations billing namespace-failed pending failed preferences settings newschedule newproject)
 app=$1
 [[ $app == phone || $app == mac ]] || { echo "usage: macos/shots.sh phone|mac [state ...], where a state is one of: $order"; exit 1; }
 shift

@@ -19,6 +19,7 @@ import { projectHooks, projectOf, showProjects, renderProjects, openPage, onPage
 import { peopleHooks } from "./people.js";
 import { artifactHooks, artifactPath, artifactsPath, closeArtifact, openArtifact, openArtifacts, openTitle } from "./artifacts.js";
 import { scheduleHooks, setSchedules, openCalendar, calendarPath, muteMark, originMark, workMark, personMark, originText, runTime, timezone, refreshScheduleModels } from "./schedules.js";
+import { setPreview, leavePreview } from "./live.js";
 import { runsMacApp } from "./mac-app.js";
 import { hooks, blankSession, show, mount, readingPosition, loader, pictureButton, showUserMessage, setRunning, paintRunning, setLive, setStatus, updateAct, stopTimer } from "./transcript.js";
 
@@ -80,13 +81,20 @@ async function follow(session) {
 					// Replay can describe an old Mac, even on reconnect. Only the snapshot and later events count.
 					if (event.type === "harness.mac") {
 						if (caughtUp) setMac(event.state);
+						if (caughtUp && event.state === "stopped") setPreview();
 						continue;
 					}
 					if (event.type === "harness.caught_up") {
 						caughtUp = true;
 						setMac(event.mac);
 					}
+					if (event.type === "harness.preview_ended") {
+						if (caughtUp) setPreview();
+						continue;
+					}
 					show(event, caughtUp);
+					if (event.type === "harness.caught_up") setPreview(event.preview);
+					else if (caughtUp && event.type === "harness.preview") setPreview(event);
 				}
 			}
 		} catch {
@@ -117,6 +125,7 @@ function showSignIn(reason = "") {
 	$("startup").hidden = true;
 	voice.cancel();
 	setMac();
+	leavePreview();
 	state.current.stream?.abort();
 	state.current = blankSession(null);
 	opened.clear();
@@ -532,6 +541,7 @@ openMac.onclick = () => {
 	renderDesktop();
 };
 desktop.onclose = renderDesktop;
+$("preview-desktop").onclick = () => openMac.click();
 stopMac.onclick = async () => {
 	const session = state.current;
 	if (!await confirmAction({ title: "Stop this Mac?", text: "The Mac and any changes saved only on it will be lost.", ok: "Stop Mac" })) return;
@@ -1031,6 +1041,7 @@ async function copyLink(id) {
 function openSession(id, { history: how = "replace", projectId = null, carryDraft = false } = {}) {
 	voice.cancel();
 	setMac();
+	leavePreview();
 	keepPlace();
 	setView("session");
 	const previous = state.current;

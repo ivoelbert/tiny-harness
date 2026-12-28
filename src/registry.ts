@@ -1188,6 +1188,9 @@ export class Registry extends DurableObject<Env> {
 		return row && { ...JSON.parse(row.preferences ?? "{}"), archived: row.delete_at !== null };
 	}
 
+	// Where the person uses the harness.
+	address() { return this.ctx.storage.kv.get<string>("origin"); }
+
 	// Records a message the person sent, and says whether the session still needs a name. A run the person writes
 	// in becomes one of the project's sessions. `timezone` is where they are, for schedules the agent proposes.
 	// `origin` is the address they use the harness at, for links the agent gives them.

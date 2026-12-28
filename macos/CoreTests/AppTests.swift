@@ -1685,10 +1685,41 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(session.items, history)
 	}
 
+	func testAPreviewStandsBesideTheConversationUntilItIsClosedOrEnds() async {
+		let app = await TestApp.make(["mac"])
+		let session = await opened("s-flaky", in: app)
+		func show(_ id: String) { session.apply(["type": "harness.preview", "preview": id, "kind": "phone", "name": "iPhone 17 Pro"]) }
+		app.previewsBeside = true
+		show("one")
+		XCTAssertEqual(session.items.last?.preview?.id, "one")
+		XCTAssertEqual(session.previewBeside?.id, "one")
+		session.togglePreview()
+		XCTAssertNil(session.previewBeside)
+		show("two")
+		XCTAssertNil(session.previewBeside, "A closed preview does not come back by itself")
+		session.togglePreview()
+		XCTAssertEqual(session.previewBeside?.id, "two")
+		session.apply(["type": "harness.preview_ended", "preview": "two"])
+		XCTAssertNil(session.preview)
+		XCTAssertNil(session.previewBeside)
+		show("three")
+		session.apply(["type": "harness.mac", "state": "stopped"])
+		XCTAssertNil(session.preview)
+		session.apply(["type": "harness.caught_up", "mac": "ready", "preview": ["preview": "four", "kind": "mac", "name": "Notes"]])
+		XCTAssertEqual(session.preview?.kind, .mac)
+		// Without room it is a sheet, which only the person opens.
+		app.previewsBeside = false
+		XCTAssertNil(session.previewBeside)
+		XCTAssertNil(app.sheet)
+		session.togglePreview()
+		XCTAssertEqual(app.sheet, .preview)
+	}
+
 	func testMacViewerKeepsTheSignInInAHostOnlyCookieAndNavigationOnOrigin() async throws {
 		let api = API(base: URL(string: "https://example.com:8443")!, token: "demo")
 		let viewer = try XCTUnwrap(MacViewer(api: api, session: "s-flaky"))
 		XCTAssertEqual(viewer.url.absoluteString, "https://example.com:8443/mac.html#s-flaky")
+		XCTAssertEqual(MacViewer(api: api, session: "s-flaky", page: "preview")?.url.absoluteString, "https://example.com:8443/preview.html#s-flaky")
 		XCTAssertEqual(viewer.cookie.name, "__Host-th-session")
 		XCTAssertEqual(viewer.cookie.domain, "example.com")
 		XCTAssertEqual(viewer.cookie.path, "/")

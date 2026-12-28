@@ -51,7 +51,15 @@ struct SessionPlace: View {
 		.navigationTitle(page?.name ?? (session.id == nil ? "New Session" : Words.title(row?.title)))
 		// A thread is read under its session, and a session under its project.
 		.navigationSubtitle(page.map { $0.archived ? "Archived project" : "Project" } ?? parent.map { Words.title($0.title) } ?? project?.name ?? "")
+		.previewBeside(session)
 		.toolbar {
+			if let preview = session.preview {
+				ToolbarItem(placement: .primaryAction) {
+					Button("Preview", systemImage: preview.symbol) { session.togglePreview() }
+						.help(session.previewBeside == nil ? "Show preview" : "Close preview")
+						.accessibilityIdentifier("session-preview")
+				}
+			}
 			if let mac = session.mac {
 				ToolbarItem(placement: .primaryAction) {
 					Button("Mac", systemImage: "desktopcomputer") { app.sheet = .mac }
@@ -88,6 +96,24 @@ struct SessionPlace: View {
 				}
 			}
 		}
+	}
+}
+
+private extension View {
+	// The Mac's inspector, which the person can make wider. An iPhone shows the preview as a sheet instead.
+	@ViewBuilder func previewBeside(_ session: SessionModel) -> some View {
+		#if os(macOS)
+		inspector(isPresented: Binding { session.previewBeside != nil } set: { if !$0, session.previewBeside != nil { session.previewClosed = true } }) {
+			if let preview = session.previewBeside {
+				// It opens again as narrow as it may be, so that is the width it should have.
+				let width: CGFloat = preview.kind == .mac ? 460 : 360
+				PreviewView(session: session).id(preview.id)
+					.inspectorColumnWidth(min: width, ideal: width, max: 1100)
+			}
+		}
+		#else
+		self
+		#endif
 	}
 }
 

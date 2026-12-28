@@ -11,7 +11,7 @@ import { INSTALL_TINY, TINY } from "../src/tiny.ts";
 import { INSTALL_TOOL, LIST_INSTALLED } from "../src/tools.ts";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { storage } from "../scripts/worker.ts";
+import { storage, webSockets } from "../scripts/worker.ts";
 import { within } from "../src/process.ts";
 import { sha256 } from "../src/signin.ts";
 import { CodexTranscript } from "../src/codex.ts";
@@ -600,6 +600,50 @@ test("Mac startup is lazy, the checkout precedes every command, and the desktop 
 	assert.deepEqual(f.events(f.id).filter(e => e.type === "harness.mac").map(e => e.state), ["starting", "ready", "stopped"]);
 });
 
+test("a preview comes from the Mac that holds its key, and only the session's owner sees and uses it", async t => {
+	const f = await macSession(t);
+	f.registryStore.kv.put("origin", "https://h.example");
+	const Socket = webSockets(t);
+	const tiny = (method, body?) => f.machine(f.id).mac.fetch(new Request("http://mac.internal/preview", { method, body }));
+	const mac = (key, id = f.id) => worker.fetch(new Request(`https://h.example/preview/${id}`, { headers: { upgrade: "websocket", authorization: `Bearer ${key}` } }), f.env, {});
+	const watch = (origin = "https://h.example") => f.api("/preview", "GET", { upgrade: "websocket", origin });
+	assert.equal((await tiny("POST", "{}")).status, 409);
+	await f.run();
+	assert.equal((await tiny("POST", '{"app":""}')).status, 400);
+	assert.equal((await tiny("GET")).status, 409);
+	assert.equal((await watch()).status, 409);
+
+	const asked = tiny("POST", '{"app":"Notes"}');
+	while (!f.store(f.id).get("mac").preview) await new Promise(setImmediate);
+	const { key } = f.store(f.id).get("mac").preview;
+	const { url, tool, ...config } = JSON.parse(f.commands.find(command => command[2].includes("bridge.mjs")).at(4));
+	assert.deepEqual([url, config], [`wss://h.example/preview/${f.id}`, { kind: "mac", app: "Notes", key }]);
+	assert.equal((await mac("wrong")).status, 403);
+	assert.equal((await mac("wrong", f.root)).status, 403);
+	assert.equal((await watch("https://elsewhere.example")).status, 403);
+	const source = (await mac(key)).webSocket;
+	assert.equal(f.events(f.id).some(event => event.type === "harness.preview"), false);
+	source.receive('{"state":"ready","kind":"mac","name":"Notes"}');
+	assert.deepEqual(await (await asked).json(), { state: "live", name: "Notes" });
+	const shown = f.events(f.id).at(-1);
+	assert.deepEqual([shown.type, shown.kind, shown.name], ["harness.preview", "mac", "Notes"]);
+	assert.ok(!JSON.stringify(f.events(f.id)).includes(key));
+
+	const viewer = (await watch()).webSocket;
+	assert.ok(viewer instanceof Socket);
+	assert.deepEqual(viewer.sent, ['{"state":"ready","kind":"mac","name":"Notes"}']);
+	viewer.receive('{"type":"home"}');
+	assert.equal(source.sent.at(-1), '{"type":"home"}');
+	source.receive('{"state":"failed","message":"It quit."}');
+	assert.deepEqual(f.events(f.id).at(-1), { type: "harness.preview_ended", preview: shown.preview });
+	assert.equal(await (await tiny("GET")).text(), "It quit.");
+
+	await f.get(f.id).stopMac();
+	assert.ok(source.closed && viewer.closed);
+	assert.equal((await mac(key)).status, 403);
+	assert.equal((await tiny("GET")).status, 409);
+});
+
 test("a long Mac command survives a lost answer and a deploy, and nothing replaces its files meanwhile", async t => {
 	let answer = () => new Response(null, { status: 524 });
 	const f = await macSession(t, { respond: (op, data) => op === "RunCommandSync" && isMacWait(data) ? answer() : undefined });
@@ -729,26 +773,7 @@ test("two invited accounts sync files, fetch artifacts and control independent M
 	const machines = new Map(), sockets = new Map();
 	// Only the runtime upgrade and Namespace are synthetic. Use the real account,
 	// registry, session, egress and shared spending objects on both sides.
-	class Socket extends EventTarget {
-		sent = [];
-		closed = false;
-		accept() {}
-		send(data) { this.sent.push(data); }
-		receive(data) { this.dispatchEvent(new MessageEvent("message", { data })); }
-		close() { this.closed = true; this.dispatchEvent(new Event("close")); }
-	}
-	const original = Response;
-	t.after(() => { globalThis.Response = original; delete globalThis.WebSocketPair; });
-	globalThis.Response = class extends original {
-		constructor(body, init) {
-			super(body, init?.status === 101 ? {} : init);
-			if (init?.status === 101) Object.defineProperties(this, { status: { value: 101 }, webSocket: { value: init.webSocket } });
-		}
-	};
-	globalThis.WebSocketPair = class {
-		0 = new Socket();
-		1 = this[0];
-	};
+	const Socket = webSockets(t);
 	let failDestroy = false;
 	const opening = Promise.withResolvers(), release = Promise.withResolvers();
 	let delaySocket = false;

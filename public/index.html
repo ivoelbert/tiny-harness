@@ -37,6 +37,8 @@
 	<symbol id="i-restore" viewBox="0 0 24 24"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10h-3"/></symbol>
 	<symbol id="i-terminal" viewBox="0 0 24 24"><path d="m5 7 5 5-5 5M12.5 17.5H19"/></symbol>
 	<symbol id="i-chart" viewBox="0 0 24 24"><path d="M5 19v-6m7 6V5m7 14V9"/></symbol>
+	<symbol id="i-phone" viewBox="0 0 24 24"><path d="M7 2.5h10v19H7zM11 18.5h2"/></symbol>
+	<symbol id="i-window" viewBox="0 0 24 24"><path d="M2.5 4.5h19v15h-19zM2.5 9.5h19M6 7h.01M9 7h.01"/></symbol>
 	<symbol id="i-desktop" viewBox="0 0 24 24"><path d="M2 4h20v13H2zM12 17v4M8 21h8"/></symbol>
 	<symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4.5 19.5h4l10-10a2.83 2.83 0 0 0-4-4l-10 10v4ZM13 7l4 4"/></symbol>
 	<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M5.5 7l1 12a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2l1-12M9 7V4.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V7"/></symbol>
@@ -164,6 +166,9 @@
 			<span id="live-mark" class="morph small" hidden aria-hidden="true"></span>
 			<span class="grow"></span>
 			<button id="choose-project" class="chip" aria-haspopup="dialog" hidden></button>
+			<button id="open-preview" type="button" class="chip" aria-pressed="false" hidden>
+				<svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg><span>Preview</span>
+			</button>
 			<button id="open-mac" class="chip" aria-haspopup="dialog" hidden>
 				<svg class="icon" aria-hidden="true"><use href="#i-desktop"/></svg>
 				<span class="spinner" aria-hidden="true"></span>Mac
@@ -413,6 +418,14 @@
 		</aside>
 		</div>
 	</main>
+	<aside id="preview-pane" aria-label="Live preview" hidden>
+		<header>
+			<span id="preview-name" class="cut"></span>
+			<span class="grow"></span>
+			<button type="button" id="preview-desktop" class="chip">Whole Mac</button>
+			<button type="button" id="preview-close" class="icon-btn" aria-label="Close preview"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+		</header>
+	</aside>
 </div>
 
 <div id="mention-menu" class="menu" role="listbox" aria-label="People" popover="manual"></div>

@@ -51,6 +51,7 @@ struct TranscriptView: View {
 		case .proposal, .secret, .connection, .macRequest: 200
 		case .tool: 280
 		case .artifact: 320
+		case .preview: 72
 		default: 40
 		}
 	}
@@ -374,6 +375,8 @@ private struct ItemView: View, Equatable {
 			if let info = item.tool {
 				ToolCard(info: info, session: session).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)
 			}
+		case .preview:
+			if let info = item.preview { PreviewCard(info: info, session: session).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session) }
 		case .artifact:
 			if let info = item.artifact { ArtifactCard(info: info).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session) }
 		case .end, .stopped:

@@ -56,7 +56,7 @@ struct Step: Identifiable, Equatable {
 
 // Items and what they hold are Equatable so the transcript can tell which rows changed and draw only those.
 struct Item: Identifiable, Equatable {
-	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal, secret, macRequest, connection, tool, artifact }
+	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal, secret, macRequest, connection, tool, artifact, preview }
 	let id: Int
 	var kind: Kind
 	var files: [ReplyFile] = []
@@ -76,6 +76,7 @@ struct Item: Identifiable, Equatable {
 	var macRequest: MacRequest?
 	var tool: ToolProposal?
 	var artifact: ArtifactInfo?
+	var preview: PreviewInfo?
 	// Set when it went to people and not to the agent. `asked` is the line under it once the agent was asked too, which
 	// `canAsk` offers on the person's own while nobody has said anything since.
 	struct Chat: Equatable { var asked: String; var canAsk: Bool }
@@ -175,6 +176,9 @@ final class SessionModel {
 		// A late confirmation or DELETE response must not stop or hide a replacement Mac.
 		didSet { if mac == nil { macStop = nil } }
 	}
+	// The app its Mac shows now (Preview.swift).
+	private(set) var preview: PreviewInfo?
+	var previewClosed = false
 	private var macStop: UUID?
 	var stoppingMac: Bool { macStop != nil }
 	private(set) var forking: Int?
@@ -509,6 +513,14 @@ final class SessionModel {
 			item.artifact = info
 			published[info.id] = item.id
 			items.append(item)
+		case "harness.preview":
+			guard let info = PreviewInfo(event) else { break }
+			var item = make(.preview)
+			item.preview = info
+			items.append(item)
+			if !replay && host == nil { preview = info }
+		case "harness.preview_ended":
+			if !replay { preview = nil }
 		case "harness.tool_answer":
 			settleTool(event, live: ready && !replay)
 		case "harness.notice":
@@ -551,8 +563,10 @@ final class SessionModel {
 			items[index].savedUntil = Date(timeIntervalSince1970: until / 1000)
 		case "harness.mac":
 			if !replay && host == nil { mac = (event["state"] as? String).flatMap(MacState.init(rawValue:)) }
+			if !replay && mac == nil { preview = nil }
 		case "harness.caught_up":
 			mac = host == nil ? (event["mac"] as? String).flatMap(MacState.init(rawValue:)) : nil
+			preview = host == nil ? PreviewInfo(event["preview"] as? [String: Any]) : nil
 			if sent == nil { setRunning(event["running"] as? Bool ?? false) }
 			if !running { settlePending(); summary = nil }
 			else if startedAt == nil { startedAt = Date() }

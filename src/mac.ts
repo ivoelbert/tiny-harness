@@ -1,3 +1,5 @@
+import { previewFiles, START_PREVIEW } from "./preview.ts";
+
 // Namespace's Connect JSON API. Neither a container nor a desktop client supplies an
 // instance ID, an upstream URL, or any of the headers sent to Namespace.
 const COMPUTE = "https://us.compute.namespaceapis.com";
@@ -190,6 +192,15 @@ rsync -a --delete --checksum "$dir/" ~/workspace/`, archive);
 
 	async end(mac: Mac, id: string) {
 		await this.exec(mac, END, `/tmp/tiny-run-${id}`);
+	}
+
+	async preview(mac: Mac, config: object) {
+		const result = await this.exec(mac, START_PREVIEW, ...previewFiles(config));
+		if (result.exitCode) throw new MacError("Couldn’t start the preview on the Mac.");
+	}
+
+	async previewLog(mac: Mac) {
+		return new TextDecoder().decode(bytes((await this.exec(mac, "tail -c 1500 /tmp/tiny-preview/log")).stdout));
 	}
 
 	async file(mac: Mac, path: string) {

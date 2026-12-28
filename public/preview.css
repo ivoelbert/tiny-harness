@@ -1,0 +1,19 @@
+/* The page around an app that runs on the cloud Mac. It is quiet, because the app is what there is to see. */
+html, body { overflow: hidden; overscroll-behavior: none; }
+body { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--side); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; margin: 16px; }
+#screen { display: block; background: var(--fill); touch-action: none; cursor: default; box-shadow: 0 0 0 1px var(--line), var(--shadow-menu); }
+#screen:focus { outline: none; }
+/* Phones have a dark rim around the glass. */
+#screen.phone { box-shadow: 0 0 0 5px #111, 0 0 0 6px #4a4a4a, var(--shadow-menu); }
+#screen.old { opacity: 0.45; }
+#screen { transition: opacity 0.2s var(--ease); }
+#status { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; text-wrap: balance; color: var(--ink-2); pointer-events: none; }
+#status button { pointer-events: auto; }
+#screen:not([hidden]) + #status > span { padding: 8px 14px; border-radius: var(--r-card); background: var(--surface); color: var(--ink); box-shadow: var(--shadow-menu); }
+#controls { display: flex; justify-content: center; gap: 4px; padding: 0 12px max(12px, env(safe-area-inset-bottom)); }
+#controls .chip { height: 36px; }
+#keyboard { display: none; }
+@media (pointer: coarse) { #keyboard { display: inline-flex; } }
+/* It holds the keyboard on a touch screen. 16 pixels keeps Safari from zooming in. */
+#typing { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; font-size: 16px; pointer-events: none; }

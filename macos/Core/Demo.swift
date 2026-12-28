@@ -1038,6 +1038,12 @@ actor Demo: Transport {
 		var snapshot: [String: Any] = ["type": "harness.caught_up", "running": row["running"] as? Bool ?? false]
 		// Stay at startup: a ready Mac would open a network connection to the desktop viewer.
 		if id == "s-flaky", state.contains("mac") { snapshot["mac"] = "starting" }
+		if id == "s-flaky", let kind = ["phone", "mac"].first(where: { state.contains("preview-\($0)") }) {
+			snapshot["mac"] = "ready"
+			let info = ["preview": "demo", "kind": kind, "name": kind == "phone" ? "iPhone 17 Pro" : "tiny-harness"]
+			Self.send(listener, nil, info.merging(["type": "harness.preview"]) { $1 })
+			snapshot["preview"] = info
+		}
 		Self.send(listener, nil, snapshot)
 		listeners[id, default: [:]][key] = listener
 		// The Worker says it is still there every few seconds, and the app takes a silent stream for a dead one.

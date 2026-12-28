@@ -543,9 +543,17 @@ struct MacViewer {
 	let url: URL
 	let cookie: HTTPCookie
 
-	@MainActor init?(api: API, session: String) {
+	@MainActor init?(api: API, session: String, page: String = "mac") {
+		#if DEBUG
+		// The demo has no Worker. A preview from somewhere else can stand in for its own.
+		if page == "preview", let demo = ProcessInfo.processInfo.environment["TH_DEMO_PREVIEW"].flatMap(URL.init(string:)), let nothing = HTTPCookie(properties: [.name: "demo", .value: "", .domain: demo.host ?? "", .path: "/"]) {
+			url = demo
+			cookie = nothing
+			return
+		}
+		#endif
 		guard let token = api.token, api.base.scheme == "https", api.base.host != nil,
-			let url = URL(string: "/mac.html#\(session)", relativeTo: api.base)?.absoluteURL else { return nil }
+			let url = URL(string: "/\(page).html#\(session)", relativeTo: api.base)?.absoluteURL else { return nil }
 		let headers = ["Set-Cookie": "__Host-th-session=\(token); Path=/; Secure; HttpOnly; SameSite=Lax"]
 		guard let cookie = HTTPCookie.cookies(withResponseHeaderFields: headers, for: url).first,
 			cookie.isHTTPOnly, cookie.isSecure, cookie.value == token else { return nil }

@@ -1157,6 +1157,31 @@ details.sub .form-grid { margin-top: 12px; }
 #mac-starting { display: flex; align-items: center; gap: 12px; margin: auto; color: var(--ink-2); }
 #mac-desktop iframe { width: 100%; flex: 1; min-height: 0; border: 0; }
 
+/* ---- The live preview ---- */
+
+/* An app on the cloud Mac stands beside the conversation, on the sidebar's shade. A phone needs less room than a window. */
+#app.previewing { grid-template-columns: var(--side-w) minmax(0, 1fr) var(--preview-w); --preview-w: clamp(340px, 30vw, 480px); }
+#app.previewing:has(#preview-pane[data-kind="mac"]) { --preview-w: clamp(420px, 46vw, 1000px); }
+#preview-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--side); border-left: var(--hair); }
+#preview-pane header { display: flex; align-items: center; gap: 4px; height: 52px; flex: none; padding: 0 8px 0 16px; }
+#preview-name { font-size: 13.5px; font-weight: 600; }
+#preview-pane iframe { width: 100%; flex: 1; min-height: 0; border: 0; }
+#open-preview { flex: none; }
+#open-preview[aria-pressed="true"] { background: var(--fill-strong); }
+/* The preview has a button for the whole Mac. */
+#open-preview:not([hidden]) ~ #open-mac { display: none; }
+#app:not([data-view="session"]) :is(#open-preview, #preview-pane) { display: none; }
+#app.previewing:not([data-view="session"]) { grid-template-columns: var(--side-w) minmax(0, 1fr); }
+@media (max-width: 1100px) {
+	#app.previewing { grid-template-columns: var(--side-w) minmax(0, 1fr); }
+	#preview-pane { position: fixed; inset: 0; z-index: 6; border: 0; padding-top: env(safe-area-inset-top); }
+}
+.live-card { display: flex; align-items: center; gap: 12px; max-width: 400px; min-height: 56px; margin: 0 0 16px; padding: 10px 10px 10px 14px; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line); }
+.live-card .icon { width: 20px; height: 20px; }
+.live-card.ended .icon { color: var(--ink-3); }
+.live-text { display: grid; flex: 1; min-width: 0; font-size: 13.5px; font-weight: 500; line-height: 1.35; }
+.live-text small { font-size: 11.5px; font-weight: 400; color: var(--ink-3); }
+
 /* ---- Projects ---- */
 
 /* A project's emblem: four shapes in ink on a quiet ground. Its form tells it apart, never a color. An icon someone
@@ -1438,7 +1463,8 @@ select {
 @media (max-width: 760px) {
 	/* What people read is larger on a phone, and what a finger acts on is taller. */
 	:root { --read: 16px; --read-line: 24px; --message-line: 22px; --code: 13px; --code-line: 20px; --row: 44px; }
-	#app { grid-template-columns: minmax(0, 1fr); }
+	#app, #app.previewing, #app.previewing:not([data-view="session"]) { grid-template-columns: minmax(0, 1fr); }
+	#open-preview span { display: none; }
 	#sidebar {
 		position: fixed; inset: 0 auto 0 0; z-index: 5; box-shadow: var(--shadow-lg); width: min(300px, 86vw); transform: translateX(-100%);
 		transition: transform 0.3s var(--ease-out), visibility 0.3s; visibility: hidden;

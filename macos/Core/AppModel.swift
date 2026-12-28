@@ -20,6 +20,7 @@ enum Sheet: Hashable, Identifiable {
 	// The open session's starting point, or its settings once it ran.
 	case settings
 	case mac
+	case preview
 	// MCP connections for the account (nil) or one project, optionally opening the form for a service's token.
 	case connections(String?, token: Suggestion? = nil)
 	// One project's Slack channels, optionally opening a workspace's picker.
@@ -62,6 +63,8 @@ final class AppModel {
 	var providers: [ProviderInfo] = []
 	var current: SessionModel!
 	var place: Place = .session
+	// Whether the window has room for a preview beside the conversation. Without it, and on an iPhone, it is a sheet.
+	var previewsBeside = false
 	var sheet: Sheet?
 	var signInError: String?
 	var signingInWith: String?
