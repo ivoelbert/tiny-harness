@@ -541,7 +541,7 @@ openMac.onclick = () => {
 	renderDesktop();
 };
 desktop.onclose = renderDesktop;
-$("live-desktop").onclick = () => openMac.click();
+$("preview-desktop").onclick = () => openMac.click();
 stopMac.onclick = async () => {
 	const session = state.current;
 	if (!await confirmAction({ title: "Stop this Mac?", text: "The Mac and any changes saved only on it will be lost.", ok: "Stop Mac" })) return;

@@ -3,7 +3,7 @@
 import { $, el, icon } from "./ui.js";
 import { state, hostOf } from "./state.js";
 
-const pane = $("live"), chip = $("open-live");
+const pane = $("preview-pane"), chip = $("open-preview");
 // Narrower than this there is no room beside the conversation, so the preview covers it, and only when asked.
 const roomy = matchMedia("(min-width: 1101px)");
 const KINDS = { phone: ["phone", "iPhone preview"], mac: ["window", "Mac app preview"] };
@@ -33,17 +33,17 @@ function open() {
 	const frame = el("iframe");
 	frame.title = "Live preview";
 	frame.src = `/preview.html#${id}`;
-	$("live-name").textContent = live.name;
+	$("preview-name").textContent = live.name;
 	pane.dataset.kind = live.kind;
 	pane.append(frame);
 	pane.hidden = false;
-	$("app").classList.add("live-open");
+	$("app").classList.add("previewing");
 }
 function close() {
 	shown = undefined;
 	pane.querySelector("iframe")?.remove();
 	pane.hidden = true;
-	$("app").classList.remove("live-open");
+	$("app").classList.remove("previewing");
 }
 function toggle() {
 	state.current.liveClosed = !!shown;
@@ -52,7 +52,7 @@ function toggle() {
 	paint();
 }
 chip.onclick = toggle;
-$("live-close").onclick = () => {
+$("preview-close").onclick = () => {
 	toggle();
 	if (!chip.hidden) chip.focus();
 };
@@ -83,9 +83,9 @@ export function liveCard(session, { preview, kind, name }) {
 	return card;
 }
 function paintCard({ session, preview, kind, card, status, button }) {
-	const live = session.live?.preview === preview;
-	card.classList.toggle("ended", !live && session.ready);
-	status.textContent = live || !session.ready ? KINDS[kind][1] : hostOf(session) ? `${KINDS[kind][1]} · Only ${hostOf(session).name} can open it` : `${KINDS[kind][1]} · Ended`;
+	const live = session.live?.preview === preview, host = hostOf(session);
+	card.classList.toggle("ended", !live);
+	status.textContent = live ? KINDS[kind][1] : `${KINDS[kind][1]} · ${host ? `Only ${host.name} can open it` : "Ended"}`;
 	button.hidden = !live;
 	button.textContent = shown === preview ? "Close" : "Open";
 }
