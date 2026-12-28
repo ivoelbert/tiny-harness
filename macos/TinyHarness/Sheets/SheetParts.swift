@@ -36,6 +36,7 @@ private struct SheetContent: View {
 			case .preferences: PreferencesSheet()
 			case .settings: SessionSettingsSheet(session: app.current)
 			case .mac: MacSheet(session: app.current)
+			case .preview: PreviewSheet(session: app.current)
 			case .connections(let project, let service): ConnectionsSheet(projectId: project, token: service)
 			case .channels(let project, let team): ChannelsSheet(model: ProjectChannels(app: app, project: project), team: team)
 			case .secrets(let project, let adding): SecretsSheet(projectId: project, adding: adding)

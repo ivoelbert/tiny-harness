@@ -174,6 +174,7 @@ final class Shell {
 extension Launch {
 	// What Core asks of the Mac (Core/Platform.swift).
 	static func platform() {
+		Platform.previewsBeside = true
 		Platform.isActive = { NSApp.isActive }
 		Platform.open = { NSWorkspace.shared.open($0) }
 		Platform.anchor = { NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first ?? NSWindow() }
