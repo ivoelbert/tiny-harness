@@ -390,7 +390,7 @@ final class SessionModel {
 			}
 			started = true
 			if !stopping { status = "Working" }
-			setRunning(true)
+			setRunning(true, replay: replay)
 		case "assistant":
 			// A reply that streamed in is already on screen, so its final copy replaces it without an entrance.
 			let streamed = !written.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -437,7 +437,7 @@ final class SessionModel {
 		case "harness.waiting":
 			// The CLI exited, but its session stays busy until its threads or background job finish.
 			settlePending()
-			setRunning(true)
+			setRunning(true, replay: replay)
 			if !stopping { status = event["job"] == nil ? "Waiting for threads" : "Waiting for a background job" }
 		case "harness.mcp":
 			mcpCall(event)
@@ -511,7 +511,7 @@ final class SessionModel {
 			let code = event["exitCode"] as? Int
 			let failed = !stopped && (error != nil || code != 0)
 			settlePending()
-			setRunning(continuing)
+			setRunning(continuing, replay: replay)
 			if continuing { status = "Starting" }
 			if stopped { items.append(make(.stopped, text: "Stopped")) }
 			else if let error { items.append(make(.problem, text: error)) }
@@ -542,14 +542,15 @@ final class SessionModel {
 		}
 	}
 
-	func setRunning(_ value: Bool) {
-		let changed = running != value
+	// History replays the start and end of every turn. The list keeps what it says until the stream has caught up, and
+	// then hears where the session stands, so its mark does not flicker while a session loads.
+	func setRunning(_ value: Bool, replay: Bool = false) {
 		running = value
 		if value { startedAt = startedAt ?? (sending ? Date() : nil) } else {
 			startedAt = nil
 			stopping = false
 		}
-		if changed, let id { app?.runningChanged(id, value) }
+		if !replay, let id { app?.runningChanged(id, value) }
 	}
 
 	private func assistant(_ block: [String: Any], at: Double?, streamed: Bool) {
