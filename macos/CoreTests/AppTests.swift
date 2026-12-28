@@ -737,6 +737,32 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(session.status, "Working")
 	}
 
+	func testLoadingHistoryLeavesTheRowAloneUntilItIsCaughtUp() async {
+		let app = await TestApp.make()
+		let index = app.sessions.firstIndex { $0.id == "s-hello" }!
+		for listed in [true, false] {
+			for now in [true, false] {
+				app.sessions[index].running = listed
+				// Leave the stream closed so we can deliver its events one at a time.
+				let session = SessionModel(id: "s-hello", projectId: nil, model: "opus", effort: "low", app: app)
+				app.current = session
+				for turn in 1...3 {
+					session.apply(["type": "harness.user", "turn": turn, "text": "Part \(turn)"], replay: true)
+					XCTAssertEqual(app.sessions[index].running, listed)
+					// Reading the list again meanwhile must not copy a turn that ended long ago.
+					if turn == 2 {
+						await app.refresh()
+						XCTAssertEqual(app.sessions[index].running, listed)
+					}
+					session.apply(["type": "harness.turn_end", "turn": turn, "exitCode": 0], replay: true)
+					XCTAssertEqual(app.sessions[index].running, listed)
+				}
+				session.apply(["type": "harness.caught_up", "running": now])
+				XCTAssertEqual(app.sessions[index].running, now)
+			}
+		}
+	}
+
 	func testContinuingStaysBusyAndTheResumingThreadIsNotThePerson() async {
 		let app = await TestApp.make()
 		let session = await opened("s-hello", in: app)

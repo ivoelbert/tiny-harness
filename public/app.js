@@ -855,13 +855,14 @@ async function mark(row, change) {
 }
 hooks.runningChanged = () => {
 	const row = listed(state.current.id);
+	if (!row || row.running === state.current.running) return;
 	// A completed turn can archive itself or keep a Slack session. Both changes live in the index.
-	if (row?.running && !state.current.running) {
+	if (row.running) {
 		refreshSoon();
 		// Seen as it ended, so it is not unread on another device either.
 		if (watching(row.id)) void mark(row, { unread: false });
 	}
-	if (row) row.running = state.current.running;
+	row.running = state.current.running;
 	renderSessions();
 };
 
