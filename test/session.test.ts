@@ -13,6 +13,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSy
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { within } from "../src/process.ts";
 import { sha256 } from "../src/signin.ts";
 import { CodexTranscript } from "../src/codex.ts";
 import { CODEX_TURN, START_DEVICE } from "../src/privateCodex.ts";
@@ -5011,6 +5012,86 @@ test("a job that ends before its turn resumes at once, and one lost with its mac
 	assert.match(events().findLast(event => event.type === "harness.user").text, /lost/);
 });
 
+test("a frozen machine ends a job wait, and the conversation resumes from the saved disk", async t => {
+	t.mock.method(console, "error", () => {});
+	const { get, root, api, machine, finish, events, restart } = family();
+	await get(root).send(message("check"), root);
+	await api(root, "wake-job", { job: JOB });
+	machine().job = "running";
+	await finish();
+	// It still counts as running, and no command on it is ever confirmed.
+	const frozen = t.mock.method(machine(), "exec", async () => { throw new Error("No answer"); });
+	const session = restart();
+	for (let i = 0; i < 9; i++) await session.alarm();
+	assert.equal(machine().running, true);
+	assert.equal(machine().cli.launches.length, 1);
+	// One answer starts the count again.
+	frozen.mock.restore();
+	await session.alarm();
+	const again = t.mock.method(machine(), "exec", async () => { throw new Error("No answer"); });
+	for (let i = 0; i < 9; i++) await session.alarm();
+	assert.equal(machine().cli.launches.length, 1);
+	const start = machine().start.bind(machine());
+	t.mock.method(machine(), "start", options => { again.mock.restore(); start(options); });
+	await session.alarm();
+	assert.equal(machine().cli.launches.length, 2);
+	assert.equal(machine().options.containerSnapshot.id, "disk");
+	assert.match(events().findLast(event => event.type === "harness.user").text, /lost/);
+});
+
+test("Stop works on a frozen machine, and an idle one is not kept forever", async t => {
+	t.mock.method(console, "error", () => {});
+	const { get, root, api, machine, finish, rootStore } = family();
+	await get(root).send(message("check"), root);
+	await api(root, "wake-job", { job: JOB });
+	machine().job = "running";
+	await finish();
+	const frozen = t.mock.method(machine(), "exec", async () => { throw new Error("No answer"); });
+	assert.deepEqual(await get(root).stop(), { stopping: true });
+	await get(root).alarm();
+	await get(root).alarm();
+	assert.equal(get(root).reply().state, "stopped");
+	assert.equal(machine().running, false);
+	frozen.mock.restore();
+	await get(root).send(message("again"), root);
+	await finish();
+	t.mock.method(machine(), "exec", async () => { throw new Error("No answer"); });
+	t.mock.method(machine(), "snapshotContainer", async () => { throw new Error("No answer"); });
+	rootStore.put("idleSince", 0);
+	for (let i = 0; i < 9; i++) await get(root).alarm();
+	assert.equal(machine().running, true);
+	await get(root).alarm();
+	assert.equal(machine().running, false);
+});
+
+test("a command on a frozen machine gives up instead of blocking everything after it", async () => {
+	await assert.rejects(within(new Promise(() => {}), 10), /No answer/);
+	assert.equal(await within(Promise.resolve(1), 1000), 1);
+});
+
+test("a failed access lookup keeps a job wait and delays its resumption, while a denial ends it", async t => {
+	t.mock.method(console, "error", () => {});
+	const { get, root, api, machine, finish, registry } = family();
+	await get(root).send(message("check"), root);
+	await api(root, "wake-job", { job: JOB });
+	machine().job = "running";
+	await finish();
+	const lookup = t.mock.method(registry, "invited", async () => { throw new Error("offline"); });
+	await get(root).alarm();
+	machine().job = "exit 0";
+	await get(root).alarm();
+	assert.equal(get(root).reply().state, "running");
+	assert.equal(machine().stoppedJobs, undefined);
+	assert.equal(machine().cli.launches.length, 1);
+	lookup.mock.restore();
+	await get(root).alarm();
+	assert.equal(machine().cli.launches.length, 2);
+	t.mock.method(registry, "invited", async () => false);
+	await get(root).alarm();
+	assert.equal(get(root).reply().state, "stopped");
+	assert.equal(machine().running, false);
+});
+
 test("Stop cancels a job wait and its jobs, and a new message replaces the wait but leaves the job running", async () => {
 	for (const stop of [true, false]) {
 		const { get, root, api, machine, finish } = family();
@@ -5283,7 +5364,7 @@ test("upgrades discard Mac and Cloudflare estimates while preserving the saved l
 	m.data.down = true;
 	const stale = await m.ledger.billing();
 	assert.equal(stale.total.toFixed(2), "13.21");
-	assert.match(stale.spending.pause, /billing/);
+	assert.equal(stale.spending.pause, "Showing the last available charges.");
 	m.data.down = false;
 	const bill = await m.ledger.billing();
 	assert.equal(bill.total.toFixed(2), "13.21");
@@ -5326,7 +5407,7 @@ test("both accounts can work until Cloudflare reports the limit, then both stop 
 	assert.equal((await send(pair[1])).accepted, true);
 });
 
-test("stale, pending, regressing and unavailable charges fail closed, including at rollover", async t => {
+test("stale, pending and incomplete charges fail closed after an hour, including at rollover", async t => {
 	const m = metered(t);
 	m.data.missing = true;
 	assert.match((await m.ledger.billing(1300)).spending.pause, /billing/);
@@ -5336,13 +5417,30 @@ test("stale, pending, regressing and unavailable charges fail closed, including 
 	m.charge.ChargePeriodStart = "2027-01-07";
 	assert.equal((await m.ledger.billing()).spending.pause, undefined);
 	assert.equal(await m.ledger.check(), undefined);
+	// A short outage changes nothing. A long one, or a limit already reached, still stops work.
 	m.data.down = true;
-	m.at("2027-01-08T18:06Z");
-	assert.match(await m.ledger.check(), /billing/);
+	m.at("2027-01-08T18:59Z");
+	assert.equal(await m.ledger.check(), undefined);
 	assert.equal((await m.ledger.billing()).total, 6);
+	assert.match(await (m.kv.put("limit", 600), m.ledger.check()), /shared spending/);
+	m.kv.put("limit", 1300);
+	m.at("2027-01-08T19:01Z");
+	assert.match(await m.ledger.check(), /up to date/);
 	m.data.down = false;
-	m.charge.BilledCost = 0;
-	assert.match((await m.ledger.billing()).spending.pause, /billing/);
+	// Cloudflare corrected a charge downwards.
+	m.charge.BilledCost = 0.99;
+	m.at("2027-01-08T19:03Z");
+	assert.equal(await m.ledger.check(), undefined);
+	assert.equal((await m.ledger.billing()).total, 5.99);
+	// An account moved off the paid plan is named once the last good reading is too old.
+	m.plan.rate_plan.id = "workers_free";
+	m.at("2027-01-08T19:30Z");
+	assert.equal(await m.ledger.check(), undefined);
+	m.at("2027-01-08T20:10Z");
+	assert.match(await m.ledger.check(), /no active Workers Paid plan/);
+	m.plan.rate_plan.id = "workers_paid";
+	m.at("2027-01-08T20:12Z");
+	assert.equal(await m.ledger.check(), undefined);
 	m.charge.BilledCost = 1.5;
 	m.charge.ChargePeriodStart = "2027-01-10";
 	m.at("2027-01-10T20:00Z");
@@ -5422,13 +5520,29 @@ test("a lowered limit blocks threads and scheduled work while a runner alarm sav
 	await f.get(f.root).erase();
 });
 
-test("failed spending RPCs deny new work while stop and cleanup still run", async () => {
+test("failed spending RPCs deny new work at once, and end running work only if they last", async t => {
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	t.mock.method(console, "error", () => {});
 	const f = family();
 	const session = f.get(f.root);
 	await session.send(message("start"), f.root);
+	const working = f.env.SPENDING;
 	f.env.SPENDING = { getByName() { throw new Error("outage"); } };
 	assert.match((await session.send(message("queue"), f.root)).reason, /billing/);
-	assert.deepEqual(await session.stop(), { stopping: true });
+	await session.alarm();
+	assert.equal(session.reply().state, "running");
+	f.env.SPENDING = working;
+	await session.alarm();
+	// A deploy resets the service under one call.
+	let calls = 0;
+	f.env.SPENDING = { getByName: () => ({ check() { if (!calls++) throw new Error("reset"); } }) };
+	assert.equal((await session.send(message("queue"), f.root)).queued, true);
+	f.env.SPENDING = { getByName() { throw new Error("outage"); } };
+	await session.alarm();
+	now += 61 * 60_000;
+	await session.alarm();
+	assert.equal(session.reply().state, "stopped");
 	await session.alarm();
 	assert.equal(session.snapshotId(), "disk");
 	assert.equal(f.machine().running, false);

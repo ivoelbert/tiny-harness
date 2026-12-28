@@ -62,11 +62,14 @@ export function appsFor(env: object): Partial<Record<Provider, App>> {
 
 // Background work has an owner but no cookie. Fail closed at the gateway even if
 // the registry cannot answer. Only the registry can invalidate the account's grants.
-export async function canWork(env: Env, user: string): Promise<boolean> {
+export const canWork = async (env: Env, user: string): Promise<boolean> => await accessOf(env, user) === true;
+
+// Nothing when the registry cannot answer. That blocks new work, but it is no reason to end what is running.
+export async function accessOf(env: Env, user: string): Promise<boolean | undefined> {
 	try {
-		return await env.REGISTRY.getByName(user).invited() === true;
+		return await env.REGISTRY.getByName(user).invited();
 	} catch {
-		return false;
+		return undefined;
 	}
 }
 

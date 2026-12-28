@@ -17,6 +17,9 @@ type Charge = {
 	BilledCost: number;
 };
 
+// The account was moved to the Free plan. A renewal that Cloudflare has not reported yet is not this.
+export class NoPlan extends Error {}
+
 export function billingConfig(env: Env) {
 	const { BILLING_ACCOUNT_ID: accountId, BILLING_API_TOKEN: token } = env as {
 		BILLING_ACCOUNT_ID?: string;
@@ -52,7 +55,9 @@ export async function readBilling({ accountId, token }: { accountId: string; tok
 	// Billable usage defaults to the current cycle. It supplies only the start, so read the
 	// renewal date from the subscription rather than guessing how long this month is.
 	const [plans, charges] = await Promise.all([list<Subscription>("subscriptions?per_page=50"), list<Charge>("billable-usage")]);
-	const plan = plans.find((p) => p.rate_plan?.id?.toLowerCase() === "workers_paid" && Date.parse(p.current_period_start) <= now && now < Date.parse(p.current_period_end));
+	const paid = plans.filter((p) => p.rate_plan?.id?.toLowerCase() === "workers_paid");
+	if (!paid.length) throw new NoPlan("Cloudflare returned no Workers Paid plan.");
+	const plan = paid.find((p) => Date.parse(p.current_period_start) <= now && now < Date.parse(p.current_period_end));
 	if (!plan || !Number.isFinite(plan.price) || plan.price < 0 || !/^[A-Z]{3}$/.test(plan.currency)) throw new Error("Cloudflare did not return a current Workers Paid plan.");
 	const start = day(Date.parse(plan.current_period_start));
 	const end = day(Date.parse(plan.current_period_end));
