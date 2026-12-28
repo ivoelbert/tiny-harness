@@ -676,10 +676,11 @@ final class AppModel {
 			let listed = Set(newSessions.map(\.id))
 			let gone = Set(self.sessions.filter { ($0.owner != nil || $0.run || $0.deleteAt != nil || $0.ephemeralUntil != nil) && !listed.contains($0.id) }.map(\.id))
 			if !gone.isEmpty { forget(Set(self.sessions.filter { gone.contains($0.id) || gone.contains($0.parentId ?? $0.id) }.map(\.id))) }
-			// The open session keeps the running state its own stream reports.
+			// The open session keeps the running state its own stream reported to the list.
+			let shown = self.sessions.first { $0.id == current.id }
 			let merged = newSessions.map { row in
 				var row = row
-				if row.id == current.id { row.running = current.running }
+				if let shown, row.id == shown.id { row.running = shown.running }
 				return row
 			}
 			if merged != self.sessions { self.sessions = merged }
@@ -706,7 +707,7 @@ final class AppModel {
 	}
 
 	func runningChanged(_ id: String, _ running: Bool) {
-		if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index].running = running }
+		if let index = sessions.firstIndex(where: { $0.id == id }), sessions[index].running != running { sessions[index].running = running }
 	}
 
 	func titled(_ id: String, _ title: String) {

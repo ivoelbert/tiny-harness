@@ -57,15 +57,16 @@ export function updateAct() {
 	$("stop").disabled = !current.id || (current.sending && !current.started) || current.stopping;
 }
 
-export function setRunning(running, label = "Working") {
+// History replays the start and end of every turn. The page shows only where the session stands once it is caught up, so
+// nothing flickers on the way there.
+export function setRunning(running, label = "Working", live = true) {
 	const { current } = state;
-	const changed = current.running !== running;
 	current.running = running;
 	if (running) current.startedAt ||= Date.now();
 	else current.startedAt = 0;
-	if (!current.ready) return;
+	if (!current.ready || !live) return;
 	paintRunning(label);
-	if (changed) hooks.runningChanged();
+	hooks.runningChanged();
 }
 
 // Shows whether the open session is running: Stop, the mark by the title, and the status line with its timer.
@@ -732,7 +733,7 @@ export function show(event, live) {
 				// Approving a card continues the work beneath it. The person wrote no message.
 				if (!event.approved) showUserMessage(event);
 			}
-			setRunning(true);
+			setRunning(true, undefined, live);
 			break;
 		}
 		case "assistant": {
@@ -770,7 +771,7 @@ export function show(event, live) {
 		case "harness.waiting":
 			current.resultAt = undefined;
 			current.waiting = event.job ? "a background job" : "threads";
-			setRunning(true);
+			setRunning(true, undefined, live);
 			break;
 		case "harness.mcp":
 			showMcpCall(event);
@@ -835,7 +836,7 @@ export function show(event, live) {
 			const { result } = current;
 			current.result = current.resultAt = undefined;
 			current.waiting = current.stopping = false;
-			setRunning(!!event.continuing);
+			setRunning(!!event.continuing, undefined, live);
 			if (event.stopped) {
 				const end = el("p", "turn-end stopped");
 				end.append(el("span", "", "Stopped"));
