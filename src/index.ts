@@ -41,7 +41,7 @@ import {
 	type Refusal,
 } from "./signin";
 import { cleanUp, cleanupConfig } from "./snapshots";
-import { TITLE_LENGTH, fallbackTitle, nameFor } from "./title";
+import { TITLE_LENGTH, nameFor } from "./title";
 
 export { Spending } from "./spending";
 export { Accounts } from "./accounts";
@@ -134,7 +134,7 @@ function withoutGreeting(text: string, to: Person[]) {
 	return rest ? rest[0].toUpperCase() + rest.slice(1) : text;
 }
 
-async function sendChat(env: Env, owner: string, id: string, by: Person | undefined, { to, tell }: Named, body: unknown): Promise<Response> {
+async function sendChat(env: Env, ctx: ExecutionContext, owner: string, id: string, by: Person | undefined, { to, tell }: Named, body: unknown): Promise<Response> {
 	const content = parseContent(body);
 	const { followupId } = (body ?? {}) as Record<string, unknown>;
 	if (!content || !uuid(followupId)) return json({ error: "Send text or images." }, 400);
@@ -142,9 +142,13 @@ async function sendChat(env: Env, owner: string, id: string, by: Person | undefi
 	const result = await session.chat({ id: followupId, by, to: to!, text: content.text, previews: content.images?.map(image => image.preview) });
 	if (result.accepted) {
 		await tell();
-		// Naming a session takes the agent. Until it has something to do, the first words are the name.
-		const title = fallbackTitle(withoutGreeting(content.text, to!)) || "Shared images";
-		if (await theirs.touch(id) && await theirs.setTitle(id, title)) await session.announceTitle(title);
+		if (await theirs.touch(id)) {
+			ctx.waitUntil((async () => {
+				const { model = LEGACY_MODEL } = await theirs.preferencesFor(id) ?? {};
+				const title = await nameFor(session, model, content.text, { wake: true, fallback: withoutGreeting(content.text, to!) });
+				if (await theirs.setTitle(id, title)) await session.announceTitle(title);
+			})());
+		}
 	}
 	return json(result, 202);
 }
@@ -404,7 +408,7 @@ async function sharedSession(request: Request, env: Env, ctx: ExecutionContext, 
 		const name = (await mine.profile())?.name ?? "A project member";
 		const named = await namedIn(env, owner.id, id, user, body);
 		if (named instanceof Response) return named;
-		if (named.chat) return sendChat(env, owner.id, id, { id: user, name }, named, body);
+		if (named.chat) return sendChat(env, ctx, owner.id, id, { id: user, name }, named, body);
 		const plan = planFor(defaults?.model ?? LEGACY_MODEL, plansFor(env, owner.id));
 		if (!defaults || defaults.archived || !plan) return json({ error: `${owner.name} needs to choose an available model. Fork a reply to continue on your own plan.` }, 409);
 		// The owner's choice of model stands, whatever this person's app shows.
@@ -947,7 +951,7 @@ export default {
 			const body = await request.json().catch(() => null);
 			const named = await namedIn(env, user, id, user, body);
 			if (named instanceof Response) return named;
-			if (named.chat) return sendChat(env, user, id, undefined, named, body);
+			if (named.chat) return sendChat(env, ctx, user, id, undefined, named, body);
 			const message = parseMessage(body, defaults);
 			if (!plan) return json({ error: "This session’s model is no longer available." }, 409);
 			if (!message || (message.images && !plan.images)) return json({ error: `Send text or images and choose a model for this session. ${modelChoices([plan])}` }, 400);
