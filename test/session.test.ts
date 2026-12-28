@@ -7073,6 +7073,73 @@ test("people write to each other in a shared session without starting the agent,
 	assert.doesNotMatch(launches()[2], /not to you/);
 });
 
+test("Tiny's answer tells whom it names, and in a private session they hear of it once it is shared", async () => {
+	const { a, b, one, ana, ben, join, start, share, invite, directory } = await team();
+	directory.setOwner("a@example.org");
+	const agent = { model: "opus", effort: "high" };
+	const send = (as, id, text, more = {}) => as(`sessions/${id}/messages`, { text, ...agent, ...more });
+	const launches = (id) => one.machine(id).cli.launches;
+	const told = (id) => one.events(id).findLast(e => e.type === "harness.turn_end").to;
+	const theirs = async (id) => (await body(ben("sessions?shared=1"))).find(row => row.id === id);
+	const mentions = (id) => one.registry.sql.exec("SELECT person, sender FROM mentions WHERE session = ?", id).toArray();
+
+	const alone = await start();
+	await send(ana, alone, "Hi");
+	assert.doesNotMatch(launches(alone)[0], /People in this project/, "nobody else is there");
+	await one.finish(alone, result("Hi @Ana"));
+	assert.equal(told(alone), undefined);
+
+	await join();
+	const id = await start();
+	await send(ana, id, "Fix it and let Ben know");
+	assert.match(launches(id)[0], /People in this project: "@Ana", "@Ben"\..*let Ben know$/s);
+	await one.finish(id, result("> @Ben said so\n\n`@Ben`, ben@example.org and Ben"));
+	assert.equal(told(id), undefined, "code, quotes and plain names tell nobody");
+	assert.deepEqual(mentions(id), []);
+
+	await send(ana, id, "Tell Ben");
+	await one.finish(id, result("Fixed. **@Ben**, please review. @Nobody"));
+	assert.deepEqual(told(id), [{ id: b, name: "Ben" }]);
+	assert.equal(await theirs(id), undefined, "it stays private");
+	await share(id);
+	assert.deepEqual([(await theirs(id)).unread, (await theirs(id)).mention.by], [true, "Tiny"]);
+	await ben(`sessions/${id}/mark`, { unread: false }, "PUT");
+
+	// The owner can be told too, and a turn that fails tells nobody.
+	await new Promise(r => setTimeout(r, 2));
+	await send(ben, id, "Ask Ana");
+	await one.finish(id, result("@Ana which one?"));
+	assert.deepEqual(told(id), [{ id: a, name: "Ana" }]);
+	assert.equal((await body(ana("sessions"))).find(row => row.id === id).mention.by, "Tiny");
+	assert.equal((await theirs(id)).mention, undefined);
+	await send(ana, id, "Tell Ben");
+	await one.finish(id, result("@Ben done"), "1");
+	assert.equal(told(id), undefined);
+
+	// They hear at the end of the turn, also when another message waits.
+	await send(ana, id, "Tell Ben");
+	await send(ana, id, "And then the docs", { queue: true });
+	await one.finish(id, result("@Ben the tests pass"));
+	assert.deepEqual(told(id), [{ id: b, name: "Ben" }]);
+	assert.equal((await theirs(id)).mention.by, "Tiny");
+	assert.equal((await theirs(id)).running, true);
+	await one.finish(id, result("Done"));
+	assert.equal(told(id), undefined);
+
+	// Nobody asked for what an agent set to work, whose answer goes to that agent.
+	const other = await start();
+	await one.get(other).send({ ...agent, text: "Look", agent: true }, other);
+	assert.doesNotMatch(launches(other)[0], /People in this project/);
+	await one.finish(other, result("@Ben look"));
+	assert.equal(told(other), undefined);
+
+	const { invites } = await body(invite("cy.lee@example.org"));
+	await send(ana, other, "Tell Cy");
+	assert.match(launches(other)[1], /"@Ana", "@Ben", "@cy\.lee"/);
+	await one.finish(other, result("@cy.lee welcome"));
+	assert.deepEqual(told(other), [{ id: invites.at(-1).id, name: "cy.lee@example.org" }]);
+});
+
 test("a session that opens with a message to people is named by its owner's plan, without starting the workspace", async () => {
 	const { a, b, one, ana, ben, join, start, share } = await team();
 	await join();

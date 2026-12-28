@@ -15,7 +15,8 @@ import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MAC_RUN_MINUTES, MacEnded, MacEr
 import { INSTALL_TINY } from "./tiny";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR, within } from "./process";
 import { builderKey, builderName, MACHINES, type Project, type Setup } from "./projects";
-import { chatPrompt, MAC_PROMPT, MAC_REQUEST_PROMPT, memberPrompt, mentionPrompt, readerPrompt, slackPrompt } from "./prompt";
+import { namedIn, peopleIn } from "../public/mentions.js";
+import { chatPrompt, crowdPrompt, MAC_PROMPT, MAC_REQUEST_PROMPT, memberPrompt, mentionPrompt, readerPrompt, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
 import { accessOf, canWork } from "./signin";
 import { savedDisk, type SavedDisk } from "./snapshots";
@@ -349,6 +350,19 @@ export class Session extends DurableObject<Env> {
 		return (by && !slack ? memberPrompt(by.name) : "") + (to?.length ? mentionPrompt(to.map(person => person.name)) : "");
 	}
 
+	// Those Tiny can name in its answer, as the clients work out whom a person can.
+	private async crowd() {
+		if (this.kv.get<Setup>("setup")?.reader) return [];
+		return peopleIn(await this.env.REGISTRY.getByName(this.owner()!).crowd(this.owner()!, this.kv.get<string>("name")!));
+	}
+
+	// Whom a turn's answer names, outside code and quotes. An answer that goes to another agent or to Slack names nobody.
+	private async namedBy(turn: Turn): Promise<Person[]> {
+		if (!this.kv.get<string[]>("asked")?.length || this.kv.get<{ turn: number }>("slack")?.turn === turn.n) return [];
+		const answer = this.reply(turn.n).reply?.replace(/^[ \t]*>.*$/gm, "");
+		return answer?.includes("@") ? namedIn(answer, await this.crowd()).people.map(({ id, name }: Person) => ({ id, name })) : [];
+	}
+
 	// Text-only CLIs retrieve the pictures through the shell bound to this turn.
 	private runnerInput(text: string, images?: string[], id = "") {
 		if (!images || this.provider() !== "gemini") return { text, images };
@@ -431,7 +445,8 @@ export class Session extends DurableObject<Env> {
 				}
 			}
 			let stdin = message.context ? `${message.context}\n${message.text}` : message.text;
-			const access = await this.macAccess();
+			const [access, crowd] = await Promise.all([this.macAccess(), message.agent || message.slack ? [] : this.crowd()]);
+			if (crowd.length) stdin = crowdPrompt(crowd.map(person => person.handle)) + stdin;
 			if (access?.enabled || access?.admin) stdin = (access.enabled ? MAC_PROMPT : MAC_REQUEST_PROMPT) + stdin;
 			stdin = this.addressed(message) + stdin;
 			// Slack sees the answer, so what people wrote here stays out of it. A wake-up continues work already under way.
@@ -1924,6 +1939,18 @@ export class Session extends DurableObject<Env> {
 				exitCode = 1;
 			}
 		}
+		// What a turn says before it waits is no answer yet. Someone is told before the page hears of the end, so having it
+		// open counts as reading it.
+		let to: Person[] = [];
+		if (exitCode === 0 && !turn.stopping && !turn.watch) {
+			try {
+				to = await this.namedBy(turn);
+				if (to.length) await this.env.REGISTRY.getByName(this.owner()!).mention(this.owner()!, turn.id, to, "Tiny");
+			} catch (cause) {
+				// Ask again on the next tick.
+				return this.problem("telling people", cause);
+			}
+		}
 		const ok = exitCode === 0 && !turn.stopping;
 		const next = ok ? pending() : undefined;
 		if (ok && turn.watch && !next && !resume) {
@@ -1948,7 +1975,7 @@ export class Session extends DurableObject<Env> {
 		const message: Message | undefined = next ? JSON.parse(next.message) : ok ? resume : undefined;
 		// Read before the page hears of the end, so reading the answer always comes after it.
 		const at = Date.now();
-		this.append({ type: "harness.turn_end", turn: turn.n, exitCode, stopped: turn.stopping || undefined, lost, error: turn.stopping ? undefined : error, continuing: message ? true : undefined });
+		this.append({ type: "harness.turn_end", turn: turn.n, to: ok && to.length ? to : undefined, exitCode, stopped: turn.stopping || undefined, lost, error: turn.stopping ? undefined : error, continuing: message ? true : undefined });
 		if (ok && (checkpoint || turn.waiting)) this.recordFork(turn);
 		// Dequeue, end and admission have no intervening await. A replay can never consume the message twice.
 		if (message) {

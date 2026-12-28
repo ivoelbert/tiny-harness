@@ -326,7 +326,7 @@ private struct ItemView: View, Equatable {
 			.padding(.top, first ? 4 : 28).padding(.bottom, 18)
 		case .reply:
 			if item.files.isEmpty {
-				MarkdownView(text: item.text).padding(.bottom, 16).enter(item, session)
+				MarkdownView(text: item.text, people: item.to).padding(.bottom, 16).enter(item, session)
 			} else if let id = session.id {
 				HStack(alignment: .top, spacing: 12) {
 					ForEach(item.files, id: \.line) { file in
@@ -377,29 +377,41 @@ private struct ItemView: View, Equatable {
 		case .artifact:
 			if let info = item.artifact { ArtifactCard(info: info).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session) }
 		case .end, .stopped:
-			// How long the turn took, or a red square when it was stopped.
-			HStack(spacing: 8) {
-				if item.kind == .stopped { Mark(.failed, size: 8) }
-				Text(item.text).font(.ui(11.5)).monospacedDigit().foregroundStyle(Th.ink3)
-					.accessibilityIdentifier(item.kind == .stopped ? "turn-stopped" : "turn-end")
-				if let turn = item.forkTurn, session.provider?.forks == true {
-					Button {
-						Task { await session.fork(turn) }
-					} label: {
-						HStack(spacing: 6) {
-							Icon(name: "branch", size: 14)
-							Text("Fork").fixedSize()
+			VStack(alignment: .leading, spacing: 0) {
+				if !item.to.isEmpty && session.isPrivate {
+					HStack(spacing: 8) {
+						Text("\(Mentions.list(item.to.map { $0.now ?? $0.handle })) can’t see this session").foregroundStyle(Th.ink3)
+						Button { Task { await session.share(with: item.to) } } label: { Text("Share and Notify").fontWeight(.medium).padding(.vertical, Th.phone ? 10 : 0).contentShape(Rectangle()) }
+							.buttonStyle(LinkStyle(tone: Th.ink2))
+							.padding(.vertical, Th.phone ? -10 : 0)
+							.accessibilityIdentifier("share-and-notify")
+					}
+					.font(.ui(12.5)).padding(.bottom, 4)
+				}
+				// How long the turn took, or a red square when it was stopped.
+				HStack(spacing: 8) {
+					if item.kind == .stopped { Mark(.failed, size: 8) }
+					Text(item.text).font(.ui(11.5)).monospacedDigit().foregroundStyle(Th.ink3)
+						.accessibilityIdentifier(item.kind == .stopped ? "turn-stopped" : "turn-end")
+					if let turn = item.forkTurn, session.provider?.forks == true {
+						Button {
+							Task { await session.fork(turn) }
+						} label: {
+							HStack(spacing: 6) {
+								Icon(name: "branch", size: 14)
+								Text("Fork").fixedSize()
+							}
+						}
+						.buttonStyle(.chip(tone: Th.ink3))
+						.disabled(session.forking != nil)
+						.help("Fork this session from this reply")
+						if session.forking == turn {
+							Spinner().transition(.opacity.animation(Th.ease(0.15).delay(0.3)))
 						}
 					}
-					.buttonStyle(.chip(tone: Th.ink3))
-					.disabled(session.forking != nil)
-					.help("Fork this session from this reply")
-					if session.forking == turn {
-						Spinner().transition(.opacity.animation(Th.ease(0.15).delay(0.3)))
-					}
 				}
+				.frame(minHeight: Th.chip)
 			}
-			.frame(minHeight: Th.chip)
 			.padding(.bottom, 8).enter(item, session)
 		}
 	}

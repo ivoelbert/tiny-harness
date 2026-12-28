@@ -867,7 +867,7 @@ actor Demo: Transport {
 	// "slow" runs until stopped, "wait for threads" or "wait for a job" waits for a follow-up or Stop,
 	// "background work" gives two results with a pause, "fail" ends in an error, "long reply" gets a long one,
 	// "no branch" is refused like a missing branch, "delete thread" deletes the session's finished threads, and
-	// "publish" publishes an artifact, or its next version.
+	// "publish" publishes an artifact, or its next version. "notify" names Max in the reply.
 	private func message(_ id: String, _ body: [String: Any]) throws -> [String: Any] {
 		let index = try session(id)
 		let root = try session(sessions[index]["parentId"] as? String ?? id)
@@ -970,7 +970,7 @@ actor Demo: Transport {
 				}
 			}
 			let echo = text.isEmpty ? "You sent an image." : "You wrote: \(text)"
-			let reply = text.contains("long reply") ? Self.long : "This is the demo, so nothing ran. \(echo)"
+			let reply = text.contains("long reply") ? Self.long : text.contains("notify") ? "The tests pass. **@Max**, the changelog is ready for you to read." : "This is the demo, so nothing ran. \(echo)"
 			emit(id, ["type": "stream_event", "event": ["type": "content_block_start", "content_block": ["type": "text"]]])
 			for word in reply.split(separator: " ", omittingEmptySubsequences: false) {
 				if !(await pause(12)) { stopped = true; break }
@@ -996,10 +996,10 @@ actor Demo: Transport {
 			sessions[index]["ephemeralUntil"] = nil
 			sessions[index]["deleteAt"] = now() + Self.week
 		}
-		finish(id, stopped: stopped, failed: text.contains("fail"))
+		finish(id, stopped: stopped, failed: text.contains("fail"), told: text.contains("notify") ? [["id": "u-max", "name": "Max Weber"]] : nil)
 	}
 
-	private func finish(_ id: String, stopped: Bool = false, failed: Bool = false) {
+	private func finish(_ id: String, stopped: Bool = false, failed: Bool = false, told: [[String: String]]? = nil) {
 		waiting.remove(id)
 		if stopped || failed {
 			for row in queues.removeValue(forKey: id) ?? [] {
@@ -1008,7 +1008,7 @@ actor Demo: Transport {
 		}
 		let turn = log(id).count { $0.event["type"] as? String == "harness.user" }
 		var end: [String: Any] = ["type": "harness.turn_end", "turn": turn, "exitCode": 0]
-		if stopped { end["stopped"] = true } else if failed { end["error"] = "The demo turn failed, as the message asked." }
+		if stopped { end["stopped"] = true } else if failed { end["error"] = "The demo turn failed, as the message asked." } else if let told { end["to"] = told }
 		let next = queues[id]?.first
 		if next != nil { end["continuing"] = true }
 		emit(id, end)

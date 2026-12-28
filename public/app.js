@@ -979,6 +979,7 @@ function renderShare() {
 	const row = listed(state.current.id);
 	const project = projectOf(row?.projectId);
 	const button = $("share-button");
+	state.current.log.classList.toggle("private", !!row && isPrivate(state.current));
 	button.hidden = !row || (!row.owner && (!!row.parentId || !!row.deleteAt || !canShareWith(project)));
 	if (button.hidden) return $("share-menu").hidePopover();
 	const name = row.owner?.name;
@@ -1772,13 +1773,25 @@ window.addEventListener("resize", closeMentions);
 
 // Nobody can open a private session, so naming someone there asks to share it first. A thread is shared with its session.
 const isPrivate = (session) => !hostOf(session) && !familyRoot(listed(session.id))?.shared;
-function agreeToShare(session, people) {
+function agreeToShare(session, people, ok = "Share and send") {
 	return confirmAction({
 		title: "Only you can see this session",
 		text: `Share it with ${projectOf(session.projectId).name} so ${listNames(people.map((person) => person.handle))} can open it${people.every((person) => person.invited) ? " once they join" : ""}? Everyone in the project will be able to read all of it and direct the agent on your plan and connections.`,
-		ok: "Share and send", safe: true,
+		ok, safe: true,
 	});
 }
+// Tiny named them in a private session. They are told as soon as it is shared.
+hooks.shareWith = async (session, people, button) => {
+	if (!await agreeToShare(session, people, "Share and notify") || !isPrivate(session)) return;
+	button.disabled = true;
+	try {
+		await shareNow(session);
+	} catch (error) {
+		toast(error.message, "alert");
+	} finally {
+		button.disabled = false;
+	}
+};
 async function shareNow(session) {
 	const root = familyRoot(listed(session.id));
 	await api("PATCH", `/sessions/${root.id}`, { shared: true });

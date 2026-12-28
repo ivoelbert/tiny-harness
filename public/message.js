@@ -179,11 +179,11 @@ function renderBlocks(parent, blocks) {
 	}
 }
 
-// Sets the names of `people` and Tiny apart, in words but not in code or a link. Someone named by their address who has
-// joined since shows by their name.
-function markMentions(parent, people) {
+// Sets the names of `people` and Tiny apart, in words but not in code, a link or a quotation in a reply. Someone named
+// by their address who has joined since shows by their name.
+export function markMentions(parent, people) {
 	for (const node of [...parent.childNodes]) {
-		if (node.nodeType === Node.ELEMENT_NODE && !node.matches("pre, code, a")) markMentions(node, people);
+		if (node.nodeType === Node.ELEMENT_NODE && !node.matches("pre, code, a, .assistant blockquote")) markMentions(node, people);
 		if (node.nodeType !== Node.TEXT_NODE) continue;
 		// From the end, so the places before stay right.
 		for (const { start, end, person } of mentionsIn(node.data, people).reverse()) {

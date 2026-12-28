@@ -30,6 +30,8 @@ import { seal, unseal } from "./vault";
 export type SessionInfo = Partial<Preferences> & { id: string; title: string; createdAt: number; updatedAt: number; projectId: string | null; running: boolean; scheduleId: string | null; run: boolean; parentId: string | null; deleteAt?: number; ephemeralUntil?: number; slackThread?: string; shared?: true; unread?: true; muted?: true; answeredAt?: number; mention?: Mention };
 // `by` is the name of whoever wrote it.
 export type Mention = { by: string; at: number };
+// The people of a project as public/mentions.js names them.
+export type Crowd = { members?: Person[]; invites?: { id: string; email: string }[] };
 // How a turn ended, and who was waiting for it: people's IDs, with "" for the account that owns the session.
 export type Outcome = { ok: boolean; stopped: boolean; archive?: boolean; asked?: string[]; at?: number };
 export type Profile = { name: string; email: string; provider: Identity["provider"]; avatar: string | null };
@@ -513,6 +515,15 @@ export class Registry extends DurableObject<Env> {
 		return found.size ? [...found.values()] : undefined;
 	}
 
+	// Asked of the owner's registry. Everyone in the project and, for those who manage it, who is invited to it. Nobody
+	// while one person has it to themselves.
+	async crowdFor(id: string, host: string, caller: string): Promise<Crowd> {
+		const invites = this.manages(id, host, caller) ? await this.env.ACCOUNTS.getByName("main").projectInvites(host, id) : [];
+		const members = this.people(id, host, caller);
+		if (!members.length || members.length + invites.length < 2) return {};
+		return { members: members.map(({ id, name }) => ({ id, name })), invites: invites.map(({ id, email }) => ({ id, email })) };
+	}
+
 	// Asked of the owner's registry, which alone says who may configure a project and manage its people.
 	manages(id: string, host: string, caller: string): boolean {
 		const project = this.projects().find(p => p.id === id && !p.owner);
@@ -789,6 +800,14 @@ export class Registry extends DurableObject<Env> {
 		return people ? { people } : { error: "Someone you mentioned isn’t in this project." };
 	}
 
+	// Whom Tiny can name in one of `user`'s sessions, private or not.
+	crowd(user: string, id: string): Promise<Crowd> | Crowd {
+		const project = this.projects().find(p => p.id === this.sessionRow(id)?.project_id);
+		const host = project?.owner?.id ?? user;
+		return project ? host === user ? this.crowdFor(project.id, host, user) : this.env.REGISTRY.getByName(host).crowdFor(project.id, host, user) : {};
+	}
+
+	// Nobody sees one in a private session until it is shared.
 	mention(user: string, id: string, people: Person[], by: string): void {
 		if (!this.sessionRow(id)) return;
 		for (const person of people) this.sql.exec("INSERT INTO mentions VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET sender = excluded.sender, at = excluded.at", id, person.id === user ? "" : person.id, by, Date.now());

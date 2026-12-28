@@ -1,10 +1,10 @@
 // The open session's transcript: how each stored event is drawn, the status of the turn that runs, Send and
 // Stop, scrolling with the newest output, and the plan's usage the events report.
 import { render } from "./markdown.js";
-import { renderMessage } from "./message.js";
+import { markMentions, renderMessage } from "./message.js";
 import { colorCode } from "./code.js";
 import { state, hostOf, modelText, readyToSend, beginTurn } from "./state.js";
-import { joined, recipients, toWords } from "./mentions.js";
+import { joined, listNames, recipients, toWords } from "./mentions.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { recordUsage } from "./plans.js";
 import { connectionCard, settleConnection, sessionServers, titleOf, MARKS } from "./connections.js";
@@ -15,7 +15,7 @@ import { macRequestCard, projectOf, settleMacRequest } from "./projects.js";
 import { toolCard, settleTool } from "./tools.js";
 
 // What the rest of the page does when the transcript learns something; app.js sets them.
-export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {}, threads: () => {}, openThread: () => {}, fork: () => {}, audience: () => null, ask: () => {} };
+export const hooks = { runningChanged: () => {}, title: () => {}, turnFailed: () => {}, threads: () => {}, openThread: () => {}, fork: () => {}, audience: () => null, ask: () => {}, shareWith: () => {} };
 
 // A session as the page shows it: its ID, the last stored event shown, the request that carries its event stream,
 // and its transcript element. `connections` is the choice of servers, which a new session keeps until it is
@@ -689,6 +689,21 @@ function forOwner(card) {
 	return card;
 }
 
+// Sets apart whom the turn's answer told. In a private session they can't open it, so its owner is offered to share it.
+function showTold(to) {
+	const { current } = state;
+	const people = recipients(to, projectOf(current.projectId));
+	for (let node = current.log.lastElementChild; node && !node.matches(".turn-end"); node = node.previousElementSibling) if (node.matches(".assistant")) markMentions(node, people);
+	const others = people.filter(({ id }) => id !== state.me?.id);
+	if (hostOf() || !others.length) return;
+	const line = el("p", "note untold", `${listNames(others.map(({ now, handle }) => now ?? handle))} can’t see this session`);
+	const share = el("button", "ask", "Share and notify");
+	share.type = "button";
+	share.addEventListener("click", () => hooks.shareWith(current, others, share));
+	line.append(share);
+	append(current.log, line);
+}
+
 // ---- One stored event ----
 
 export function show(event, live) {
@@ -840,6 +855,7 @@ export function show(event, live) {
 			} else if (event.error) problem(event.error);
 			else if (event.exitCode !== 0) problem(`The turn ended with exit code ${event.exitCode}.`);
 			else if (!result?.is_error) {
+				if (event.to) showTold(event.to);
 				const end = el("p", "turn-end");
 				end.dataset.turn = event.turn;
 				if (typeof result?.duration_ms === "number") end.append(el("span", "", [duration(result.duration_ms), result.num_turns > 1 ? plural(result.num_turns, "step") : ""].filter(Boolean).join(" · ")));

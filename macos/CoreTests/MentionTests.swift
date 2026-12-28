@@ -165,6 +165,28 @@ final class MentionTests: XCTestCase {
 		XCTAssertTrue(reported.isEmpty)
 	}
 
+	func testTinyNamesSomeoneAndOffersToShareAPrivateSession() async throws {
+		let app = await TestApp.make(["team"])
+		app.open("s-flaky")
+		await TestApp.wait("history") { app.current.ready }
+		let session = app.current!, before = session.items.last { $0.kind == .reply }?.id
+		session.draft = "Run the tests and notify Max"
+		await session.send()
+		await TestApp.wait("the turn") { !session.running && session.items.last?.kind == .end }
+		let end = try XCTUnwrap(session.items.last)
+		XCTAssertEqual([end.to.map(\.handle), session.items.last { $0.kind == .reply }?.to.map(\.handle)], [["Max"], ["Max"]])
+		XCTAssertEqual(session.items.first { $0.id == before }?.to, [], "Only the answer that told them.")
+		XCTAssertTrue(session.isPrivate)
+		agree = false
+		await session.share(with: end.to)
+		XCTAssertEqual(asked.last?.confirm, "Share and Notify")
+		XCTAssertTrue(session.isPrivate)
+		agree = true
+		await session.share(with: end.to)
+		XCTAssertFalse(session.isPrivate)
+		XCTAssertTrue(reported.isEmpty)
+	}
+
 	func testAMentionNotifiesAndCanBeAnswered() async throws {
 		let (app, demo) = await TestApp.pair(["team"])
 		var posted: [String] = []
