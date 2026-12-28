@@ -91,6 +91,16 @@ def mac_command(args):
                     shutil.copyfileobj(response, dest)
             else:
                 shutil.copyfileobj(response, sys.stdout.buffer)
+        case ['preview', *options] if options[::2] in ([], ['--app'], ['--device']) and len(options) % 2 == 0:
+            choice = {options[0][2:]: options[1]} if options else {}
+            result = json.load(request('mac', 'POST', '/preview', json.dumps(choice).encode()))
+            end = time.monotonic() + 120
+            while result['state'] == 'starting' and time.monotonic() < end:
+                result = json.load(request('mac', 'GET', '/preview'))
+            if result['state'] != 'live':
+                sys.exit('The preview did not start.\n' + (result.get('log') or ''))
+            print(result['name'] + ' is live beside the conversation, and the user can use it there. It shows\n'
+                  'each rebuild once you launch the app again, so there is no need to run this twice.')
         case ['stop' | 'request' as action]:
             sys.stdout.buffer.write(request('mac', 'POST', '/' + action).read())
         case _:

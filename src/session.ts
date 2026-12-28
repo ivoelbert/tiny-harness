@@ -11,6 +11,7 @@ import { ARTIFACTS_HOST, GITHUB_HOSTS, MAC_HOST, SCHEDULES_HOST, SECRETS_HOST, T
 import { LineReader, shellCall, shellResult, turnOutput, type Line } from "./events";
 import { Media, references, turnBytes } from "./media";
 import { MCP_HOST } from "./mcp";
+import { parsePreview, Relay, type Preview, type PreviewInfo } from "./preview";
 import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MAC_RUN_MINUTES, MacEnded, MacError, MacRefused, macToken, Namespace, type Mac } from "./mac";
 import { INSTALL_TINY } from "./tiny";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR, within } from "./process";
@@ -88,8 +89,10 @@ type Turn = {
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number; guest?: { user: string; session: string } };
 type TemporarySecrets = { records: StoredSecret[]; pendingUntil?: number };
 // `run` is the command the Mac was last given. It stays until the next one, so a lost result can be read again.
-type MacLease = { tag: string; instanceId?: string; uncertainUntil?: number; ready?: Mac; used: number; stopping?: boolean; run?: { id: string; until: number; ended?: boolean } };
+type MacLease = { tag: string; instanceId?: string; uncertainUntil?: number; ready?: Mac; used: number; stopping?: boolean; run?: { id: string; until: number; ended?: boolean }; preview?: Preview };
 type MacRequest = { request: string; projectId: string; projectName: string; turn: number };
+
+const previewInfo = ({ preview, kind, name }: Preview): PreviewInfo => ({ preview, kind, name });
 
 const TURN_TICK_MS = 15_000;
 // A container with no turn running is saved and stopped after this long.
@@ -147,6 +150,8 @@ export class Session extends DurableObject<Env> {
 	private creatingMac?: Promise<string>;
 	private destroyingMac?: Promise<boolean>;
 	private readonly desktops = new Desktops();
+	private readonly relay = new Relay(message => this.previewSaid(message));
+	private readonly previewWaits = new Set<() => void>();
 	private macStops = 0;
 	private macBusy = false;
 	private queue: Promise<unknown> = Promise.resolve();
@@ -629,7 +634,7 @@ export class Session extends DurableObject<Env> {
 		for (const { seq, at, json } of rows) {
 			const event = JSON.parse(json);
 			// A fork owns neither the original queue nor its name or actionable proposals.
-			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.connection", "harness.connection_answer", "harness.secret", "harness.secret_answer", "harness.mac", "harness.mac_request", "harness.mac_answer", "harness.tool", "harness.tool_answer"].includes(event.type)) continue;
+			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.connection", "harness.connection_answer", "harness.secret", "harness.secret_answer", "harness.mac", "harness.mac_request", "harness.mac_answer", "harness.preview", "harness.preview_ended", "harness.tool", "harness.tool_answer"].includes(event.type)) continue;
 			if (event.type === "harness.turn_end") delete event.continuing;
 			if (guest) {
 				// Only the source can restore the state behind an earlier reply.
@@ -1392,6 +1397,7 @@ export class Session extends DurableObject<Env> {
 		const current = () => lease === this.mac && !lease.stopping && ready.deadline > Date.now();
 		if (!await this.desktopMac(user) || !current()) return stopped();
 		if (action === "heartbeat") return json({ ready: true });
+		if (action === "preview") return lease.preview ? this.relay.view() : json({ error: "No app is shown." }, 409);
 		let upstream: WebSocket | undefined;
 		try {
 			const provider = new Namespace(macToken(this.env)!);
@@ -1423,6 +1429,7 @@ export class Session extends DurableObject<Env> {
 		lease.stopping = true;
 		this.kv.put("mac", lease);
 		this.desktops.close();
+		this.relay.close();
 		this.destroyingMac = this.destroyMac(lease).finally(() => { this.destroyingMac = undefined; });
 		return this.destroyingMac;
 	}
@@ -1454,7 +1461,8 @@ export class Session extends DurableObject<Env> {
 	// "run" starts a command and "wait" asks for its result. Each answers within half a minute, so no request
 	// between the machine, this object and Namespace lasts as long as a build, and a deploy in between loses nothing.
 	// A job the agent waits for is still this turn's work, so it keeps its Mac.
-	async macCommand(user: string, action: "request" | "run" | "wait" | "file" | "stop", value = "", body?: ReadableStream<Uint8Array>): Promise<Response> {
+	// "preview" shows an app that runs there, and "shown" asks whether it can be seen yet.
+	async macCommand(user: string, action: "request" | "run" | "wait" | "file" | "stop" | "preview" | "shown", value = "", body?: ReadableStream<Uint8Array>): Promise<Response> {
 		const token = macToken(this.env);
 		const turn = this.turn;
 		const stops = this.macStops;
@@ -1465,7 +1473,7 @@ export class Session extends DurableObject<Env> {
 		if (stops !== this.macStops) return new Response("Mac stopped.", { status: 409 });
 		if (action === "stop") return await this.stopMac() ? new Response("Mac stopped.\n") : new Response("Couldn’t stop the Mac. Retrying.", { status: 502 });
 		if (!access.enabled) {
-			if (action === "file" || action === "wait") return new Response("The Mac isn’t running.", { status: 409 });
+			if (action !== "run" && action !== "request") return new Response("The Mac isn’t running.", { status: 409 });
 			if (!access.admin) return new Response("Cloud Macs are off in this project and only its admins can allow them. Tell the user to ask one, and continue without a Mac.", { status: 403 });
 			if (this.kv.get("macDismissed") === turn.n) return new Response("The user dismissed the Mac request. Continue without a Mac.", { status: 403 });
 			const { projectId, projectName } = access;
@@ -1482,6 +1490,7 @@ export class Session extends DurableObject<Env> {
 		if (action === "wait" && (!this.mac?.ready || this.mac.stopping || this.mac.run?.id !== value)) return new Response("The Mac stopped before the command ended.", { status: 409 });
 		if ((this.macBusy && action === "run") || this.mac?.stopping || (this.mac?.uncertainUntil && !this.mac.instanceId)) return new Response("The Mac is busy. Wait for the previous command to finish.", { status: 409 });
 		if (action === "file" && !this.mac?.ready) return new Response("The Mac isn’t running.", { status: 409 });
+		if ((action === "preview" || action === "shown") && !this.mac?.ready) return new Response("The Mac isn’t running. Build and launch the app with tiny mac run first.", { status: 409 });
 		if (action === "run") this.macBusy = true;
 		const provider = new Namespace(token);
 		const lease: MacLease = this.mac ??= { tag: crypto.randomUUID(), used: Date.now() };
@@ -1523,6 +1532,7 @@ export class Session extends DurableObject<Env> {
 			}
 			let response: Response;
 			if (action === "file") response = new Response(await provider.file(lease.ready, value));
+			else if (action === "preview" || action === "shown") response = await this.showPreview(provider, lease, action === "preview" ? value : undefined);
 			else {
 				if (action === "run") {
 					if (lease.run && !lease.run.ended && await provider.wait(lease.ready, lease.run.id, 0) === "running") {
@@ -1547,13 +1557,64 @@ export class Session extends DurableObject<Env> {
 			return response;
 		} catch (error) {
 			// A Mac that is ready keeps its builds through a failed upload or a lost answer.
-			const ended = !lease.ready || (action !== "file" && (error instanceof MacEnded || error instanceof MacRefused));
+			const ended = !lease.ready || ((action === "run" || action === "wait") && (error instanceof MacEnded || error instanceof MacRefused));
 			if (this.mac === lease && !lease.stopping && ended) await this.stopMac();
 			return new Response(error instanceof MacError ? error.message : "Lost contact with the Mac.", { status: ended && action === "wait" ? 409 : 502 });
 		} finally {
 			if (this.mac === lease && !lease.stopping) this.touchMac(lease);
 			if (action === "run") this.macBusy = false;
 		}
+	}
+
+	// Starts the preview the agent asked for, then says how it stands. Installing, compiling and connecting take a while
+	// the first time, so tiny asks again until it is live.
+	private async showPreview(provider: Namespace, lease: MacLease, value?: string) {
+		if (value !== undefined) {
+			const choice = parsePreview(value);
+			const origin = await this.env.REGISTRY.getByName(this.owner()!).address();
+			if (!choice || !origin) return new Response("The preview can’t start here.", { status: 400 });
+			this.relay.close();
+			const preview = lease.preview = { preview: crypto.randomUUID(), key: crypto.randomUUID() + crypto.randomUUID(), kind: choice.kind, name: choice.app ?? "iPhone", state: "starting" as const };
+			this.kv.put("mac", lease);
+			await provider.preview(lease.ready!, { ...choice, url: `${origin.replace(/^http/, "ws")}/preview/${this.ctx.id}`, key: preview.key });
+		}
+		const { preview } = lease;
+		if (!preview) return new Response("No app is shown.", { status: 409 });
+		if (preview.state === "starting") {
+			const { promise, resolve } = Promise.withResolvers<void>();
+			this.previewWaits.add(resolve);
+			const timer = setTimeout(resolve, 20_000);
+			await promise;
+			clearTimeout(timer);
+			this.previewWaits.delete(resolve);
+		}
+		if (preview.state === "failed") return new Response(preview.error, { status: 409 });
+		return Response.json({ state: preview.state, name: preview.name, log: preview.state === "starting" ? await provider.previewLog(lease.ready!).catch(() => "") : undefined });
+	}
+
+	// What the Mac says about the app it shows. The card comes once there is something to see.
+	private previewSaid({ state, name, message }: { state?: unknown; name?: unknown; message?: unknown }) {
+		const lease = this.mac, preview = lease?.preview;
+		if (!preview || lease.stopping || preview.state === "failed") return;
+		if (state === "failed") {
+			const shown = preview.state === "live";
+			preview.state = "failed";
+			preview.error = String(message ?? "The preview ended.").slice(0, 2000);
+			if (shown) this.append({ type: "harness.preview_ended", preview: preview.preview });
+		} else if (state === "ready" && preview.state === "starting") {
+			if (typeof name === "string" && name) preview.name = name.slice(0, 200);
+			preview.state = "live";
+			this.append({ type: "harness.preview", ...previewInfo(preview) });
+		} else return;
+		this.kv.put("mac", lease);
+		for (const resolve of this.previewWaits) resolve();
+	}
+
+	// The Mac connects without an account, by the key it was given when the preview started.
+	private previewSource(request: Request) {
+		const lease = this.mac, key = lease?.preview?.key;
+		if (!key || lease?.stopping || request.headers.get("authorization") !== `Bearer ${key}`) return new Response(null, { status: 403 });
+		return this.relay.attach();
 	}
 
 	private async macResult(provider: Namespace, mac: Mac, run: NonNullable<MacLease["run"]>) {
@@ -1634,6 +1695,7 @@ export class Session extends DurableObject<Env> {
 	// The page's event stream: every stored event after `after`, then events as they happen.
 	async fetch(request: Request): Promise<Response> {
 		const url = new URL(request.url);
+		if (url.pathname === "/preview") return this.previewSource(request);
 		if (url.pathname.startsWith("/mac/")) return this.desktop(request.headers.get("X-Account") ?? "", url.pathname.slice(5));
 		this.follow();
 		const after = Number(url.searchParams.get("after")) || 0;
@@ -1656,7 +1718,8 @@ export class Session extends DurableObject<Env> {
 					else {
 						client.caughtUp = true;
 						const mac = this.mac && (this.mac.ready ? "ready" : "starting");
-						controller.enqueue(frame(JSON.stringify({ type: "harness.caught_up", running: Boolean(this.turn), mac })));
+						const preview = this.mac?.preview?.state === "live" ? previewInfo(this.mac.preview) : undefined;
+						controller.enqueue(frame(JSON.stringify({ type: "harness.caught_up", running: Boolean(this.turn), mac, preview })));
 					}
 				},
 				cancel: () => this.drop(client),

@@ -465,6 +465,14 @@ export default {
 		if (root === "auth") return handleAuth(request, env, url, collection, id);
 		if (root === "ops") return handleOps(request, env, url, collection, id, action, extra);
 		if (url.pathname === "/slack/events" && request.method === "POST") return slackWebhook(request, env);
+		// A cloud Mac that shows an app. The session it names checks the key that Mac was given.
+		if (root === "preview" && collection && !id) {
+			if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("Not found\n", { status: 404 });
+			let session: DurableObjectId;
+			try { session = env.SESSION.idFromString(collection); } catch { return new Response("Not found\n", { status: 404 }); }
+			const headers = { Upgrade: "websocket", authorization: request.headers.get("authorization") ?? "" };
+			return env.SESSION.get(session).fetch(new Request("https://session/preview", { headers }));
+		}
 		if (root === "c" && collection && !id && request.method === "GET") return postedChart(env, url, collection);
 		if (root === "pub" && collection && !id && request.method === "GET") return publicArtifact(env, url, collection);
 		// The addresses of a session, an artifact, a project and the calendar, and the sign-in page, are the page itself;
@@ -891,7 +899,7 @@ export default {
 				return json(result, "error" in result ? 409 : 200);
 			}
 			if (method === "DELETE" && !extra) return await session.stopMac() ? json({ stopped: true }) : json({ error: "Couldn’t stop the Mac. Retrying." }, 502);
-			const socket = method === "GET" && extra === "socket" && request.headers.get("upgrade")?.toLowerCase() === "websocket";
+			const socket = method === "GET" && (extra === "socket" || extra === "preview") && request.headers.get("upgrade")?.toLowerCase() === "websocket";
 			if (socket && request.headers.get("origin") !== url.origin) return json({ error: "Forbidden" }, 403);
 			if (!socket && !(method === "POST" && (extra === "desktop" || extra === "heartbeat"))) return json({ error: "Not found" }, 404);
 			// Only the session that owns the lease may open or relay a desktop.
