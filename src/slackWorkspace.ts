@@ -23,13 +23,17 @@ type SlackMessage = { ts: string; thread_ts?: string; text?: string; user: strin
 type Event = SlackMessage & { type: string; subtype?: string; channel: string; channel_type?: string; inviter?: string };
 type Request = { channel: string; root: string; ts: string; text: string; invite?: boolean; choice?: string; connect?: boolean; reply?: { member: string; session: string; user?: string } };
 type Pin = { user: string; project: string; session?: string };
-type Delivery = { project: string; session: string; progress?: string; turn?: number };
+// Work shows as Tiny's status in the thread, last set at `shown`. Where Slack refused one, `progress` is a message to edit.
+// `asked` is the request's own message, and `posting` means its answer may already be in the thread.
+type Delivery = { project: string; session: string; progress?: string; turn?: number; asked?: string; shown?: number; posting?: boolean };
 type Job = { id: string; user: string; thread: string; data: string; state: string; created: number };
 const DAY = 86_400_000;
 const HEADS = "SELECT min(rowid) FROM inbox WHERE state NOT IN ('done','pick') GROUP BY thread";
 const direct = (channel: string) => channel.startsWith("D");
 const show = (c: Channel) => ({ id: c.id, name: c.name, private: !!c.is_private });
 const plain = (text: string) => ({ type: "plain_text", text, emoji: true });
+const WORKING = "is looking into it…";
+const STATUS_REFRESH = 60_000; // Slack drops a status after two minutes.
 const INTERRUPTED_START = "I lost contact while starting this request. Check your sessions before trying again.";
 const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
@@ -350,31 +354,44 @@ export class Slack extends DurableObject<Env> {
 		try {
 			if (job.state === "sent") {
 				// Read only the Slack-requested turn. Later messages sent in the app stay private.
-				const { project, session, turn, progress }: Delivery = JSON.parse(job.data);
-				if (!await registry.projectSession(project, session)) {
-					if (progress) await complete(progress, "This session is no longer available.");
-					return done();
-				}
+				const delivery: Delivery = JSON.parse(job.data);
+				const { project, session, turn, progress } = delivery;
+				const save = (change: Partial<Delivery>) => this.sql.exec("UPDATE inbox SET data = ? WHERE id = ? AND state = 'sent'", JSON.stringify({ ...delivery, ...change }), id);
+				const link = `[Open session](${origin}/s/${session})`;
+				const answer = async (text: string, blocks?: unknown[]) => {
+					// Unlike an edit, a new message shows twice if it is sent again after a lost response. Look for it first.
+					if (!progress && delivery.posting && await this.answered(token, current, channel, root, delivery)) return done();
+					if (!progress) save({ posting: true });
+					await complete(progress, text, blocks);
+					done();
+				};
+				if (!await registry.projectSession(project, session)) return await answer("This session is no longer available.");
 				const target = this.env.SESSION.getByName(session);
 				// Older in-flight deliveries stored the turn directly, before sessions recorded Slack events.
 				const result = turn ? await target.reply(turn) : await target.slackResult(id);
-				if (!result) {
-					await complete(progress, `${INTERRUPTED_START} [Open session](${origin}/s/${session})`);
+				if (!result) return await answer(`${INTERRUPTED_START} ${link}`);
+				if (result.state === "running") {
+					if (delivery.shown && Date.now() - delivery.shown >= STATUS_REFRESH) {
+						save({ shown: Date.now() });
+						await setStatus(WORKING);
+					}
+					return;
+				}
+				if (result.state === "stopped") {
+					// Whoever stopped it knows, and it says nothing to the rest of the thread.
+					if (progress) await slack(token, "chat.delete", { channel, ts: progress }).catch(error => console.error("Slack kept a progress note", id, String(error)));
+					else await setStatus("");
 					return done();
 				}
-				if (result.state === "running") return;
 				const posted: PostedChart[] = "charts" in result ? result.charts as PostedChart[] : [];
 				if (posted.length) {
 					// The links end with the session, so one with charts in Slack doesn't expire.
 					await registry.keep(session);
 					const charts = await Promise.all(posted.map(async ({ line, label, file }) => ({ line, label, url: `${origin}/c/${await chartLink(this.env.MCP_KEY, session, file)}` })));
-					const answer = withCharts(result.reply!, charts, `[Open session](${origin}/s/${session})`);
-					await complete(progress, answer.text, answer.blocks);
-					return done();
+					const { text, blocks } = withCharts(result.reply!, charts, link);
+					return await answer(text, blocks);
 				}
-				const text = result.state === "done" ? escape(result.reply?.slice(0, 3200) || "Finished.") : result.state === "stopped" ? "Stopped." : "I couldn’t finish this task.";
-				await complete(progress, `${text}\n\n[Open session](${origin}/s/${session})`);
-				return done();
+				return await answer(`${result.state === "done" ? escape(result.reply?.slice(0, 3200) || "Finished.") : "I couldn’t finish this task."}\n\n${link}`);
 			}
 			if (job.state === "starting") {
 				await post(INTERRUPTED_START, true);
@@ -451,7 +468,8 @@ export class Slack extends DurableObject<Env> {
 				return done();
 			}
 			if (!active()) return;
-			clearStatus = !!await setStatus("is looking into it…");
+			const shown = await setStatus(WORKING) ? Date.now() : undefined;
+			clearStatus = !!shown;
 			if (!active()) return;
 			const history = await this.history(token, current, member, request);
 			if (!active()) return;
@@ -473,17 +491,18 @@ export class Slack extends DurableObject<Env> {
 			}
 			if (!active()) return;
 			this.sql.exec("UPDATE pins SET session = ? WHERE thread = ?", session.id, thread);
-			// Publish the link before checkout. Once dispatch begins never replay the request after eviction.
+			// Once dispatch begins never replay the request after eviction.
 			const link = `${origin}/s/${session.id}`;
-			const progress = await post(`I’m looking into it. <${link}|Follow along ↗>`);
+			const progress = shown ? undefined : await post(`I’m looking into it. <${link}|Follow along ↗>`);
 			if (!active()) return;
-			this.sql.exec("UPDATE inbox SET state = 'sent', data = ? WHERE id = ?", JSON.stringify({ project: project.id, session: session.id, progress }), id);
+			this.sql.exec("UPDATE inbox SET state = 'sent', data = ? WHERE id = ?", JSON.stringify({ project: project.id, session: session.id, progress, asked: request.ts, shown } satisfies Delivery), id);
 			const result = await this.env.SESSION.getByName(session.id).send({ text: request.text, by, slack: { team: current.id, thread, event: id, history, member: sender }, ...choice }, session.id);
 			if (!active()) return;
 			if (!result.accepted || !result.turn) {
 				await complete(progress, `I couldn’t start this request. [Check the session](${link}) and try again.`);
 				return done();
 			}
+			clearStatus = false; // It stays until the answer.
 			await registry.touch(session.id, { slackThread, origin });
 		} catch (error) {
 			// Outside its home workspace Slack may allow just one history read per minute. Wait rather
@@ -504,6 +523,13 @@ export class Slack extends DurableObject<Env> {
 		} finally {
 			if (clearStatus && linkedAccount()) await setStatus("");
 		}
+	}
+
+	// Whether the answer to `asked` reached the thread. Each one links to its session, and a thread answers one request at a time.
+	private async answered(token: string, current: Installed, channel: string, root: string, { asked, session }: Delivery) {
+		if (!asked) return false;
+		const { messages } = await slack<{ messages: SlackMessage[] }>(token, "conversations.replies", { channel, ts: root, oldest: asked, limit: "100" });
+		return messages.some(m => m.user === current.bot && m.ts > asked && m.text?.includes(`/s/${session}`));
 	}
 
 	private async history(token: string, current: Installed, member: string, request: Request) {

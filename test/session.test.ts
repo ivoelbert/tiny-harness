@@ -1006,6 +1006,7 @@ async function slackFixture(t, native = false) {
 			const post = { method, ...JSON.parse(options.body) };
 			if (history.refuseBlocks && post.blocks) return Response.json({ ok: false, error: "invalid_blocks" });
 			posts.push(post);
+			if (history.loseResponse) throw new DOMException("The operation timed out.", "TimeoutError");
 		}
 		else throw new Error(method);
 		return Response.json({ ok: true, ts: `${posts.length}.123` });
@@ -1124,7 +1125,7 @@ test("Slack teammates can request work only in the session linked when they repl
 	await registry.archive(id, true);
 	await mention("3.0", "Restart", teammate);
 	await tick();
-	assert.equal(posts.length, 4);
+	assert.equal(posts.length, 2);
 	await mention("4.0", "Start over");
 	await mention("4.1", "Old session only", teammate);
 	await tick();
@@ -1395,7 +1396,7 @@ test("a chart in a Slack answer is a picture with a public page, which end with 
 	};
 	const id = await ask("2.0", answer);
 	const { method, blocks, text, markdown_text } = posts.at(-1);
-	assert.equal(method, "chat.update");
+	assert.equal(method, "chat.postMessage");
 	assert.equal(markdown_text, undefined);
 	assert.deepEqual(blocks.map(b => b.type), ["markdown", "image", "context", "markdown", "markdown"]);
 	assert.equal(blocks[0].text, "Up &lt;!here&gt;");
@@ -1429,18 +1430,85 @@ test("a chart in a Slack answer is a picture with a public page, which end with 
 	assert.equal((await open(page + ".png")).status, 404);
 });
 
-test("a stopped Slack turn replaces the progress link without publishing partial output", async t => {
-	const { one, link, mention, tick, posts, sessions, get, machine } = await slackFixture(t);
+test("stopping a Slack turn takes away the sign of work and posts nothing", async t => {
+	const { one, link, mention, tick, posts, sessions, get, machine, statuses, history } = await slackFixture(t);
 	await link(one);
+	const stop = async ts => {
+		await mention(ts, "Can you check?");
+		await tick();
+		const [{ id }] = sessions();
+		machine(id).cli.log = result("Partial");
+		await get(id).stop();
+		await tick();
+	};
+	await stop("2.0");
+	assert.deepEqual(posts, []);
+	assert.deepEqual(statuses.map(s => s.status), ["is looking into it…", ""]);
+	// Without a status, a note showed the work.
+	history.rejectStatus = true;
+	await stop("3.0");
+	assert.match(posts[0].text, /Follow along/);
+	assert.deepEqual(posts.slice(1), [{ method: "chat.delete", channel: "C1", ts: "1.123" }]);
+});
+
+test("Slack keeps showing long work, or edits a note where it can't", async t => {
+	const { one, link, mention, tick, posts, sessions, finish, statuses, history } = await slackFixture(t);
+	await link(one);
+	const start = Date.now();
+	let now = start;
+	t.mock.method(Date, "now", () => now);
+	await mention("2.0", "Can you check?");
+	await tick();
+	for (const [seconds, shown] of [[30, 1], [61, 2], [90, 2], [122, 3]]) {
+		now = start + seconds * 1000;
+		await tick();
+		assert.equal(statuses.length, shown);
+	}
+	assert.ok(statuses.every(s => s.status === "is looking into it…"));
+	const [{ id }] = sessions();
+	await finish(id, result("Checked"));
+	await tick();
+	assert.deepEqual(posts.map(p => p.method), ["chat.postMessage"]);
+	history.rejectStatus = true;
+	await mention("3.0", "And now?");
+	await tick();
+	assert.ok(posts[1].text.includes(`/s/${id}|Follow along`));
+	await finish(id, result("Still good"));
+	await tick();
+	assert.equal(posts[2].method, "chat.update");
+	assert.equal(posts[2].ts, "2.123");
+	assert.match(posts[2].markdown_text, /^Still good/);
+});
+
+test("a Slack answer whose response was lost is posted again only if it isn't in the thread", async t => {
+	const { one, link, mention, tick, posts, sessions, finish, messages, history } = await slackFixture(t);
+	await link(one);
+	const start = Date.now();
+	let now = start;
+	t.mock.method(Date, "now", () => now);
+	const retry = () => { now += 16_000; return tick(); };
 	await mention("2.0", "Can you check?");
 	await tick();
 	const [{ id }] = sessions();
-	machine(id).cli.log = result("Partial");
-	await get(id).stop();
+	// An earlier answer from the same session is not this one.
+	messages.push({ user: "B1", ts: "1.5", text: `Before <https://h.example/s/${id}|Open session>` });
+	history.loseResponse = true;
+	await finish(id, result("Checked"));
 	await tick();
-	assert.equal(posts[1].method, "chat.update");
-	assert.match(posts[1].markdown_text, /^Stopped\./);
-	assert.doesNotMatch(posts[1].markdown_text, /Partial/);
+	assert.equal(posts.length, 1);
+	await retry();
+	assert.equal(posts.length, 2);
+	messages.push({ user: "B1", ts: "2.5", text: `Checked <https://h.example/s/${id}|Open session>` });
+	await retry();
+	await retry();
+	assert.equal(posts.length, 2);
+	// The thread moves on.
+	history.loseResponse = false;
+	await mention("3.0", "Thanks. And now?");
+	await tick();
+	await finish(id, result("Still good"));
+	await tick();
+	assert.match(posts.at(-1).markdown_text, /^Still good/);
 });
 
 test("Slack waits for a thread wake and never follows a queued private turn", async t => {
@@ -1457,12 +1525,12 @@ test("Slack waits for a thread wake and never follows a queued private turn", as
 	await finish(child.id, result("Done"));
 	await parent.alarm();
 	await tick();
-	assert.equal(posts.length, 1);
+	assert.deepEqual(posts, []);
 	await parent.send(message("Something private"), id);
 	await finish(id, result("Both checked"));
 	await finish(id, result("Private reply"));
 	await tick();
-	assert.equal(posts[1].markdown_text, `Both checked\n\n[Open session](https://h.example/s/${id})`);
+	assert.equal(posts[0].markdown_text, `Both checked\n\n[Open session](https://h.example/s/${id})`);
 });
 
 test("Slack questions use the project's branch and stop when the project is archived", async t => {
@@ -1479,7 +1547,7 @@ test("Slack questions use the project's branch and stop when the project is arch
 	assert.deepEqual(statuses, [{ channel_id: "C1", thread_ts: "1.0", status: "is looking into it…" }]);
 	await finish(id, result(`${answer} <!channel>`));
 	await tick();
-	assert.deepEqual(posts[1], { method: "chat.update", channel: "C1", ts: "1.123", markdown_text: `${answer} &lt;!channel&gt;\n\n[Open session](https://h.example/s/${id})`, unfurl_links: false, unfurl_media: false });
+	assert.deepEqual(posts[0], { method: "chat.postMessage", channel: "C1", thread_ts: "1.0", markdown_text: `${answer} &lt;!channel&gt;\n\n[Open session](https://h.example/s/${id})`, unfurl_links: false, unfurl_media: false });
 	registry.saveProject(one.id, { ...settings, archived: true });
 	await mention("3.0", "Revert that PR");
 	await tick();
@@ -1527,20 +1595,18 @@ test("Slack investigation, private follow-up and work use one live session and o
 	assert.equal(events(session.id).find(e => e.type === "harness.user").text, "Can you check Glide?");
 	assert.match(m.cli.launches[0], /Weird UX. Revert everything!/);
 	assert.equal((await slackAction(m, "report", "Extra reply")).status, 409);
-	assert.equal(posts[0].method, "chat.postMessage");
-	assert.equal(posts[0].thread_ts, "1.0");
-	assert.ok(posts[0].text.includes(`/s/${session.id}|Follow along`));
+	assert.deepEqual(posts, []);
 	await get(session.id).send({ ...message("Something private in the app"), model: session.model, effort: session.effort, followupId: crypto.randomUUID() }, session.id);
 	await finish(session.id, result("PR #123 changed it."));
 	assert.deepEqual(m.cli.followups, []);
 	assert.match(m.cli.launches[1], /sent in tiny-harness, not Slack/);
 	await finish(session.id, result("Private answer"));
 	await tick();
-	assert.equal(posts[1].markdown_text, `PR #123 changed it.\n\n[Open session](https://h.example/s/${session.id})`);
+	assert.equal(posts[0].markdown_text, `PR #123 changed it.\n\n[Open session](https://h.example/s/${session.id})`);
 	assert.equal((await slackAction(m, "report", "No turn")).status, 409);
 	restart(session.id);
 	registry.saveProject(one.id, { ...one, defaultModel: "neon" });
-	messages.push({ user: "B1", ts: "2.1", text: posts[1].markdown_text });
+	messages.push({ user: "B1", ts: "2.1", text: posts[0].markdown_text });
 	await mention("3.0", "Please revert that PR");
 	await mention("3.0", "Please revert that PR");
 	await tick();
@@ -1560,11 +1626,11 @@ test("Slack investigation, private follow-up and work use one live session and o
 	assert.equal((await slackAction(m, "report", "Duplicate")).status, 409);
 	await finish(session.id, result("Yes, sent."));
 	await tick();
-	assert.deepEqual(posts[4], { method: "chat.postMessage", channel: "C1", thread_ts: "1.0", markdown_text: "**Fixed** &lt;!here&gt;", unfurl_links: false, unfurl_media: false });
+	assert.deepEqual(posts[2], { method: "chat.postMessage", channel: "C1", thread_ts: "1.0", markdown_text: "**Fixed** &lt;!here&gt;", unfurl_links: false, unfurl_media: false });
 	await get(session.id).send(message("Send another update"), session.id);
 	await link(one, "DELETE");
 	assert.equal((await slackAction(m, "report", "After unlink")).status, 409);
-	assert.equal(posts.length, 5);
+	assert.equal(posts.length, 3);
 	assert.equal(sessions().length, 1);
 });
 
@@ -3047,7 +3113,7 @@ for (const Agent of [Codex, Gemini]) test(`Slack resumes the same ${Agent.name} 
 	const [{ id }] = f.sessions();
 	assert.equal(f.sessions()[0].model, model);
 	f.registry.saveProject(f.one.id, { ...f.one, defaultModel: "sonnet" });
-	assert.equal(f.posts[0].thread_ts, "1.0");
+	assert.equal(f.statuses[0].thread_ts, "1.0");
 	const workspace = f.machine(id);
 	const run = workspace.exec.bind(workspace);
 	workspace.exec = async (command, options) => command.includes("pwd") ? { stdout: new Response("/workspace").body, exitCode: 0 } : run(command, options);
@@ -3057,7 +3123,8 @@ for (const Agent of [Codex, Gemini]) test(`Slack resumes the same ${Agent.name} 
 	turns[0].status = "0";
 	await f.get(id).alarm();
 	await f.tick();
-	assert.match(f.posts[1].markdown_text, /^The PR changed it\./);
+	assert.match(f.posts[0].markdown_text, /^The PR changed it\./);
+	assert.equal(f.posts[0].thread_ts, "1.0");
 	assert.equal((await call(launches[0].at(-2))).status, 404);
 	await f.mention("3.0", "Please revert that PR");
 	await f.tick();
