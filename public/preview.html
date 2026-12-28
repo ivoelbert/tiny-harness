@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+	<title>Live preview</title>
+	<script src="/theme.js"></script>
+	<link rel="stylesheet" href="/style.css">
+	<link rel="stylesheet" href="/preview.css">
+	<script type="module" src="/preview.js"></script>
+</head>
+<body>
+	<div id="stage">
+		<canvas id="screen" tabindex="0" role="application" aria-label="The app" hidden></canvas>
+		<div id="status">
+			<span role="status">Connecting…</span>
+			<button type="button" class="btn btn-secondary" hidden>Reconnect</button>
+		</div>
+	</div>
+	<div id="controls" hidden>
+		<button type="button" class="chip" id="home">Home</button>
+		<button type="button" class="chip" id="keyboard">Keyboard</button>
+	</div>
+	<textarea id="typing" aria-label="Type in the app" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1"></textarea>
+</body>
+</html>

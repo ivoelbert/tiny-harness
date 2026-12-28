@@ -20,7 +20,7 @@ groups = {
     'job': 'Run background commands and check their results',
     'chart': 'Draw a chart people can explore in the apps and in Slack',
     'artifacts': 'Publish an HTML page the user can open from a link',
-    'mac': 'Request access, run macOS commands and retrieve files',
+    'mac': 'Run macOS commands, retrieve files and show an app live',
     'threads': 'Delegate work and collect replies or files',
     'sessions': 'Read your other sessions, ask questions and coordinate',
     'secrets': 'List variable names and request changes on a secure card',
@@ -89,11 +89,20 @@ it to the public, rename or delete it, from the page itself or in Artifacts.""",
     'mac': """tiny mac request                 Show the user an access button
 tiny mac run 'xcodebuild -version'
 tiny mac get /tmp/shot.png [LOCAL_PATH]   Omit LOCAL_PATH for raw stdout
+tiny mac preview                 Show the booted iPhone simulator to the user
+tiny mac preview --app 'My App'  Show a running Mac app instead
 tiny mac stop
 
 Edit on Linux. Each run mirrors the workspace to ~/workspace on the Mac.
 Keep build products in /tmp and secrets and signing keys off the Mac.
-Use tiny job start for long runs. The Mac stops after ${MAC_IDLE_MINUTES} idle minutes.""",
+Use tiny job start for long runs. The Mac stops after ${MAC_IDLE_MINUTES} idle minutes.
+
+Preview opens the app live beside the conversation, where the user can tap and
+type in it. Build and launch it first. It stays through rebuilds: install and
+launch again, and the user sees the new version. For an iPhone app, boot the
+simulator with xcrun simctl and don't open the Simulator app or Device Hub. Name
+a simulator with --device if several are booted. Any Xcode in /Applications
+works: set DEVELOPER_DIR in your command to use another than the default.""",
     'threads': """tiny threads list [--wait SECONDS]       Show threads and model choices
 tiny threads start '{"name":"Review","prompt":"Review the latest commit."}'
 tiny threads batch '[{"name":"Tests","prompt":"Run npm test."}]'

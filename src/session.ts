@@ -1581,12 +1581,15 @@ export class Session extends DurableObject<Env> {
 		const { preview } = lease;
 		if (!preview) return new Response("No app is shown.", { status: 409 });
 		if (preview.state === "starting") {
-			const { promise, resolve } = Promise.withResolvers<void>();
-			this.previewWaits.add(resolve);
-			const timer = setTimeout(resolve, 20_000);
-			await promise;
-			clearTimeout(timer);
-			this.previewWaits.delete(resolve);
+			await new Promise<void>(resolve => {
+				const done = () => {
+					clearTimeout(timer);
+					this.previewWaits.delete(done);
+					resolve();
+				};
+				const timer = setTimeout(done, 20_000);
+				this.previewWaits.add(done);
+			});
 		}
 		if (preview.state === "failed") return new Response(preview.error, { status: 409 });
 		return Response.json({ state: preview.state, name: preview.name, log: preview.state === "starting" ? await provider.previewLog(lease.ready!).catch(() => "") : undefined });
