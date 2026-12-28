@@ -874,7 +874,8 @@ actor Demo: Transport {
 		// Who it names, whom the Worker tells. With `chat` it is for them alone and starts nothing.
 		let named = body["mentions"] as? [String] ?? []
 		let project = projects.first { $0["id"] as? String == sessions[index]["projectId"] as? String }
-		let people = ([project?["owner"] as? [String: Any]].compactMap { $0 } + (project?["members"] as? [[String: Any]] ?? [])).filter { named.contains($0["id"] as? String ?? "") }
+		let people = ([project?["owner"] as? [String: Any]].compactMap { $0 } + (project?["members"] as? [[String: Any]] ?? [])
+			+ (project?["invites"] as? [[String: Any]] ?? []).map { ["id": $0["id"] ?? "", "name": $0["email"] ?? ""] }).filter { named.contains($0["id"] as? String ?? "") }
 		if !named.isEmpty, sessions[root]["shared"] as? Bool != true { throw Refusal(message: "Share this session so the people you mention can open it.", code: "private", status: 409) }
 		if people.count < named.count { throw Refusal(message: "Someone you mentioned isn’t in this project.", status: 409) }
 		let to = people.map { ["id": $0["id"] ?? "", "name": $0["name"] ?? ""] }

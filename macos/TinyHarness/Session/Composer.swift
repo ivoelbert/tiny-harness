@@ -162,16 +162,16 @@ private struct MentionMenu: View {
 						Button { picker.choose(person) } label: {
 							HStack(spacing: 10) {
 								if person == .tiny { Mark(.thread, size: 12).frame(width: 20, height: 20) }
-								else { PersonMark(person: Person(id: person.id, name: person.name), size: 20) }
-								Text(person.name).lineLimit(1)
+								else { PersonMark(person: Person(id: person.id, name: person.name), size: 20, invited: person.invited) }
+								Text(verbatim: person.name).lineLimit(1).truncationMode(.middle)
 								Spacer(minLength: 0)
-								if person == .tiny { MenuHint(text: "The agent") }
+								if person == .tiny || person.invited { MenuHint(text: person.invited ? "Invited" : "The agent") }
 							}
 						}
 						.buttonStyle(.menuRow)
 						.background(index == picker.index ? Th.fill : .clear, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
 						.onHover { if $0 { picker.index = index } }
-						.accessibilityLabel(person.name)
+						.accessibilityLabel(person.invited ? "\(person.name), invited" : person.name)
 						.accessibilityAddTraits(index == picker.index ? .isSelected : [])
 						.accessibilityIdentifier("mention-\(person.handle)")
 						.id(person.id)

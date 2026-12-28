@@ -4,7 +4,7 @@
 // transcript.js (drawing one session). This one ties them together.
 import { dictation } from "./dictation.js";
 import { api, onSignedOut, startup, loadSessions } from "./api.js";
-import { state, listed, hostOf, isTeam, workOf, familyWork, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey, startingModel, avatarPath } from "./state.js";
+import { state, listed, hostOf, canShareWith, workOf, familyWork, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey, startingModel, avatarPath } from "./state.js";
 import "./invitations.js";
 import { agree, greet, invitationIn, joinHooks, openInvitation, renderInvitations } from "./join.js";
 import { connectedReady, missingGithub, nudgeReady, renderReady } from "./ready.js";
@@ -666,7 +666,7 @@ function sessionLink(session, open, work = workOf(session), dated = false) {
 	// A thread's session already says who can see it. Beside other marks an empty place keeps them in one column.
 	const person = !session.parentId && personMark(session);
 	if (person) link.append(person);
-	else if (!session.parentId && (muted || origin) && isTeam(projectOf(session.projectId))) link.append(el("span", "shared-mark"));
+	else if (!session.parentId && (muted || origin) && canShareWith(projectOf(session.projectId))) link.append(el("span", "shared-mark"));
 	link.addEventListener("contextmenu", (event) => openContextMenu(event, link, session.id));
 	onPlainClick(link, (event) => {
 		if (!event.target.closest(".rename-field")) openSession(session.id, { history: "push" });
@@ -960,7 +960,7 @@ function renderShare() {
 	const row = listed(state.current.id);
 	const project = projectOf(row?.projectId);
 	const button = $("share-button");
-	button.hidden = !row || (!row.owner && (!!row.parentId || !!row.deleteAt || !isTeam(project)));
+	button.hidden = !row || (!row.owner && (!!row.parentId || !!row.deleteAt || !canShareWith(project)));
 	if (button.hidden) return $("share-menu").hidePopover();
 	const name = row.owner?.name;
 	button.lastElementChild.textContent = name ?? (row.shared ? "Shared" : "Share");
@@ -1148,7 +1148,7 @@ setInterval(() => {
 }, 4000);
 // A coworker can mention someone while nothing runs.
 setInterval(() => {
-	if (state.projects.some(isTeam)) refreshSoon();
+	if (state.projects.some(canShareWith)) refreshSoon();
 }, 20_000);
 
 // Catch work started in Slack, on another device, or by an agent. Coalesce events that arrive together.
@@ -1232,6 +1232,8 @@ hooks.openThread = async (id) => {
 joinHooks.joined = async (projectId) => {
 	await refreshProjects();
 	openSession(null, { history: "push", projectId });
+	// What is shared there, and who already wrote to them.
+	refreshSoon();
 };
 joinHooks.declined = () => renderReady();
 joinHooks.switchAccount = async (next) => {
@@ -1316,7 +1318,7 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 			// A session of an archived project has no entry in the list to rename it in.
 			rename: active && (!inList || !!entryTitle(row.id)),
 			setup: active && open,
-			share: active && !thread && isTeam(project),
+			share: active && !thread && canShareWith(project),
 			mac: open && !openMac.hidden,
 			move: active && !thread,
 			parent: thread && !!root,
@@ -1643,10 +1645,7 @@ input.addEventListener("keydown", (event) => {
 
 // ---- Who a message is for ----
 
-const crowd = () => {
-	const project = projectOf(state.current.projectId);
-	return isTeam(project) ? peopleIn(project, state.me?.id) : [];
-};
+const crowd = () => peopleIn(projectOf(state.current.projectId), state.me?.id);
 // Shows the names the text holds while it is written, so a name that reaches someone is told from one that doesn't.
 const inputWords = $("input-words");
 function paintMentions() {
@@ -1694,7 +1693,8 @@ function suggestMentions() {
 		option.id = `mention-${index}`;
 		option.setAttribute("role", "option");
 		option.append(person === TINY ? el("span", "tiny-mark") : el("span", "person-mark", person.name.slice(0, 1).toUpperCase()), el("span", "cut grow", person.name));
-		if (person === TINY) option.append(el("span", "menu-state", "The agent"));
+		if (person === TINY || person.invited) option.append(el("span", "menu-state", person === TINY ? "The agent" : "Invited"));
+		option.classList.toggle("invited", !!person.invited);
 		// Pressing it must not take the keyboard from the text.
 		option.addEventListener("pointerdown", (event) => event.preventDefault());
 		option.addEventListener("click", () => insertMention(person));
@@ -1756,7 +1756,7 @@ const isPrivate = (session) => !hostOf(session) && !familyRoot(listed(session.id
 function agreeToShare(session, people) {
 	return confirmAction({
 		title: "Only you can see this session",
-		text: `Share it with ${projectOf(session.projectId).name} so ${listNames(people.map((person) => person.handle))} can open it? Everyone in the project will be able to read all of it and direct the agent on your plan and connections.`,
+		text: `Share it with ${projectOf(session.projectId).name} so ${listNames(people.map((person) => person.handle))} can open it${people.every((person) => person.invited) ? " once they join" : ""}? Everyone in the project will be able to read all of it and direct the agent on your plan and connections.`,
 		ok: "Share and send", safe: true,
 	});
 }

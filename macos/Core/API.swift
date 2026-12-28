@@ -10,8 +10,9 @@ import ImageIO
 let DEFAULT_SERVER = URL(string: "https://tiny-harness.ivo-elbert1.workers.dev")!
 
 struct Profile: Decodable { var name: String; var email: String; var avatar: String? }
-// Someone in a shared project (src/sharing.ts). Only a project's members come with an address.
-struct Person: Decodable, Identifiable, Hashable { let id: String; let name: String; var email: String?; var role: Role? }
+// Someone in a shared project (src/sharing.ts). Only a project's members come with an address, and with the invitation
+// they joined by.
+struct Person: Decodable, Identifiable, Hashable { let id: String; let name: String; var email: String?; var role: Role?; var invite: String? }
 // What someone can do in a project (src/sharing.ts). Admins configure it and manage its people. The owner always can.
 enum Role: String, Decodable, CaseIterable, Identifiable {
 	case developer, admin
@@ -308,6 +309,8 @@ struct Project: Decodable, Identifiable, Hashable {
 	var tools: [ToolName] = []
 	// Whether anyone else is in it, which is when sharing something with it means anything.
 	var isTeam: Bool { owner != nil || !members.isEmpty }
+	// Whether a session can be shared with it. Someone invited reads it as soon as they join.
+	var takesShares: Bool { isTeam || !invites.isEmpty }
 
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)

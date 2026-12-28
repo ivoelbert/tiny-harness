@@ -3,13 +3,21 @@
 // macos/Core/Mentions.swift is this file's twin; change them together.
 export const TINY = { id: "", name: "Tiny", handle: "Tiny" };
 
-// Everyone in a project but the person reading. A handle is what follows the @: the first name, or the whole name when
-// two people share the first.
+// The first name, or what an address has before its @.
+const short = (name) => name.trim().split(/\s+/)[0].replace(/(.)@.*/, "$1");
+
+// Everyone in a project but the person reading, then who is invited to it and has only an address so far. A handle is
+// what follows the @: the short name, or the whole one when two people share the short one. Someone invited never
+// changes the handle of someone who is in the project.
 export function peopleIn(project, me) {
 	const people = [project?.owner, ...project?.members ?? []].filter((person) => person && person.id !== me);
-	const first = ({ name }) => name.trim().split(/\s+/)[0].toLowerCase();
-	const taken = (person) => first(person) === "tiny" || people.some((other) => other !== person && first(other) === first(person));
-	return people.map((person) => ({ id: person.id, name: person.name, handle: taken(person) ? person.name.trim() : person.name.trim().split(/\s+/)[0] }));
+	const invited = (project?.invites ?? []).map(({ id, email }) => ({ id, name: email, invited: true }));
+	const first = ({ name }) => short(name).toLowerCase();
+	const named = (person, others) => {
+		const taken = first(person) === "tiny" || others.some((other) => other !== person && first(other) === first(person));
+		return { id: person.id, name: person.name, handle: taken ? person.name.trim() : short(person.name), ...(person.invited && { invited: true }) };
+	};
+	return [...people.map((person) => named(person, people)), ...invited.map((person) => named(person, [...people, ...invited]))];
 }
 
 const CODE = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
@@ -22,7 +30,7 @@ export function mentionsIn(text, people) {
 	for (const person of people) for (const name of [person.name.trim(), person.handle]) if (name && !names.has(name.toLowerCase())) names.set(name.toLowerCase(), person);
 	const any = [...names.keys()].sort((a, b) => b.length - a.length).map(escaped).join("|");
 	const words = text.replace(CODE, (code) => " ".repeat(code.length));
-	return [...words.matchAll(new RegExp(`(?<![\\p{L}\\p{N}_@./-])@(${any})(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}])`, "giu"))]
+	return [...words.matchAll(new RegExp(`(?<![\\p{L}\\p{N}_@./-])@(${any})(?![\\p{L}\\p{N}_/-]|[.@][\\p{L}\\p{N}])`, "giu"))]
 		.map((match) => ({ start: match.index, end: match.index + match[0].length, person: names.get(match[1].toLowerCase()) }));
 }
 
@@ -32,7 +40,9 @@ export function namedIn(text, people) {
 }
 
 // The people a sent message went to, as its text may name them.
-export const recipients = (to = []) => to.map(({ id, name }) => ({ id, name, handle: name.trim().split(/\s+/)[0] }));
+export const recipients = (to = []) => to.map(({ id, name }) => ({ id, name, handle: short(name) }));
+// The same people as they are now: whoever was named by an invitation has a name once they joined with it.
+export const joined = (to, project) => to?.map((person) => project?.members?.find(({ invite }) => invite === person.id) ?? person);
 
 // Where a message goes: the people it names, and whether Tiny gets it.
 export function route(text, people) {
@@ -40,9 +50,10 @@ export function route(text, people) {
 	return { to, tiny: tiny || !to.length };
 }
 
-// The @ being typed before the caret: where it starts and what follows it, which can hold one space for a last name.
+// The @ being typed before the caret: where it starts and what follows it, which can be an address or hold one space for
+// a last name.
 export function mentionAt(text, caret) {
-	const match = /(?:^|[^\p{L}\p{N}_@./`-])@([\p{L}\p{N}_'’-]*(?: [\p{L}\p{N}_'’-]+)?)$/u.exec(text.slice(0, caret));
+	const match = /(?:^|[^\p{L}\p{N}_@./`-])@([\p{L}\p{N}_'’.+@-]*(?: [\p{L}\p{N}_'’-]+)?)$/u.exec(text.slice(0, caret));
 	return match && { start: caret - match[1].length - 1, query: match[1] };
 }
 

@@ -489,10 +489,28 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	// Asked of the owner's registry. Everyone in the project, or nobody when `caller` is not one of them.
-	people(id: string, host: string, caller: string): Person[] {
+	people(id: string, host: string, caller: string): (Person & Pick<Member, "invite">)[] {
 		const project = this.projects().find(p => p.id === id && !p.owner);
 		if (!project || (caller !== host && !project.members?.some(m => m.id === caller))) return [];
-		return [{ id: host, name: this.profile()?.name ?? "Owner" }, ...project.members?.map(({ id, name }) => ({ id, name })) ?? []];
+		return [{ id: host, name: this.profile()?.name ?? "Owner" }, ...project.members?.map(({ id, name, invite }) => ({ id, name, ...(invite && { invite }) })) ?? []];
+	}
+
+	// Asked of the owner's registry. The people `ids` name for a message from `from`, or nothing when one is not in the
+	// project. Admins can also name someone by an invitation nobody has answered, and the message waits for them under
+	// its ID. Once they joined, that ID means them, also for an app that doesn't know yet.
+	async addressees(id: string, host: string, from: string, ids: string[]): Promise<Person[] | undefined> {
+		const known = () => this.people(id, host, from);
+		const has = (people: ReturnType<typeof known>, wanted: string) => people.find(person => person.id === wanted || person.invite === wanted);
+		const waiting = ids.some(wanted => !has(known(), wanted)) && this.manages(id, host, from) ? await this.env.ACCOUNTS.getByName("main").projectInvites(host, id) : [];
+		// Someone can join while the directory answers.
+		const people = known(), found = new Map<string, Person>();
+		for (const wanted of ids) {
+			const person = has(people, wanted), invite = waiting.find(invite => invite.id === wanted);
+			if (person ? person.id === from : !invite) return;
+			if (person) found.set(person.id, { id: person.id, name: person.name });
+			else found.set(wanted, { id: wanted, name: invite!.email });
+		}
+		return found.size ? [...found.values()] : undefined;
 	}
 
 	// Asked of the owner's registry, which alone says who may configure a project and manage its people.
@@ -739,15 +757,16 @@ export class Registry extends DurableObject<Env> {
 		await this.publishProject(user, project.id, true);
 	}
 
-	// Sessions here that `projects` share, for the other members. Threads follow their session. `person` is who asks.
-	sharedIn(projects: string[], { id, person, before, limit = 500 }: { id?: string; person?: string; before?: { at: number; id: string }; limit?: number } = {}): SessionInfo[] {
+	// Sessions here that `projects` share, for the other members. Threads follow their session. `person` is who asks,
+	// and `invites` what they joined with, under which a message from before then names them.
+	sharedIn(projects: string[], { id, person, invites = [], before, limit = 500 }: { id?: string; person?: string; invites?: string[]; before?: { at: number; id: string }; limit?: number } = {}): SessionInfo[] {
 		if (this.ctx.storage.kv.get("erased")) return [];
 		return this.sql.exec<Row>(`SELECT s.*, (SELECT at FROM answers WHERE session = s.id AND person = ?1) AS answered,
-			(SELECT json_object('by', sender, 'at', at) FROM mentions WHERE session = s.id AND person = ?1) AS mentioned
+			(SELECT json_object('by', sender, 'at', at) FROM mentions WHERE session = s.id AND (person = ?1 OR person IN (SELECT value FROM json_each(?7))) ORDER BY at DESC LIMIT 1) AS mentioned
 			FROM sessions s JOIN sessions root ON root.id = COALESCE(s.parent_id, s.id)
 			WHERE root.shared = 1 AND s.project_id IN (SELECT value FROM json_each(?2)) AND s.delete_at IS NULL AND root.delete_at IS NULL
 			AND (?3 IS NULL OR s.id = ?3) AND (s.updated_at, s.id) < (?4, ?5) ORDER BY s.updated_at DESC, s.id DESC LIMIT ?6`,
-			person ?? null, JSON.stringify(projects), id ?? null, before?.at ?? Number.MAX_SAFE_INTEGER, before?.id ?? "", limit).toArray().map(info);
+			person ?? null, JSON.stringify(projects), id ?? null, before?.at ?? Number.MAX_SAFE_INTEGER, before?.id ?? "", limit, JSON.stringify(invites)).toArray().map(info);
 	}
 
 	async share(id: string, shared: boolean): Promise<{ shared: boolean } | { error: string }> {
@@ -761,13 +780,13 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	// Who a message in one of `user`'s sessions names. Only people in its project can open it, and only once it is shared.
+	// Someone invited to the project can once they join.
 	async named(user: string, id: string, from: string, ids: string[]): Promise<{ people: Person[] } | { error: string; code?: string }> {
 		const project = this.sharedScope(id);
 		if (!project) return { error: "Share this session so the people you mention can open it.", code: "private" };
 		const host = this.projects().find(p => p.id === project)?.owner?.id ?? user;
-		const people = host === user ? this.people(project, user, user) : await this.env.REGISTRY.getByName(host).people(project, host, user);
-		const named = people.filter(person => person.id !== from && ids.includes(person.id));
-		return named.length && named.length === new Set(ids).size ? { people: named } : { error: "Someone you mentioned isn’t in this project." };
+		const people = await (host === user ? this.addressees(project, host, from, ids) : this.env.REGISTRY.getByName(host).addressees(project, host, from, ids));
+		return people ? { people } : { error: "Someone you mentioned isn’t in this project." };
 	}
 
 	mention(user: string, id: string, people: Person[], by: string): void {

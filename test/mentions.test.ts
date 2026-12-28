@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mentionAt, mentionsIn, namedIn, peopleIn, recipients, route, suggested, toWords } from "../public/mentions.js";
+import { joined, mentionAt, mentionsIn, namedIn, peopleIn, recipients, route, suggested, toWords } from "../public/mentions.js";
 
 const project = { owner: { id: "ivo", name: "Ivo Elbert" }, members: [{ id: "ana", name: "Ana Ruiz" }, { id: "bo", name: "Bo" }, { id: "me", name: "Max" }] };
 const people = peopleIn(project, "me");
@@ -29,6 +29,7 @@ test("typing @ suggests people and Tiny until the name ends", () => {
 	assert.deepEqual(at("Hey @an"), { start: 4, query: "an" });
 	assert.deepEqual(at("@"), { start: 0, query: "" });
 	assert.deepEqual(at("@Ana Ru"), { start: 0, query: "Ana Ru" });
+	assert.deepEqual(at("cc @cy.lee@ex"), { start: 3, query: "cy.lee@ex" });
 	for (const text of ["me@an", "@an/", "`@an", "@Ana, look", "no"]) assert.equal(at(text), null, text);
 	assert.deepEqual(suggested("", people).map((p) => p.name), ["Ivo Elbert", "Ana Ruiz", "Bo", "Tiny"]);
 	assert.deepEqual(suggested("ru", people).map((p) => p.id), ["ana"]);
@@ -42,4 +43,22 @@ test("a sent message sets apart the names of those it went to, where they were t
 	const marks = (text) => mentionsIn(text, recipients([{ id: "ana", name: "Ana Ruiz" }])).map(({ start, end }) => text.slice(start, end));
 	assert.deepEqual(marks("🙂 `@Ana` @ana, @Ana Ruiz and @Tiny, not @Bo or @ana/ui"), ["@ana", "@Ana Ruiz", "@Tiny"]);
 	assert.deepEqual(marks("no names"), []);
+});
+
+test("someone who was invited is named by their address until they join", () => {
+	const invites = [{ id: "i1", email: "cy.lee@example.org" }, { id: "i2", email: "ana@example.org" }, { id: "i3", email: "tiny@example.org" }];
+	const crowd = peopleIn({ ...project, invites }, "me");
+	assert.deepEqual(crowd.filter((p) => p.invited).map((p) => p.handle), ["cy.lee", "ana@example.org", "tiny@example.org"]);
+	assert.deepEqual(crowd.filter((p) => !p.invited), people, "nobody in the project gets another handle");
+	const to = (text) => route(text, crowd).to.map((p) => p.id).join();
+	for (const [text, expected] of [["@cy.lee look", "i1"], ["ask @cy.lee.", "i1"], ["@cy.lee@example.org look", "i1"], ["@ana look", "ana"], ["@ana@example.org look", "i2"], ["@ana@other.org look", ""], ["@cy look", ""], ["cy.lee@example.org", ""]]) assert.equal(to(text), expected, text);
+	assert.deepEqual(peopleIn({ invites: invites.slice(0, 1) }, "me").map((p) => p.id), ["i1"], "also before anyone else is in the project");
+	assert.deepEqual(suggested("cy.l", crowd).map((p) => p.id), ["i1"]);
+
+	const sent = [{ id: "i1", name: "cy.lee@example.org" }];
+	assert.deepEqual(mentionsIn("@cy.lee look", recipients(sent)).length, 1);
+	const now = { members: [{ id: "cy", name: "Cy Lee", invite: "i1" }] };
+	assert.equal(toWords(joined(sent, project), "me", false), "To cy.lee@example.org");
+	assert.equal(toWords(joined(sent, now), "me", false), "To Cy Lee");
+	assert.equal(toWords(joined(sent, now), "cy", false), "To you");
 });

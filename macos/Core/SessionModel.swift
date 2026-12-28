@@ -777,7 +777,7 @@ final class SessionModel {
 	private func agreeToShare(with people: [Addressee]) async -> Bool {
 		await Platform.confirm(Question(
 			title: "Only you can see this session",
-			message: "Share it with \(project?.name ?? "the project") so \(Mentions.list(people.map(\.handle))) can open it? Everyone in the project will be able to read all of it and direct the agent on your plan and connections.",
+			message: "Share it with \(project?.name ?? "the project") so \(Mentions.list(people.map(\.handle))) can open it\(people.allSatisfy(\.invited) ? " once they join" : "")? Everyone in the project will be able to read all of it and direct the agent on your plan and connections.",
 			confirm: "Share and Send", destructive: false
 		))
 	}
@@ -861,7 +861,7 @@ final class SessionModel {
 		let chat = event["type"] as? String == "harness.chat"
 		let to = (event["to"] as? [[String: Any]] ?? []).compactMap { person in (person["id"] as? String).map { (id: $0, name: person["name"] as? String ?? "") } }
 		func meta(tiny: Bool) -> String {
-			[person ?? sender, to.isEmpty ? "" : Mentions.words(to: to, me: app?.me?.id, tiny: tiny), chat || said && (person != nil || !to.isEmpty) ? "" : choice]
+			[person ?? sender, to.isEmpty ? "" : Mentions.words(to: Mentions.joined(to, in: project), me: app?.me?.id, tiny: tiny), chat || said && (person != nil || !to.isEmpty) ? "" : choice]
 				.filter { !$0.isEmpty }.joined(separator: " · ")
 		}
 		if sender.isEmpty { endAsking() }

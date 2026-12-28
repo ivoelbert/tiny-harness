@@ -912,7 +912,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 .person-row .person-mark { width: 30px; height: 30px; margin: 0; font-size: 12.5px; }
 /* The person reading is the blue circle. */
 .person-row .mine { background: var(--blue); color: var(--white); }
-.person-row.invited .person-mark { background: none; box-shadow: inset 0 0 0 1px var(--fill-strong); }
+.invited .person-mark { background: none; box-shadow: inset 0 0 0 1px var(--fill-strong); }
 .person-you { margin-left: 6px; font-size: 12px; font-weight: 400; color: var(--ink-3); }
 .person-row .option-text { gap: 1px; }
 .person-row .option-text > span { font-size: 13.5px; font-weight: 500; }

@@ -30,7 +30,7 @@ struct AudienceMark: View {
 		if row.parentId == nil {
 			if row.owner != nil {
 				PersonMark(person: row.owner, size: size)
-			} else if let project = app.projects.first(where: { $0.id == row.projectId }), project.isTeam {
+			} else if let project = app.projects.first(where: { $0.id == row.projectId }), project.takesShares {
 				if row.shared {
 					Image(systemName: "person.2").font(.caption).foregroundStyle(.secondary).frame(width: size)
 						.help("Shared with \(project.name)").accessibilityLabel("Shared with \(project.name)")
@@ -69,13 +69,16 @@ struct PersonMark: View {
 	var size: CGFloat = 14
 	// Blue is the person reading. Everyone else is grey.
 	var mine = false
+	// An outline is someone who was invited and has not joined.
+	var invited = false
 
 	var body: some View {
 		if let person {
 			Text(person.name.prefix(1).uppercased())
 				.font(.system(size: size * 0.6, weight: .semibold)).foregroundStyle(mine ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
 				.frame(width: size, height: size)
-				.background(mine ? AnyShapeStyle(Th.blue) : AnyShapeStyle(.quaternary), in: Circle())
+				.background(mine ? AnyShapeStyle(Th.blue) : invited ? AnyShapeStyle(.clear) : AnyShapeStyle(.quaternary), in: Circle())
+				.overlay { if invited { Circle().strokeBorder(.quaternary) } }
 				.help(person.name)
 				.accessibilityLabel("\(person.name)’s")
 		}
