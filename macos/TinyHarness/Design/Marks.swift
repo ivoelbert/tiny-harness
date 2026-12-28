@@ -52,6 +52,7 @@ struct Icon: View {
 		case "chevron-down": line((7, 10), (12, 15), (17, 10))
 		case "check": line((5, 12.5), (9.5, 17), (19, 7.5))
 		case "x": line((17, 7), (7, 17)); line((7, 7), (17, 17))
+		case "compose": line((11, 4.5), (4.5, 4.5), (4.5, 19.5), (19.5, 19.5), (19.5, 13)); line((10, 14), (10.6, 10.8), (18.4, 3), (21, 5.6), (13.2, 13.4)); stroke.closeSubpath()
 		case "plus": line((12, 5), (12, 19)); line((5, 12), (19, 12))
 		case "arrow-up": line((12, 19), (12, 5)); line((6, 11), (12, 5), (18, 11))
 		case "arrow-down": line((12, 5), (12, 19)); line((18, 13), (12, 19), (6, 13))
@@ -516,6 +517,113 @@ struct EffortStair: View {
 		.frame(height: height, alignment: .bottom)
 		.animation(Th.ease(0.2), value: level)
 		.accessibilityHidden(true)
+	}
+}
+
+// A project's emblem (Core/Emblem.swift): its shapes in ink on a quiet ground. Its form tells it apart, never a color.
+struct EmblemMark: View {
+	@Environment(\.rowLit) private var lit
+	let emblem: String
+	var size: CGFloat = 32
+	// A button that is only an emblem draws the ground itself (EmblemStyle).
+	var grounded = true
+
+	private struct Cuts: Shape {
+		let emblem: String
+
+		func path(in rect: CGRect) -> Path {
+			let side = rect.width / 3.2
+			return Path { p in
+				for (index, digit) in emblem.enumerated() {
+					let cut = digit.wholeNumberValue ?? 8
+					let box = CGRect(x: rect.minX + side * (0.6 + CGFloat(index % 2)), y: rect.minY + side * (0.6 + CGFloat(index / 2)), width: side, height: side)
+					// The corner a quarter disc or a triangle fills, clockwise from the top left. Every outline runs clockwise,
+					// so neighbors join without a seam.
+					let corners = [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY), CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY)]
+					let corner = cut % 4
+					switch cut {
+					case 0 ... 3:
+						p.move(to: corners[corner])
+						p.addRelativeArc(center: corners[corner], radius: side, startAngle: .degrees(90 * Double(corner)), delta: .degrees(90))
+						p.closeSubpath()
+					case 4 ... 7:
+						p.addLines([corners[corner], corners[(corner + 1) % 4], corners[(corner + 3) % 4]])
+						p.closeSubpath()
+					case 8: p.addRect(box)
+					default: p.addEllipse(in: box)
+					}
+				}
+			}
+		}
+	}
+
+	static func corner(_ size: CGFloat) -> RoundedRectangle { RoundedRectangle(cornerRadius: size > 60 ? 14 : size > 48 ? 11 : size > 40 ? 9 : 7, style: .continuous) }
+
+	var body: some View {
+		Cuts(emblem: emblem).fill(Th.ink)
+			.frame(width: size, height: size)
+			.background { if grounded { Self.corner(size).fill(lit ? Th.surface : Th.fill) } }
+			.accessibilityHidden(true)
+	}
+}
+
+// A picture someone uploaded for a project, in its own colors. Its ground shows until it is read, and its edge keeps a
+// white one from dissolving into the page.
+struct IconMark: View {
+	let image: CGImage?
+	var size: CGFloat = 32
+
+	var body: some View {
+		let corner = EmblemMark.corner(size)
+		corner.fill(Th.fill)
+			.overlay { if let image { Image(decorative: image, scale: 1).resizable().interpolation(.high) } }
+			.clipShape(corner)
+			.overlay { corner.strokeBorder(Th.ink.opacity(0.12)) }
+			.frame(width: size, height: size)
+			.accessibilityHidden(true)
+	}
+}
+
+// How a project looks: its own icon, or its emblem.
+struct ProjectMark: View {
+	@Environment(AppModel.self) private var app
+	let project: Project
+	var size: CGFloat = 32
+	var grounded = true
+	@State private var loaded: (version: String, image: CGImage)?
+
+	var body: some View {
+		if let icon = project.icon {
+			IconMark(image: app.icons.cached(project) ?? (loaded?.version == icon ? loaded?.image : nil), size: size)
+				.task(id: icon) {
+					guard app.icons.cached(project) == nil, let image = await app.icons.picture(project), !Task.isCancelled else { return }
+					loaded = (icon, image)
+				}
+		} else {
+			EmblemMark(emblem: project.shownEmblem, size: size, grounded: grounded)
+		}
+	}
+}
+
+// Who is in a project, the person reading first and in their blue.
+struct PeopleMarks: View {
+	@Environment(AppModel.self) private var app
+	let others: [Person]
+	var room = 4
+
+	var body: some View {
+		let shown = others.count > room - 1 ? Array(others.prefix(room - 2)) : others
+		HStack(spacing: 3) {
+			PersonMark(person: Person(id: "", name: app.me?.profile?.name ?? "You"), size: 20, mine: true)
+			ForEach(shown) { PersonMark(person: $0, size: 20) }
+			if shown.count < others.count {
+				Text("+\(others.count - shown.count)").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+					.frame(width: 20, height: 20).background(.quaternary, in: Circle())
+					.help(others.dropFirst(shown.count).map(\.name).joined(separator: ", "))
+			}
+		}
+		.accessibilityElement(children: .ignore)
+		.accessibilityLabel((["You"] + others.map(\.name)).joined(separator: ", "))
 	}
 }
 

@@ -11,7 +11,21 @@ export const MACHINES = {
 	"standard-4": { cpu: 4, memory: 12 },
 };
 export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; defaultModel?: Preferences["model"] | null; machine?: keyof typeof MACHINES; mac?: boolean;
-	tools?: Tool[]; suggested?: Suggestion[]; members?: Member[]; owner?: Person & { email?: string } };
+	emblem?: string; icon?: string; tools?: Tool[]; suggested?: Suggestion[]; members?: Member[]; owner?: Person & { email?: string } };
+// What a client saves. `image` is a new icon as base64, or null to go back to the emblem. `icon` only names the version
+// that is stored, so lists stay small and the picture can be cached for good.
+export type ProjectSettings = Omit<Project, "id"> & { image?: string | null };
+export const ICON_SIDE = 256;
+const MAX_ICON = 300_000;
+// The clients draw every icon to one size (public/icon.js). A PNG says its size up front, so nobody's device has to
+// open a picture that unpacks to far more than it weighs.
+function validIcon(image: unknown): image is string {
+	if (typeof image !== "string" || image.length > MAX_ICON * 4 / 3 || image.length % 4 || !/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(image)) return false;
+	const head = Uint8Array.from(atob(image.slice(0, 32)), char => char.charCodeAt(0));
+	if (head.length < 24) return false;
+	const view = new DataView(head.buffer);
+	return view.getUint32(12) === 0x49484452 && view.getUint32(16) === ICON_SIDE && view.getUint32(20) === ICON_SIDE && atob(image.slice(-16)).endsWith("IEND\xae\x42\x60\x82");
+}
 // Whether this person may configure a project, by their own copy of it. A change is checked with its owner's registry.
 export const manages = (project: Pick<Project, "owner" | "members">, user: string) =>
 	!project.owner || project.members?.find(member => member.id === user)?.role === "admin";
@@ -54,8 +68,8 @@ export function parseSuggestions(input: unknown): Suggestion[] | undefined {
 	return list;
 }
 
-export function parseProject(input: unknown, plans: Plans = PUBLIC_PLANS): Omit<Project, "id"> | { error: string } {
-	const { name, repo = "", branch = "main", archived = false, accountCheckout = false, defaultModel, machine, mac, suggested } = (input ?? {}) as Partial<Project>;
+export function parseProject(input: unknown, plans: Plans = PUBLIC_PLANS): ProjectSettings | { error: string } {
+	const { name, repo = "", branch = "main", archived = false, accountCheckout = false, defaultModel, machine, mac, emblem, image, suggested } = (input ?? {}) as Partial<ProjectSettings>;
 	const title = typeof name === "string" ? name.trim() : "";
 	if (!title || title.length > 64 || /\p{Cc}/u.test(title) || title.toLowerCase() === "no project") return { error: "Choose a project name of 1 to 64 characters other than “No project”." };
 	if (typeof repo !== "string" || (repo && (!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[\w.-]{1,100}$/.test(repo) || /\/\.{1,2}$/.test(repo)))) return { error: "Use a GitHub repository like owner/repo." };
@@ -63,9 +77,12 @@ export function parseProject(input: unknown, plans: Plans = PUBLIC_PLANS): Omit<
 	if (typeof archived !== "boolean" || typeof accountCheckout !== "boolean" || (mac !== undefined && typeof mac !== "boolean")) return { error: "Check the project settings and try again." };
 	if (defaultModel != null && !planFor(defaultModel, plans)) return { error: "Choose an available default model." };
 	if (machine !== undefined && (typeof machine !== "string" || !Object.hasOwn(MACHINES, machine))) return { error: "Choose a machine size." };
+	// Four shapes, each one of ten (public/emblem.js). Without one, the clients draw the emblem the id gives.
+	if (emblem !== undefined && (typeof emblem !== "string" || !/^[0-9]{4}$/.test(emblem))) return { error: "Choose one of the emblems." };
+	if (image != null && !validIcon(image)) return { error: "Couldn’t read that icon. Try another image." };
 	const connections = suggested === undefined ? undefined : parseSuggestions(suggested);
 	if (suggested !== undefined && !connections) return { error: "Choose connections with an HTTPS address that contains no sign-in, query or fragment, and a name no built-in service has." };
-	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout, ...(defaultModel !== undefined && { defaultModel }), ...(machine && { machine }), ...(mac !== undefined && { mac }), ...(connections && { suggested: connections }) };
+	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout, ...(defaultModel !== undefined && { defaultModel }), ...(machine && { machine }), ...(mac !== undefined && { mac }), ...(emblem && { emblem }), ...(image !== undefined && { image }), ...(connections && { suggested: connections }) };
 }
 
 export function parseSession(input: unknown, plans: Plans = PUBLIC_PLANS): NewSession | undefined {

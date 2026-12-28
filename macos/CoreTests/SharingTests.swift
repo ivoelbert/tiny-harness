@@ -148,7 +148,7 @@ final class SharingTests: XCTestCase {
 
 	func testLeavingAProjectKeepsOnesOwnSessions() async throws {
 		let app = await TestApp.make(["team"])
-		app.show(.project("p-site"))
+		app.showProject("p-site")
 		let site = try project(app, "p-site")
 		let left = try await app.removePerson(site.members[0], from: site)
 		XCTAssertTrue(left)

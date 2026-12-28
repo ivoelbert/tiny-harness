@@ -34,7 +34,7 @@ enum Launch {
 		switch env["TH_DEMO_PLACE"] {
 		case "schedules": app.showSchedules()
 		case "projects": app.show(.projects)
-		case "project": if let project { app.show(.project(project)) }
+		case "project": if let project { app.showProject(project) }
 		// A new session in the project "joined" adds, as someone sees it who has just joined.
 		case "joined": app.fresh("p-atlas", carry: false)
 		case "artifacts": app.show(.artifacts)

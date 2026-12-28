@@ -22,6 +22,15 @@ struct SessionGroup: Identifiable {
 	// The sessions nobody wrote in for a week, with nothing new in them, which the list folds into one row.
 	var older: [Family] = []
 	var id: String { project?.id ?? "" }
+	var isEmpty: Bool { families.isEmpty && older.isEmpty }
+
+	// The few most worth a look: what works or waits to be read, then the newest. They stand in the order they started,
+	// as everywhere, so none trades places with another.
+	func glance(_ count: Int) -> [Family] {
+		let all = families + older
+		let picked = Set((all.filter { $0.work(folded: true) != nil } + all.filter { $0.work(folded: true) == nil }).prefix(count).map(\.id))
+		return all.filter { picked.contains($0.id) }
+	}
 }
 
 extension AppModel {
@@ -33,28 +42,13 @@ extension AppModel {
 	func listing(without waiting: Set<String>) -> (groups: [SessionGroup], archived: [Family]) {
 		var families: [String: [Family]] = [:]
 		var older: [String: [Family]] = [:]
-		let quiet = Date().timeIntervalSince1970 * 1000 - 7 * 86_400_000
 		var archived: [Family] = []
-		let listed = Set(sessions.map(\.id))
-		var threads: [String: [SessionRow]] = [:]
-		var roots: [SessionRow] = []
-		for session in sessions where !waiting.contains(session.id) {
-			// A thread with its own deadline stands alone even if its session is also archived.
-			if session.deleteAt == nil, let parent = session.parentId, listed.contains(parent) {
-				threads[parent, default: []].append(session)
-			} else { roots.append(session) }
-		}
-		roots.sort { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt }
-		for session in roots {
-			let under = (threads[session.id] ?? []).sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt }
-			let family = Family(session: session, threads: under)
+		for family in filed(sessions.filter { !waiting.contains($0.id) }) {
+			let session = family.session
 			if session.deleteAt != nil { archived.append(family); continue }
 			let project = projects.first { $0.id == session.projectId }
-			if project?.archived == true && session.id != shown && !under.contains(where: { $0.id == shown }) { continue }
-			// Opening a row never files it anew, so it stays under the pointer that chose it.
-			if ([session] + under).allSatisfy({ $0.work == nil && $0.updatedAt < quiet && !justRead.contains($0.id) }) {
-				older[project?.id ?? "", default: []].append(family)
-			} else { families[project?.id ?? "", default: []].append(family) }
+			if project?.archived == true && session.id != shown && !family.threads.contains(where: { $0.id == shown }) { continue }
+			if isQuiet(family) { older[project?.id ?? "", default: []].append(family) } else { families[project?.id ?? "", default: []].append(family) }
 		}
 		let groups = (projects + [nil]).compactMap { (project: Project?) -> SessionGroup? in
 			let id = project?.id ?? ""
@@ -62,6 +56,36 @@ extension AppModel {
 			return SessionGroup(project: project, families: families[id] ?? [], older: older[id] ?? [])
 		}
 		return (groups, archived.sorted { $0.session.deleteAt! > $1.session.deleteAt! })
+	}
+
+	// One project's sessions as the list has them. An archived project still shows its own on its page.
+	func group(of project: Project) -> SessionGroup {
+		let mine = filed(sessions.filter { $0.projectId == project.id }).filter { $0.session.deleteAt == nil }
+		return SessionGroup(project: project, families: mine.filter { !isQuiet($0) }, older: mine.filter(isQuiet))
+	}
+
+	// Sessions with their threads under them, the newest first.
+	private func filed(_ sessions: [SessionRow]) -> [Family] {
+		let listed = Set(self.sessions.map(\.id))
+		var threads: [String: [SessionRow]] = [:]
+		var roots: [SessionRow] = []
+		for session in sessions {
+			// A thread with its own deadline stands alone even if its session is also archived.
+			if session.deleteAt == nil, let parent = session.parentId, listed.contains(parent) {
+				threads[parent, default: []].append(session)
+			} else { roots.append(session) }
+		}
+		roots.sort { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt }
+		return roots.map { session in
+			Family(session: session, threads: (threads[session.id] ?? []).sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt })
+		}
+	}
+
+	// Nobody wrote in it for a week and nothing in it is new. Opening a row never files it anew, so it stays under the
+	// pointer that chose it.
+	private func isQuiet(_ family: Family) -> Bool {
+		let week = Date().timeIntervalSince1970 * 1000 - 7 * 86_400_000
+		return ([family.session] + family.threads).allSatisfy { $0.work == nil && $0.updatedAt < week && !justRead.contains($0.id) }
 	}
 
 	// Whether a project's older sessions show. The one that is open always does.
@@ -80,10 +104,6 @@ extension AppModel {
 		}
 		guard let first = rows.firstIndex(where: { visible.contains($0.id) }), let last = rows.lastIndex(where: { visible.contains($0.id) }) else { return ([], []) }
 		return (rows[..<first].filter(\.unread).map(\.id).reversed(), rows[(last + 1)...].filter(\.unread).map(\.id))
-	}
-
-	func sessions(in project: Project) -> [SessionRow] {
-		sessions.filter { $0.projectId == project.id && $0.parentId == nil && $0.deleteAt == nil }
 	}
 
 	// Whether a session's threads are folded away. The thread on show always shows.
@@ -106,9 +126,12 @@ extension AppModel {
 		)
 	}
 
-	// The project a new session would start in, from where the window is.
+	// The project a new session would start in, from where the window is. An archived one takes none.
 	var projectHere: String? {
-		if case .project(let id) = place { return projects.contains { $0.id == id && !$0.archived } ? id : nil }
-		return place == .session ? current.projectId : nil
+		guard place == .session, let id = current.projectId, projects.contains(where: { $0.id == id && !$0.archived }) else { return nil }
+		return id
 	}
+
+	// The project whose page the window shows: a new session in it, until its first message is on its way.
+	var projectShown: Project? { place == .session && current.id == nil && current.welcoming ? project : nil }
 }

@@ -88,7 +88,7 @@ async function refreshPlace() {
 	}
 }
 
-function tile(artifact) {
+function tile(artifact, filed = false) {
 	const link = openLink(artifact, "artifact-tile");
 	const text = el("span", "artifact-text");
 	const name = el("span", "artifact-name");
@@ -96,7 +96,7 @@ function tile(artifact) {
 	const mark = personMark(artifact);
 	if (mark) name.append(mark);
 	const open = audience(artifact);
-	const about = [projectOf(artifact.projectId)?.name, runTime(artifact.updatedAt), !artifact.owner && open !== "Private" && open].filter(Boolean).join(" · ");
+	const about = [!filed && projectOf(artifact.projectId)?.name, runTime(artifact.updatedAt), !artifact.owner && open !== "Private" && open].filter(Boolean).join(" · ");
 	text.append(name, el("small", "cut", about));
 	link.append(preview(artifact), text);
 	return link;
@@ -117,7 +117,7 @@ function renderPlace() {
 		retry.onclick = () => openArtifacts(place.project);
 		note.replaceChildren(el("p", "sheet-lede", place.failed), retry);
 	} else {
-		grid.replaceChildren(...shown.map(tile));
+		grid.replaceChildren(...shown.map((artifact) => tile(artifact)));
 		note.replaceChildren(el("p", "sheet-lede", place.project !== undefined && place.all.length
 			? `Nothing here from ${place.project ? projectOf(place.project)?.name ?? "this project" : "sessions without a project"} yet.`
 			: "Nothing here yet. Ask in any session, “Make me a page that compares our plans”, and it appears here."));
@@ -127,6 +127,16 @@ function renderPlace() {
 	$("artifacts-filter").hidden = places.size < 2 && place.project === undefined;
 	$("artifacts-filter-label").textContent = place.project === undefined ? "All projects" : place.project === null ? "No project" : projectOf(place.project)?.name ?? "Project";
 }
+
+// The latest of one project's artifacts, for its page. What the place loaded is shown at once, and read again.
+export const projectArtifacts = {
+	load: refreshPlace,
+	key: (project) => place.all?.filter(({ projectId }) => projectId === project),
+	of(project, room) {
+		const all = this.key(project) ?? [];
+		return { shown: all.slice(0, room).map((artifact) => tile(artifact, true)), more: all.length > room };
+	},
+};
 
 anchorPopover($("artifacts-filter-menu"), $("artifacts-filter"), "end");
 $("artifacts-filter-menu").addEventListener("beforetoggle", (event) => {

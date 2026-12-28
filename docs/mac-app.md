@@ -24,7 +24,7 @@ The app's accent color is the person's blue, so the system's own selection, swit
 
 ## What we draw
 
-Each place in the window's main column is paper (`.onPaper()`): the session with its transcript and composer, the welcome, the projects directory, a project's page, and the calendar. It was once cream paper with black rules, and beside the system's white sidebar it read as two apps in one window. What is on it now follows the system, and Bauhaus is in the details:
+Each place in the window's main column is paper (`.onPaper()`): the session with its transcript and composer, the welcome, the projects directory, a project's page (which is a new session in it), and the calendar. It was once cream paper with black rules, and beside the system's white sidebar it read as two apps in one window. What is on it now follows the system, and Bauhaus is in the details:
 
 - **The ground is the window's white**, or its near-black at night. Cards and controls have the system's rounded corners and a hairline (`.card()`, `.framed()`), never a black edge.
 - **The type is the system's.** Jost sets only the few large words that are ours: the welcome, a project's name, the month.
@@ -44,7 +44,7 @@ Three marks of ours appear in the system's chrome, because each carries its mean
 These are decisions, not gaps. Do not "fix" them toward the page.
 
 - **Dialogs are sheets**, and their headings are in title case, as the system's are. The page's are in sentence case.
-- **A sheet's confirming button is the system's default button**, in the person's blue, which the page copies. Red stays on paper, for the one action of a place, such as New session on a project's page or Start schedule on a proposal.
+- **A sheet's confirming button is the system's default button**, in the person's blue, which the page copies. Red stays on paper, for the one action of a place, such as Restore project on an archived project's page or Start schedule on a proposal.
 - **Settings is a window, not a dialog, and never opens a sheet over a sheet.** Looking around is choosing a page, and a page shows all it has: a plan's usage and Disconnect are on AI Providers, not a level deeper, so the window needs no Back. One sheet is for a short task that is finished or cancelled, such as Connect Claude, here or from a session. A question before something that cannot be undone, such as Disconnect, is an alert.
 - **A picture opens in a sheet**, whole and as large as the window allows (`Sheets/PictureSheet.swift`). A click or a pinch zooms, a drag moves it, and Done, Esc, or a click beside the sheet closes it. It is not Quick Look, whose panel is a window of its own and reads as another app. The iPhone keeps Quick Look, which opens inside the app there.
 - **There are no toasts.** A failure is an alert, or a line in the sheet that is open. A success shows in the interface itself: the row appears, the switch moves.
@@ -114,7 +114,7 @@ The iPhone app draws the line in the same place, with the same files: every plac
 | Part | What it is | What follows from that |
 |---|---|---|
 | The list of sessions | The first screen, the system's grouped `List` | It is the Mac's sidebar, with New Session in the bar: Projects, Schedules and Artifacts, then each project's sessions, runs and Slack threads included, with their threads folded under them, then Archived, collapsed. Find is the system's search field. Pulling down refreshes, a long press offers a session's actions, and a swipe offers Archive or, in Archived, Restore and Delete. |
-| Places | Screens pushed on a `NavigationStack` | A session, the calendar, the projects, and one project. The bar's back button and the swipe from the edge are the system's. The bar's title is the name of what the screen shows, and the subtitle is where that is. |
+| Places | Screens pushed on a `NavigationStack` | A session, the calendar, the projects, and one project, whose page is a new session in it. The bar's back button and the swipe from the edge are the system's. The bar's title is the name of what the screen shows, and the subtitle is where that is. |
 | Sheets | The system's sheet over a grouped `Form` | The bar holds Cancel and the confirming button, and a third button such as Delete is in the bar at the foot. The heading opens the form, where a long name wraps whole. |
 | Alerts | The system's alert | Every question and every failure, as on the Mac. Renaming a session asks for the name in one. |
 | Menus | Context menus and bar menus | The account's menu hangs from the person's avatar in the list's bar. The composer's menus are paper inside the system's popover, as on the Mac. |

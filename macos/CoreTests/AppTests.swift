@@ -240,7 +240,7 @@ final class AppTests: XCTestCase {
 		let app = await TestApp.make()
 		app.open("s-hello")
 		app.show(.projects)
-		app.show(.project("p-site"))
+		app.showProject("p-site")
 		XCTAssertFalse(app.canGoForward)
 		app.goBack()
 		XCTAssertEqual(app.place, .projects)
@@ -259,11 +259,12 @@ final class AppTests: XCTestCase {
 
 	func testANewSessionStartsInTheProjectTheWindowShows() async {
 		let app = await TestApp.make()
-		app.show(.project("p-site"))
+		app.showProject("p-site")
 		XCTAssertEqual(app.projectHere, "p-site")
 		// An archived project takes no new sessions.
-		app.show(.project("p-old"))
+		app.showProject("p-old")
 		XCTAssertNil(app.projectHere)
+		XCTAssertEqual(app.projectShown?.id, "p-old", "Its page still opens, to read and to restore it.")
 		app.open("s-flaky")
 		XCTAssertEqual(app.projectHere, "p-harness")
 		app.showSchedules()
@@ -1293,7 +1294,7 @@ final class AppTests: XCTestCase {
 		let place = app.listing.groups.map { $0.families.map(\.id) }
 		XCTAssertEqual(app.sessions.filter { $0.origin == .slack }.map(\.id).sorted(), ["s-changelog", "s-flaky"])
 		XCTAssertEqual(app.listing.archived.map(\.id), ["s-hello"])
-		XCTAssertEqual(Set(app.sessions(in: project).map(\.id)), ["r-nightly", "s-flaky", "s-nightly", "s-changelog"])
+		XCTAssertEqual(Set(app.group(of: project).families.map(\.id)), ["r-nightly", "s-flaky", "s-nightly", "s-changelog"])
 		XCTAssertEqual(app.find("flaky").sessions.map(\.id), ["s-flaky"])
 		XCTAssertEqual(app.find("retry").sessions.map(\.id), ["t-audit", "t-docs"])
 		app.fold("s-flaky", true)
@@ -1365,7 +1366,7 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(app.listing.archived.map(\.id), ["s-flaky"])
 		XCTAssertEqual(app.listing.archived.first?.threads.map(\.id), ["t-audit", "t-docs"])
 		XCTAssertFalse(app.listing.groups.flatMap(\.families).contains { $0.id == "s-flaky" })
-		XCTAssertEqual(Set(app.sessions(in: project).map(\.id)), ["r-nightly", "s-nightly", "s-changelog"])
+		XCTAssertEqual(Set(app.group(of: project).families.map(\.id)), ["r-nightly", "s-nightly", "s-changelog"])
 		XCTAssertTrue(app.find("flaky").sessions.isEmpty)
 		XCTAssertTrue(app.find("retry").sessions.isEmpty)
 		await thread.send()
@@ -1376,7 +1377,7 @@ final class AppTests: XCTestCase {
 		XCTAssertTrue(app.current === thread)
 		XCTAssertEqual(thread.draft, "Check the examples")
 		XCTAssertEqual(app.find("retry").sessions.map(\.id), ["t-audit", "t-docs"])
-		XCTAssertEqual(app.sessions(in: project).count, 4)
+		XCTAssertEqual(app.group(of: project).families.count, 4)
 	}
 
 	func testArchivedThreadKeepsItsDeadlineAndRestoresAfterItsSession() async throws {

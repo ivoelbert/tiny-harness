@@ -62,9 +62,11 @@ struct ArtifactsPlace: View {
 	}
 }
 
-private struct ArtifactTile: View {
+struct ArtifactTile: View {
 	@Environment(AppModel.self) private var app
 	let artifact: Artifact
+	// On its project's page it needs no word of which project.
+	var filed = false
 
 	var body: some View {
 		let open = artifact.owner == nil && artifact.audience != .person ? artifact.audience.rawValue : nil
@@ -76,7 +78,7 @@ private struct ArtifactTile: View {
 						Text(artifact.title).font(.ui(13.5, .medium)).lineLimit(1)
 						PersonMark(person: artifact.owner, size: 16)
 					}
-					Text([app.projectName(artifact.projectId), Times.brief(artifact.updatedAt), open].compactMap { $0 }.joined(separator: " · "))
+					Text([filed ? nil : app.projectName(artifact.projectId), Times.brief(artifact.updatedAt), open].compactMap { $0 }.joined(separator: " · "))
 						.font(.ui(11.5)).foregroundStyle(Th.ink3).lineLimit(1)
 				}
 				.padding(.horizontal, 2)

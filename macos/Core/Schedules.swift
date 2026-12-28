@@ -197,6 +197,15 @@ final class Schedules {
 		return schedule.next.map { "Next \(Times.when($0))" } ?? "Project archived"
 	}
 
+	// What runs next in a project, in one line. The time comes first, so a long name never hides it.
+	func nextRun(in project: String) -> String? {
+		let runs = all.compactMap { schedule in
+			schedule.settings.flatMap { settings in settings.on && settings.projectId == project ? schedule.next.map { ($0, settings.name) } : nil }
+		}
+		guard let (at, name) = runs.min(by: { $0.0 < $1.0 }) else { return nil }
+		return "\(Times.calendar.isDateInToday(Times.date(at)) ? "Today \(Times.clock(at))" : Times.when(at)) · \(name)"
+	}
+
 	// ---- Reading ----
 
 	var due: Bool {

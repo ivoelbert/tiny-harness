@@ -279,6 +279,10 @@ struct Project: Decodable, Identifiable, Hashable {
 	let id: String
 	var name: String
 	var archived: Bool
+	// The one an admin chose (Emblem.swift). Without one, its id gives it.
+	var emblem: String?
+	// The version of the picture an admin uploaded, which shows instead (ProjectIcon.swift).
+	var icon: String?
 	var repo: String
 	var branch: String
 	var defaultModel: String?
@@ -303,6 +307,8 @@ struct Project: Decodable, Identifiable, Hashable {
 		id = try c.decode(String.self, forKey: .id)
 		name = try c.decode(String.self, forKey: .name)
 		archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+		emblem = try c.decodeIfPresent(String.self, forKey: .emblem)
+		icon = try c.decodeIfPresent(String.self, forKey: .icon)
 		repo = try c.decodeIfPresent(String.self, forKey: .repo) ?? ""
 		branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? "main"
 		defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel)
@@ -316,7 +322,7 @@ struct Project: Decodable, Identifiable, Hashable {
 		tools = try c.decodeIfPresent([ToolName].self, forKey: .tools) ?? []
 	}
 
-	private enum CodingKeys: String, CodingKey { case id, name, archived, repo, branch, defaultModel, machine, mac, accountCheckout, owner, members, invites, suggested, tools }
+	private enum CodingKeys: String, CodingKey { case id, name, archived, emblem, icon, repo, branch, defaultModel, machine, mac, accountCheckout, owner, members, invites, suggested, tools }
 }
 struct ProviderInfo: Decodable, Identifiable { let id: String; let title: String }
 // An MCP server as GET /api/mcp lists it (McpServerInfo in src/mcp.ts). `name` is the key the agent calls it by.

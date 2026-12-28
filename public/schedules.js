@@ -7,7 +7,7 @@ import { $, el, icon, toast, confirmAction, anchorPopover, duration, fillModels 
 import { openPlan } from "./plans.js";
 
 // What the rest of the page does for schedules; app.js sets it.
-export const scheduleHooks = { loaded: () => {}, openSession: () => {}, refreshSessions: () => {} };
+export const scheduleHooks = { loaded: () => {}, changed: () => {}, openSession: () => {}, refreshSessions: () => {} };
 
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const DAY_NAMES = { sun: "Sunday", mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday" };
@@ -85,6 +85,13 @@ export function originText(session) {
 	const goes = session.deleteAt ? "" : session.run ? "Deleted after 20 newer runs" : session.ephemeralUntil ? `Expires ${whenText(session.ephemeralUntil)} without further activity` : "";
 	return [origin === "slack" ? "Slack" : `Scheduled run, ${whenText(session.createdAt)}`, goes].filter(Boolean).join(" · ");
 }
+// What runs next in a project, in one line, or nothing. The time comes first, so a long name never hides it.
+export function nextRun(project) {
+	const [first] = (state.schedules ?? []).filter(({ settings, next }) => settings?.on && settings.projectId === project && next).sort((a, b) => a.next - b.next);
+	if (!first) return "";
+	const today = dayKey(new Date(first.next)) === dayKey(new Date());
+	return `${today ? "Today" : dayText(first.next)} ${clock(first.next)} · ${first.settings.name}`;
+}
 const visible = () => state.view === "schedules";
 // What a schedule's settings hold besides `when`, which the Worker writes.
 const bodyOf = ({ when: _when, ...settings }) => settings;
@@ -134,6 +141,7 @@ function changed() {
 	for (const shown of cards.values()) for (const card of shown) paintCard(card);
 	if (visible()) renderCalendar();
 	if ($("schedule").open) paintSchedule();
+	scheduleHooks.changed();
 }
 
 // ---- A schedule the agent proposed ----

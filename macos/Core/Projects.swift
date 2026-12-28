@@ -35,6 +35,7 @@ extension Project {
 			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine,
 		]
 		data["mac"] = mac
+		data["emblem"] = emblem
 		return data
 	}
 }
@@ -47,7 +48,10 @@ extension AppModel {
 		var data = data
 		if me?.mac != true { data["mac"] = nil }
 		if let project, project.defaultModel == (data["defaultModel"] as? String) { data["defaultModel"] = nil }
-		return try keep(await api.call(project == nil ? "POST" : "PUT", project.map { "/projects/\($0.id)" } ?? "/projects", data), was: project)
+		let answer = try await api.call(project == nil ? "POST" : "PUT", project.map { "/projects/\($0.id)" } ?? "/projects", data)
+		// The icon just uploaded is there before the project shows it.
+		if let image = (data["image"] as? String).flatMap({ Data(base64Encoded: $0) }), let saved = try? JSONDecoder().decode(Project.self, from: answer) { icons.keep(image, for: saved) }
+		return try keep(answer, was: project)
 	}
 
 	// The default model is each person's own, so developers choose theirs too.
@@ -66,9 +70,16 @@ extension AppModel {
 		// The new session being written in this project starts where the project now does, as the page's
 		// projectHooks.updated does. An archived project takes no new sessions, so the window leaves it.
 		projectSaved(saved, modelChanged: project?.defaultModel != saved.defaultModel)
-		if current.id == nil && current.projectId == saved.id && saved.archived { open(nil, history: false) }
-		if saved.archived && place == .project(saved.id) { place = .projects }
+		if saved.archived { leave(saved.id) }
 		return saved
+	}
+
+	// The person can't start sessions in this project any more, so its page gives way to the directory.
+	private func leave(_ project: String) {
+		guard current.id == nil && current.projectId == project else { return }
+		let was = place
+		open(nil, history: false)
+		place = was == .session ? .projects : was
 	}
 }
 
@@ -142,13 +153,8 @@ extension AppModel {
 
 	// The project goes with what coworkers shared in it. The person's own sessions stay, outside it.
 	private func left(_ project: String) async {
-		if current.id == nil && current.projectId == project {
-			let was = place
-			open(nil, history: false)
-			place = was
-		}
+		leave(project)
 		projects.removeAll { $0.id == project }
-		if place == .project(project) { place = .projects }
 		forget(Set(sessions.filter { $0.projectId == project && $0.owner != nil }.map(\.id)))
 		unfile(project)
 		mcp.byProject[project] = nil

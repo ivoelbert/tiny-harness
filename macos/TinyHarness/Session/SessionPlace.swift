@@ -1,20 +1,25 @@
 // The open session in the window: its name in the toolbar, its transcript, and the composer under it. A session with
-// no id yet is the new one being written, which shows the welcome.
+// no id yet is the new one being written. In a project it is the project's page (Places/ProjectPage.swift), and
+// without one it shows the welcome.
 import SwiftUI
 
 struct SessionPlace: View {
 	@Environment(AppModel.self) private var app
 	@Environment(Shell.self) private var shell
 	@Bindable var session: SessionModel
+	@State private var typing = false
 
 	private var row: SessionRow? { app.sessions.first { $0.id == session.id } }
 	private var project: Project? { app.projects.first { $0.id == session.projectId } }
 
 	var body: some View {
 		let parent = app.parent(of: session.id)
+		let page = session.id == nil && session.welcoming ? project : nil
 		VStack(spacing: 0) {
-			TranscriptView(session: session)
-			if let archive = app.archive(for: session.id) {
+			if let page { ProjectPage(project: page, session: session, typing: $typing) } else { TranscriptView(session: session) }
+			if page != nil {
+				EmptyView()
+			} else if let archive = app.archive(for: session.id) {
 				let restoring = app.filing.contains(archive.id)
 				HStack(spacing: 12) {
 					VStack(alignment: .leading, spacing: 2) {
@@ -31,19 +36,21 @@ struct SessionPlace: View {
 				if let root = parent ?? row, root.expires || row?.slackThread != nil {
 					OriginContext(root: root, link: row?.slackThread)
 				}
-				if let error = session.checkoutError { CheckoutError(session: session, text: error) }
+				if let error = session.checkoutError { CheckoutError(session: session, text: error).padding(.horizontal, Th.phone ? 10 : 28).padding(.vertical, 8) }
 				if session.ready && !session.queued.isEmpty { QueuedMessages(session: session) }
 				if session.models.isEmpty && session.host == nil {
 					Text(session.id == nil ? "No models are available for this account." : "\(session.modelName) is no longer available. This session is read-only.")
 						.font(.ui(13)).foregroundStyle(Th.ink2).padding(16)
-				} else if !(session.id == nil && project?.archived == true) { Composer(session: session) }
+				} else { Composer(session: session, focused: $typing) }
 			}
 		}
+		// The composer of a project's page is not the one under a conversation, so the keyboard goes along.
+		.onChange(of: page == nil) { if typing { shell.writing += 1 } }
 		.onPaper()
 		.paperBar()
-		.navigationTitle(session.id == nil ? "New Session" : Words.title(row?.title))
+		.navigationTitle(page?.name ?? (session.id == nil ? "New Session" : Words.title(row?.title)))
 		// A thread is read under its session, and a session under its project.
-		.navigationSubtitle(parent.map { Words.title($0.title) } ?? project?.name ?? "")
+		.navigationSubtitle(page.map { $0.archived ? "Archived project" : "Project" } ?? parent.map { Words.title($0.title) } ?? project?.name ?? "")
 		.toolbar {
 			if let mac = session.mac {
 				ToolbarItem(placement: .primaryAction) {
@@ -60,7 +67,7 @@ struct SessionPlace: View {
 					Menu { SessionActions(app: app, row: row) } label: { Label("Session", systemImage: "ellipsis") }
 						.menuIndicator(.hidden)
 						.help("Session options")
-				} else if !session.sending {
+				} else if !session.sending && page?.archived != true {
 					Menu {
 						// Changing the project takes the words written so far along.
 						Picker("Project", selection: Binding { session.projectId } set: { app.fresh($0, carry: true) }) {
@@ -72,7 +79,9 @@ struct SessionPlace: View {
 						Divider()
 						Button("New Project…") { app.sheet = .projectEditor(nil) }
 					} label: {
-						Label(project?.name ?? "No Project", systemImage: "folder").labelStyle(.titleAndIcon)
+						// The page has the project's name already.
+						let label = Label(page == nil ? "No Project" : "Change Project", systemImage: "folder")
+						if Th.phone && page != nil { label.labelStyle(.iconOnly) } else { label.labelStyle(.titleAndIcon) }
 					}
 					.help("The project this session starts in")
 					.accessibilityIdentifier("project")
@@ -170,7 +179,7 @@ private struct OriginContext: View {
 }
 
 // The branch could not be checked out: why, and the two ways on.
-private struct CheckoutError: View {
+struct CheckoutError: View {
 	@Environment(AppModel.self) private var app
 	let session: SessionModel
 	let text: String
@@ -186,7 +195,6 @@ private struct CheckoutError: View {
 		.padding(.vertical, 8).padding(.horizontal, 12)
 		.background(Th.dangerSoft, in: RoundedRectangle(cornerRadius: Th.card, style: .continuous))
 		.frame(maxWidth: Th.column)
-		.padding(.horizontal, Th.phone ? 10 : 28).padding(.vertical, 8)
 		.transition(.opacity)
 		.accessibilityIdentifier("checkout-error")
 	}
@@ -200,8 +208,7 @@ struct WelcomeView: View {
 	@State private var composed = false
 
 	var body: some View {
-		let project = app.projects.first { $0.id == session.projectId }
-		let invitations = project == nil ? app.me?.invitations ?? [] : []
+		let invitations = app.me?.invitations ?? []
 		// The whole list shows while anything on it waits, so what is done stays in sight.
 		let ready = app.waiting(for: session).isEmpty ? [] : app.readySteps(for: session)
 		let size = Th.phone ? 0.72 : ready.count > 1 ? 0.8 : 1.0
@@ -227,38 +234,25 @@ struct WelcomeView: View {
 			.padding(.bottom, ready.count > 1 ? 24 : 36)
 			.accessibilityHidden(true)
 
-			Headline(text: project?.name ?? "what should we work on?", size: Th.phone ? 34 : 46, tracking: -0.04)
+			Headline(text: "what should we work on?", size: Th.phone ? 34 : 46, tracking: -0.04)
 				.padding(.bottom, 12)
-			let repo = session.setup.map { !$0.repo.isEmpty } ?? false
-			if let setup = session.setup, repo {
-				// Where the session starts, which opens the starting point to change the branch.
-				Button { app.sheet = .settings } label: {
-					HStack(spacing: 6) {
-						Image("github").renderingMode(.template).resizable().frame(width: 14, height: 14)
-						Text(setup.repo).truncationMode(.middle)
-						if !setup.branch.isEmpty {
-							Icon(name: "branch", size: 14).foregroundStyle(Th.ink3).padding(.leading, 4)
-							Text(setup.branch).font(.ui(12.5, .semibold)).truncationMode(.middle)
-						}
-						Icon(name: "chevron-down", size: 13).foregroundStyle(Th.ink3)
-					}
-				}
-				.buttonStyle(.chip(tone: Th.ink2))
-				.help("Starting point: \(setup.repo) · \(setup.branch)")
-				.accessibilityIdentifier("starting-point")
-				.padding(.leading, -8).padding(.bottom, 18)
-			}
-			if project?.archived == true {
-				Text("This project is archived. Restore it to start sessions here.").font(.ui(13)).foregroundStyle(Th.ink2).padding(.top, 4)
-			} else if session.planUnavailable && !session.models.isEmpty {
-				Text("\(session.modelName) is no longer available. Choose another model to send this draft.").font(.ui(13)).foregroundStyle(Th.ink2).padding(.top, 4)
+			if session.planUnavailable && !session.models.isEmpty {
+				PlanGone(session: session).padding(.top, 4)
 			} else {
 				ForEach(invitations) { InvitationCard(invitation: $0, first: $0 == invitations.first).padding(.top, $0 == invitations.first ? 16 : 8) }
-				if !ready.isEmpty { ReadyCard(session: session, steps: ready).padding(.top, repo ? 0 : 16) }
+				if !ready.isEmpty { ReadyCard(session: session, steps: ready).padding(.top, 16) }
 			}
 		}
 		.padding(.top, Th.phone ? 12 : ready.count > 1 ? 8 : 72).padding(.bottom, 24)
 		.onAppear { composed = true }
+	}
+}
+
+// The draft's model went away with its plan.
+struct PlanGone: View {
+	let session: SessionModel
+	var body: some View {
+		Text("\(session.modelName) is no longer available. Choose another model to send this draft.").font(.ui(13)).foregroundStyle(Th.ink2)
 	}
 }
 

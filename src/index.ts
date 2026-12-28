@@ -654,6 +654,13 @@ export default {
 			ctx.waitUntil(prepareProjects(env, user, [project]));
 			return json({ tools: tools.map(tool => ({ ...tool, ...states[tool.id] })) });
 		}
+		// A new icon has a new version, so a picture is kept for good once it is read.
+		if (collection === "projects" && id && action === "icon" && !extra && method === "GET") {
+			const picture = await registry.projectIcon(user, id);
+			if (!picture) return json({ error: "This project has no icon." }, 404);
+			return new Response(picture as Uint8Array<ArrayBuffer>, { headers: { "content-type": "image/png", "x-content-type-options": "nosniff", "cross-origin-resource-policy": "same-origin",
+				"cache-control": url.searchParams.has("v") ? "private, max-age=31536000, immutable" : "no-store" } });
+		}
 		if (collection === "projects" && id && action === "members") {
 			if (!extra && method === "POST") {
 				const { email, role } = (await request.json().catch(() => null) ?? {}) as { email?: unknown; role?: unknown };
