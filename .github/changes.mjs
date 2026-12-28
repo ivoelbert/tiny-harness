@@ -26,7 +26,7 @@ export function changes(paths) {
 		// After a workflow edit, exercise the same credentials on main without publishing an unchanged app.
 		verifyCloudflare: !web && (ci || has(".github/workflows/deploy.yml")),
 		verifyApple: !phone && (ci || phoneWorkflow),
-		checkWeb: web || has("test/", "scripts/", "tsconfig.json", "macos/Fixtures/providers.json", ".github/"),
+		checkWeb: web || has("test/", "scripts/", "tsconfig.json", "macos/Fixtures/", ".github/"),
 		checkCore: shared || ci || macScheme || has("macos/CoreTests/", "macos/Fixtures/", "macos/check.sh"),
 		checkMac: mac || ci || has(".github/workflows/mac.yml"),
 		checkPhone: phone || ci || phoneWorkflow,
