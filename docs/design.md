@@ -36,6 +36,7 @@ These are the places where the system shows its character. Keep them, and keep t
 - **Effort is a stair of five steps**, lit up to the one chosen, with the chosen step in red.
 - **The welcome is a small poster** of the three shapes on a bar. It composes itself once when it appears.
 - **The welcome says what is missing, once, in one card** (`#ready`, `ReadyCard`): the plan, GitHub, and the services the project uses, with how many are done. Every button in it is plain, since they can be connected in any order. What a session can’t do without has no “Not now”. Put away, the card becomes a chip in the composer, so it can be found again and never nags.
+- **The Mac app is suggested once, above the account** (`#mac-app`), where the app itself offers its update. It shows only on a Mac that can run it, as far as the browser says. Downloading it or putting it away ends the suggestion in that browser, and the account menu keeps the link.
 - **An invitation is in front until it is answered**: a card on the welcome, a row over the sessions, and a dot on the button that opens the sidebar on a phone. Its link opens the sign-in page with the project’s name as the headline.
 - **Sign-in is half poster**: the shapes at large scale, cut by the edge of the page.
 - **What the agent did is one quiet line of words.** Open it, and a shape heads each step: a black square is a command, a blue circle a call to a service, a yellow triangle a thread, and a red square a step that failed.
@@ -188,6 +189,7 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
   - `people.js` holds who is in a project and who is invited.
   - `tools.js` holds the tools a project installs, and the card of a proposed tool.
   - `plans.js` connects AI providers and shows each plan’s usage.
+  - `mac-app.js` decides whether a Mac can run the app the sidebar suggests.
   - `settings.js` holds Settings and moves between its pages, and `microphones.js` the microphone chosen there.
   - `ui.js` has the small shared pieces.
   - `api.js` talks to the Worker.

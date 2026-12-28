@@ -19,6 +19,7 @@ import { projectHooks, projectOf, showProjects, renderProjects, openPage, onPage
 import { peopleHooks } from "./people.js";
 import { artifactHooks, artifactPath, artifactsPath, closeArtifact, openArtifact, openArtifacts, openTitle } from "./artifacts.js";
 import { scheduleHooks, setSchedules, openCalendar, calendarPath, muteMark, originMark, workMark, personMark, originText, runTime, timezone, refreshScheduleModels } from "./schedules.js";
+import { runsMacApp } from "./mac-app.js";
 import { hooks, blankSession, show, mount, readingPosition, loader, pictureButton, showUserMessage, setRunning, paintRunning, setLive, setStatus, updateAct, stopTimer } from "./transcript.js";
 
 state.current = blankSession(null);
@@ -466,11 +467,29 @@ settingsPages.spending = async function openSpending() {
 	}
 };
 
-// The Mac app downloads from the newest release, offered only on a Mac. An iPad says it is a Mac too, but has touch.
-const onMac = /Mac/.test(navigator.userAgentData?.platform ?? navigator.platform) && navigator.maxTouchPoints < 2;
+// The Mac app downloads from the newest release, offered only on a Mac, which is "macOS" in Chromium and "MacIntel"
+// elsewhere. An iPad says it is a Mac too, but has touch.
+const onMac = /^mac/i.test(navigator.userAgentData?.platform ?? navigator.platform) && navigator.maxTouchPoints < 2;
 const canOpenApp = onMac || navigator.platform === "iPhone";
 const appLink = path => `tinyharness-session://${location.host}${path}`;
 for (const link of document.querySelectorAll("[data-mac]")) link.hidden = !onMac;
+
+// The sidebar suggests the app until it is downloaded or put away in this browser. The account menu always has it.
+const macApp = $("mac-app");
+if (onMac && !localStorage.getItem("macAppAnswered")) {
+	const asked = navigator.userAgentData?.getHighEntropyValues?.(["architecture", "platformVersion"]);
+	void Promise.resolve(asked).catch(() => {}).then((facts) => { macApp.hidden = !runsMacApp(facts); });
+}
+function answerMacApp(text, iconName) {
+	localStorage.setItem("macAppAnswered", "1");
+	macApp.hidden = true;
+	toast(text, iconName);
+}
+macApp.querySelector("a").addEventListener("click", () => answerMacApp("Downloading. Open it and drag the app to Applications.", "arrow-down"));
+macApp.querySelector("button").onclick = () => {
+	answerMacApp("The Mac app is still in your account menu", "info");
+	$("account-button").focus();
+};
 
 // ---- The open session’s cloud Mac ----
 
