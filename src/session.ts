@@ -255,7 +255,7 @@ export class Session extends DurableObject<Env> {
 		});
 	}
 
-	// Costs nothing: it wakes no machine and leaves a running turn alone. The agent reads it with its next message.
+	// Starts no turn and no workspace, and leaves a running turn alone. The agent reads it with its next message.
 	async chat({ id, by, to, text, previews }: Chat): Promise<Delivery> {
 		const owner = this.owner();
 		if (!owner || !await canWork(this.env, owner)) return { accepted: false, reason: "This session is unavailable." };
@@ -1320,10 +1320,12 @@ export class Session extends DurableObject<Env> {
 		return { content: [{ type: "text", text: content || "Exited successfully with no output." }], isError: exitCode !== 0 };
 	}
 
-	// Don't wake a stopped machine or resume the user's conversation to name it.
-	async suggestTitle(model: Preferences["model"], text: string): Promise<string | undefined> {
-		if (!this.container.running || planFor(model)?.id !== this.provider()) return;
-		return this.runner().suggestTitle(this.owner()!, model, text);
+	// Never starts the workspace or resumes the user's conversation. `wake` lets the private machine start, which a
+	// message to people needs because no turn does it.
+	async suggestTitle(model: Preferences["model"], text: string, wake = false): Promise<string | undefined> {
+		const user = this.owner();
+		if (!user || (!wake && !this.container.running) || planFor(model)?.id !== this.provider()) return;
+		return this.runner().suggestTitle(user, model, text, wake);
 	}
 
 	// Tells the page the session's name, which arrives after its first message.

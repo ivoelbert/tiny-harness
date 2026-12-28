@@ -7140,6 +7140,48 @@ test("Tiny's answer tells whom it names, and in a private session they hear of i
 	assert.deepEqual(told(other), [{ id: invites.at(-1).id, name: "cy.lee@example.org" }]);
 });
 
+test("a session that opens with a message to people is named by its owner's plan, without starting the workspace", async () => {
+	const { a, b, one, ana, ben, join, start, share } = await team();
+	await join();
+	const { home, privateStore } = one;
+	const exec = home.exec.bind(home), asked = [];
+	let answer = { exitCode: 0, stdout: Buffer.from("Welcome to the project") }, disks = 0;
+	home.exec = async (args, options) => {
+		if (!args.includes("--no-session-persistence")) return exec(args, options);
+		asked.push(await new Response(options.stdin).text());
+		return { output: () => answer };
+	};
+	home.snapshotContainer = () => ({ id: `renewed-${++disks}` });
+	const open = async (as, to, text) => {
+		const id = await start();
+		await share(id);
+		assert.equal((await as(`sessions/${id}/messages`, { text, mentions: [to], chat: true, followupId: crypto.randomUUID() })).status, 202);
+		return { id, title: (await body(ana("sessions"))).find(row => row.id === id).title };
+	};
+	const text = "Hey @Ben , I invited you to the project, you should be able to do regular work from here with no issues. Feel free to dismiss this.";
+	const first = await open(ana, b, text);
+	assert.equal(first.title, "Welcome to the project");
+	assert.equal(one.events(first.id).at(-1).title, first.title);
+	assert.ok(asked[0].includes(text));
+	assert.deepEqual([home.running, one.machine(first.id).running, one.machine(first.id).cli.launches.length], [true, false, 0]);
+	// The CLI may have renewed its login on the machine this started.
+	assert.equal(privateStore.kv.get("home").disk, "renewed-1");
+
+	// A machine that already runs is used as it is, also for what a member writes.
+	assert.equal((await open(ben, a, "@Ana hi")).title, "Welcome to the project");
+	assert.deepEqual([asked.length, disks], [2, 1]);
+	await ana(`sessions/${first.id}/messages`, { text: "@Ben one more thing", mentions: [b], chat: true, followupId: crypto.randomUUID() });
+	assert.equal(asked.length, 2, "a session is named once");
+
+	// Without a name from the plan, the first words are the name.
+	answer = { exitCode: 1, stdout: Buffer.alloc(0) };
+	assert.equal((await open(ana, b, "@Ben does this look right?")).title, "Does this look right?");
+	privateStore.kv.put("home", { ...privateStore.kv.get("home"), ended: true });
+	home.running = false;
+	assert.equal((await open(ana, b, "@Ben and this?")).title, "And this?");
+	assert.deepEqual([asked.length, home.running], [3, false]);
+});
+
 test("a message can name someone who was invited, and it is unread for them once they join", async () => {
 	const { a, b, one, two, ana, ben, invite, project, start, share, directory } = await team();
 	directory.setOwner("a@example.org");

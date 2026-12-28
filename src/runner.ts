@@ -388,8 +388,27 @@ abstract class PrivateRunner extends DurableObject<Env> {
 		});
 	}
 
-	async suggestTitle(user: string, model: Preferences["model"], text: string) {
-		if (!this.machine.running || !await this.eligible(user) || planFor(model)?.id !== this.provider || this.info()?.state !== "connected") return;
+	async suggestTitle(user: string, model: Preferences["model"], text: string, wake = false) {
+		if ((!wake && !this.machine.running) || !await this.eligible(user) || planFor(model)?.id !== this.provider || this.info()?.state !== "connected") return;
+		const woke = wake && await this.exclusive(async () => {
+			if (this.machine.running || this.info()?.state !== "connected") return false;
+			await this.start(this.snapshotId());
+			if (this.provider === "codex") await this.run(START_CODEX, CODEX_SERVER);
+			return true;
+		});
+		if (!this.machine.running) return;
+		try {
+			return await this.askTitle(model, text);
+		} finally {
+			// The CLI may have renewed its login, and no turn is there to save it. The name doesn't wait for that.
+			if (woke) void this.exclusive(async () => {
+				const home = this.kv.get<Home>("home");
+				if (home && !home.ended && this.machine.running) await this.save(home.connectedAt);
+			}).catch((error: unknown) => console.error("saving the private machine failed", this.provider, String(error)));
+		}
+	}
+
+	private async askTitle(model: Preferences["model"], text: string) {
 		if (this.provider === "claude") {
 			const reply = await this.run(`set -o pipefail
 timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, CLAUDE_TITLE, text, 15_000);
