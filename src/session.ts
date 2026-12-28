@@ -13,13 +13,13 @@ import { Media, references, turnBytes } from "./media";
 import { MCP_HOST } from "./mcp";
 import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MacError, MacRefused, macToken, Namespace, type Mac } from "./mac";
 import { INSTALL_TINY } from "./tiny";
-import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR } from "./process";
+import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR, within } from "./process";
 import { builderKey, builderName, MACHINES, type Project, type Setup } from "./projects";
 import { MAC_PROMPT, MAC_REQUEST_PROMPT, memberPrompt, readerPrompt, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
-import { canWork } from "./signin";
+import { accessOf, canWork } from "./signin";
 import { savedDisk, type SavedDisk } from "./snapshots";
-import { checkSpending, spendingRefusal } from "./spending";
+import { checkRunning, checkSpending, spendingRefusal } from "./spending";
 import type { Outcome } from "./registry";
 import { privateHome } from "./runner";
 import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal, type StoredSecret } from "./secrets";
@@ -88,6 +88,11 @@ const TURN_TICK_MS = 15_000;
 const IDLE_STOP_MS = 10 * 60_000;
 // Cloudflare's own stop for a container this object stopped looking after. Longer than both timers above.
 const INACTIVITY_MS = 20 * 60_000;
+// A machine that is out of memory can freeze while Cloudflare still counts it as running. This many checks in a row
+// without an answer, about five minutes, end it. A person who stopped a saved machine waits for fewer.
+const PROBE_MS = 10_000;
+const FROZEN_AFTER = 10;
+const FROZEN_AFTER_STOP = 2;
 const KEEP_ALIVE_MS = 5_000;
 const STALLED_TICKS = 12;
 const STREAM_BUFFER_BYTES = 1 << 20;
@@ -164,9 +169,15 @@ export class Session extends DurableObject<Env> {
 		if (ctx.container?.running) {
 			void ctx.blockConcurrencyWhile(async () => {
 				await this.intercept();
-				if (!await checkSpending(this.env)) {
-					await this.container.setInactivityTimeout(INACTIVITY_MS);
-					await this.trustCa();
+				if (!await checkRunning(this.env)) {
+					// This must end within 30 seconds, or Cloudflare resets the object and a frozen machine keeps it from
+					// ever starting. The alarm ends such a machine.
+					try {
+						await this.container.setInactivityTimeout(INACTIVITY_MS);
+						await this.trustCa(PROBE_MS);
+					} catch (error) {
+						this.problem("reattaching", error);
+					}
 				} else await this.ctx.storage.setAlarm(Date.now());
 			});
 		}
@@ -458,7 +469,8 @@ export class Session extends DurableObject<Env> {
 		this.kv.put("turn", turn);
 		this.cancelToolTest();
 		if (this.macBusy) this.ctx.waitUntil(this.stopMac());
-		await this.exclusive(() => this.turn === turn ? this.settle() : Promise.resolve());
+		// The alarm retries on a machine that does not answer, and ends it if it stays silent.
+		await this.exclusive(() => this.turn === turn ? this.settle() : Promise.resolve()).catch(error => this.problem("stopping", error));
 		return { stopping: true };
 	}
 
@@ -1569,9 +1581,9 @@ export class Session extends DurableObject<Env> {
 		// An alarm that throws is retried only a few times, so this one never throws and always decides its successor.
 		try {
 			const user = this.owner();
-			if (user && !await canWork(this.env, user)) await this.revoke();
+			if (user && await accessOf(this.env, user) === false) await this.revoke();
 			if (this.container.running || this.mac || this.turn) {
-				const reason = await checkSpending(this.env);
+				const reason = await checkRunning(this.env);
 				if (reason) await this.pauseSpending(reason);
 			}
 			await this.exclusive(() => this.tick());
@@ -1608,6 +1620,9 @@ export class Session extends DurableObject<Env> {
 		}
 		if (this.turn) {
 			await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
+			// An agent at work can outlast a short silence. Everything else here needs the machine's answer.
+			const { waiting, stopping, runnerDone } = this.turn;
+			if (!await this.answers() && (waiting || stopping || runnerDone)) return;
 			if ((!this.turn.waiting || jobOf(this.turn.watch)) && !this.turn.stopping && this.container.running) await this.container.setInactivityTimeout(INACTIVITY_MS);
 			// A stalled tail is not evidence that the command is still running.
 			await this.settle();
@@ -1621,7 +1636,29 @@ export class Session extends DurableObject<Env> {
 			await this.ctx.storage.setAlarm(Math.min(due, Date.now() + 60_000));
 			return;
 		}
+		if (!await this.answers()) {
+			await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
+			return;
+		}
 		await this.sleepWorkspace();
+	}
+
+	// Whether the caller can go on: the machine answered, or it is off. A machine that stays silent is ended, so
+	// whatever waited for it hears that it stopped and continues from the last saved disk.
+	private async answers(): Promise<boolean> {
+		if (this.container.running) {
+			try {
+				await this.run("true", [], { timeoutMs: PROBE_MS });
+			} catch (error) {
+				const silent = (this.kv.get<number>("silent") ?? 0) + 1;
+				this.kv.put("silent", silent);
+				this.problem("machine not answering", error);
+				if (silent < (this.turn?.waiting && this.turn.stopping ? FROZEN_AFTER_STOP : FROZEN_AFTER)) return false;
+				await within(this.container.destroy(), PROBE_MS);
+			}
+		}
+		if (this.kv.get("silent")) this.kv.delete("silent");
+		return true;
 	}
 
 	private async sleepWorkspace() {
@@ -1781,7 +1818,12 @@ export class Session extends DurableObject<Env> {
 			}
 		}
 		// A completion or thread wake can beat the next alarm. Never dequeue after removal.
-		if (!turn.stopping && (turn.watch || pending()) && !await canWork(this.env, this.owner()!)) turn.stopping = true;
+		if (!turn.stopping && (turn.watch || pending())) {
+			const access = await accessOf(this.env, this.owner()!);
+			// Ask again on the next tick.
+			if (access === undefined) return this.problem("checking access", "The registry did not answer.");
+			if (!access) turn.stopping = true;
+		}
 		if (turn.stopping && this.container.running) await this.run("if [ -x /usr/local/bin/tiny ]; then /usr/local/bin/tiny job stop --all; fi", []);
 		if (!turn.stopping && exitCode === 0 && (resume || pending())) {
 			const reason = await checkSpending(this.env);
@@ -1872,7 +1914,7 @@ export class Session extends DurableObject<Env> {
 		// A builder has no session tick while its five-minute clone runs.
 		const stop = new AbortController();
 		const check = setInterval(async () => {
-			if (await checkSpending(this.env)) stop.abort();
+			if (await checkRunning(this.env)) stop.abort();
 		}, TURN_TICK_MS);
 		try {
 			if (!await canWork(this.env, user)) return;
@@ -1957,7 +1999,7 @@ export class Session extends DurableObject<Env> {
 		const { user, request, tools, machine } = run;
 		const stop = new AbortController();
 		const check = setInterval(async () => {
-			if (await checkSpending(this.env)) stop.abort();
+			if (await checkRunning(this.env)) stop.abort();
 		}, TURN_TICK_MS);
 		let error: string | undefined;
 		try {
@@ -2031,8 +2073,8 @@ export class Session extends DurableObject<Env> {
 		for (const host of GITHUB_HOSTS) await this.container.interceptOutboundHttps(host, github);
 	}
 
-	private async trustCa(): Promise<void> {
-		const result = await this.run(TRUST_CA, [], { timeoutMs: 120_000 });
+	private async trustCa(timeoutMs = 120_000): Promise<void> {
+		const result = await this.run(TRUST_CA, [], { timeoutMs });
 		if (result.exitCode !== 0) this.problem("certificate authority", result.text.slice(0, 500));
 	}
 
@@ -2076,7 +2118,13 @@ export class Session extends DurableObject<Env> {
 	}
 
 	private async run(script: string, args: string[], options: { stdin?: string; cwd?: string; timeoutMs?: number; env?: Record<string, string>; signal?: AbortSignal } = {}): Promise<{ exitCode: number; text: string }> {
-		const timeout = AbortSignal.timeout(options.timeoutMs ?? 30_000);
+		const timeoutMs = options.timeoutMs ?? 30_000;
+		const timeout = AbortSignal.timeout(timeoutMs);
+		// The signal kills the command, but a frozen machine never confirms that and exec() would wait forever.
+		return within(this.command(script, args, options, timeout), timeoutMs + 5_000);
+	}
+
+	private async command(script: string, args: string[], options: { stdin?: string; cwd?: string; env?: Record<string, string>; signal?: AbortSignal }, timeout: AbortSignal) {
 		const process = await this.container.exec(["bash", "-c", script, "harness", ...args], {
 			cwd: options.cwd ?? "/",
 			env: { ...CONTAINER_ENV, ...options.env },

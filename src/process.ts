@@ -62,3 +62,15 @@ for _ in $(seq 100); do [ -f "$1/exit" ] && exit 0; sleep 0.1; done
 kill -KILL -- "-$(cat "$1/wrapper.pid")" 2>/dev/null
 echo 137 > "$1/exit.tmp" && mv "$1/exit.tmp" "$1/exit"
 `;
+
+// Gives up on a task after a while. The task itself may still be under way.
+export async function within<T>(task: Promise<T>, ms: number): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([task, new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new Error(`No answer within ${ms / 1000} seconds.`)), ms);
+		})]);
+	} finally {
+		clearTimeout(timer);
+	}
+}

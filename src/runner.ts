@@ -9,7 +9,7 @@ import { enabled, planFor, type Preferences, type Provider } from "./providers";
 import { DETACH, FOLLOW, READ_REST, STATUS, STEER, STOP, TURNS_DIR } from "./process";
 import type { Origin, Session } from "./session";
 import { canWork } from "./signin";
-import { checkSpending, spendingRefusal } from "./spending";
+import { checkRunning, checkSpending, spendingRefusal } from "./spending";
 import { TITLE_PROMPT } from "./title";
 import { savedDisk } from "./snapshots";
 import { seal, unseal } from "./vault";
@@ -424,7 +424,7 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 			if (!this.workspace(key)) return { running: false, size: 0, error: "The private runner stopped. Check the workspace before retrying." };
 			// Output can arrive between alarms. Do not extend the machine on an
 			// unsuccessful limit check, or block a stop on a billing read.
-			const reason = stop ? undefined : await checkSpending(this.env);
+			const reason = stop ? undefined : await checkRunning(this.env);
 			if (!stop && !reason) await this.keepAlive(true);
 			const [status, size] = (await this.run(STATUS, [DIR(key)])).text.split(" ");
 			if (status === "running" && !stop && !reason) return { running: true, size: Number(size) };
@@ -559,7 +559,7 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 	}
 
 	async alarm() {
-		const reason = this.machine.running && await checkSpending(this.env);
+		const reason = this.machine.running && await checkRunning(this.env);
 		if (reason) {
 			// Let each session stop its jobs and checkpoint before closing the
 			// shared home. Session.stop calls back into status and release.
