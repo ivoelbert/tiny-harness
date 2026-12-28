@@ -48,8 +48,9 @@ for (let attempt = 0; ; attempt++) {
 	if (attempt) await wait(60_000);
 	const { data: [build], included = [] } = await apple(query);
 	if (!build && attempt === 0) upload();
-	if (!build || build.attributes.processingState === "PROCESSING") continue;
 	const state = included.find(item => item.type === "buildBetaDetails")?.attributes.internalBuildState;
+	// A build can be VALID before TestFlight knows it. Until it has a beta state, Apple answers 404 when Team is added.
+	if (!build || build.attributes.processingState === "PROCESSING" || (build.attributes.processingState === "VALID" && !state)) continue;
 	console.log(`Build ${number}: ${build.attributes.processingState}, ${state}`);
 	if (build.attributes.processingState !== "VALID" || build.attributes.expired || state === "MISSING_EXPORT_COMPLIANCE") {
 		throw new Error(`Apple requires attention for build ${number}`);
