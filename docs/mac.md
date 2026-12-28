@@ -31,7 +31,21 @@ Only an interactive parent session can request access. Scheduled runs and thread
 - One command runs at a time. For long builds use `tiny job start` and `tiny job wait` from Linux. A command can take up to 30 minutes. It returns the last 100,000 bytes of each output stream and the exit status. If it takes longer, it is stopped and exits with 124, and the Mac stays.
 - The command runs on the Mac by itself while `tiny` asks for its result, in requests of about 20 seconds, because Namespace drops a request that takes about two minutes. A failed upload, a lost answer or a deploy doesn't stop the Mac or its builds. If `tiny` is killed, the command keeps running, and the next one is refused until it ends or you run `tiny mac stop`.
 - `tiny mac get /tmp/shot.png shot.png` copies a file up to 4 MiB back to Linux without another sync. Omit the destination to write the bytes to stdout.
+- `tiny mac preview` shows the booted iPhone simulator live in the conversation, and `tiny mac preview --app 'NAME'` a running Mac app. With several simulators booted, `--device` takes a name or UDID. The next section says how it works.
 - `tiny mac stop` ends the Mac immediately. A later `tiny mac run` starts fresh.
+
+## Live previews
+
+The agent builds and launches an app with `tiny mac run`, then runs `tiny mac preview`. Once there is a picture, a card appears in the conversation (`harness.preview`), and where there is room the app opens beside it. A rebuild shows as soon as the app is launched again, so the command runs once. A session shows one app at a time, and only its owner can open it.
+
+- **The Mac dials out.** A small program there (`src/macPreview.ts`) connects to `/preview/<session>` on the harness with a random key that is good for that preview only. Nothing on the Mac listens beyond its own loopback, and the Namespace token needs no new grant. The session's object passes pictures one way and input the other (`Relay` in `src/preview.ts`) and stores neither.
+- **An iPhone app** is streamed and touched through [serve-sim](https://github.com/EvanBacon/serve-sim), installed from npm at a fixed version without its install scripts. iOS 27 ignores the keys a Mac sends to a simulator, so typing goes through a virtual keyboard inside it. Xcode 27's Device Hub takes a simulator's input for itself. If it was open, the command closes it and asks the agent to launch the app again.
+- **A Mac app** is its largest window with the menus and sheets over it, captured by a small Swift program compiled on the Mac. It moves the window to the right edge of the screen, so that menus open over it, and hides the Dock. What reaches past the window's left or bottom edge is cut off; the whole desktop shows it.
+- **The pictures are H.264**, decoded by the browser or the app's web view (`public/preview.js`). A viewer whose connection can't keep up skips pictures until the next whole one, so what it sees is never old. The stream rests while nobody watches.
+- **Someone who watches keeps the Mac awake** as long as they used the preview in the last 15 minutes. After that the usual five idle minutes apply.
+- A simulator can't be turned to landscape from the preview.
+
+Use Xcode 26 or 27. It was built on Xcode 27.3 with iOS 27.3.
 
 ## Ownership and cleanup
 

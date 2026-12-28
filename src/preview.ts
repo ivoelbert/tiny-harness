@@ -1,7 +1,7 @@
 // A live preview: an app that runs on the session's cloud Mac, seen and used from the web page and the apps. The Mac
 // sends the pictures (macPreview.ts), the session passes them on to whoever is watching, and what a person taps and
 // types goes the other way.
-import { BRIDGE, KEYBOARD, SERVE_SIM, WINDOW } from "./macPreview";
+import { BRIDGE, KEYBOARD, SERVE_SIM, WINDOW } from "./macPreview.ts";
 
 export type PreviewKind = "phone" | "mac";
 export type PreviewInfo = { preview: string; kind: PreviewKind; name: string };

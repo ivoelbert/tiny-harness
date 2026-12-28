@@ -53,6 +53,7 @@ These are decisions, not gaps. Do not "fix" them toward the page.
 - **The working shape has no edge.** In the sidebar it is its color alone, as everywhere else.
 - **Moving a session and choosing a project are menus**, as are a session's other actions, offered in the toolbar, on a right click, and in the Session menu.
 - **The calendar's view, its project filter, and New Schedule are in the toolbar**, as in Calendar. The month's name and its arrows stay on the paper.
+- **A live app is the window's inspector**, whose edge the person can drag. It opens by itself when the window is at least 1080 points wide. In a narrower one it is a sheet, which only the person opens. The view in it is the page's own (`preview.html`), as with the Mac's desktop.
 - **The transcript begins under the toolbar** and its words go out over 14 points there, so none stand behind the session's name.
 
 ## Text
@@ -105,6 +106,8 @@ The list holds one row, the one across the top of the view, and lays out the oth
 
 Tables, code, and opened outputs scroll too, inside the rows. SwiftUI's scroll views keep every wheel event that reaches them, even those they have no use for, so the transcript used to stop dead when one came under the pointer. `TranscriptScroll` therefore takes the events first and gives each movement to one view from start to finish. Up and down is the transcript's, except over a tall output that has more to show that way. Sideways is the wide block's under the pointer.
 
+Text can move the list too. When the window or a column has been resized, AppKit scrolls every text view to its selection, also one that has none, and the transcript left its end for that. `ProseTextView` refuses it, and measures itself again when SwiftUI settled on the height of an earlier width.
+
 The iPhone keeps its `LazyVStack`. The jumps were reported and measured on the Mac only.
 
 ## The iPhone
@@ -137,5 +140,6 @@ Where the iPhone differs from the Mac, by decision:
 - **There is no Back and Forward.** The stack of screens is the history.
 - **A step's row says what the step is, not also its command.** The command is one tap away, in the open step.
 - **It does not notify when a turn ends or someone names the person.** iOS suspends the app in the background, so that needs push notifications from the Worker, which it does not send.
+- **A live app is a sheet** that only Close puts away, because swipes belong to the app in it.
 - **It does not update itself.** TestFlight does.
 - **It is for the iPhone, held upright.** An iPad would want the Mac's split view.

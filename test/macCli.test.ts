@@ -40,6 +40,10 @@ async function fixture(t: TestContext) {
 			res.writeHead(status).end(body);
 		} else if (call === `GET /file?path=${encodeURIComponent(remote)}`) {
 			res.end(file);
+		} else if (call.endsWith(" /preview")) {
+			if (req.method === "POST") calls.push((await buffer(req)).toString());
+			const { status, body } = waits.shift()!;
+			res.writeHead(status).end(body);
 		} else if (call === "POST /stop") {
 			res.end("Stopped.\n");
 		} else if (call === "POST /request") {
@@ -137,6 +141,19 @@ test("mac request asks for access without archiving or uploading project files",
 	writeFileSync(join(workspace, ".git"), "invalid git file"); // Archiving this checkout would fail.
 	assert.equal((await mac(0, "request")).stdout.toString(), "Requested.\n");
 	assert.deepEqual(calls, ["POST /request"]);
+});
+
+test("mac preview waits until the app can be seen, and says why it can't", async (t) => {
+	const { calls, waits, mac } = await fixture(t);
+	const starting = { status: 200, body: JSON.stringify({ state: "starting", log: "" }) };
+	waits.push(starting, starting, { status: 200, body: JSON.stringify({ state: "live", name: "iPhone 17 Pro" }) });
+	assert.match((await mac(0, "preview")).stdout.toString(), /^iPhone 17 Pro is live/);
+	assert.deepEqual(calls.splice(0), ["POST /preview", "{}", "GET /preview", "GET /preview"]);
+	waits.push({ status: 409, body: "No simulator is booted." });
+	assert.equal((await mac(1, "preview", "--app", "My App")).stderr, "tiny mac: No simulator is booted.\n");
+	assert.deepEqual(calls.splice(0), ["POST /preview", '{"app": "My App"}']);
+	await mac(2, "preview", "--app");
+	assert.deepEqual(calls, []);
 });
 
 test("mac rejects malformed commands and oversized UTF-8 or compressed payloads before sending", async (t) => {

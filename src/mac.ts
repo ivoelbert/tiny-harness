@@ -1,4 +1,4 @@
-import { previewFiles, START_PREVIEW } from "./preview";
+import { previewFiles, START_PREVIEW } from "./preview.ts";
 
 // Namespace's Connect JSON API. Neither a container nor a desktop client supplies an
 // instance ID, an upstream URL, or any of the headers sent to Namespace.

@@ -46,3 +46,29 @@ export function storage() {
 		deleteAll() { records.clear(); if (db.isOpen) db.close(); this.deleted = true; },
 	};
 }
+
+// Workers' WebSocketPair and upgraded responses, until a test ends. Both ends of a pair are one object: `sent` is what the
+// Worker sent, and `receive` is a message to it.
+export function webSockets(t: { after(task: () => void): void }) {
+	class Socket extends EventTarget {
+		sent: any[] = [];
+		closed = false;
+		accept() {}
+		send(data: any) { this.sent.push(data); }
+		receive(data: any) { this.dispatchEvent(new MessageEvent("message", { data })); }
+		close() { this.closed = true; this.dispatchEvent(new Event("close")); }
+	}
+	const original = Response, scope = globalThis as any;
+	t.after(() => { scope.Response = original; delete scope.WebSocketPair; });
+	scope.Response = class extends original {
+		constructor(body?: any, init?: any) {
+			super(body, init?.status === 101 ? {} : init);
+			if (init?.status === 101) Object.defineProperties(this, { status: { value: 101 }, webSocket: { value: init.webSocket } });
+		}
+	};
+	scope.WebSocketPair = class {
+		0 = new Socket();
+		1 = this[0];
+	};
+	return Socket;
+}

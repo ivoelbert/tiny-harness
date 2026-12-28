@@ -44,6 +44,8 @@ New sessions default to **2 vCPUs and 8 GiB of memory** (Standard 3). Choose a d
 
 Ask Claude, Codex or Gemini to build an app in Xcode or open it in Simulator. If the deployment owner has configured cloud Macs, the agent can ask for project access in the conversation. Choose **Enable and continue** on the Mac access card, or turn on **Allow a cloud Mac** in project settings ahead of time. A **Mac** button appears when the agent starts the Mac. Open its desktop from the web, Mac or iPhone. **Stop Mac** deletes it immediately. Closing the desktop leaves it available for five idle minutes. [Setup and limits](docs/mac.md).
 
+**Ask to see an app and it opens live beside the conversation**, for example “Build the iPhone app and show me”. Tap, scroll and type in it while the agent works. It shows each rebuild by itself. This works for apps in the iPhone simulator and for Mac apps, on the web, Mac and iPhone.
+
 **GitHub is one connection for your account.** Connect it once and it works in every project. To keep a project’s sessions from pushing or opening pull requests, switch GitHub off in the project’s **Connections**, or in a single session. Projects from before this change keep the access they had: those where GitHub wasn’t connected stay without it until you switch it on, and those signed in as a different GitHub user keep that sign-in.
 
 Connect other services separately in each project, even when you use the same provider. A new session starts with that project's connected services, minus any you switch off. Moving a session only changes where it appears. Existing sessions keep their original connections, including account connections for sessions created before project-specific sign-ins.
