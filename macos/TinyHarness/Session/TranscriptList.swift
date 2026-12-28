@@ -62,6 +62,8 @@ final class TranscriptScroll: NSScrollView {
 	// The view stays with the newest output. Only the person's own scrolling, or opening something, ends that.
 	private(set) var following = true
 	private var width: CGFloat = 0
+	// The height the rows were last placed for.
+	private var viewHeight: CGFloat = 0
 	private var arranging = false
 	private var measuring = false
 	private var glide: (from: CGFloat, began: CFTimeInterval, link: CADisplayLink)?
@@ -184,6 +186,7 @@ final class TranscriptScroll: NSScrollView {
 			if !stale.isEmpty { DispatchQueue.main.async { [weak self] in self?.page.needsLayout = true } }
 		}
 		let view = bounds.height
+		viewHeight = view
 		if width != bounds.width {
 			width = bounds.width
 			// Heights are of one width. The old ones are close, so they stay as guesses.
@@ -367,6 +370,8 @@ final class TranscriptScroll: NSScrollView {
 
 	@objc private func scrolled() {
 		guard !arranging, places.count > 0 else { return }
+		// The composer grew or shrank and AppKit moved the page to fit. Nobody scrolled away from the end.
+		if following, viewHeight != bounds.height { page.needsLayout = true; return }
 		scrolledAt = CACurrentMediaTime()
 		let offset = contentView.bounds.minY
 		let before = places.offset(of: hold)

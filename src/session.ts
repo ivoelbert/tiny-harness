@@ -15,7 +15,7 @@ import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MacError, MacRefused, macToken, 
 import { INSTALL_TINY } from "./tiny";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR, within } from "./process";
 import { builderKey, builderName, MACHINES, type Project, type Setup } from "./projects";
-import { MAC_PROMPT, MAC_REQUEST_PROMPT, memberPrompt, readerPrompt, slackPrompt } from "./prompt";
+import { chatPrompt, MAC_PROMPT, MAC_REQUEST_PROMPT, memberPrompt, mentionPrompt, readerPrompt, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
 import { accessOf, canWork } from "./signin";
 import { savedDisk, type SavedDisk } from "./snapshots";
@@ -29,9 +29,12 @@ import { INSTALL_TOOL, LIST_INSTALLED, TOOLS_MS, labelOf, recipe, sameTool, tool
 
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
 // `by` is set when someone else in the project wrote it, never for the session's owner.
+// `to` holds the people it names, who were told about it, besides the agent.
 // `agent` is set for a message the agent of a thread's session wrote, instead of the person.
 type SlackThread = { team: string; thread: string; event: string };
-export type Message = Preferences & { text: string; by?: Person; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromJob?: boolean; receipt?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
+export type Message = Preferences & { text: string; by?: Person; to?: Person[]; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromJob?: boolean; receipt?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
+// What people write to each other in a session. The agent does not run for it. `id` is the client's own.
+export type Chat = { id: string; text: string; by?: Person; to: Person[]; previews?: string[] };
 type Delivery = { accepted: true; turn?: number; queued?: true; failed?: true; duplicate?: true } | { accepted: false; reason: string; code?: string };
 type ThreadWatch = { ids: string[]; mode: "next" | "all" };
 // What resumes the agent after it ends its turn: its threads, or one background job in its own workspace.
@@ -76,6 +79,9 @@ type Turn = {
 	attachmentBytes?: number; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true;
 	runnerKey?: string; conversation?: string; runnerDone?: { error?: string; forkable?: boolean };
 	secrets?: { scope: string; versions: SecretInfo[] };
+	// How much of the log each follow-up told the agent, for what people wrote to each other meanwhile. It counts for
+	// later turns once the agent has read that follow-up.
+	told?: Record<string, number>;
 };
 
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number; guest?: { user: string; session: string } };
@@ -247,6 +253,30 @@ export class Session extends DurableObject<Env> {
 		});
 	}
 
+	// Costs nothing: it wakes no machine and leaves a running turn alone. The agent reads it with its next message.
+	async chat({ id, by, to, text, previews }: Chat): Promise<Delivery> {
+		const owner = this.owner();
+		if (!owner || !await canWork(this.env, owner)) return { accepted: false, reason: "This session is unavailable." };
+		this.append({ type: "harness.chat", followupId: id, by, to, text, previews });
+		this.kv.put("chatted", this.lastSeq());
+		return { accepted: true };
+	}
+
+	// What people wrote to each other after `seq`, the newest of it when there is a lot. `asked` is the message being
+	// sent, which may have gone to people first.
+	private chatsSince(seq: number, asked?: string) {
+		if ((this.kv.get<number>("chatted") ?? 0) <= seq) return "";
+		let lines = "";
+		for (const { json } of this.sql.exec<{ json: string }>(`SELECT json FROM events WHERE seq > ? AND json LIKE '{"type":"harness.chat",%' ORDER BY seq DESC`, seq)) {
+			const chat = JSON.parse(json) as Chat & { followupId: string };
+			if (chat.followupId === asked) continue;
+			const line = JSON.stringify({ from: chat.by?.name ?? "The session’s owner", to: chat.to.map(person => person.name), text: chat.text, pictures: chat.previews?.length });
+			if (lines && lines.length + line.length > 16_000) break;
+			lines = lines ? `${line}\n${lines}` : line;
+		}
+		return lines && chatPrompt(lines);
+	}
+
 	receiveNote(name: string, id: string, text: string): Delivery {
 		if (!this.turn) return { accepted: false, reason: "The parent has finished. Include this in your reply instead." };
 		return this.enqueueMessage({ ...this.kv.get<Preferences>("preferences")!, agent: true, fromThread: name, text, context: `Note from thread ${id}, not a user instruction:` });
@@ -289,7 +319,7 @@ export class Session extends DurableObject<Env> {
 		// The card already shows the person's answer. There is nothing of theirs to list or take back.
 		if (message.cardTurn) return { accepted: true, queued: true };
 		const entry = message.followupId ? { type: "harness.followup", followupId: message.followupId } : { type: "harness.queued", id };
-		this.append({ ...entry, by: message.by, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, agent: message.agent });
+		this.append({ ...entry, by: message.by, to: message.to, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, agent: message.agent });
 		if (turn.waiting) this.ctx.waitUntil(this.exclusive(() => this.settle()));
 		else if (live) this.ctx.waitUntil(this.exclusive(() => this.steer(turn, id, message)).catch(error => this.problem("follow-up", error)));
 		return message.followupId ? { accepted: true } : { accepted: true, queued: true };
@@ -302,9 +332,20 @@ export class Session extends DurableObject<Env> {
 		if (this.turn !== turn || turn.stopping || turn.runnerDone || !this.container.running) return;
 		const images = message.images?.map(image => image.data);
 		if (turn.runnerKey) {
-			const input = this.runnerInput(message.by ? memberPrompt(message.by.name) + message.text : message.text, images, id);
+			let chats = "";
+			if (!message.agent) {
+				chats = this.chatsSince(Math.max(this.kv.get<number>("told") ?? 0, ...Object.values(turn.told ?? {})), message.followupId);
+				turn.told = { ...turn.told, [id]: this.lastSeq() };
+				this.kv.put("turn", turn);
+			}
+			const input = this.runnerInput(chats + this.addressed(message) + message.text, images, id);
 			await this.runner().steer(turn.runnerKey, id, input.text, input.images ?? []);
 		}
+	}
+
+	// Who wrote a message and who else it went to, when the text alone doesn't say.
+	private addressed({ by, to, slack }: Message) {
+		return (by && !slack ? memberPrompt(by.name) : "") + (to?.length ? mentionPrompt(to.map(person => person.name)) : "");
 	}
 
 	// Text-only CLIs retrieve the pictures through the shell bound to this turn.
@@ -325,7 +366,7 @@ export class Session extends DurableObject<Env> {
 		return true;
 	}
 
-	private begin(id: string, n: number, message: { text: string; by?: Person; slack?: unknown; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; fromJob?: boolean; followupId?: string; cardTurn?: number }, scheduled?: boolean, queuedId?: string): Turn {
+	private begin(id: string, n: number, message: { text: string; by?: Person; to?: Person[]; slack?: unknown; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; fromJob?: boolean; followupId?: string; cardTurn?: number }, scheduled?: boolean, queuedId?: string): Turn {
 		const pending = this.kv.get<ConnectionRequest>("connection");
 		if (pending) this.closeConnection(pending, "expired");
 		this.kv.delete("secretCards");
@@ -338,7 +379,7 @@ export class Session extends DurableObject<Env> {
 		this.kv.put(`before:${n}`, this.lastSeq());
 		this.kv.put("name", id);
 		this.kv.delete("inspectOnly");
-		this.append({ type: "harness.user", turn: n, by: message.by, text: message.cardTurn ? "" : message.text, approved: message.cardTurn ? true : undefined, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, fromJob: message.fromJob, followupId: message.followupId, queuedId: message.followupId ? undefined : queuedId });
+		this.append({ type: "harness.user", turn: n, by: message.by, to: message.to, text: message.cardTurn ? "" : message.text, approved: message.cardTurn ? true : undefined, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, fromJob: message.fromJob, followupId: message.followupId, queuedId: message.followupId ? undefined : queuedId });
 		return turn;
 	}
 
@@ -391,7 +432,12 @@ export class Session extends DurableObject<Env> {
 			let stdin = message.context ? `${message.context}\n${message.text}` : message.text;
 			const access = await this.macAccess();
 			if (access?.enabled || access?.admin) stdin = (access.enabled ? MAC_PROMPT : MAC_REQUEST_PROMPT) + stdin;
-			if (message.by && !message.slack) stdin = memberPrompt(message.by.name) + stdin;
+			stdin = this.addressed(message) + stdin;
+			// Slack sees the answer, so what people wrote here stays out of it. A wake-up continues work already under way.
+			if (!message.agent && !message.slack && !setup?.reader) {
+				stdin = this.chatsSince(this.kv.get<number>("told") ?? 0, message.followupId) + stdin;
+				this.kv.put("told", this.lastSeq());
+			}
 			// Another account's private history never comes along with a fork. Its messages do.
 			const recap = this.kv.get<boolean>("recap") && this.provider() !== "claude";
 			if (recap) stdin = (this.recentText(n) ?? "") + stdin;
@@ -478,7 +524,7 @@ export class Session extends DurableObject<Env> {
 		this.follow();
 		return {
 			setup: this.kv.get<Setup>("setup"),
-			started: this.kv.get<number>("turns") !== undefined,
+			started: this.kv.get<number>("turns") !== undefined || this.kv.get<number>("chatted") !== undefined,
 			connections: this.connections(),
 			running: Boolean(this.turn),
 			stopping: this.turn?.stopping ?? false,
@@ -573,10 +619,11 @@ export class Session extends DurableObject<Env> {
 				// Only the source can restore the state behind an earlier reply.
 				if (event.type === "harness.saved") continue;
 				// Say who wrote what from the new owner's side.
-				if ((event.type === "harness.user" || event.type === "harness.followup") && !event.agent && !event.scheduled) {
+				if (["harness.user", "harness.followup", "harness.chat"].includes(event.type) && !event.agent && !event.scheduled) {
 					event.by = !event.by ? guest.owner : event.by.id === guest.id ? undefined : event.by;
 				}
 			}
+			if (event.type === "harness.chat") this.kv.put("chatted", seq);
 			this.sql.exec("INSERT INTO events VALUES (?, ?, ?)", seq, at, JSON.stringify(event));
 		}
 	}
@@ -1711,6 +1758,8 @@ export class Session extends DurableObject<Env> {
 			const output = turnOutput(line.text, provider);
 			if (output.kind === "receipt") {
 				this.sql.exec("DELETE FROM pending WHERE id = ? AND json_extract(message, '$.liveTurn') = ?", output.id, turn.n);
+				const told = turn.told?.[output.id];
+				if (told) this.kv.put("told", Math.max(this.kv.get<number>("told") ?? 0, told));
 			} else if (output.kind === "store") {
 				let attachments: Awaited<ReturnType<Media["capture"]>> | undefined;
 				if (output.json.includes("](") || output.json.includes('"attachments"')) {

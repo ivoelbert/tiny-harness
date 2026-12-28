@@ -308,7 +308,19 @@ private struct ItemView: View, Equatable {
 						.background(UnevenRoundedRectangle(topLeadingRadius: Th.messageCorner, bottomLeadingRadius: Th.messageCorner, bottomTrailingRadius: 3, topTrailingRadius: Th.messageCorner, style: .continuous).fill(item.fromAgent ? Th.fill : Th.blue))
 						.enter(item, session, from: CGSize(width: 0, height: 14), duration: 0.4)
 				}
-				if !item.meta.isEmpty && !item.usual { Text(item.meta).font(.ui(11)).foregroundStyle(Th.ink3).padding(.trailing, 2).enter(item, session, duration: 0.4) }
+				if !item.meta.isEmpty && !item.usual {
+					HStack(spacing: 8) {
+						Text(item.meta).foregroundStyle(Th.ink3)
+						if item.chat?.canAsk == true {
+							Button { Task { await session.ask(item) } } label: { Text("Ask Tiny").fontWeight(.medium).padding(.vertical, Th.phone ? 10 : 0).contentShape(Rectangle()) }
+								.buttonStyle(LinkStyle(tone: Th.ink2))
+								.padding(.vertical, Th.phone ? -10 : 0)
+								.help("Send this to the agent too")
+								.accessibilityIdentifier("ask-tiny")
+						}
+					}
+					.font(.ui(11)).padding(.trailing, 2).enter(item, session, duration: 0.4)
+				}
 			}
 			.frame(maxWidth: .infinity, alignment: .trailing)
 			.padding(.top, first ? 4 : 28).padding(.bottom, 18)

@@ -8,7 +8,7 @@ export function indexConversation(sql: SqlStorage, kv: SyncKvStorage) {
 	const last = sql.exec<{ seq: number }>("SELECT COALESCE(max(seq), 0) AS seq FROM events").one().seq;
 	if (last === cursor.seq) return;
 	const rows = sql.exec<{ seq: number; at: number; json: string }>(`SELECT seq, at, json FROM events WHERE seq > ?
-		AND json_extract(json, '$.type') IN ('harness.user','harness.followup','assistant','result','harness.turn_end') ORDER BY seq`, cursor.seq);
+		AND json_extract(json, '$.type') IN ('harness.user','harness.followup','harness.chat','assistant','result','harness.turn_end') ORDER BY seq`, cursor.seq);
 	for (const { seq, at, json } of rows) {
 		const event = JSON.parse(json);
 		let role: string, text: string;
@@ -21,8 +21,15 @@ export function indexConversation(sql: SqlStorage, kv: SyncKvStorage) {
 				text = event.text;
 				break;
 			case "harness.followup":
+				// It may have gone to people first.
+				sql.exec("DELETE FROM conversation WHERE followup = ?", event.followupId);
 				role = "follow-up";
 				text = event.text;
+				break;
+			case "harness.chat":
+				// Asking the agent afterwards sends the same message again, which then replaces this one.
+				role = "people";
+				text = `${event.by?.name ?? "The owner"} to ${event.to.map((p: { name: string }) => p.name).join(", ")}: ${event.text}`;
 				break;
 			case "assistant":
 				role = "assistant";
@@ -46,7 +53,7 @@ export function indexConversation(sql: SqlStorage, kv: SyncKvStorage) {
 				break;
 			default: continue;
 		}
-		if (typeof text === "string" && text.trim()) sql.exec("INSERT OR REPLACE INTO conversation VALUES (?, ?, ?, ?, ?, ?)", seq, at, cursor.turn, role, text, role === "follow-up" ? event.followupId : null);
+		if (typeof text === "string" && text.trim()) sql.exec("INSERT OR REPLACE INTO conversation VALUES (?, ?, ?, ?, ?, ?)", seq, at, cursor.turn, role, text, role === "follow-up" || role === "people" ? event.followupId : null);
 	}
 	kv.put("indexed", { seq: last, turn: cursor.turn });
 }

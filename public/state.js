@@ -14,8 +14,8 @@ const roleIn = (project) => project.members?.find((member) => member.id === stat
 export const familyRoot = (row) => row?.parentId ? listed(row.parentId) : row;
 // What started a session when the person did not: a schedule or Slack. Theirs, and an agent's threads, have no mark.
 export const originOf = (row) => row?.scheduleId ? "schedule" : row?.slackThread || row?.ephemeralUntil ? "slack" : null;
-// What a row's one mark says. A new turn covers an answer nobody read until it ends.
-export const workOf = (row) => row.running ? "working" : row.unread ? "unread" : "";
+// What a row's one mark says. A new turn covers an answer nobody read until it ends, but not someone who is waiting.
+export const workOf = (row) => row.mention ? "unread" : row.running ? "working" : row.unread ? "unread" : "";
 // A session whose threads are folded away speaks for them too, and first for what the person can read.
 export const familyWork = (rows) => ["unread", "working"].find((work) => rows.some((row) => workOf(row) === work)) ?? "";
 const QUIET_MS = 7 * 24 * 3_600_000;

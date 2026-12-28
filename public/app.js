@@ -8,6 +8,7 @@ import { state, listed, hostOf, isTeam, workOf, familyWork, sessionListing, fami
 import "./invitations.js";
 import { agree, greet, invitationIn, joinHooks, openInvitation, renderInvitations } from "./join.js";
 import { connectedReady, missingGithub, nudgeReady, renderReady } from "./ready.js";
+import { TINY, answering, listNames, mentionAt, peopleIn, route, suggested } from "./mentions.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, titleText, plural, closeDialogs, onPlainClick } from "./ui.js";
 import { offerPage, onSettingsPage, openSettings, settingsPages } from "./settings.js";
 import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
@@ -651,7 +652,7 @@ function sessionLink(session, open, work = workOf(session), dated = false) {
 	const link = el("a", "session");
 	link.href = pathOf(session.id);
 	const name = titleText(session.title);
-	link.title = [name, session.owner && `${session.owner.name}’s session`, originText(session)].filter(Boolean).join("\n");
+	link.title = [name, session.mention && `${session.mention.by} mentioned you`, session.owner && `${session.owner.name}’s session`, originText(session)].filter(Boolean).join("\n");
 	if (session.id === open) link.setAttribute("aria-current", "page");
 	const title = el("span", `session-title${session.id === renamed ? " renamed" : ""}`, name);
 	link.append(workMark(work), title);
@@ -832,11 +833,12 @@ function readOpen() {
 
 // The list shows the change at once, and one the Worker read before it must not undo it.
 async function mark(row, change) {
-	const before = state.sessions.map((session) => [session, session.unread, session.muted]);
+	const before = state.sessions.map((session) => [session, session.unread, session.muted, session.mention]);
 	const covered = change.muted !== undefined && row.run && !row.owner ? state.sessions.filter((session) => session.run && !session.owner && session.scheduleId === row.scheduleId) : [row];
 	for (const session of covered) {
 		if (session.unread) session.kept = true;
 		session.unread = change.unread || undefined;
+		session.mention = undefined;
 		if (change.muted !== undefined) session.muted = change.muted || undefined;
 		session.marking = (session.marking ?? 0) + 1;
 	}
@@ -846,7 +848,7 @@ async function mark(row, change) {
 	} catch (error) {
 		// Reading is worth no alert. The next look at the session says it again.
 		if (change.unread !== false) toast(error.message, "alert");
-		for (const [session, unread, muted] of before) if (covered.includes(session)) Object.assign(session, { unread, muted });
+		for (const [session, unread, muted, mention] of before) if (covered.includes(session)) Object.assign(session, { unread, muted, mention });
 		renderSessions();
 	} finally {
 		refreshes++;
@@ -1111,8 +1113,8 @@ async function refreshSessions() {
 			row.updatedAt = item.updatedAt;
 			changed = true;
 		}
-		for (const key of ["unread", "muted"]) {
-			if (row[key] === item[key] || row.marking) continue;
+		for (const key of ["unread", "muted", "mention"]) {
+			if (row.marking || (key === "mention" ? row.mention?.at === item.mention?.at : row[key] === item[key])) continue;
 			row[key] = item[key];
 			changed = true;
 		}
@@ -1143,6 +1145,10 @@ setInterval(() => {
 	if (!state.me || document.hidden || !state.sessions.some((s) => s.running && (s.id !== state.current.id || s.ephemeralUntil))) return;
 	void refreshSessions().catch(() => {});
 }, 4000);
+// A coworker can mention someone while nothing runs.
+setInterval(() => {
+	if (state.projects.some(isTeam)) refreshSoon();
+}, 20_000);
 
 // Catch work started in Slack, on another device, or by an agent. Coalesce events that arrive together.
 let refreshTimer;
@@ -1302,7 +1308,7 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		const slack = root?.slackThread?.startsWith("https://") ? root.slackThread : null;
 		// What a person read or muted is theirs, whoever's session it is.
 		const offered = {
-			unread: !restoreTarget && !row.running && !row.muted,
+			unread: !restoreTarget && (!!row.mention || (!row.running && !row.muted)),
 			mute: !restoreTarget,
 			restore: mine && !!restoreTarget,
 			keep: active && !!(root?.ephemeralUntil || root?.run),
@@ -1623,13 +1629,168 @@ input.addEventListener("input", () => {
 	}
 	resizeInput();
 	updateAct();
+	suggestMentions();
 });
 input.addEventListener("keydown", (event) => {
+	if (!event.isComposing && mentionKey(event)) return event.preventDefault();
 	if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
 		event.preventDefault();
 		$("composer").requestSubmit();
 	}
 });
+
+// ---- Who a message is for ----
+
+const crowd = () => {
+	const project = projectOf(state.current.projectId);
+	return isTeam(project) ? peopleIn(project, state.me?.id) : [];
+};
+const whoTo = (current = state.current, text = input.value) => {
+	const people = crowd();
+	return route(text, people, { replyTo: answering(current.said, state.me?.id, people), chosen: current.draft?.to });
+};
+// A message for the agent goes without saying, so the line shows only when there is someone else it could be for.
+// Answers their names when the message is for them alone.
+hooks.audience = () => {
+	const { audience, choice } = whoTo();
+	const line = $("audience");
+	const names = listNames(audience.map((person) => person.handle));
+	if (line.hidden !== !audience.length) line.hidden = !audience.length;
+	if (line.dataset.names !== names) {
+		line.dataset.names = names;
+		line.replaceChildren(el("span", "", "To"), ...[["people", names], ["tiny", TINY.name], ["both", "Both"]].map(([value, label]) => {
+			const option = el("button", "cut", label);
+			option.type = "button";
+			option.value = value;
+			option.setAttribute("role", "radio");
+			option.addEventListener("click", () => {
+				state.current.draft.to = value;
+				updateAct();
+				if (matchMedia("(hover: hover)").matches) input.focus({ preventScroll: true });
+			});
+			return option;
+		}));
+	}
+	for (const option of line.querySelectorAll("button")) option.setAttribute("aria-checked", String(option.value === choice));
+	return choice === "people" ? names : null;
+};
+
+// The people an @ could mean, in a menu over the composer. The keyboard stays in the text.
+const mentions = $("mention-menu");
+let mention = null;
+// The @ the person closed the menu on.
+let declined = null;
+function suggestMentions() {
+	const people = input.selectionStart === input.selectionEnd && document.activeElement === input ? crowd() : [];
+	const typed = people.length ? mentionAt(input.value, input.selectionStart) : null;
+	if (typed?.start !== declined) declined = null;
+	const found = typed && declined === null ? suggested(typed.query, people) : [];
+	if (!found.length) return closeMentions();
+	const same = mention?.start === typed.start && mention.query === typed.query;
+	mention = { ...typed, found, at: same ? mention.at : 0 };
+	mentions.replaceChildren(...found.map((person, index) => {
+		const option = el("button", "menu-item");
+		option.type = "button";
+		option.tabIndex = -1;
+		option.id = `mention-${index}`;
+		option.setAttribute("role", "option");
+		option.append(person === TINY ? el("span", "tiny-mark") : el("span", "person-mark", person.name.slice(0, 1).toUpperCase()), el("span", "cut grow", person.name));
+		if (person === TINY) option.append(el("span", "menu-state", "The agent"));
+		// Pressing it must not take the keyboard from the text.
+		option.addEventListener("pointerdown", (event) => event.preventDefault());
+		option.addEventListener("click", () => insertMention(person));
+		option.addEventListener("pointermove", () => pointMention(index));
+		return option;
+	}));
+	pointMention(mention.at);
+	const box = $("composer").getBoundingClientRect();
+	const above = box.top > 240;
+	mentions.classList.toggle("above", above);
+	Object.assign(mentions.style, { left: `${box.left + 8}px`, top: above ? "auto" : `${box.bottom + 8}px`, bottom: above ? `${innerHeight - box.top + 8}px` : "auto" });
+	if (!mentions.matches(":popover-open")) mentions.showPopover();
+	input.setAttribute("aria-controls", "mention-menu");
+}
+function pointMention(index) {
+	mention.at = index;
+	for (const [i, option] of [...mentions.children].entries()) option.setAttribute("aria-selected", String(i === index));
+	mentions.children[index].scrollIntoView({ block: "nearest" });
+	input.setAttribute("aria-activedescendant", `mention-${index}`);
+}
+function closeMentions() {
+	mention = null;
+	input.removeAttribute("aria-activedescendant");
+	input.removeAttribute("aria-controls");
+	if (mentions.matches(":popover-open")) mentions.hidePopover();
+}
+function insertMention(person) {
+	const { start } = mention;
+	const after = input.value[input.selectionEnd] === " " ? "" : " ";
+	closeMentions();
+	input.focus({ preventScroll: true });
+	input.setSelectionRange(start, input.selectionEnd);
+	// Typed like this, the browser's Undo takes it back.
+	if (!document.execCommand("insertText", false, `@${person.handle}${after}`)) {
+		input.setRangeText(`@${person.handle}${after}`, start, input.selectionEnd, "end");
+		input.dispatchEvent(new Event("input"));
+	}
+}
+// Whether the menu took the key.
+function mentionKey(event) {
+	if (!mention) return false;
+	const { found, at, start } = mention;
+	if (event.key === "ArrowDown" || event.key === "ArrowUp") pointMention((at + (event.key === "ArrowDown" ? 1 : found.length - 1)) % found.length);
+	else if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") insertMention(found[at]);
+	else if (event.key === "Escape") {
+		declined = start;
+		closeMentions();
+	} else return false;
+	return true;
+}
+input.addEventListener("blur", closeMentions);
+document.addEventListener("selectionchange", () => {
+	if (document.activeElement === input && (mention || input.value.includes("@"))) suggestMentions();
+});
+window.addEventListener("resize", closeMentions);
+
+// Nobody can open a private session, so naming someone there asks to share it first. A thread is shared with its session.
+const isPrivate = (session) => !hostOf(session) && !familyRoot(listed(session.id))?.shared;
+function agreeToShare(session, people) {
+	return confirmAction({
+		title: "Only you can see this session",
+		text: `Share it with ${projectOf(session.projectId).name} so ${listNames(people.map((person) => person.handle))} can open it? Everyone in the project will be able to read all of it and direct the agent on your plan and connections.`,
+		ok: "Share and send", safe: true,
+	});
+}
+async function shareNow(session) {
+	const root = familyRoot(listed(session.id));
+	await api("PATCH", `/sessions/${root.id}`, { shared: true });
+	root.shared = true;
+	refreshes++;
+	renderWorkspace();
+}
+
+// The agent takes on something that went to people. It is the same message, so it keeps its place.
+hooks.ask = async (session, { text, followupId }, button) => {
+	const host = hostOf(session), plan = planFor(session.model);
+	if (session.sending || session.stopping) return;
+	if (!host && !connected(plan)) return plan ? openPlan(plan.id) : toast("This model is no longer available.", "alert");
+	button.disabled = session.sending = true;
+	const queue = session.running || undefined;
+	if (!queue) setRunning(true, "Starting");
+	try {
+		const answer = await api("POST", `/sessions/${session.id}/messages`, { text, model: session.model, effort: session.effort, timezone, queue, followupId });
+		if (!answer.accepted) throw new Error(answer.reason);
+	} catch (error) {
+		if (!state.me) return;
+		button.disabled = false;
+		if (!queue && state.current === session) setRunning(false);
+		else if (!queue) session.running = false;
+		toast(error.message, "alert");
+	} finally {
+		session.sending = false;
+		if (state.current === session) updateAct();
+	}
+};
 
 function choose({ model: selected, effort }) {
 	const { current } = state;
@@ -1729,15 +1890,20 @@ $("composer").addEventListener("submit", async (event) => {
 	const { images } = current.draft;
 	const plan = planFor(current.model);
 	const host = hostOf();
-	if (!plan && !host) return toast("This model is no longer available. Choose another model to send this draft.", "alert");
-	if (images?.length && !plan?.images) return toast("Choose a model that accepts images or remove the pictures.", "alert");
-	if (!host && !connected(plan)) return openPlan(plan.id);
-	if (!host && missingGithub()) {
+	// What is for people alone needs no plan and starts nothing.
+	const { to, tiny } = whoTo(current, text);
+	if (tiny && !plan && !host) return toast("This model is no longer available. Choose another model to send this draft.", "alert");
+	if (tiny && images?.length && !plan?.images) return toast("Choose a model that accepts images or remove the pictures.", "alert");
+	if (tiny && !host && !connected(plan)) return openPlan(plan.id);
+	if (tiny && !host && missingGithub()) {
 		toast(`Connect GitHub so the agent gets ${state.project.repo}`, "alert");
 		return nudgeReady();
 	}
-	const followupId = current.running ? crypto.randomUUID() : undefined;
-	const { projectId, model, effort, connections } = current;
+	const sharing = to.length > 0 && isPrivate(current);
+	if (sharing && (!await agreeToShare(current, to) || state.current !== current || current.sending)) return;
+	const followupId = current.running || !tiny ? crypto.randomUUID() : undefined;
+	const { projectId, model, effort, connections, said } = current;
+	const chosen = current.draft.to;
 	const branch = !current.started && current.setup?.repo ? current.setup.branch : undefined;
 	current.sending = true;
 	current.sendingImages = images?.length;
@@ -1748,10 +1914,11 @@ $("composer").addEventListener("submit", async (event) => {
 	if (!followupId) setRunning(true, branch ? "Preparing workspace" : "Starting");
 	// A follow-up leaves the running turn, its status and its clock alone, even if the request fails.
 	delete current.draft.images;
+	delete current.draft.to;
 	renderImages();
 	input.value = "";
 	input.dispatchEvent(new Event("input"));
-	const sent = { text, model, effort, previews: images?.map(image => image.preview), ...(host && { by: { id: state.me.id } }) };
+	const sent = { type: tiny ? "harness.user" : "harness.chat", followupId, text, model, effort, to, previews: images?.map(image => image.preview), ...(host && { by: { id: state.me.id } }) };
 	sent.node = showUserMessage(sent);
 	if (followupId) {
 		current.followups.set(followupId, sent);
@@ -1767,7 +1934,7 @@ $("composer").addEventListener("submit", async (event) => {
 			const session = await api("POST", "/sessions", { projectId, model, effort, branch, ...choice });
 			session.model ??= model;
 			session.draft = current.draft;
-			session.running = true;
+			session.running = tiny;
 			state.sessions = state.sessions.filter((other) => other.id !== session.id);
 			state.sessions.unshift(session);
 			blanks.delete(projectId);
@@ -1784,7 +1951,11 @@ $("composer").addEventListener("submit", async (event) => {
 			}
 			renderSessions();
 		}
-		const answer = await api("POST", `/sessions/${current.id}/messages`, { text, images, model, effort, branch, timezone, queue: followupId ? true : undefined, followupId });
+		if (sharing) await shareNow(current);
+		const answer = await api("POST", `/sessions/${current.id}/messages`, {
+			text, images, followupId, ...(to.length && { mentions: to.map((person) => person.id) }),
+			...(tiny ? { model, effort, branch, timezone, queue: followupId ? true : undefined } : { chat: true }),
+		});
 		if (!answer.accepted) throw Object.assign(new Error(answer.reason), { code: answer.code });
 		current.started = true;
 		const session = listed(current.id);
@@ -1811,6 +1982,8 @@ $("composer").addEventListener("submit", async (event) => {
 			}
 		}
 		if (images?.length) current.draft.images = [...images, ...(current.draft.images ?? [])];
+		current.said = said;
+		current.draft.to ??= chosen;
 		if (text) current.draft.text = current.draft.text ? `${text}\n${current.draft.text}` : text;
 		current.draft.start = current.draft.end = text.length;
 		if (error.code === "checkout") current.checkoutError = error.message;

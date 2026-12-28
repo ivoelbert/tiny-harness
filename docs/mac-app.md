@@ -136,6 +136,6 @@ Where the iPhone differs from the Mac, by decision:
 - **The bar over a conversation or a project is paper**, and words are cut at its edge, as under the Mac's toolbar. The iPhone's own bar is glass, and the words behind the session's name showed through it.
 - **There is no Back and Forward.** The stack of screens is the history.
 - **A step's row says what the step is, not also its command.** The command is one tap away, in the open step.
-- **It does not notify when a turn ends.** iOS suspends the app in the background, so that needs push notifications from the Worker, which it does not send.
+- **It does not notify when a turn ends or someone names the person.** iOS suspends the app in the background, so that needs push notifications from the Worker, which it does not send.
 - **It does not update itself.** TestFlight does.
 - **It is for the iPhone, held upright.** An iPad would want the Mac's split view.

@@ -47,6 +47,7 @@ typeset -A states=(
 	artifact-gone "TH_DEMO_PLACE=artifact TH_DEMO_ARTIFACT=a-missing"
 	artifact-card "TH_DEMO_OPEN=s-copy"
 	team "TH_DEMO_STATE=team TH_DEMO_OPEN=s-max"
+	mention "TH_DEMO_STATE=team,mention TH_DEMO_OPEN=s-max"
 	team-project "TH_DEMO_STATE=team TH_DEMO_PLACE=project"
 	team-schedules "TH_DEMO_STATE=team TH_DEMO_PLACE=schedules"
 	team-schedule "TH_DEMO_STATE=team TH_DEMO_SHEET=schedule"
@@ -89,7 +90,7 @@ typeset -A states=(
 	newschedule "TH_DEMO_SHEET=new-schedule"
 	newproject "TH_DEMO_SHEET=new-project"
 )
-order=(signin plans claude gemini codex chatgpt reconnect connected empty home ephemeral archived marks session mac mac-sheet mac-project mac-request mac-enabled mac-dismissed long steps working schedules schedule-deletion schedules-deletion schedule-sheet-deletion projects artifacts artifacts-empty artifacts-failed artifact artifact-long artifact-theirs artifact-gone artifact-card project team team-project team-schedules team-schedule team-connections invited join joined joined-later joined-connections people developer-people developer-project developer-secrets developer-picker secrets secrets-empty new-secret secret-request tool-card tools tools-empty tools-project developer-tools channels picker slack-empty slack-disabled connections invitations billing namespace-failed pending failed preferences settings newschedule newproject)
+order=(signin plans claude gemini codex chatgpt reconnect connected empty home ephemeral archived marks session mac mac-sheet mac-project mac-request mac-enabled mac-dismissed long steps working schedules schedule-deletion schedules-deletion schedule-sheet-deletion projects artifacts artifacts-empty artifacts-failed artifact artifact-long artifact-theirs artifact-gone artifact-card project team mention team-project team-schedules team-schedule team-connections invited join joined joined-later joined-connections people developer-people developer-project developer-secrets developer-picker secrets secrets-empty new-secret secret-request tool-card tools tools-empty tools-project developer-tools channels picker slack-empty slack-disabled connections invitations billing namespace-failed pending failed preferences settings newschedule newproject)
 app=$1
 [[ $app == phone || $app == mac ]] || { echo "usage: macos/shots.sh phone|mac [state ...], where a state is one of: $order"; exit 1; }
 shift

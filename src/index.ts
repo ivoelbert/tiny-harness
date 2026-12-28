@@ -17,7 +17,7 @@ import { connectionRegistry, parseProject, parseSession, prebuilt, serverNames, 
 import { PROVIDERS as MODEL_PROVIDERS, LEGACY_MODEL, enabled, modelChoices, planFor, plansFor, preferences, sessionPreferences, type Preferences } from "./providers";
 import { parseSchedule, validTimezone } from "./schedules";
 import { secretChange } from "./secrets";
-import { acceptInvitation, accessTo, invitationsFor, managedHost, openInvitation, sharedCalendar, sharedRuns, sharedSchedules, sharedSessions, waitingInvites, type Access } from "./sharing";
+import { acceptInvitation, accessTo, invitationsFor, managedHost, openInvitation, sharedCalendar, sharedRuns, sharedSchedules, sharedSessions, waitingInvites, type Access, type Person } from "./sharing";
 import { projectBase, projectTools, type Message, type Session } from "./session";
 import { slackApi, slackNative, slackWebhook } from "./slack";
 import {
@@ -41,7 +41,7 @@ import {
 	type Refusal,
 } from "./signin";
 import { cleanUp, cleanupConfig } from "./snapshots";
-import { TITLE_LENGTH, nameFor } from "./title";
+import { TITLE_LENGTH, fallbackTitle, nameFor } from "./title";
 
 export { Spending } from "./spending";
 export { Accounts } from "./accounts";
@@ -86,21 +86,67 @@ function jpeg(value: unknown, limit: number): value is string {
 		&& /^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(value) && atob(value.slice(-8)).endsWith("\xff\xd9");
 }
 
-function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | undefined {
+const uuid = (id: unknown): id is string => typeof id === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id);
+
+function parseContent(body: unknown): Pick<Message, "text" | "images"> | undefined {
 	if (typeof body !== "object" || body === null) return undefined;
-	const { text, images, model = defaults.model ?? LEGACY_MODEL, effort = defaults.effort ?? "high", branch, timezone, queue, followupId } = body as Record<string, unknown>;
+	const { text, images } = body as Record<string, unknown>;
 	if (images !== undefined && (!Array.isArray(images) || images.length > 4 || images.some(image => !jpeg(image?.data, 1_000_000) || !jpeg(image?.preview, 24_000)))) return undefined;
 	if (typeof text !== "string" || (!text.trim() && !images?.length) || text.length > MAX_MESSAGE_CHARS) return undefined;
+	return { text, ...(images?.length && { images: images.map(({ data, preview }) => ({ data, preview })) }) };
+}
+
+function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | undefined {
+	const content = parseContent(body);
+	if (!content) return undefined;
+	const { model = defaults.model ?? LEGACY_MODEL, effort = defaults.effort ?? "high", branch, timezone, queue, followupId } = body as Record<string, unknown>;
 	if (branch !== undefined && !validBranch(branch)) return undefined;
 	const choice = { model, effort };
 	if (!sessionPreferences(choice, defaults.model)) return undefined;
-	const message: Message = { text, ...choice, branch, timezone: validTimezone(timezone) ? timezone : undefined, queue: queue === true };
+	const message: Message = { ...content, ...choice, branch, timezone: validTimezone(timezone) ? timezone : undefined, queue: queue === true };
 	if (followupId !== undefined) {
-		if (typeof followupId !== "string" || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(followupId)) return undefined;
+		if (!uuid(followupId)) return undefined;
 		message.followupId = followupId;
 	}
-	if (images?.length) message.images = images.map(({ data, preview }) => ({ data, preview }));
 	return message;
+}
+
+// A message can name people in the session's project with `mentions`. With `chat` it is for them alone. The agent does
+// not run, so it needs no plan, model or machine. `owner` is the account that has the session.
+type Named = { to?: Person[]; chat: boolean; tell: () => Promise<void> };
+async function namedIn(env: Env, owner: string, id: string, from: string, body: unknown): Promise<Named | Response> {
+	const { mentions, chat = false } = (body ?? {}) as Record<string, unknown>;
+	const wrong = json({ error: "Choose who to send this to." }, 400);
+	if (typeof chat !== "boolean") return wrong;
+	if (mentions === undefined || (Array.isArray(mentions) && !mentions.length)) return chat ? wrong : { chat, tell: async () => {} };
+	if (!Array.isArray(mentions) || mentions.length > 50 || mentions.some(person => typeof person !== "string")) return wrong;
+	const theirs = env.REGISTRY.getByName(owner);
+	const found = await theirs.named(owner, id, from, mentions);
+	if ("error" in found) return json(found, 409);
+	return { to: found.people, chat, tell: async () => theirs.mention(owner, id, found.people, (await env.REGISTRY.getByName(from).profile())?.name ?? "Someone in your project") };
+}
+
+// “@Ana does this look right?” is called “Does this look right?”.
+function withoutGreeting(text: string, to: Person[]) {
+	const names = to.flatMap(({ name }) => [name, name.split(/\s+/)[0]]).map(name => `@${name}`.toLowerCase()).sort((a, b) => b.length - a.length);
+	let rest = text.trim();
+	for (let name; (name = names.find(name => rest.toLowerCase().startsWith(name)));) rest = rest.slice(name.length).replace(/^[\s,:]+/, "");
+	return rest ? rest[0].toUpperCase() + rest.slice(1) : text;
+}
+
+async function sendChat(env: Env, owner: string, id: string, by: Person | undefined, { to, tell }: Named, body: unknown): Promise<Response> {
+	const content = parseContent(body);
+	const { followupId } = (body ?? {}) as Record<string, unknown>;
+	if (!content || !uuid(followupId)) return json({ error: "Send text or images." }, 400);
+	const session = env.SESSION.getByName(id), theirs = env.REGISTRY.getByName(owner);
+	const result = await session.chat({ id: followupId, by, to: to!, text: content.text, previews: content.images?.map(image => image.preview) });
+	if (result.accepted) {
+		await tell();
+		// Naming a session takes the agent. Until it has something to do, the first words are the name.
+		const title = fallbackTitle(withoutGreeting(content.text, to!)) || "Shared images";
+		if (await theirs.touch(id) && await theirs.setTitle(id, title)) await session.announceTitle(title);
+	}
+	return json(result, 202);
 }
 
 async function prepareProjects(env: Env, user: string, projects: Project[], maintenance = false) {
@@ -354,18 +400,22 @@ async function sharedSession(request: Request, env: Env, ctx: ExecutionContext, 
 	}
 	if (action === "messages" && method === "POST") {
 		const defaults = await theirs.preferencesFor(id);
+		const body = await request.json().catch(() => null) as object | null;
+		const name = (await mine.profile())?.name ?? "A project member";
+		const named = await namedIn(env, owner.id, id, user, body);
+		if (named instanceof Response) return named;
+		if (named.chat) return sendChat(env, owner.id, id, { id: user, name }, named, body);
 		const plan = planFor(defaults?.model ?? LEGACY_MODEL, plansFor(env, owner.id));
 		if (!defaults || defaults.archived || !plan) return json({ error: `${owner.name} needs to choose an available model. Fork a reply to continue on your own plan.` }, 409);
 		// The owner's choice of model stands, whatever this person's app shows.
-		const body = await request.json().catch(() => null) as object | null;
 		const message = parseMessage({ ...body, model: defaults.model ?? LEGACY_MODEL, effort: defaults.effort ?? "high" }, defaults);
 		if (!message || (message.images && !plan.images)) return json({ error: "Send text or images." }, 400);
 		if ((await theirs.requirePlan(owner.id, message.model)).error) {
 			return json({ error: `${owner.name}’s ${plan.name} plan is disconnected. Fork a reply to continue on your own plan.`, code: "owner-plan" }, 409);
 		}
-		const name = (await mine.profile())?.name ?? "A project member";
 		const { timezone: _timezone, branch: _branch, ...sent } = message;
-		const result = await session.send({ ...sent, by: { id: user, name } }, id);
+		const result = await session.send({ ...sent, by: { id: user, name }, to: named.to }, id);
+		if (result.accepted) await named.tell();
 		if (result.accepted && await theirs.touch(id, { origin: url.origin })) {
 			ctx.waitUntil((async () => {
 				const title = await nameFor(session, message.model, message.text);
@@ -894,12 +944,17 @@ export default {
 		}
 		if (action === "messages" && method === "POST") {
 			if (defaults.archived) return json({ error: "Restore the session before sending a message." }, 409);
-			const message = parseMessage(await request.json().catch(() => null), defaults);
+			const body = await request.json().catch(() => null);
+			const named = await namedIn(env, user, id, user, body);
+			if (named instanceof Response) return named;
+			if (named.chat) return sendChat(env, user, id, undefined, named, body);
+			const message = parseMessage(body, defaults);
 			if (!plan) return json({ error: "This session’s model is no longer available." }, 409);
 			if (!message || (message.images && !plan.images)) return json({ error: `Send text or images and choose a model for this session. ${modelChoices([plan])}` }, 400);
 			if ((await registry.requirePlan(user, message.model)).error) return json({ error: `Connect ${plan.name} to send a message.`, code: `${plan.id}-missing` }, 409);
 			// Don't name a session for a message that failed checkout and went back to the composer.
-			const result = await session.send(message, id);
+			const result = await session.send({ ...message, to: named.to }, id);
+			if (result.accepted) await named.tell();
 			// Where the person is, from their browser or else their address, for schedules the agent proposes.
 			const timezone = message.timezone ?? (request.cf?.timezone as string | undefined);
 			if (result.accepted && await registry.touch(id, { timezone, origin: url.origin })) {
