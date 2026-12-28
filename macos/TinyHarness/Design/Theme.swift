@@ -270,6 +270,18 @@ struct WordFlow: Layout {
 	}
 }
 
+// Text draws only inside its own lines, so lines set closer than the font's own height cut the tail off a "g". This
+// gives the letters room to draw past the text's edges and leaves its layout as it was.
+struct WholeLetters: TextRenderer {
+	let room: CGFloat
+
+	var displayPadding: EdgeInsets { EdgeInsets(top: room, leading: room, bottom: room, trailing: room) }
+
+	func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+		for line in layout { context.draw(line) }
+	}
+}
+
 // A CSS cubic-bezier timing function, for motion driven by a clock rather than by SwiftUI's animations.
 struct Bezier {
 	let x1, y1, x2, y2: Double
