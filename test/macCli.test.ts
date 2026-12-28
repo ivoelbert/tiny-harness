@@ -18,6 +18,8 @@ async function fixture(t: TestContext) {
 	mkdirSync(cwd, { recursive: true });
 	const env = { PATH: `${root}:${process.env.PATH}`, HOME: root, GIT_CONFIG_NOSYSTEM: "1" };
 	const calls: string[] = [];
+	// What the harness answers about a command that is still running, in order.
+	const waits: { status: number; body: string }[] = [];
 	const file = Buffer.from([0xff, 0, 10, 0x80]);
 	const remote = "/tmp/a + #&?©.png";
 	const server = createServer(async (req, res) => {
@@ -32,7 +34,10 @@ async function fixture(t: TestContext) {
 			const command = Buffer.from(req.headers["x-mac-command"] as string, "base64").toString();
 			const { status, stdout, stderr } = spawnSync("sh", ["-c", command], { cwd: mirror, env, encoding: "utf8" });
 			res.setHeader("Content-Type", "application/json");
-			res.end(JSON.stringify({ exitCode: status, stdout, stderr }));
+			res.end(JSON.stringify(waits.length ? { running: "a-run" } : { exitCode: status, stdout, stderr }));
+		} else if (call === "GET /run/a-run") {
+			const { status, body } = waits.shift()!;
+			res.writeHead(status).end(body);
 		} else if (call === `GET /file?path=${encodeURIComponent(remote)}`) {
 			res.end(file);
 		} else if (call === "POST /stop") {
@@ -62,7 +67,7 @@ async function fixture(t: TestContext) {
 			});
 		});
 	}
-	return { root, workspace, cwd, mirror, calls, mac, file, remote, git: (...args: string[]) => execFileSync("git", args, { cwd: workspace, env }) };
+	return { root, workspace, cwd, mirror, calls, waits, mac, file, remote, git: (...args: string[]) => execFileSync("git", args, { cwd: workspace, env }) };
 }
 
 test("mac run sends the working tree from the root and returns both streams and the shell status", async (t) => {
@@ -93,6 +98,17 @@ test("mac run sends the working tree from the root and returns both streams and 
 	rmSync(join(workspace, "build"));
 	await mac(0, "run", "test ! -e build");
 	assert.equal(readFileSync(join(mirror, "app", name), "utf8"), "new");
+});
+
+test("mac run waits for a long command through a lost answer, and ends when the Mac has stopped", async (t) => {
+	const { calls, waits, mac } = await fixture(t);
+	const running = { status: 200, body: JSON.stringify({ running: "a-run" }) };
+	waits.push(running, { status: 502, body: "Lost contact with the Mac." }, running, { status: 200, body: JSON.stringify({ exitCode: 3, stdout: "built", stderr: "" }) });
+	assert.equal((await mac(3, "run", "true")).stdout.toString(), "built");
+	assert.deepEqual(calls, ["POST /run", ...Array(4).fill("GET /run/a-run")]);
+	waits.push(running, { status: 409, body: "The Mac stopped before the command ended." });
+	assert.equal((await mac(1, "run", "true")).stderr, "tiny mac: The Mac stopped before the command ended.\n");
+	assert.equal(waits.length, 0);
 });
 
 test("a standalone workspace honors nested ignore files without creating a repository", async (t) => {
