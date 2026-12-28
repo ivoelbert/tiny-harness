@@ -6,7 +6,7 @@ Sign in with Google or GitHub, then open **AI Providers** to connect a plan once
 
 New sessions and schedules use the project’s default model if it has one. Otherwise the app prefers the last model you chose on that device if its plan is connected, then the first connected plan. A session stays on its original provider. If its connection ends, the app asks you to reconnect before sending anything else.
 
-On a Mac with Apple silicon, **[download tiny-harness for Mac](https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness-arm64.dmg)**, open it, and drag tiny-harness to Applications. See [Mac app](#mac-app).
+On a Mac with Apple silicon, **[download tiny-harness for Mac](https://github.com/ivoelbert/tiny-harness/releases/latest/download/tiny-harness-arm64.dmg)**, open it, and drag tiny-harness to Applications. The web app also suggests it in the sidebar on a Mac that can run it, and keeps the link in the account menu. See [Mac app](#mac-app).
 
 Use **Copy Session Link** to share the same HTTPS address across devices. On the hosted service, a link from Slack or another app can open that session in the installed Mac or iPhone app. Links in agent replies inside either app open there directly. The web page works without the app. If a browser keeps the link on the web, choose **Open in app** on the sign-in page or in the session menu. To stay on the web, choose **Open in Browser** in the app. A link only opens a session your account can access.
 
