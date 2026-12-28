@@ -8,6 +8,7 @@ import { joined, listNames, recipients, toWords } from "./mentions.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { recordUsage } from "./plans.js";
 import { connectionCard, settleConnection, sessionServers, titleOf, MARKS } from "./connections.js";
+import { liveCard } from "./live.js";
 import { artifactCard } from "./artifacts.js";
 import { showProposal, settleProposal } from "./schedules.js";
 import { secretCard, settleSecret } from "./secrets.js";
@@ -818,6 +819,11 @@ export function show(event, live) {
 		case "harness.connection_answer":
 			settleConnection(current, event, live);
 			break;
+		case "harness.preview": {
+			const card = liveCard(current, event);
+			if (card) append(current.log, card);
+			break;
+		}
 		case "harness.mac_request": {
 			const card = macRequestCard(current, event);
 			if (card) append(current.log, card);

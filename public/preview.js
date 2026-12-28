@@ -81,7 +81,7 @@ function fit() {
 	screen.style.height = `${height * scale}px`;
 	// The glass of a phone without a home button, an iPad, and a Mac window.
 	const long = Math.max(width, height) / Math.min(width, height);
-	screen.style.borderRadius = `${phone ? (long > 2 ? Math.min(shown, height * scale) * 0.137 : long > 1.7 ? 2 : shown * 0.03) : 32 * scale}px`;
+	screen.style.borderRadius = `${phone ? (long > 2 ? Math.min(shown, height * scale) * 0.137 : long > 1.7 ? 2 : shown * 0.03) : 52 * scale}px`;
 }
 new ResizeObserver(() => { if (!screen.hidden) fit(); }).observe(stage);
 

@@ -219,6 +219,8 @@ class Phone {
 class Desktop {
 	async start() {
 		await access("window").catch(() => run("xcrun", ["swiftc", "-O", "-swift-version", "5", "-o", "window", "window.swift"]));
+		// The Dock lies over the foot of a tall window and would take its clicks.
+		await run("defaults", ["write", "com.apple.dock", "autohide", "-bool", "true"]).then(() => run("killall", ["Dock"])).catch(() => {});
 		this.program = spawn("./window", [app], { stdio: ["pipe", "pipe", "inherit"] });
 		this.program.stdin.on("error", () => {});
 		this.program.on("exit", () => fail("The window’s stream ended. Run tiny mac preview again."));
@@ -377,6 +379,7 @@ final class Show: NSObject, SCStreamOutput, SCStreamDelegate {
 		app = found
 		frame = rect
 		found.activate()
+		settle(found, rect)
 		SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { content, error in
 			work.async {
 				guard let content, let display = content.displays.first, let mine = content.applications.first(where: { $0.processID == found.processIdentifier }) else {
@@ -396,6 +399,20 @@ final class Show: NSObject, SCStreamOutput, SCStreamDelegate {
 					}
 				}
 			}
+		}
+	}
+
+	// Against the right edge of the screen, macOS opens every menu to the left, which keeps it over the window.
+	func settle(_ found: NSRunningApplication, _ rect: CGRect) {
+		var windows: CFTypeRef?
+		AXUIElementCopyAttributeValue(AXUIElementCreateApplication(found.processIdentifier), kAXWindowsAttribute as CFString, &windows)
+		for window in windows as? [AXUIElement] ?? [] {
+			var value: CFTypeRef?
+			var place = CGPoint.zero
+			AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &value)
+			guard let value, AXValueGetValue(value as! AXValue, .cgPoint, &place), place == rect.origin else { continue }
+			place.x = CGDisplayBounds(CGMainDisplayID()).maxX - rect.width
+			if let moved = AXValueCreate(.cgPoint, &place) { AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, moved) }
 		}
 	}
 
