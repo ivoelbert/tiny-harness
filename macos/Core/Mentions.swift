@@ -5,11 +5,14 @@ import Foundation
 import Observation
 
 // Someone a message can name. A handle is what follows the @: the first name, or the whole name when two people share
-// the first.
+// the first. Someone invited has only an address so far, and is named by what it has before its @.
 struct Addressee: Identifiable, Hashable {
 	let id: String
 	let name: String
 	let handle: String
+	var invited = false
+	// Someone a sent message named by an invitation, who joined with it since: this shows in place of what was typed.
+	var now: String?
 	static let tiny = Addressee(id: "", name: "Tiny", handle: "Tiny")
 }
 
@@ -20,16 +23,23 @@ struct Route: Equatable {
 }
 
 enum Mentions {
-	// Everyone in a project but the person reading.
+	private static func short(_ name: String) -> String {
+		let first = name.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+		guard let at = first.firstIndex(of: "@"), at != first.startIndex else { return first }
+		return String(first[..<at])
+	}
+
+	// Everyone in a project but the person reading, then who is invited to it. Someone invited never changes the handle
+	// of someone who is in the project.
 	static func people(in project: Project?, me: String?) -> [Addressee] {
 		let people = ([project?.owner].compactMap { $0 } + (project?.members ?? [])).filter { $0.id != me }
-		func name(_ person: Person) -> String { person.name.trimmingCharacters(in: .whitespacesAndNewlines) }
-		func first(_ person: Person) -> String { name(person).split(whereSeparator: \.isWhitespace).first.map(String.init) ?? "" }
-		return people.map { person in
-			let mine = first(person).lowercased()
-			let taken = mine == "tiny" || people.contains { $0.id != person.id && first($0).lowercased() == mine }
-			return Addressee(id: person.id, name: person.name, handle: taken ? name(person) : first(person))
+		let invited = (project?.invites ?? []).map { Person(id: $0.id, name: $0.email) }
+		func named(_ person: Person, among others: [Person], invited: Bool = false) -> Addressee {
+			let mine = short(person.name).lowercased()
+			let taken = mine == "tiny" || others.contains { $0.id != person.id && short($0.name).lowercased() == mine }
+			return Addressee(id: person.id, name: person.name, handle: taken ? person.name.trimmingCharacters(in: .whitespacesAndNewlines) : short(person.name), invited: invited)
 		}
+		return people.map { named($0, among: people) } + invited.map { named($0, among: people + invited, invited: true) }
 	}
 
 	private static let code = try! NSRegularExpression(pattern: #"```[\s\S]*?(?:```|\z)|`[^`\n]*`"#)
@@ -42,7 +52,7 @@ enum Mentions {
 			for name in [person.name.trimmingCharacters(in: .whitespacesAndNewlines), person.handle] where !name.isEmpty && names[name.lowercased()] == nil { names[name.lowercased()] = person }
 		}
 		let any = names.keys.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern).joined(separator: "|")
-		guard let mark = try? NSRegularExpression(pattern: #"(?<![\p{L}\p{N}_@./-])@("# + any + #")(?![\p{L}\p{N}_/-]|\.[\p{L}\p{N}])"#, options: .caseInsensitive) else { return [] }
+		guard let mark = try? NSRegularExpression(pattern: #"(?<![\p{L}\p{N}_@./-])@("# + any + #")(?![\p{L}\p{N}_/-]|[.@][\p{L}\p{N}])"#, options: .caseInsensitive) else { return [] }
 		// Code gives way to as many spaces, so every place stays where it was.
 		let words = NSMutableString(string: text)
 		for match in code.matches(in: text, range: NSRange(location: 0, length: words.length)) { words.replaceCharacters(in: match.range, with: String(repeating: " ", count: match.range.length)) }
@@ -57,8 +67,17 @@ enum Mentions {
 	}
 
 	// The people a sent message went to, as its text may name them.
-	static func recipients(_ to: [(id: String, name: String)]) -> [Addressee] {
-		to.map { Addressee(id: $0.id, name: $0.name, handle: $0.name.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? "") }
+	static func recipients(_ to: [(id: String, name: String)], in project: Project? = nil) -> [Addressee] {
+		to.map { person in
+			let member = project?.members.first { $0.invite == person.id }
+			let now = member.flatMap { member in people(in: project, me: nil).first { $0.id == member.id }?.handle }
+			return Addressee(id: person.id, name: person.name, handle: short(person.name), now: now)
+		}
+	}
+
+	// The same people as they are now: whoever was named by an invitation has a name once they joined with it.
+	static func joined(_ to: [(id: String, name: String)], in project: Project?) -> [(id: String, name: String)] {
+		to.map { person in project?.members.first { $0.invite == person.id }.map { ($0.id, $0.name) } ?? person }
 	}
 
 	static func route(_ text: String, _ people: [Addressee]) -> Route {
@@ -66,9 +85,10 @@ enum Mentions {
 		return Route(to: named.people, tiny: named.tiny || named.people.isEmpty)
 	}
 
-	private static let typed = try! NSRegularExpression(pattern: #"(?:^|[^\p{L}\p{N}_@./`-])@([\p{L}\p{N}_'’-]*(?: [\p{L}\p{N}_'’-]+)?)\z"#)
+	private static let typed = try! NSRegularExpression(pattern: #"(?:^|[^\p{L}\p{N}_@./`-])@([\p{L}\p{N}_'’.+@-]*(?: [\p{L}\p{N}_'’-]+)?)\z"#)
 
-	// The @ being typed before the caret: where it starts and what follows it, which can hold one space for a last name.
+	// The @ being typed before the caret: where it starts and what follows it, which can be an address or hold one space
+	// for a last name.
 	// Places are counted as the text views count them.
 	static func mention(in text: String, before caret: Int) -> (start: Int, query: String)? {
 		let text = text as NSString

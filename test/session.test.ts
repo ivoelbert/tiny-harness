@@ -7055,6 +7055,51 @@ test("people write to each other in a shared session without starting the agent,
 	assert.doesNotMatch(launches()[2], /not to you/);
 });
 
+test("a message can name someone who was invited, and it is unread for them once they join", async () => {
+	const { a, b, one, two, ana, ben, invite, project, start, share, directory } = await team();
+	directory.setOwner("a@example.org");
+	const { invites: [waiting] } = await body(invite()), { invites: [, other] } = await body(invite("cy.lee@example.org"));
+	const id = await start(), later = await start();
+	const chat = (as, to, text, session = id) => as(`sessions/${session}/messages`, { text, mentions: to, chat: true, followupId: crypto.randomUUID() });
+	const theirs = async () => (await body(ben("sessions?shared=1"))).find(row => row.id === id);
+	const to = (session = id) => one.events(session).findLast(e => e.type === "harness.chat").to;
+
+	assert.equal((await (await chat(ana, [waiting.id], "Hi")).json()).code, "private");
+	await share(id);
+	assert.equal((await chat(ana, [waiting.id, other.id], "@b @cy.lee does this look right?")).status, 202);
+	assert.deepEqual(to(), [{ id: waiting.id, name: "b@example.org" }, { id: other.id, name: "cy.lee@example.org" }]);
+	assert.equal((await body(ana("sessions"))).find(row => row.id === id).title, "Does this look right?");
+	// An invitation alone opens nothing.
+	assert.deepEqual(await body(ben("sessions?shared=1")), []);
+	assert.equal((await ben(`sessions/${id}`)).status, 404);
+
+	assert.equal((await ben(`invitation/${waiting.id}`, {})).status, 200);
+	assert.deepEqual([(await theirs()).unread, (await theirs()).mention.by], [true, "Ana"]);
+	assert.equal((await body(ana("projects")))[0].members[0].invite, waiting.id);
+	await ben(`sessions/${id}/mark`, { unread: false }, "PUT");
+	assert.deepEqual([(await theirs()).unread, (await theirs()).mention], [undefined, undefined]);
+	assert.equal((await body(ben("sessions?shared=1"))).length, 1, "a private session stays out of reach");
+
+	// An app that still shows the invitation reaches the person, by either ID and only once.
+	await new Promise(r => setTimeout(r, 2));
+	assert.equal((await chat(ana, [waiting.id, b], "One more thing")).status, 202);
+	assert.deepEqual(to(), [{ id: b, name: "Ben" }]);
+	assert.equal((await theirs()).unread, true);
+
+	// Only who manages the project sees and names those who were invited. One taken back is over.
+	assert.equal((await chat(ben, [other.id], "Hi")).status, 409);
+	assert.equal((await chat(ben, [a], "Yes")).status, 202);
+	const session = await start(ben);
+	await ben(`sessions/${session}`, { shared: true }, "PATCH");
+	const named = await ana(`sessions/${session}/messages`, { text: "@cy.lee look", mentions: [other.id], chat: true, followupId: crypto.randomUUID() });
+	assert.equal(named.status, 202, "an admin can also name them in a developer's session");
+	assert.equal(two.registry.sql.exec("SELECT 1 FROM mentions WHERE person = ?", other.id).toArray().length, 1);
+	await ana(`projects/${project.id}/invites/${other.id}`, undefined, "DELETE");
+	assert.equal((await chat(ana, [other.id], "Hi")).status, 409);
+	await share(later);
+	assert.equal((await chat(ana, ["nobody"], "Hi", later)).status, 409);
+});
+
 test("a follow-up tells the working agent what people wrote meanwhile, and the next turn does not repeat it", async () => {
 	const { a, b, one, ana, ben, join, start, share } = await team();
 	await join();

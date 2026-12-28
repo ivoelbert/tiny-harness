@@ -4,14 +4,14 @@ import { render } from "./markdown.js";
 import { renderMessage } from "./message.js";
 import { colorCode } from "./code.js";
 import { state, hostOf, modelText, readyToSend, beginTurn } from "./state.js";
-import { recipients, toWords } from "./mentions.js";
+import { joined, recipients, toWords } from "./mentions.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { recordUsage } from "./plans.js";
 import { connectionCard, settleConnection, sessionServers, titleOf, MARKS } from "./connections.js";
 import { artifactCard } from "./artifacts.js";
 import { showProposal, settleProposal } from "./schedules.js";
 import { secretCard, settleSecret } from "./secrets.js";
-import { macRequestCard, settleMacRequest } from "./projects.js";
+import { macRequestCard, projectOf, settleMacRequest } from "./projects.js";
 import { toolCard, settleTool } from "./tools.js";
 
 // What the rest of the page does when the transcript learns something; app.js sets them.
@@ -325,7 +325,7 @@ export function showUserMessage({ type, text, previews, model, effort, by, to, s
 	}
 	if (text) {
 		const message = el("div", agent || person ? "user plain" : "user");
-		renderMessage(message, text, agent ? undefined : recipients(to));
+		renderMessage(message, text, agent ? undefined : recipients(to, projectOf(state.current.projectId)));
 		decorateCode(message);
 		turn.append(message);
 	}
@@ -340,7 +340,7 @@ export function showUserMessage({ type, text, previews, model, effort, by, to, s
 	const before = [...state.current.log.querySelectorAll(":scope > .turn-start[data-choice]")].at(-1);
 	const said = (!sender || person) && before?.dataset.choice === choice;
 	if (!agent && !chat) turn.dataset.choice = choice;
-	const words = (tiny) => [sender, to?.length && toWords(to, state.me?.id, tiny), !chat && !said && choice].filter(Boolean).join(" · ");
+	const words = (tiny) => [sender, to?.length && toWords(joined(to, projectOf(state.current.projectId)), state.me?.id, tiny), !chat && !said && choice].filter(Boolean).join(" · ");
 	const meta = words(!chat);
 	if (meta) {
 		const line = el("div", "turn-meta");

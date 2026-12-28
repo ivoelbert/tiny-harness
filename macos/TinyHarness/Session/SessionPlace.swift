@@ -59,7 +59,7 @@ struct SessionPlace: View {
 						.accessibilityIdentifier("session-mac")
 				}
 			}
-			if let row, row.owner != nil || (parent == nil && row.deleteAt == nil && project?.isTeam == true) {
+			if let row, row.owner != nil || (parent == nil && row.deleteAt == nil && project?.takesShares == true) {
 				ToolbarItem(placement: .primaryAction) { ShareButton(row: row, project: project) }
 			}
 			ToolbarItem(placement: .primaryAction) {

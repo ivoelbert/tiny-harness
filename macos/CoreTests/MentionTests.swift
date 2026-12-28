@@ -52,10 +52,59 @@ final class MentionTests: XCTestCase {
 		XCTAssertEqual(at("Hey @an"), "4 an")
 		XCTAssertEqual(at("🙂 @"), "3 ")
 		XCTAssertEqual(at("@Ana Ru"), "0 Ana Ru")
+		XCTAssertEqual(at("cc @cy.lee@ex"), "3 cy.lee@ex")
 		for text in ["me@an", "@an/", "`@an", "@Ana, look", "no"] { XCTAssertNil(at(text), text) }
 		XCTAssertEqual(Mentions.suggested("ru", crowd).map(\.id), ["ana"])
 		XCTAssertEqual(Mentions.words(to: [("me", "Max")], me: "me", tiny: true), "To you and Tiny")
 		XCTAssertEqual(Mentions.list(["Ivo", "Ana", "Bo", "Jo"], and: "Tiny"), "Ivo, Ana, 2 more and Tiny")
+	}
+
+	func testSomeoneInvitedIsNamedByTheirAddressUntilTheyJoin() throws {
+		var project = try JSONDecoder().decode(Project.self, from: Data(#"{"id": "p", "name": "P", "invites": [{"id": "i1", "email": "cy.lee@example.org"}, {"id": "i2", "email": "ana@example.org"}, {"id": "i3", "email": "tiny@example.org"}]}"#.utf8))
+		XCTAssertEqual(Mentions.people(in: project, me: "me").map(\.id), ["i1", "i2", "i3"], "Also before anyone else is in the project.")
+		project.members = [person("ana", "Ana Ruiz"), person("me", "Max")]
+		let crowd = Mentions.people(in: project, me: "me")
+		XCTAssertEqual(crowd.map(\.handle), ["Ana", "cy.lee", "ana@example.org", "tiny@example.org"])
+		for (text, expected) in [
+			("@cy.lee look", "i1"), ("ask @cy.lee.", "i1"), ("@cy.lee@example.org look", "i1"), ("@ana look", "ana"), ("@ana@example.org look", "i2"), ("@ana@other.org look", ""), ("@cy look", ""), ("cy.lee@example.org", ""),
+		] { XCTAssertEqual(Mentions.route(text, crowd).to.map(\.id).joined(separator: ","), expected, text) }
+		XCTAssertEqual(Mentions.suggested("cy.l", crowd).map(\.id), ["i1"])
+
+		let sent = [(id: "i1", name: "cy.lee@example.org")]
+		XCTAssertEqual(Mentions.all(in: "@cy.lee look", Mentions.recipients(sent)).count, 1)
+		XCTAssertEqual(Mentions.words(to: Mentions.joined(sent, in: project), me: "me", tiny: false), "To cy.lee@example.org")
+		project.members.append(Person(id: "cy", name: "Cy Lee", invite: "i1"))
+		XCTAssertEqual(Mentions.words(to: Mentions.joined(sent, in: project), me: "me", tiny: false), "To Cy Lee")
+		XCTAssertEqual(Mentions.words(to: Mentions.joined(sent, in: project), me: "cy", tiny: false), "To you")
+		XCTAssertNil(Mentions.recipients(sent)[0].now, "Until they join, their address is all there is.")
+		XCTAssertEqual(Mentions.all(in: "Hello @cy.lee !", Mentions.recipients(sent, in: project)).map(\.person.now), ["Cy"])
+		project.members.append(person("cy2", "Cy Gil"))
+		XCTAssertEqual(Mentions.recipients(sent, in: project)[0].now, "Cy Lee", "As the project names them.")
+	}
+
+	func testAMessageFromBeforeSomeoneJoinedShowsTheirName() async throws {
+		let app = await TestApp.make(["team", "answered"])
+		app.open("s-changelog")
+		await TestApp.wait("history") { app.current.ready }
+		let sent = try XCTUnwrap(app.current.items.last)
+		XCTAssertEqual(sent.meta, "To Max Weber")
+		XCTAssertEqual(sent.to.map(\.now), ["Max"])
+		XCTAssertTrue(sent.text.hasPrefix("Hello @m.weber!"), "What was typed is kept.")
+	}
+
+	func testAMessageCanGoToSomeoneInvitedToAProjectOfOne() async throws {
+		let app = await TestApp.make(["team"])
+		_ = try await app.invite("cy.lee@example.com", to: "p-notes")
+		app.open(nil, projectId: "p-notes")
+		let session = app.current!
+		session.draft = "@cy.lee welcome, start here"
+		await session.send()
+		XCTAssertTrue(asked.last?.message.contains("so cy.lee can open it once they join?") ?? false)
+		XCTAssertTrue(app.sessions.first { $0.id == session.id }?.shared ?? false)
+		XCTAssertTrue(app.projects.first { $0.id == "p-notes" }?.takesShares ?? false, "Sharing can be taken back.")
+		XCTAssertEqual(session.items.last { $0.kind == .user }?.meta, "To cy.lee@example.com")
+		XCTAssertFalse(session.running)
+		XCTAssertTrue(reported.isEmpty)
 	}
 
 	func testThePickerTypesANameAndStaysClosedOnceDeclined() throws {

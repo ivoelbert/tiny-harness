@@ -111,8 +111,8 @@ function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | 
 	return message;
 }
 
-// A message can name people in the session's project with `mentions`. With `chat` it is for them alone. The agent does
-// not run, so it needs no plan, model or machine. `owner` is the account that has the session.
+// A message can name people in the session's project, or invited to it, with `mentions`. With `chat` it is for them
+// alone. The agent does not run, so it needs no plan, model or machine. `owner` is the account that has the session.
 type Named = { to?: Person[]; chat: boolean; tell: () => Promise<void> };
 async function namedIn(env: Env, owner: string, id: string, from: string, body: unknown): Promise<Named | Response> {
 	const { mentions, chat = false } = (body ?? {}) as Record<string, unknown>;
@@ -128,7 +128,7 @@ async function namedIn(env: Env, owner: string, id: string, from: string, body: 
 
 // “@Ana does this look right?” is called “Does this look right?”.
 function withoutGreeting(text: string, to: Person[]) {
-	const names = to.flatMap(({ name }) => [name, name.split(/\s+/)[0]]).map(name => `@${name}`.toLowerCase()).sort((a, b) => b.length - a.length);
+	const names = to.flatMap(({ name }) => [name, name.split(/\s+/)[0], name.split("@")[0]]).map(name => `@${name}`.toLowerCase()).sort((a, b) => b.length - a.length);
 	let rest = text.trim();
 	for (let name; (name = names.find(name => rest.toLowerCase().startsWith(name)));) rest = rest.slice(name.length).replace(/^[\s,:]+/, "");
 	return rest ? rest[0].toUpperCase() + rest.slice(1) : text;

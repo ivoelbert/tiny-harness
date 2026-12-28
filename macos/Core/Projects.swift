@@ -127,6 +127,8 @@ extension AppModel {
 		me?.invitations.removeAll { $0.id == invitation.id }
 		projects = try await api.get("/projects")
 		if let project = joined["project"] as? String { fresh(project, carry: false) }
+		// What is shared there, and who already wrote to them.
+		refreshSessionsSoon()
 	}
 
 	func decline(_ invitation: ProjectInvitation) async throws {

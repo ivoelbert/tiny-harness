@@ -43,7 +43,7 @@ actor Demo: Transport {
 	private var gathered: Bool
 	// The person's ID, and the coworker "team" puts in a project of theirs.
 	private static let me = "u-ada"
-	private static let weber: [String: Any] = ["id": "u-max", "name": "Max Weber", "email": "max@example.com", "role": "developer"]
+	private static let weber: [String: Any] = ["id": "u-max", "name": "Max Weber", "email": "max@example.com", "role": "developer", "invite": "i-max"]
 	private static let jin: [String: Any] = ["id": "u-jin", "name": "Jin Park", "email": "jin.park@example.com"]
 	private static let ada: [String: Any] = ["id": me, "name": "Ada Morgan", "email": "ada@example.com", "role": "developer"]
 	// A project of Jin's that "invited" asks the person to join, and that "joined" has them in.
@@ -236,6 +236,10 @@ actor Demo: Transport {
 			saved(2),
 		].enumerated().map { ($0.offset + 1, $0.element) }
 		if state.contains("mention") { mention() }
+		// The person wrote to Max before he joined.
+		if state.contains("answered") {
+			emit("s-changelog", ["type": "harness.chat", "followupId": UUID().uuidString, "to": [["id": "i-max", "name": "m.weber@example.com"]], "text": "Hello @m.weber! Does this **read well, @m.weber@example.com**?"])
+		}
 		artifacts.append(["id": "a-suite", "title": "Where the test suite spends nine minutes", "versions": 1, "createdAt": 1_797_334_900_000.0, "updatedAt": 1_797_334_900_000.0,
 			"projectId": "p-harness", "session": "s-max", "owner": owner])
 		if var schedule = schedules.first(where: { $0["id"] as? String == "sch-links" }), var settings = schedule["settings"] as? [String: Any] {
@@ -874,7 +878,8 @@ actor Demo: Transport {
 		// Who it names, whom the Worker tells. With `chat` it is for them alone and starts nothing.
 		let named = body["mentions"] as? [String] ?? []
 		let project = projects.first { $0["id"] as? String == sessions[index]["projectId"] as? String }
-		let people = ([project?["owner"] as? [String: Any]].compactMap { $0 } + (project?["members"] as? [[String: Any]] ?? [])).filter { named.contains($0["id"] as? String ?? "") }
+		let people = ([project?["owner"] as? [String: Any]].compactMap { $0 } + (project?["members"] as? [[String: Any]] ?? [])
+			+ (project?["invites"] as? [[String: Any]] ?? []).map { ["id": $0["id"] ?? "", "name": $0["email"] ?? ""] }).filter { named.contains($0["id"] as? String ?? "") }
 		if !named.isEmpty, sessions[root]["shared"] as? Bool != true { throw Refusal(message: "Share this session so the people you mention can open it.", code: "private", status: 409) }
 		if people.count < named.count { throw Refusal(message: "Someone you mentioned isn’t in this project.", status: 409) }
 		let to = people.map { ["id": $0["id"] ?? "", "name": $0["name"] ?? ""] }

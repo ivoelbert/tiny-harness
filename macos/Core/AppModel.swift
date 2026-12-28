@@ -838,7 +838,7 @@ final class AppModel {
 					await self.refreshActivity()
 				}
 				// A coworker can mention someone while nothing runs.
-				if ticks % 5 == 0, self.projects.contains(where: \.isTeam) { self.refreshSessionsSoon() }
+				if ticks % 5 == 0, self.projects.contains(where: \.takesShares) { self.refreshSessionsSoon() }
 			}
 		}
 	}

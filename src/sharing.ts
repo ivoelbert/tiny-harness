@@ -11,22 +11,27 @@ export type Person = { id: string; name: string };
 // Admins configure the project and manage its people. Developers work in it with their own sessions and connections.
 // The owner is always an admin, and is not in the list of members.
 export type Role = "admin" | "developer";
-export type Member = Person & { email: string; role: Role };
+// `invite` is the invitation they joined with. A message can name someone before they answer, under that ID.
+export type Member = Person & { email: string; role: Role; invite?: string };
 export type SharedSession = SessionInfo & { owner: Person };
 // What the person invited sees before they answer.
 export type Invitation = { id: string; project: string; by: string };
 export type Access = { role: "owner" } | { role: "member"; owner: Person; projectId: string };
 
 // The people this account shares projects with, checked with each project's owner on every use, so a stale
-// copy never keeps a removed member in.
+// copy never keeps a removed member in. `invites` are the invitations this account joined those projects with.
 async function circle(env: Env, user: string, only?: string[]) {
 	const projects = (await env.REGISTRY.getByName(user).projects()).filter(p => (p.owner || p.members?.length) && (!only || only.includes(p.id)));
-	const people = new Map<string, Person & { projects: string[] }>();
+	const people = new Map<string, { owner: Person; projects: string[]; invites: string[] }>();
+	const invites: string[] = [];
 	await Promise.all(projects.map(async (project) => {
 		const host = project.owner?.id ?? user;
-		for (const { id, name } of await env.REGISTRY.getByName(host).people(project.id, host, user)) {
-			if (id === user) continue;
-			const person = people.get(id) ?? { id, name, projects: [] };
+		for (const { id, name, invite } of await env.REGISTRY.getByName(host).people(project.id, host, user)) {
+			if (id === user) {
+				if (invite) invites.push(invite);
+				continue;
+			}
+			const person = people.get(id) ?? { owner: { id, name }, projects: [], invites };
 			person.projects.push(project.id);
 			people.set(id, person);
 		}
@@ -61,8 +66,8 @@ export async function waitingInvites(env: Env, user: string, projects: Project[]
 
 // Other people's shared sessions and their threads, the most recently used first.
 export async function sharedSessions(env: Env, user: string, filter: { projects?: string[]; id?: string; before?: { at: number; id: string }; limit?: number } = {}): Promise<SharedSession[]> {
-	const lists = await Promise.all((await circle(env, user, filter.projects)).map(async ({ projects, ...owner }) =>
-		(await env.REGISTRY.getByName(owner.id).sharedIn(projects, { ...filter, person: user })).map(session => ({ ...session, owner }))));
+	const lists = await Promise.all((await circle(env, user, filter.projects)).map(async ({ owner, projects, invites }) =>
+		(await env.REGISTRY.getByName(owner.id).sharedIn(projects, { ...filter, person: user, invites })).map(session => ({ ...session, owner }))));
 	return lists.flat().sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
 }
 
@@ -74,7 +79,7 @@ export async function accessTo(env: Env, user: string, session: string): Promise
 }
 
 export async function sharedSchedules(env: Env, user: string): Promise<(ScheduleInfo & { owner: Person })[]> {
-	const lists = await Promise.all((await circle(env, user)).map(async ({ projects, ...owner }) =>
+	const lists = await Promise.all((await circle(env, user)).map(async ({ owner, projects }) =>
 		(await env.REGISTRY.getByName(owner.id).schedulesIn(projects)).map(schedule => ({ ...schedule, owner }))));
 	return lists.flat();
 }
@@ -82,7 +87,7 @@ export async function sharedSchedules(env: Env, user: string): Promise<(Schedule
 export type SharedArtifact = ArtifactInfo & { owner: Person };
 
 export async function sharedArtifacts(env: Env, user: string, filter: { projects?: string[]; id?: string } = {}): Promise<SharedArtifact[]> {
-	const lists = await Promise.all((await circle(env, user, filter.projects)).map(async ({ projects, ...owner }) =>
+	const lists = await Promise.all((await circle(env, user, filter.projects)).map(async ({ owner, projects }) =>
 		(await env.REGISTRY.getByName(owner.id).artifactsIn(projects, filter.id)).map(artifact => ({ ...artifact, owner }))));
 	return lists.flat().sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
 }
@@ -97,13 +102,13 @@ export async function artifactAccess(env: Env, user: string, id: string): Promis
 }
 
 export async function sharedRuns(env: Env, user: string, schedule: string, before: number, limit: number): Promise<RunInfo[]> {
-	const lists = await Promise.all((await circle(env, user)).map(({ id, projects }) => env.REGISTRY.getByName(id).runsOf(schedule, before, limit, projects)));
+	const lists = await Promise.all((await circle(env, user)).map(({ owner, projects }) => env.REGISTRY.getByName(owner.id).runsOf(schedule, before, limit, projects)));
 	return lists.flat();
 }
 
 export async function sharedCalendar(env: Env, user: string, from: number, to: number) {
 	const calendar: { runs: RunInfo[]; planned: Record<string, number[]> } = { runs: [], planned: {} };
-	for (const theirs of await Promise.all((await circle(env, user)).map(({ id, projects }) => env.REGISTRY.getByName(id).calendar(from, to, projects)))) {
+	for (const theirs of await Promise.all((await circle(env, user)).map(({ owner, projects }) => env.REGISTRY.getByName(owner.id).calendar(from, to, projects)))) {
 		calendar.runs.push(...theirs.runs);
 		Object.assign(calendar.planned, theirs.planned);
 	}
@@ -144,7 +149,7 @@ export async function acceptInvitation(env: Env, user: string, id: string): Prom
 	if (!invite) return { error: "This invitation has ended. Ask for a new one." };
 	if (!mine) return { error: `This invitation is for ${hintOf(invite.email)}. Sign in with that address to join.` };
 	const profile = await env.REGISTRY.getByName(user).profile();
-	const added = await env.REGISTRY.getByName(invite.host).addMember(invite.host, invite.project, { id: user, name: profile?.name || invite.email, email: invite.email, role: invite.role });
+	const added = await env.REGISTRY.getByName(invite.host).addMember(invite.host, invite.project, { id: user, name: profile?.name || invite.email, email: invite.email, role: invite.role, invite: id });
 	if ("error" in added) return added;
 	const copy = await env.REGISTRY.getByName(invite.host).readShared(invite.host, invite.project, user);
 	if (copy) await env.REGISTRY.getByName(user).joinProject(copy);

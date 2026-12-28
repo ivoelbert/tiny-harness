@@ -35,7 +35,7 @@ struct SessionActions: View {
 			}
 			Button("Rename") { app.renaming = row.id }
 			if app.shown == row.id { Button("Session Settings…") { app.sheet = .settings } }
-			if !thread, let project = app.projects.first(where: { $0.id == row.projectId }), project.isTeam {
+			if !thread, let project = app.projects.first(where: { $0.id == row.projectId }), project.takesShares {
 				Toggle("Share with \(project.name)", isOn: Binding { row.shared } set: { on in Task { await app.setShared(row.id, on) } })
 					.disabled(app.filing.contains(row.id))
 			}

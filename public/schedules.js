@@ -2,7 +2,7 @@
 // runs, the form that makes or changes one, and the card that asks the person about a schedule the agent proposed.
 // The Worker works out when runs happen (src/schedules.ts), so the page only draws what it is told.
 import { api, loadSchedules as fetchSchedules } from "./api.js";
-import { state, isTeam, originOf, workOf, startingModel, effortsFor, chosenEffort, modelText, planFor, connected } from "./state.js";
+import { state, isTeam, canShareWith, originOf, workOf, startingModel, effortsFor, chosenEffort, modelText, planFor, connected } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, duration, fillModels } from "./ui.js";
 import { openPlan } from "./plans.js";
 
@@ -64,7 +64,7 @@ export function originMark(session) {
 }
 // Who can see a row, which ends it: a coworker's initial on theirs, and people on one's own that is shared.
 export function personMark({ owner, shared, projectId }) {
-	if (!owner && shared && isTeam(state.projects.find((project) => project.id === projectId))) {
+	if (!owner && shared && canShareWith(state.projects.find((project) => project.id === projectId))) {
 		const mark = el("span", "origin-mark shared-mark");
 		mark.setAttribute("role", "img");
 		mark.setAttribute("aria-label", mark.title = `Shared with ${projectName(projectId)}`);
