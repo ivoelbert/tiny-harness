@@ -20,7 +20,7 @@ type Installed = Installation & { sealed: string };
 type Account = { user: string; member: string; version: string; suspended: number };
 type Channel = { id: string; name: string; is_private?: boolean; is_archived?: boolean; is_member?: boolean; is_mpim?: boolean };
 type Link = { project: string; channel: string; name: string; locked: number };
-type SlackMessage = { ts: string; thread_ts?: string; text?: string; user: string; bot_id?: string; files?: { name?: string; permalink?: string }[] };
+type SlackMessage = { ts: string; thread_ts?: string; text?: string; user: string; bot_id?: string; files?: { name?: string; permalink?: string }[]; username?: string; attachments?: { title?: string; text?: string; fallback?: string }[]; reply_count?: number };
 type Event = SlackMessage & { type: string; subtype?: string; channel: string; channel_type?: string; inviter?: string };
 type Request = { channel: string; root: string; ts: string; text: string; invite?: boolean; choice?: string; connect?: boolean; reply?: { member: string; session: string; user?: string } };
 type Pin = { user: string; project: string; session?: string };
@@ -70,6 +70,10 @@ function namedProject(projects: Project[], text: string) {
 	return named.length === 1 ? named[0] : undefined;
 }
 
+// Alerts from other apps often carry their words in attachments.
+const words = ({ text, attachments = [] }: SlackMessage) => [text, ...attachments.map(a => [a.title, a.text ?? a.fallback].filter(Boolean).join("\n"))].filter(Boolean).join("\n").slice(0, 2000);
+const filesOf = (m: SlackMessage) => m.files?.slice(0, 5).map(f => ({ name: f.name, link: f.permalink }));
+
 class HistoryLimit extends Error {
 	readonly until: number;
 	constructor(seconds: number) {
@@ -86,7 +90,7 @@ async function slack<T>(token: string, method: string, params: Record<string, un
 		headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" },
 		body: read ? undefined : JSON.stringify(params),
 	});
-	if (response.status === 429 && method === "conversations.replies") throw new HistoryLimit(Number(response.headers.get("retry-after")));
+	if (response.status === 429 && (method === "conversations.replies" || method === "conversations.history")) throw new HistoryLimit(Number(response.headers.get("retry-after")));
 	const data = await response.json<T & { ok: boolean; error?: string; response_metadata?: { next_cursor?: string } }>();
 	if (!response.ok || !data.ok) throw new Error(`Slack ${method}: ${data.error ?? response.status}`);
 	return data;
@@ -305,6 +309,26 @@ export class Slack extends DurableObject<Env> {
 		if (account.version !== this.account(user)?.version || this.pin(thread)?.session !== session) return false;
 		await slack(token, "chat.postMessage", { channel, thread_ts: root, markdown_text: escape(text), unfurl_links: false, unfurl_media: false });
 		return true;
+	}
+
+	// The bot reads the thread's own channel, where everyone who can mention it can read too. Messages are oldest first.
+	async read(user: string, thread: string, session: string, { before, replies }: { before?: string; replies?: string }) {
+		const current = this.installation();
+		const linked = () => this.account(user) && this.pin(thread)?.user === user && this.pin(thread)?.session === session;
+		if (!current || !linked()) return;
+		const [channel, root] = thread.split(":");
+		try {
+			const { messages } = await slack<{ messages: SlackMessage[] }>(await this.token(current), replies ? "conversations.replies" : "conversations.history",
+				{ channel, ...(replies ? { ts: replies, limit: "100" } : { latest: before ?? root, limit: "20" }) });
+			if (!linked()) return;
+			return { messages: (replies ? messages : messages.reverse()).map(m => ({
+				ts: m.ts, author: m.user === current.bot ? "Tiny" : m.user ?? m.username ?? "app", text: words(m), files: filesOf(m), replies: m.reply_count,
+			})) };
+		} catch (error) {
+			if (error instanceof HistoryLimit) return { error: `Slack is limiting reads. Try again in ${Math.ceil((error.until - Date.now()) / 1000)} seconds.` };
+			console.error("Slack read failed", thread, String(error));
+			return { error: "Slack couldn’t load these messages." };
+		}
 	}
 
 	// News of a release. The same ID edits its message.
@@ -553,7 +577,7 @@ export class Slack extends DurableObject<Env> {
 		const recent = prior.length > 20 ? [prior[0], ...prior.slice(-19)] : prior;
 		return JSON.stringify(recent.map(m => ({
 			author: m.user === member ? "owner" : m.user === current.bot ? "Tiny" : m.user,
-			text: m.text?.slice(0, 2000), files: m.files?.slice(0, 5).map(f => ({ name: f.name, link: f.permalink })),
+			text: words(m), files: filesOf(m),
 		})));
 	}
 
