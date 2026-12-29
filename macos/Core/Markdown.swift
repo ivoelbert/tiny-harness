@@ -17,7 +17,8 @@ indirect enum Block {
 	case code(lang: String, text: String)
 	case heading(level: Int, inline: [Inline])
 	case rule
-	case list(ordered: Bool, items: [(depth: Int, inline: [Inline])])
+	// An item's number is the one written, and nil for a bullet.
+	case list(items: [(depth: Int, number: Int?, inline: [Inline])])
 	case quote([Block])
 	case table(head: [[Inline]], rows: [[[Inline]]])
 	case paragraph([Inline])
@@ -25,7 +26,7 @@ indirect enum Block {
 
 enum Markdown {
 	private static func re(_ pattern: String) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern) }
-	private static let fence = re(#"^ {0,3}(```+|~~~+)\s*([\w+#.-]*)\s*$"#)
+	private static let fence = re(#"^(\s*)(```+|~~~+)\s*([\w+#.-]*)\s*$"#)
 	private static let heading = re(#"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$"#)
 	private static let rule = re(#"^ {0,3}([-*_])(\s*\1){2,}\s*$"#)
 	private static let item = re(#"^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$"#)
@@ -38,11 +39,19 @@ enum Markdown {
 		return (0 ..< m.numberOfRanges).map { m.range(at: $0).location == NSNotFound ? "" : ns.substring(with: m.range(at: $0)) }
 	}
 
+	// A cell ends at a "|", unless that is written "\|" or stands inside code.
+	private static let cellPart = re(#"(`+)[^`](?:.*?[^`])?\1(?!`)|\\\||[^|`\\]+|[\s\S]"#)
 	private static func cells(_ line: String) -> [String] {
 		var text = line.trimmingCharacters(in: .whitespaces)
 		if text.hasPrefix("|") { text.removeFirst() }
-		if text.hasSuffix("|") { text.removeLast() }
-		return text.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+		let ns = text as NSString
+		var out = [""]
+		for found in cellPart.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+			let part = ns.substring(with: found.range)
+			if part == "|" { out.append("") } else { out[out.count - 1] += part.replacingOccurrences(of: "\\|", with: "|") }
+		}
+		if out.count > 1, out.last == "" { out.removeLast() }
+		return out.map { $0.trimmingCharacters(in: .whitespaces) }
 	}
 
 	private static func blank(_ line: String) -> Bool { line.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -65,11 +74,12 @@ enum Markdown {
 				// An unclosed fence runs to the end, which is what a reply still being written looks like.
 				while i < lines.count {
 					let t = lines[i].trimmingCharacters(in: .whitespaces)
-					if t.hasPrefix(f[1]) && t.allSatisfy({ $0 == "`" || $0 == "~" }) { break }
-					body.append(lines[i]); i += 1
+					if t.hasPrefix(f[2]) && t.allSatisfy({ $0 == "`" || $0 == "~" }) { break }
+					let indent = lines[i].prefix(f[1].count).prefix { $0.isWhitespace }.count
+					body.append(String(lines[i].dropFirst(indent))); i += 1
 				}
 				i += 1
-				blocks.append(.code(lang: f[2], text: body.joined(separator: "\n")))
+				blocks.append(.code(lang: f[3], text: body.joined(separator: "\n")))
 				continue
 			}
 			if let h = match(heading, line) {
@@ -85,24 +95,27 @@ enum Markdown {
 				continue
 			}
 			if let first = match(item, line) {
-				var items: [(Int, String)] = []
+				var items: [(depth: Int, number: Int?, text: String)] = []
 				let isOrdered = ordered(first[2])
 				while i < lines.count {
 					if let next = match(item, lines[i]) {
 						let depth = next[1].replacingOccurrences(of: "\t", with: "    ").count / 2
 						// A numbered item after bullets, or the reverse, starts a new list.
 						if depth == 0 && ordered(next[2]) != isOrdered { break }
-						items.append((depth, next[3]))
+						items.append((depth, Int(next[2].dropLast()), next[3]))
+					} else if match(fence, lines[i]) != nil {
+						// Code under an item is a block of its own. The list goes on after it with the number written there.
+						break
 					} else if !blank(lines[i]), lines[i].first?.isWhitespace == true, !items.isEmpty {
 						// An indented line continues the item above it.
-						items[items.count - 1].1 += " " + lines[i].trimmingCharacters(in: .whitespaces)
+						items[items.count - 1].text += " " + lines[i].trimmingCharacters(in: .whitespaces)
 					} else if blank(lines[i]), i + 1 < lines.count, let after = match(item, lines[i + 1]) {
 						// A blank line between two items does not end the list.
 						if after[1].isEmpty && ordered(after[2]) != isOrdered { break }
 					} else { break }
 					i += 1
 				}
-				blocks.append(.list(ordered: isOrdered, items: items.map { ($0.0, parseInline($0.1)) }))
+				blocks.append(.list(items: items.map { ($0.depth, $0.number, parseInline($0.text)) }))
 				continue
 			}
 			if startsTable(i) {
