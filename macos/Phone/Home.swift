@@ -233,7 +233,7 @@ private struct SessionLine: View {
 					Button("Keep", systemImage: "bookmark") { Task { await app.keep(row.id) } }
 				}
 			}
-			if row.owner == nil && !row.isActiveSession {
+			if app.canDelete(row) {
 				Button { Task { await app.delete(row.id) } } label: { Label("Delete", systemImage: "trash") }.tint(.red)
 			}
 		}
