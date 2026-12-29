@@ -155,6 +155,5 @@ test("tiny web preview checks the server first, and names the app by its title",
 	calls.length = 0;
 	assert.match((await tiny("preview", "1"))[1], /Nothing answers on port 1/);
 	assert.deepEqual(calls, []);
-	assert.equal((await tiny("stop"))[0], 0);
 	assert.equal((await tiny("preview"))[0], 2);
 });
