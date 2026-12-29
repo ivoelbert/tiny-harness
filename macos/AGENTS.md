@@ -130,4 +130,4 @@ The root AGENTS.md says when a change needs a test, and most don't. GitHub runs 
 
 ## Shipping
 
-Follow the root shipping instructions. Shared changes need both the Mac disk image and a TestFlight build for the internal Team group. GitHub first compiles both when it releases them after the merge, and a build that fails publishes nothing. It publishes them independently. A Mac frame change needs only the disk image. A `Phone/` change needs only TestFlight.
+Follow the root shipping instructions. Shared changes need both the Mac disk image and a TestFlight build for the internal Team group. GitHub first compiles both when it releases them after the merge, and a build that fails publishes nothing. It publishes them independently. A Mac frame change needs only the disk image. A `Phone/` change needs only TestFlight. Don't wait for TestFlight in either case.
