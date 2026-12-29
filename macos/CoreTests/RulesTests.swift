@@ -13,13 +13,13 @@ final class MarkdownTests: XCTestCase {
 
 	func testAListEndsWhereItsKindChanges() {
 		let blocks = Markdown.parse("- one\n- two\n1. first")
-		guard blocks.count == 2, case .list(false, let bullets) = blocks[0], case .list(true, let numbers) = blocks[1] else { return XCTFail("\(blocks)") }
+		guard blocks.count == 2, case .list(let bullets) = blocks[0], case .list(let numbers) = blocks[1] else { return XCTFail("\(blocks)") }
 		XCTAssertEqual(bullets.map { plain($0.inline) }, ["one", "two"])
 		XCTAssertEqual(numbers.map { plain($0.inline) }, ["first"])
 	}
 
 	func testAnItemSetInIsOneLevelDeeper() {
-		guard case .list(_, let items)? = Markdown.parse("- a\n  - b\n- c").first else { return XCTFail() }
+		guard case .list(let items)? = Markdown.parse("- a\n  - b\n- c").first else { return XCTFail() }
 		XCTAssertEqual(items.map(\.depth), [0, 1, 0])
 	}
 

@@ -395,12 +395,13 @@ enum Prose {
 			case .heading(let level, let nodes):
 				let big: CGFloat = level == 1 ? size + 5 : level == 2 ? size + 2 : size
 				paragraph(nodes, size: big, weight: .semibold, tone: tone, height: (big * 1.3).rounded(), gap: 20, into: running)
-			case .list(let ordered, let items):
+			case .list(let items):
+				// Every depth counts for itself from the first number written there, and starts over under a new item.
 				var counts: [Int: Int] = [:]
 				for (index, item) in items.enumerated() {
-					counts[item.depth, default: 0] += 1
-					for deeper in counts.keys where deeper > item.depth { counts[deeper] = 0 }
-					let marker = ordered ? "\(counts[item.depth]!)." : bullet
+					for deeper in counts.keys where deeper > item.depth { counts[deeper] = nil }
+					if let number = item.number { counts[item.depth] = counts[item.depth].map { $0 + 1 } ?? number }
+					let marker = item.number == nil ? bullet : "\(counts[item.depth]!)."
 					paragraph(item.inline, size: size, tone: tone, height: Th.textLine, gap: index == 0 ? 10 : 4, indent: 4 + CGFloat(item.depth) * 20, marker: marker, into: running)
 				}
 			case .code(let lang, let text): flush(); parts.append(.code(lang: lang, text: text))

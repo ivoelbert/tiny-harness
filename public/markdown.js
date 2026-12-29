@@ -2,17 +2,27 @@
 // data into DOM nodes with createElement and textContent only, so nothing the agent writes is read as HTML. What a
 // person sent is read by message.js.
 
-const FENCE = /^ {0,3}(```+|~~~+)\s*([\w+#.-]*)\s*$/;
+const FENCE = /^(\s*)(```+|~~~+)\s*([\w+#.-]*)\s*$/;
 const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const RULE = /^ {0,3}([-*_])(\s*\1){2,}\s*$/;
 const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const QUOTE = /^ {0,3}>\s?(.*)$/;
 const TABLE_DIVIDER = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 
-const cells = (line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+// A cell ends at a "|", unless that is written "\|" or stands inside code.
+const CELL_PART = /(`+)[^`](?:.*?[^`])?\1(?!`)|\\\||[^|`\\]+|[^]/g;
+function cells(line) {
+	const out = [""];
+	for (const [part] of line.trim().replace(/^\|/, "").matchAll(CELL_PART)) {
+		if (part === "|") out.push("");
+		else out[out.length - 1] += part.replaceAll("\\|", "|");
+	}
+	if (out.length > 1 && out.at(-1) === "") out.pop();
+	return out.map((cell) => cell.trim());
+}
 
 // Returns blocks: {type: "code", lang, text} | {type: "heading", level, inline} | {type: "rule"} |
-// {type: "list", ordered, items: [{depth, inline}]} | {type: "quote", blocks} | {type: "table", head, rows} |
+// {type: "list", ordered, items: [{depth, number?, inline}]} | {type: "quote", blocks} | {type: "table", head, rows} |
 // {type: "paragraph", inline}. `inline` is a list from parseInline().
 export function parse(text) {
 	const lines = text.replace(/\r\n?/g, "\n").split("\n");
@@ -31,12 +41,13 @@ export function parse(text) {
 		const fence = FENCE.exec(line);
 		if (fence) {
 			const body = [];
+			const indent = new RegExp(`^\\s{0,${fence[1].length}}`);
 			i++;
 			// A fence closes with the same character, at least as long. An unclosed fence runs to the end,
 			// which is what a reply that is still being written looks like.
-			while (i < lines.length && !(lines[i].trim().startsWith(fence[1]) && /^[`~]+$/.test(lines[i].trim()))) body.push(lines[i++]);
+			while (i < lines.length && !(lines[i].trim().startsWith(fence[2]) && /^[`~]+$/.test(lines[i].trim()))) body.push(lines[i++].replace(indent, ""));
 			i++;
-			blocks.push({ type: "code", lang: fence[2], text: body.join("\n") });
+			blocks.push({ type: "code", lang: fence[3], text: body.join("\n") });
 			continue;
 		}
 		const heading = HEADING.exec(line);
@@ -66,7 +77,10 @@ export function parse(text) {
 					const depth = Math.floor(next[1].replace(/\t/g, "    ").length / 2);
 					// A numbered item after bullets, or the reverse, starts a new list.
 					if (depth === 0 && /\d/.test(next[2]) !== ordered) break;
-					items.push({ depth, text: next[3] });
+					items.push({ depth, number: /\d/.test(next[2]) ? parseInt(next[2], 10) : undefined, text: next[3] });
+				} else if (FENCE.test(lines[i])) {
+					// Code under an item is a block of its own. The list goes on after it with the number written there.
+					break;
 				} else if (lines[i].trim() !== "" && /^\s/.test(lines[i]) && items.length > 0) {
 					// An indented line continues the item above it.
 					items[items.length - 1].text += " " + lines[i].trim();
@@ -77,7 +91,7 @@ export function parse(text) {
 				} else break;
 				i++;
 			}
-			blocks.push({ type: "list", ordered, items: items.map(({ depth, text }) => ({ depth, inline: parseInline(text) })) });
+			blocks.push({ type: "list", ordered, items: items.map(({ depth, number, text }) => ({ depth, number, inline: parseInline(text) })) });
 			continue;
 		}
 		if (startsTable(i)) {
@@ -168,12 +182,14 @@ export function element(tag, text) {
 	return node;
 }
 
-// The number of each item of an ordered list. Every depth counts for itself, and starts over under a new item.
+// The number of each item of a list, or undefined for a bullet. Every depth counts for itself from the first number
+// written there, and starts over under a new item.
 export function numbered(items) {
 	const counts = [];
-	return items.map(({ depth }) => {
+	return items.map(({ depth, number }) => {
 		counts.length = Math.min(counts.length, depth + 1);
-		return (counts[depth] = (counts[depth] ?? 0) + 1);
+		if (number === undefined) return undefined;
+		return (counts[depth] = counts[depth] === undefined ? number : counts[depth] + 1);
 	});
 }
 
@@ -196,10 +212,11 @@ function renderBlocks(parent, blocks) {
 			parent.append(quote);
 		} else if (block.type === "list") {
 			const list = element(block.ordered ? "ol" : "ul");
-			const numbers = block.ordered ? numbered(block.items) : [];
+			const numbers = numbered(block.items);
 			for (const [index, item] of block.items.entries()) {
 				const li = element("li");
-				if (block.ordered) li.value = numbers[index];
+				// One list can hold both, such as bullets under a numbered step.
+				if (numbers[index] !== undefined) Object.assign(li, { value: numbers[index], className: "numbered" });
 				li.style.marginInlineStart = `${item.depth * 1.25}em`;
 				renderInline(li, item.inline);
 				list.append(li);

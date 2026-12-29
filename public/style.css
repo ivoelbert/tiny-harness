@@ -510,9 +510,10 @@ input:read-only { color: var(--ink-2); }
 .assistant h4 { font-size: calc(var(--read) + 2px); letter-spacing: -0.01em; }
 .assistant strong { font-weight: 600; }
 .assistant ul, .assistant ol { padding-left: 24px; }
-.assistant ul { list-style: square; }
+.assistant li { list-style: square; }
+.assistant li.numbered { list-style: decimal; }
 .assistant li { margin: 4px 0; padding-left: 2px; }
-.assistant ol > li::marker { font-weight: 500; color: var(--ink-3); }
+.assistant li.numbered::marker { font-weight: 500; color: var(--ink-3); }
 .assistant a { color: var(--blue-mark); text-decoration: none; }
 .assistant a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .assistant blockquote { position: relative; padding: 2px 0 2px 16px; color: var(--ink-2); }
