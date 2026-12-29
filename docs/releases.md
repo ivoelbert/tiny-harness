@@ -33,7 +33,7 @@ To see all of this work, start `Deploy` by hand on `main` with **rehearse**. It 
 
 ## News in Slack
 
-Tiny posts every release to #topic-tiny. One message follows the web, Mac and iPhone until each is live, and is edited as they get there. Every problem is a message of its own, so it notifies people: what failed, what people are running now, and the revert PR. Merges that release nothing, such as documentation, post nothing unless something fails.
+Tiny posts every release to #topic-tiny once it is live: where it went, the PR and its title, so write titles that tell people what changed. The Mac and iPhone take longer than the web, and are added to the same message as they arrive. Every problem is a message of its own, so it notifies people: what failed, what people are running now, and the revert PR. Merges that release nothing, such as documentation, post nothing unless something fails.
 
 - [`slack.yml`](../.github/workflows/slack.yml) runs beside each release and never delays it. [`slack.mjs`](../.github/slack.mjs) asks GitHub how the release is going and sends what changed to `POST /releases`. Releases started by hand and reruns are covered too.
 - **There is no secret.** GitHub signs a token that says which workflow is asking, and [`releases.ts`](../src/releases.ts) accepts only `slack.yml` on `main`. The channel is set there, and Tiny must be in it.
