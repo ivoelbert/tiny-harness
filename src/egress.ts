@@ -708,7 +708,7 @@ export class ThreadsEgress extends WorkerEntrypoint<Env, { session?: string; use
 			const sent = await registry.threadSend(user, parent, id, message);
 			if ("error" in sent) return reply(409, sent);
 			await session.recordThread({ thread: id, name: thread.title, again: true });
-			return reply(200, { id, name: thread.title, state: sent.failed ? "failed" : "running", queued: sent.queued });
+			return reply(200, { id, name: thread.title, state: sent.failed ? "failed" : "running", delivery: sent.delivery });
 		}
 		const thread = parseThread(body, base.preferences);
 		if ("error" in thread) return reply(400, thread);

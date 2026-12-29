@@ -34,10 +34,10 @@ import { INSTALL_TOOL, LIST_INSTALLED, TOOLS_MS, labelOf, recipe, sameTool, tool
 // `to` holds the people it names, who were told about it, besides the agent.
 // `agent` is set for a message the agent of a thread's session wrote, instead of the person.
 type SlackThread = { team: string; thread: string; event: string };
-export type Message = Preferences & { text: string; by?: Person; to?: Person[]; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromJob?: boolean; receipt?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
+export type Message = Preferences & { text: string; by?: Person; to?: Person[]; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromParent?: boolean; fromJob?: boolean; receipt?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
 // What people write to each other in a session. The agent does not run for it. `id` is the client's own.
 export type Chat = { id: string; text: string; by?: Person; to: Person[]; previews?: string[] };
-type Delivery = { accepted: true; turn?: number; queued?: true; failed?: true; duplicate?: true } | { accepted: false; reason: string; code?: string };
+type Delivery = { accepted: true; turn?: number; queued?: true; joined?: true; failed?: true; duplicate?: true } | { accepted: false; reason: string; code?: string };
 type ThreadWatch = { ids: string[]; mode: "next" | "all" };
 // What resumes the agent after it ends its turn: its threads, or one background job in its own workspace.
 type Watch = ThreadWatch | { job: string };
@@ -310,9 +310,11 @@ export class Session extends DurableObject<Env> {
 		const id = message.receipt ?? crypto.randomUUID();
 		const preferences = this.kv.get<Preferences>("preferences")!;
 		// Never send a private correction into a Slack reply, override a model choice, or pass an older follow-up.
-		const live = message.followupId && !turn.waiting && this.kv.get<{ turn: number }>("slack")?.turn !== turn.n
+		// A thread's parent can join its turn too, but behind everything that waits.
+		const live = (message.followupId || (message.fromParent && !turn.runnerDone)) && !turn.waiting && this.kv.get<{ turn: number }>("slack")?.turn !== turn.n
 			&& preferences.model === message.model && preferences.effort === message.effort
-			&& !this.sql.exec("SELECT 1 FROM pending WHERE json_extract(message, '$.followupId') IS NOT NULL AND json_extract(message, '$.liveTurn') IS NOT ? LIMIT 1", turn.n).toArray().length;
+			&& !this.sql.exec("SELECT 1 FROM pending WHERE (? OR json_extract(message, '$.followupId') IS NOT NULL) AND json_extract(message, '$.liveTurn') IS NOT ? LIMIT 1", Number(!!message.fromParent), turn.n).toArray().length;
+		if (live && message.fromParent) message = { ...message, followupId: id };
 		const json = JSON.stringify({ ...message, liveTurn: live ? turn.n : undefined });
 		if (new TextEncoder().encode(json).length > 7_900_000) return { accepted: false, reason: "This message is too large. Send fewer images or less text." };
 		this.sql.exec("INSERT INTO pending VALUES (?, ?)", id, json);
@@ -329,6 +331,7 @@ export class Session extends DurableObject<Env> {
 		this.append({ ...entry, by: message.by, to: message.to, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, agent: message.agent });
 		if (turn.waiting) this.ctx.waitUntil(this.exclusive(() => this.settle()));
 		else if (live) this.ctx.waitUntil(this.exclusive(() => this.steer(turn, id, message)).catch(error => this.problem("follow-up", error)));
+		if (message.fromParent && live) return { accepted: true, joined: true };
 		return message.followupId ? { accepted: true } : { accepted: true, queued: true };
 	}
 
@@ -345,7 +348,7 @@ export class Session extends DurableObject<Env> {
 				turn.told = { ...turn.told, [id]: this.lastSeq() };
 				this.kv.put("turn", turn);
 			}
-			const input = this.runnerInput(chats + this.addressed(message) + message.text, images, id);
+			const input = this.runnerInput(chats + this.addressed(message) + (message.context ? `${message.context}\n` : "") + message.text, images, id);
 			await this.runner().steer(turn.runnerKey, id, input.text, input.images ?? []);
 		}
 	}
@@ -2031,17 +2034,19 @@ export class Session extends DurableObject<Env> {
 			}
 			return;
 		}
+		let unread = 0;
 		if (!ok) {
 			const card = this.kv.get<ConnectionRequest>("connection");
 			if (card) this.closeConnection(card, "expired");
-			const cancelled = this.sql.exec<{ id: string; card: number | null }>("SELECT id, json_extract(message, '$.cardTurn') AS card FROM pending").toArray();
+			const cancelled = this.sql.exec<{ id: string; card: number | null; parent: number | null }>("SELECT id, json_extract(message, '$.cardTurn') AS card, json_extract(message, '$.fromParent') AS parent FROM pending").toArray();
 			for (const row of cancelled) this.unqueue(row.id);
+			unread = cancelled.filter(row => row.parent).length;
 			if (cancelled.some(row => row.card === null)) this.append({ type: "harness.notice", message: "The agent stopped before it could read all your messages." });
 		}
 		const message: Message | undefined = next ? JSON.parse(next.message) : ok ? resume : undefined;
 		// Read before the page hears of the end, so reading the answer always comes after it.
 		const at = Date.now();
-		this.append({ type: "harness.turn_end", turn: turn.n, to: ok && to.length ? to : undefined, exitCode, stopped: turn.stopping || undefined, lost, error: turn.stopping ? undefined : error, continuing: message ? true : undefined });
+		this.append({ type: "harness.turn_end", turn: turn.n, to: ok && to.length ? to : undefined, exitCode, stopped: turn.stopping || undefined, lost, error: turn.stopping ? undefined : error, continuing: message ? true : undefined, unread: unread || undefined });
 		if (ok && (checkpoint || turn.waiting)) this.recordFork(turn);
 		// Dequeue, end and admission have no intervening await. A replay can never consume the message twice.
 		if (message) {

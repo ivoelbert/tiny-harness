@@ -23,7 +23,7 @@ export function indexConversation(sql: SqlStorage, kv: SyncKvStorage) {
 			case "harness.followup":
 				// It may have gone to people first.
 				sql.exec("DELETE FROM conversation WHERE followup = ?", event.followupId);
-				role = "follow-up";
+				role = event.agent ? "agent" : "follow-up";
 				text = event.text;
 				break;
 			case "harness.chat":
@@ -53,7 +53,7 @@ export function indexConversation(sql: SqlStorage, kv: SyncKvStorage) {
 				break;
 			default: continue;
 		}
-		if (typeof text === "string" && text.trim()) sql.exec("INSERT OR REPLACE INTO conversation VALUES (?, ?, ?, ?, ?, ?)", seq, at, cursor.turn, role, text, role === "follow-up" || role === "people" ? event.followupId : null);
+		if (typeof text === "string" && text.trim()) sql.exec("INSERT OR REPLACE INTO conversation VALUES (?, ?, ?, ?, ?, ?)", seq, at, cursor.turn, role, text, event.type === "harness.followup" || role === "people" ? event.followupId : null);
 	}
 	kv.put("indexed", { seq: last, turn: cursor.turn });
 }

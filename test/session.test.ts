@@ -4175,7 +4175,7 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} starts sibling threads 
 	assert.deepEqual([a.state, b.state], ["running", "running"]);
 	assert.equal((await api(a.id, "", first)).status, 403);
 	assert.equal((await api(id, a.id, { prompt: "switch", model: "opus" })).status, 400);
-	assert.equal((await (await api(id, a.id, { prompt: "Continue" })).json()).queued, true);
+	assert.equal((await (await api(id, a.id, { prompt: "Continue" })).json()).delivery, "joined the running turn");
 	assert.equal((await (await api(id, "wake", { mode: "all" })).json()).waiting, true);
 	assert.equal(new Set(launches.map(args => args.at(-2))).size, 3);
 	for (const [i, child] of [a, b].entries()) {
@@ -5283,11 +5283,11 @@ test("a note interrupts a wait, Stop disarms it, and late messages cannot wake a
 	assert.equal(get(root).reply().state, "stopped");
 });
 
-test("thread follow-ups queue; patches travel only between the linked pair, in separate directions", async () => {
+test("thread follow-ups join the turn; patches travel only between the linked pair, in separate directions", async () => {
 	const { root, get, api, finish } = family();
 	await get(root).send(message("coordinate"), root);
 	const { threads: [a,b] } = await (await api(root, "batch", batch)).json();
-	assert.equal((await (await api(root, a.id, { prompt: "more" })).json()).queued, true);
+	assert.equal((await (await api(root, a.id, { prompt: "more" })).json()).delivery, "joined the running turn");
 	await finish(a.id, result("first"));
 	assert.equal((await (await api(root, a.id + "?turn=1")).json()).reply, "first");
 	assert.equal((await (await api(root, a.id)).json()).state, "running");

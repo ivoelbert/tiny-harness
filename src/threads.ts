@@ -17,7 +17,8 @@ export type ThreadMessage = Preferences & { prompt: string };
 // How a thread's latest turn went. "idle" is a thread no message has reached yet.
 export type ThreadState = "running" | "done" | "failed" | "stopped" | "idle";
 // A reply can be available while the CLI is still finishing background work.
-export type ThreadReply = { state: ThreadState; reply: string | null; error: string | null };
+// `unreadMessages` counts what the parent sent and the turn cancelled by failing or stopping.
+export type ThreadReply = { state: ThreadState; reply: string | null; error: string | null; unreadMessages?: number };
 
 const PROMPT_HELP = `"prompt" is the thread's first message, up to ${MAX_THREAD_PROMPT_CHARS} characters. Write it for an agent that has not seen this conversation.`;
 
@@ -64,7 +65,7 @@ export function waitSeconds(value: string | null): number {
 	return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, MAX_WAIT_SECONDS) : 0;
 }
 
-type Stored = { type?: unknown; result?: unknown; is_error?: unknown; exitCode?: unknown; stopped?: unknown; error?: unknown };
+type Stored = { type?: unknown; result?: unknown; is_error?: unknown; exitCode?: unknown; stopped?: unknown; error?: unknown; unread?: number };
 
 // Newest first. A single CLI invocation can emit several results, including a short postscript about a
 // background command. The parent needs the original answer as well as any later corrections.
@@ -79,8 +80,9 @@ export function replyOf(events: Iterable<Stored>, { running, started }: { runnin
 	const reply = answers.reverse().join("\n\n") || null;
 	if (running) return { state: "running", reply, error: null };
 	if (!started) return { state: "idle", reply: null, error: null };
-	if (end?.stopped) return { state: "stopped", reply, error: null };
+	const unread = end?.unread ? { unreadMessages: end.unread } : {};
+	if (end?.stopped) return { state: "stopped", reply, error: null, ...unread };
 	if (end?.exitCode === 0) return { state: "done", reply, error: null };
 	const error = typeof end?.error === "string" ? end.error : end ? `The turn ended with exit code ${String(end.exitCode)}.` : "The turn ended without a reply.";
-	return { state: "failed", reply, error };
+	return { state: "failed", reply, error, ...unread };
 }
