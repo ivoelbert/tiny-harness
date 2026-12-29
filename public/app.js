@@ -692,10 +692,9 @@ function sessionLink(session, open, work = workOf(session), dated = false) {
 	else if (dated) link.append(el("span", "run-time", runTime(session.updatedAt)));
 	const origin = originMark(session);
 	if (origin) link.append(origin);
-	// A thread's session already says who can see it. Beside other marks an empty place keeps them in one column.
+	// A thread's session already says who can see it. A private session keeps no place for the mark, so its last one ends the row.
 	const person = !session.parentId && personMark(session);
 	if (person) link.append(person);
-	else if (!session.parentId && (muted || origin) && canShareWith(projectOf(session.projectId))) link.append(el("span", "shared-mark"));
 	link.addEventListener("contextmenu", (event) => openContextMenu(event, link, session.id));
 	onPlainClick(link, (event) => {
 		if (!event.target.closest(".rename-field")) openSession(session.id, { history: "push" });
