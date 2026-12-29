@@ -3,7 +3,7 @@
 const repository = "ivoelbert/tiny-harness";
 const topicTiny = { team: "TCTM9SQDA", channel: "C0D0XMP7WG1" };
 const issuer = "https://token.actions.githubusercontent.com";
-export type Release = { id: string; text: string; silence?: string };
+export type Release = { id: string; text: string };
 
 const decode = (part: string) => Uint8Array.from(atob(part.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
 const parse = (part: string) => JSON.parse(new TextDecoder().decode(decode(part)));
@@ -28,7 +28,7 @@ async function fromWorkflow(token: string, audience: string) {
 export async function releaseNews(request: Request, env: Env, origin: string) {
 	const token = /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
 	if (!await fromWorkflow(token, origin)) return new Response("Not found\n", { status: 404 });
-	const { id, text, silence } = await request.json<Release>();
-	await env.SLACK.getByName(topicTiny.team).release(topicTiny.channel, { id, text, silence });
+	const { id, text } = await request.json<Release>();
+	await env.SLACK.getByName(topicTiny.team).release(topicTiny.channel, { id, text });
 	return new Response(null, { status: 204 });
 }
