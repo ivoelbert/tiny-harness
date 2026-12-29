@@ -21,7 +21,7 @@ test("only the Slack workflow on main can post releases as Tiny", async t => {
 		return (await releaseNews(new Request("https://h.example/releases", { method: "POST", headers, body: '{"id":"1","text":"Live"}' }), env as never, "https://h.example")).status;
 	};
 	assert.equal(await post(good), 204);
-	assert.deepEqual(posted, [["C0D0XMP7WG1", { id: "1", text: "Live", silence: undefined }]]);
+	assert.deepEqual(posted, [["C0D0XMP7WG1", { id: "1", text: "Live" }]]);
 	assert.equal(await post(good, stranger), 404);
 	for (const wrong of [{ aud: "https://other.example" }, { exp: 1 }, { iss: "https://example.org" }, { workflow_ref: good.workflow_ref.replace("ivoelbert", "evil") },
 		{ workflow_ref: good.workflow_ref.replace("main", "other") }, { workflow_ref: good.workflow_ref.replace("slack.yml", "ci.yml") }]) assert.equal(await post({ ...good, ...wrong }), 404);

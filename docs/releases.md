@@ -37,8 +37,7 @@ Tiny posts every release to #topic-tiny. One message follows the web, Mac and iP
 
 - [`slack.yml`](../.github/workflows/slack.yml) runs beside each release and never delays it. [`slack.mjs`](../.github/slack.mjs) asks GitHub how the release is going and sends what changed to `POST /releases`. Releases started by hand and reruns are covered too.
 - **There is no secret.** GitHub signs a token that says which workflow is asking, and [`releases.ts`](../src/releases.ts) accepts only `slack.yml` on `main`. The channel is set there, and Tiny must be in it.
-- **A release can break the Worker that posts.** While a web deploy runs, Slack holds a scheduled message saying the site may be down. News cancels it, and five minutes without news posts it.
-- If a message can't be delivered within 10 minutes of the end of a release, the **Slack** run fails, and GitHub emails whoever merged.
+- **A release can break the Worker that posts.** The news then waits for the rollback, which usually takes seconds. If the site is still down 10 minutes after the release ended, the **Slack** run fails, and GitHub emails whoever merged. Don't use Slack's scheduled messages as an alarm for this: Slack posted them even after we cancelled them.
 
 It reports releases, not errors people run into later. Those are in Workers Observability.
 

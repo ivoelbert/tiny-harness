@@ -307,29 +307,17 @@ export class Slack extends DurableObject<Env> {
 		return true;
 	}
 
-	// News of a release. The same ID edits its message. With `silence`, Slack itself posts that text unless more news comes
-	// within five minutes, because a release that breaks this Worker can't say so.
-	async release(channel: string, { id, text, silence }: Release) {
+	// News of a release. The same ID edits its message.
+	async release(channel: string, { id, text }: Release) {
 		const current = this.installation();
 		if (!current) throw new Error("Slack isn’t connected.");
 		const token = await this.token(current);
-		const all = () => this.kv.get<Record<string, { ts: string; text: string; alarm?: string }>>("releases") ?? {};
-		const said = all()[id] ?? { ts: "", text: "" };
-		if (said.text !== text) {
-			const message = { channel, text, unfurl_links: false, unfurl_media: false };
-			said.ts = (await slack<{ ts: string }>(token, said.ts ? "chat.update" : "chat.postMessage", said.ts ? { ...message, ts: said.ts } : message)).ts;
-			said.text = text;
-		}
-		const save = () => this.kv.put("releases", Object.fromEntries(Object.entries({ ...all(), [id]: said }).slice(-50)));
-		save();
-		const old = said.alarm;
-		delete said.alarm;
-		if (silence) {
-			said.alarm = (await slack<{ scheduled_message_id: string }>(token, "chat.scheduleMessage", { channel, text: silence, post_at: Math.floor(Date.now() / 1000) + 300, unfurl_links: false })).scheduled_message_id;
-		}
-		// Already posted, if the news was late.
-		if (old) await slack(token, "chat.deleteScheduledMessage", { channel, scheduled_message_id: old }).catch(error => console.error("release", id, String(error)));
-		save();
+		const all = () => this.kv.get<Record<string, { ts: string; text: string }>>("releases") ?? {};
+		const said = all()[id];
+		if (said?.text === text) return;
+		const message = { channel, text, unfurl_links: false, unfurl_media: false };
+		const { ts } = await slack<{ ts: string }>(token, said ? "chat.update" : "chat.postMessage", said ? { ...message, ts: said.ts } : message);
+		this.kv.put("releases", Object.fromEntries(Object.entries({ ...all(), [id]: { ts, text } }).slice(-50)));
 	}
 
 	private async process(job: Job, current: Installed, account: Account, token: string) {

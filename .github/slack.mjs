@@ -60,11 +60,7 @@ export function report({ run, jobs, shipping, commit, revert }) {
 	}
 	if (run.status === "completed" && !jobs.length) problem("start", `The release of ${what} didn’t start. Nothing shipped.`);
 
-	const web = shipping.includes("web") && jobOf("web")?.status !== "completed" && run.status !== "completed";
-	const news = lines.length ? [{
-		id: String(run.id), text: `${what} by ${escape(commit.author)}\n${lines.join("   ")}`,
-		...(web && { silence: `🔴 The release of ${what} has said nothing for 5 minutes. *The site may be down.* ${link(run.html_url, "See the release")}` }),
-	}] : [];
+	const news = lines.length ? [{ id: String(run.id), text: `${what} by ${escape(commit.author)}\n${lines.join("   ")}` }] : [];
 	return [...news, ...problems];
 }
 
@@ -112,12 +108,10 @@ async function follow() {
 			const revert = jobs.some(failed) && (await github("pulls?state=open&per_page=100")).find(({ head }) => head.ref.startsWith("revert-"))?.html_url;
 			if (run.status === "completed") over ??= Date.now();
 			for (const news of report({ run, jobs, shipping, commit, revert })) {
-				const last = said.get(news.id);
-				// Silence for five minutes sounds the alarm, so repeat what is still true.
-				if (last?.text === news.text && last.silence === news.silence && !(news.silence && Date.now() - last.at > 2 * minute)) continue;
+				if (said.get(news.id) === news.text) continue;
 				waiting = true;
 				await tell(news);
-				said.set(news.id, { ...news, at: Date.now() });
+				said.set(news.id, news.text);
 				console.log(news.text);
 				waiting = false;
 			}
