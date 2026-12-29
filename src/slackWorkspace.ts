@@ -5,13 +5,13 @@
 import { DurableObject } from "cloudflare:workers";
 import { appsOf } from "./catalog";
 import { chartLink } from "./chart";
-import { withEmoji } from "./emoji";
 import { manages, type Project } from "./projects";
 import { LEGACY_MODEL, type Preferences } from "./providers";
 import type { SessionInfo } from "./registry";
 import type { Release } from "./releases";
 import type { PostedChart } from "./session";
 import { managedHost, type Person } from "./sharing";
+import { fromSlack, withoutLinks } from "./slackText";
 import { fallbackTitle } from "./title";
 import { seal, unseal } from "./vault";
 
@@ -255,7 +255,7 @@ export class Slack extends DurableObject<Env> {
 		}
 		const root = invite ? id : event.thread_ts ?? ts;
 		const thread = `${channel}:${root}`;
-		const text = withEmoji((event.text ?? "").replaceAll(`<@${current.bot}>`, "")).trim();
+		const text = fromSlack((event.text ?? "").replaceAll(`<@${current.bot}>`, "")).trim();
 		const data: Request = { channel, root, ts, text, invite };
 		const sender = this.accountOf(invite ? event.inviter : user);
 		let account = sender;
@@ -523,7 +523,7 @@ export class Slack extends DurableObject<Env> {
 			if (!session) {
 				const connections = await registry.usableIn(user, project.id, appsOf(this.env));
 				if (!active()) return;
-				const created = await registry.create({ projectId: project.id, connections, ...choice }, { slackThread, title: fallbackTitle(request.text), shared: !dm });
+				const created = await registry.create({ projectId: project.id, connections, ...choice }, { slackThread, title: fallbackTitle(withoutLinks(request.text)), shared: !dm });
 				if (!created) return done();
 				session = created.session;
 				await this.env.SESSION.getByName(session.id).setOwner(user, { setup: created.setup, provider });
