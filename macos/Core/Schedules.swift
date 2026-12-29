@@ -43,8 +43,6 @@ enum Times {
 	static let weekdays = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
 	static let dayNames = ["sun": "Sunday", "mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday", "fri": "Friday", "sat": "Saturday"]
 	static let hourSteps = [1, 2, 3, 4, 6, 8, 12]
-	// What can start a run on GitHub (GitHubRule in src/schedules.ts).
-	nonisolated static let events = [("workflow_failed", "A workflow fails"), ("issue_opened", "An issue is opened"), ("issue_labeled", "An issue gets a label"), ("pull_request_opened", "A pull request is opened")]
 	// Six weeks always, so the grid keeps its height from month to month.
 	static let gridDays = 42
 
@@ -196,7 +194,7 @@ final class Schedules {
 	func next(_ schedule: Schedule) -> String {
 		if schedule.elapsed == true { return "Ended" }
 		guard let settings = schedule.settings, settings.on else { return "Off" }
-		return schedule.next.map { "Next \(Times.when($0))" } ?? (schedule.waits == true ? "When it happens" : "Project archived")
+		return schedule.next.map { "Next \(Times.when($0))" } ?? "Project archived"
 	}
 
 	// What runs next in a project, in one line. The time comes first, so a long name never hides it.
@@ -498,7 +496,7 @@ final class Schedules {
 // The form that makes or changes a schedule: what the person entered, and what the Worker takes of it.
 @MainActor
 struct ScheduleForm {
-	enum Kind: Hashable { case once, days, hours, month, event }
+	enum Kind: Hashable { case once, days, hours, month }
 
 	var name: String
 	var prompt: String {
@@ -512,8 +510,6 @@ struct ScheduleForm {
 			if !prompt.isEmpty { draftModel = app.startingModel(projectId) }
 			// Sharing was chosen for one project's people, never for another's.
 			if projectId != oldValue { shared = saved?.shared == true && projectId == saved?.projectId }
-			// The repository follows the project until the person names another.
-			if repo == Self.repo(oldValue, in: app) { repo = Self.repo(projectId, in: app) }
 		}
 	}
 	var shared: Bool
@@ -527,13 +523,6 @@ struct ScheduleForm {
 	var date: Date
 	private let dateFormat: DateFormatter
 	var at: String
-	var event: String
-	var repo: String
-	// Empty stands for any.
-	var workflow: String
-	var branch: String
-	var label: String
-	private static func repo(_ project: String, in app: AppModel) -> String { app.projects.first { $0.id == project }?.repo ?? "" }
 	// A new schedule follows the project picker until the person picks a model. An existing one keeps its choice.
 	private let app: AppModel
 	private var chosenModel: String?
@@ -570,16 +559,11 @@ struct ScheduleForm {
 		var calendar = Calendar(identifier: .gregorian)
 		calendar.timeZone = zone
 		date = rule?.date.flatMap(formatter.date(from:)) ?? calendar.date(byAdding: .day, value: 1, to: Date())!
-		kind = rule?.event != nil ? .event : rule?.date != nil ? .once : rule?.hours != nil ? .hours : rule?.monthDay != nil ? .month : .days
+		kind = rule?.date != nil ? .once : rule?.hours != nil ? .hours : rule?.monthDay != nil ? .month : .days
 		days = Set(rule?.days ?? ["mon", "tue", "wed", "thu", "fri"])
 		hours = rule?.hours ?? 6
 		monthDay = String(rule?.monthDay ?? 1)
-		at = rule.flatMap { $0.at.isEmpty ? nil : $0.at } ?? "09:00"
-		event = rule?.event ?? Times.events[0].0
-		repo = rule?.repo ?? Self.repo((settings == nil ? project : settings?.projectId) ?? "", in: app)
-		workflow = rule?.workflow ?? ""
-		branch = rule?.event == nil ? "main" : rule?.branch ?? ""
-		label = rule?.label ?? ""
+		at = rule?.at ?? "09:00"
 		chosenModel = settings?.model
 		chosenEffort = settings?.effort ?? app.effort
 		timezone = settings?.timezone ?? Times.zone
@@ -592,7 +576,7 @@ struct ScheduleForm {
 		if named.isEmpty { throw APIError(message: "Give the schedule a name.") }
 		if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw APIError(message: "Write what each run should do.") }
 		guard app.provider(for: model)?.efforts.contains(effort) == true else { throw APIError(message: "Choose an available model for this schedule.") }
-		guard let time = kind == .event ? "" : Times.time(at) else { throw APIError(message: "Enter the time on a 24-hour clock, such as 09:00.") }
+		guard let time = Times.time(at) else { throw APIError(message: "Enter the time on a 24-hour clock, such as 09:00.") }
 		let rule: Repeat
 		switch kind {
 		case .once:
@@ -605,12 +589,6 @@ struct ScheduleForm {
 		case .month:
 			guard let day = Int(monthDay.trimmingCharacters(in: .whitespaces)), (1 ... 31).contains(day) else { throw APIError(message: "Enter a day of the month from 1 to 31.") }
 			rule = Repeat(monthDay: day, at: time)
-		case .event:
-			let failed = event == "workflow_failed", labeled = event == "issue_labeled"
-			let named = repo.trimmingCharacters(in: .whitespaces)
-			guard named.split(separator: "/", omittingEmptySubsequences: false).filter({ !$0.isEmpty }).count == 2 else { throw APIError(message: "Enter a GitHub repository, such as owner/repo.") }
-			if labeled, label.trimmingCharacters(in: .whitespaces).isEmpty { throw APIError(message: "Enter the label that starts a run.") }
-			rule = Repeat(event: event, repo: named, workflow: failed ? workflow : nil, branch: failed ? branch : nil, label: labeled ? label : nil, at: "")
 		}
 		return [
 			"name": String(named.prefix(64)), "prompt": String(prompt.prefix(20_000)), "repeat": rule.json, "timezone": timezone,

@@ -1205,7 +1205,7 @@ actor Demo: Transport {
 
 	// When a schedule is due between two times, as the Worker works it out from its recurrence.
 	private func due(_ settings: [String: Any], from: Double, to: Double) -> [Double] {
-		guard let rule = settings["repeat"] as? [String: Any], rule["event"] == nil, let at = rule["at"] as? String, to > from else { return [] }
+		guard let rule = settings["repeat"] as? [String: Any], let at = rule["at"] as? String, to > from else { return [] }
 		if let date = rule["date"] as? String {
 			let format = DateFormatter()
 			format.locale = Locale(identifier: "en_US_POSIX")
@@ -1274,7 +1274,6 @@ actor Demo: Transport {
 		var schedule = schedule
 		if let settings = schedule["settings"] as? [String: Any], settings["on"] as? Bool == true {
 			let once = (settings["repeat"] as? [String: Any])?["date"] != nil
-			if (settings["repeat"] as? [String: Any])?["event"] != nil { schedule["waits"] = true }
 			schedule["next"] = due(settings, from: now(), to: once ? .infinity : now() + 62 * 86_400_000).first ?? NSNull()
 		} else {
 			schedule["next"] = NSNull()
@@ -1284,7 +1283,6 @@ actor Demo: Transport {
 
 	private static func words(_ rule: [String: Any]) -> String {
 		let at = rule["at"] as? String ?? ""
-		if let event = rule["event"] as? String { return "\(Times.events.first { $0.0 == event }?.1 ?? event) in \(rule["repo"] as? String ?? "")" }
 		if let date = rule["date"] as? String { return "Once on \(date) at \(at)" }
 		if let hours = rule["hours"] as? Int { return hours == 1 ? "Every hour from \(at)" : "Every \(hours) hours from \(at)" }
 		if let day = rule["monthDay"] as? Int { return "Day \(day) of every month at \(at)" }
@@ -1298,11 +1296,6 @@ actor Demo: Transport {
 		var settings = body
 		if (settings["name"] as? String ?? "").isEmpty { throw Refusal(message: "Give the schedule a name.") }
 		settings["when"] = Self.words(settings["repeat"] as? [String: Any] ?? [:])
-		// The list always has a time, as the Worker's does.
-		if var rule = settings["repeat"] as? [String: Any], rule["event"] != nil {
-			rule["at"] = ""
-			settings["repeat"] = rule
-		}
 		if let index = schedules.firstIndex(where: { $0["id"] as? String == id }) {
 			schedules[index]["settings"] = settings
 			return listed(schedules[index])
