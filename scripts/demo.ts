@@ -298,11 +298,6 @@ for (const [index, { name, about, cookie }] of people.entries()) {
 	const server = createServer(async (incoming, response) => {
 		try {
 			const { url, app, request } = asked(incoming);
-			// To the browser, the page and a web preview are two sites, as when they are deployed. Only browsers know these names.
-			if (url.hostname === "localhost" && incoming.headers["sec-fetch-mode"] === "navigate") {
-				url.hostname = "tiny.localhost";
-				return void response.writeHead(302, { location: url.href }).end();
-			}
 			const answer = await worker.fetch(request, env, { waitUntil } as any);
 			const sent = Object.fromEntries(answer.headers) as Record<string, string | string[]>;
 			if (sent["set-cookie"]) sent["set-cookie"] = answer.headers.getSetCookie();
@@ -327,6 +322,7 @@ for (const [index, { name, about, cookie }] of people.entries()) {
 	}).listen(port && port + index, () => {
 		const { port } = server.address() as { port: number };
 		if (!index) env.PREVIEW_DOMAIN = process.env.PREVIEW_DOMAIN ?? `previews.localhost:${port}`;
-		console.log(`http://localhost:${port}  ${name}: ${about}`);
+		// To the browser, the page and a web preview are two sites, as when they are deployed. Only browsers know these names.
+		console.log(`http://tiny.localhost:${port}  ${name}: ${about}`);
 	});
 }
