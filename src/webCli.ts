@@ -183,7 +183,8 @@ const [address, ...open] = process.argv.slice(1);
 	page.on('pageerror', error => errors.add(String(error.message).slice(0, 300)));
 	await page.goto(address, { waitUntil: 'load', timeout: 12000 }).catch(() => {});
 	await page.waitForTimeout(1500);
-	console.log(JSON.stringify({ title: await page.title().catch(() => ''), ports: [...ports], errors: [...errors].slice(0, 3) }));
+	const away = /^http:\/\/[^/]+\.localhost(?=[:/])/.test(page.url()) ? new URL(page.url()).origin : '';
+	console.log(JSON.stringify({ title: await page.title().catch(() => ''), ports: [...ports], errors: [...errors].slice(0, 3), away }));
 	await browser.close();
 })().catch(() => process.exit(1));
 '''
@@ -220,6 +221,8 @@ def web_show(port, path, choice, others=(), started=False):
               'After the workspace has slept, run the same command again.') + f' Its log: {WEB_HOME}/log')
     if status >= 400:
         print(f'\nCheck {path} first: it answers {status}.')
+    if seen.get('away'):
+        print(f"\nThe page moves to {seen['away']}, so the user sees nothing: in their browser that name is their own computer.\nMake the app stay on localhost, then run this again.")
     if seen['errors']:
         print('\nErrors in the page: ' + ' | '.join(seen['errors']))
     missing = [each for each in seen['ports'] if each not in ports]
