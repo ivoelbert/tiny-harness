@@ -1816,16 +1816,16 @@ hooks.ask = async (session, { text, followupId }, button) => {
 	if (session.sending || session.stopping) return;
 	if (!host && !connected(plan)) return plan ? openPlan(plan.id) : toast("This model is no longer available.", "alert");
 	button.disabled = session.sending = true;
-	const queue = session.running || undefined;
-	if (!queue) setRunning(true, "Starting");
+	const joins = session.running;
+	if (!joins) setRunning(true, "Starting");
 	try {
-		const answer = await api("POST", `/sessions/${session.id}/messages`, { text, model: session.model, effort: session.effort, timezone, queue, followupId });
+		const answer = await api("POST", `/sessions/${session.id}/messages`, { text, model: session.model, effort: session.effort, timezone, followupId });
 		if (!answer.accepted) throw new Error(answer.reason);
 	} catch (error) {
 		if (!state.me) return;
 		button.disabled = false;
-		if (!queue && state.current === session) setRunning(false);
-		else if (!queue) session.running = false;
+		if (!joins && state.current === session) setRunning(false);
+		else if (!joins) session.running = false;
 		toast(error.message, "alert");
 	} finally {
 		session.sending = false;
@@ -1957,7 +1957,7 @@ $("composer").addEventListener("submit", async (event) => {
 	renderImages();
 	input.value = "";
 	input.dispatchEvent(new Event("input"));
-	const sent = { type: tiny ? "harness.user" : "harness.chat", followupId, text, model, effort, to, previews: images?.map(image => image.preview), ...(host && { by: { id: state.me.id } }) };
+	const sent = { type: tiny ? "harness.user" : "harness.chat", followupId, joins: tiny && !!followupId, text, model, effort, to, previews: images?.map(image => image.preview), ...(host && { by: { id: state.me.id } }) };
 	sent.node = showUserMessage(sent);
 	if (followupId) {
 		current.followups.set(followupId, sent);
@@ -1993,7 +1993,7 @@ $("composer").addEventListener("submit", async (event) => {
 		if (sharing) await shareNow(current);
 		const answer = await api("POST", `/sessions/${current.id}/messages`, {
 			text, images, followupId, ...(to.length && { mentions: to.map((person) => person.id) }),
-			...(tiny ? { model, effort, branch, timezone, queue: followupId ? true : undefined } : { chat: true }),
+			...(tiny ? { model, effort, branch, timezone } : { chat: true }),
 		});
 		if (!answer.accepted) throw Object.assign(new Error(answer.reason), { code: answer.code });
 		current.started = true;
@@ -2047,19 +2047,6 @@ $("composer").addEventListener("submit", async (event) => {
 			renderWorkspace();
 			updateAct();
 		}
-	}
-});
-
-// Removal and delivery can race. Only the stream takes a message out of the queue.
-$("queue").addEventListener("click", async (event) => {
-	const button = event.target.closest("button");
-	if (!button) return;
-	button.disabled = true;
-	try {
-		await api("DELETE", `/sessions/${state.current.id}/queue/${encodeURIComponent(button.dataset.id)}`);
-	} catch (error) {
-		button.disabled = false;
-		toast(error.message, "alert");
 	}
 });
 

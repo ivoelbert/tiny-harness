@@ -599,7 +599,7 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(session.startedAt, Date(timeIntervalSince1970: 123))
 	}
 
-	func testFollowUpsAppearImmediatelyAndStartNewTurnsWithoutRepeating() async {
+	func testFollowUpsJoinTheRunningTurnAndKeepItsModel() async {
 		let app = await TestApp.make()
 		let session = await opened("s-hello", in: app)
 		let before = session.items.count
@@ -615,18 +615,17 @@ final class AppTests: XCTestCase {
 		app.choose(model: "opus", effort: "max")
 		session.draft = "Now explain"
 		await session.send()
-		XCTAssertTrue(session.queued.isEmpty)
 		XCTAssertEqual(session.items.suffix(2).map(\.text), ["Count them", "Now explain"])
 		XCTAssertEqual(session.startedAt, start)
 		XCTAssertEqual(session.status, "Finishing background work")
 		XCTAssertEqual(session.draft, "")
-		await TestApp.wait("all three turns", seconds: 8) { !session.running && session.queued.isEmpty }
+		await TestApp.wait("the turn to end", seconds: 8) { !session.running }
 		let added = session.items.dropFirst(before)
 		let messages = added.filter { $0.kind == .user }
 		XCTAssertEqual(messages.map(\.text), ["Finish background work", "Count them", "Now explain"])
-		XCTAssertEqual(messages.map(\.meta), ["Opus 5.6 · Low effort", "Sonnet 5.6 · Medium effort", "Opus 5.6 · Max effort"])
+		XCTAssertEqual(messages.map(\.meta), ["Opus 5.6 · Low effort", "Sonnet 5.6 · Medium effort from the next turn", "Opus 5.6 · Max effort from the next turn"])
 		// Two results before the first exit still give just one end, with the last result's duration.
-		XCTAssertEqual(added.filter { $0.kind == .end }.map(\.text), ["4s · 3 steps", "1s · 2 steps", "1s · 2 steps"])
+		XCTAssertEqual(added.filter { $0.kind == .end }.map(\.text), ["4s · 3 steps"])
 		XCTAssertTrue(reported.isEmpty)
 	}
 
@@ -638,7 +637,6 @@ final class AppTests: XCTestCase {
 		session.draft = "List the files"
 		await session.send()
 		await TestApp.wait("the direct turn") { !session.running }
-		XCTAssertTrue(session.queued.isEmpty)
 		XCTAssertEqual(session.items.filter { $0.kind == .user }.map(\.text), ["Hello!", "List the files"])
 	}
 
@@ -666,28 +664,10 @@ final class AppTests: XCTestCase {
 		let copies = replay.items.filter { $0.text == "Check the examples" }
 		XCTAssertEqual(copies.map(\.followupId), shown.map(\.followupId))
 		XCTAssertEqual(copies.flatMap(\.previews).map(\.data), shown.flatMap(\.previews).map(\.data))
-		XCTAssertTrue(replay.queued.isEmpty)
 		await replay.stop()
 		await TestApp.wait("the command to stop") { !replay.running }
 		XCTAssertEqual(replay.items.last { $0.kind == .steps }?.steps.last?.running, false)
 		XCTAssertEqual(replay.items.last?.kind, .stopped)
-	}
-
-	func testExistingQueueStillCancelsByIDNotText() async throws {
-		let app = await TestApp.make()
-		let thread = await opened("t-docs", in: app)
-		let message: [String: Any] = ["text": "Check the examples", "queue": true]
-		for _ in 0 ..< 2 {
-			_ = try await app.api.call("POST", "/sessions/t-docs/messages", message)
-		}
-		await TestApp.wait("both copies") { thread.queued.count == 2 }
-		let first = try XCTUnwrap(thread.queued.first?.id)
-		let second = try XCTUnwrap(thread.queued.last?.id)
-		XCTAssertNotEqual(first, second)
-		await thread.cancelQueued(first)
-		await TestApp.wait("the first cancellation") { thread.queued.map(\.id) == [second] }
-		await thread.stop()
-		await TestApp.wait("stop to clear the queue") { !thread.running && thread.queued.isEmpty }
 	}
 
 	func testWaitingForThreadsKeepsTheTimerFollowUpAndStop() async throws {
@@ -706,9 +686,8 @@ final class AppTests: XCTestCase {
 		await TestApp.wait("the follow-up to wake the parent and wait again") {
 			session.items.count(where: { $0.kind == .end }) == ends + 1 && session.status == "Waiting for threads"
 		}
-		XCTAssertTrue(session.queued.isEmpty)
 		await session.stop()
-		await TestApp.wait("the waiting turn to stop") { !session.running && session.queued.isEmpty }
+		await TestApp.wait("the waiting turn to stop") { !session.running }
 		XCTAssertEqual(session.items.last?.kind, .stopped)
 	}
 
@@ -767,15 +746,15 @@ final class AppTests: XCTestCase {
 		let app = await TestApp.make()
 		let session = await opened("s-hello", in: app)
 		session.apply(["type": "harness.user", "text": "Ask a thread"])
-		session.apply(["type": "harness.queued", "id": "a", "text": "Done", "agent": true])
-		XCTAssertEqual(session.queued.first?.fromAgent, true)
+		let note: [String: Any] = ["followupId": "a", "text": "Done", "model": "opus", "effort": "low", "agent": true, "fromThread": "Check docs"]
+		session.apply(note.merging(["type": "harness.followup"]) { $1 })
 		session.apply(["type": "harness.turn_end", "exitCode": 0, "continuing": true])
 		XCTAssertTrue(session.showStatus)
 		XCTAssertEqual(app.sessions.first { $0.id == session.id }?.running, true)
-		session.apply(["type": "harness.user", "queuedId": "a", "text": "Done", "agent": true, "fromThread": "Check docs"])
-		XCTAssertTrue(session.queued.isEmpty)
-		XCTAssertEqual(session.items.last?.fromAgent, true)
-		XCTAssertEqual(session.items.last?.meta, "From thread “Check docs”")
+		session.apply(note.merging(["type": "harness.user"]) { $1 })
+		let shown = session.items.filter { $0.text == "Done" }
+		XCTAssertEqual(shown.map(\.fromAgent), [true])
+		XCTAssertEqual(shown.map(\.meta), ["From thread “Check docs”"])
 		session.apply(["type": "harness.turn_end", "exitCode": 0])
 		XCTAssertFalse(session.showStatus)
 	}
@@ -790,7 +769,6 @@ final class AppTests: XCTestCase {
 		await session.send()
 		XCTAssertEqual(session.draft, "Add an example")
 		XCTAssertFalse(session.items.contains { $0.text == "Add an example" })
-		XCTAssertTrue(session.queued.isEmpty)
 		XCTAssertTrue(session.running)
 		XCTAssertEqual(session.status, status)
 		XCTAssertEqual(app.sheet, .plan(.claude))
@@ -1180,7 +1158,7 @@ final class AppTests: XCTestCase {
 		app.choose(model: "gpt-6.2-sol", effort: "medium")
 		session.draft = "next"
 		await session.send()
-		await TestApp.wait("GPT follow-up") { phone.current.items.last { $0.kind == .user }?.meta == "GPT-6.2 Sol · Medium effort" }
+		await TestApp.wait("GPT follow-up") { phone.current.items.last { $0.kind == .user }?.meta == "GPT-6.2 Sol · Medium effort from the next turn" }
 		await app.disconnect(.codex)
 		await TestApp.wait("stopped on both devices") { !session.running && !phone.current.running }
 		XCTAssertEqual(app.connectedPlans, [.gemini])
@@ -1282,7 +1260,7 @@ final class AppTests: XCTestCase {
 		await a.send()
 		await app.refresh()
 		let reopened = await opened(id, in: app)
-		XCTAssertEqual(reopened.items.last { $0.kind == .user }?.meta, "Gemini 4 Neon · Medium effort")
+		XCTAssertEqual(reopened.items.last { $0.kind == .user }?.meta, "Gemini 4 Neon · Medium effort from the next turn")
 		XCTAssertEqual(reopened.models.map(\.value), ["neon"])
 		XCTAssertTrue(reopened.running)
 		other.fresh(nil, carry: false)

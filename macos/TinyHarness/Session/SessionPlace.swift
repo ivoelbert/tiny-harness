@@ -37,7 +37,6 @@ struct SessionPlace: View {
 					OriginContext(root: root, link: row?.slackThread)
 				}
 				if let error = session.checkoutError { CheckoutError(session: session, text: error).padding(.horizontal, Th.phone ? 10 : 28).padding(.vertical, 8) }
-				if session.ready && !session.queued.isEmpty { QueuedMessages(session: session) }
 				if session.models.isEmpty && session.host == nil {
 					Text(session.id == nil ? "No models are available for this account." : "\(session.modelName) is no longer available. This session is read-only.")
 						.font(.ui(13)).foregroundStyle(Th.ink2).padding(16)

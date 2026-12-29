@@ -57,7 +57,6 @@ actor Demo: Transport {
 	private var logs: [String: [(seq: Int, event: [String: Any])]] = [:]
 	private var listeners: [String: [UUID: AsyncThrowingStream<String, Error>.Continuation]] = [:]
 	private var turns: [String: Task<Void, Never>] = [:]
-	private var queues: [String: [[String: Any]]] = [:]
 	private var waiting: Set<String> = []
 	private var choices: [String: [String: Any]] = [:]
 	private var counter = 0
@@ -515,12 +514,6 @@ actor Demo: Transport {
 			guard at(1) == "s-flaky", state.remove("mac") != nil else { throw none }
 			emit("s-flaky", ["type": "harness.mac", "state": "stopped"])
 			return ["stopped": true]
-		case ("DELETE", "sessions", 4) where at(2) == "queue":
-			let id = at(1)!, queued = at(3)!
-			guard let index = queues[id]?.firstIndex(where: { $0["id"] as? String == queued }) else { return ["removed": false] }
-			queues[id]?.remove(at: index)
-			emit(id, ["type": "harness.unqueued", "id": queued])
-			return ["removed": true]
 		case ("POST", "sessions", 3) where at(2) == "stop":
 			let id = at(1)!
 			if let task = turns[id] { task.cancel() }
@@ -754,7 +747,6 @@ actor Demo: Transport {
 		let gone = Set([parent] + sessions.filter { $0["parentId"] as? String == parent }.compactMap { $0["id"] as? String })
 		sessions.removeAll { gone.contains($0["id"] as? String ?? "") }
 		for id in gone {
-			queues[id] = nil
 			waiting.remove(id)
 			turns[id]?.cancel()
 			for listener in (listeners[id] ?? [:]).values { listener.finish(throwing: Refusal(message: "No such session", code: "404", status: 404)) }
@@ -901,7 +893,7 @@ actor Demo: Transport {
 		}
 		if text.contains("no branch") { return ["accepted": false, "reason": "The branch “\(body["branch"] as? String ?? "main")” does not exist in this repository.", "code": "checkout"] }
 		let busy = sessions[index]["running"] as? Bool == true
-		if busy, body["queue"] as? Bool != true { return ["accepted": false, "reason": "A turn is already running."] }
+		if busy, body["followupId"] == nil { return ["accepted": false, "reason": "A turn is already running."] }
 		sessions[index]["updatedAt"] = now()
 		sessions[index]["run"] = false
 		if sessions[root]["ephemeralUntil"] != nil { sessions[root]["ephemeralUntil"] = now() + Self.week }
@@ -911,17 +903,12 @@ actor Demo: Transport {
 		if !to.isEmpty { message["to"] = to }
 		if !Self.mine(sessions[index]) { message["by"] = ["id": Self.me, "name": "Ada Morgan"] }
 		if busy {
-			// The demo answers follow-ups in a new turn, but shows them immediately.
-			if message["followupId"] != nil {
-				message["type"] = "harness.followup"
-			} else {
-				message["type"] = "harness.queued"
-				message["id"] = self.id("queued")
-			}
-			queues[id, default: []].append(message)
-			emit(id, message)
-			if waiting.contains(id) { finish(id) }
-			return ["accepted": true, "queued": true]
+			// It joins the running turn, or replaces a wait with a new one.
+			var event = message
+			event["type"] = "harness.followup"
+			emit(id, event)
+			if waiting.contains(id) { finish(id, next: message) }
+			return ["accepted": true]
 		}
 		begin(id, message)
 		return ["accepted": true]
@@ -931,7 +918,6 @@ actor Demo: Transport {
 		let first = log(id).isEmpty
 		var event = message
 		event["type"] = "harness.user"
-		event["queuedId"] = event.removeValue(forKey: "id")
 		let text = event["text"] as? String ?? ""
 		running(id, true)
 		emit(id, event)
@@ -982,7 +968,7 @@ actor Demo: Transport {
 				if text.contains("background work") {
 					stopped = !(await pause(3000, required: true))
 					if !stopped { emit(id, ["type": "result", "duration_ms": 4400.0, "num_turns": 3]) }
-				} else if text.contains("wait for threads") || text.contains("wait for a job"), queues[id]?.isEmpty != false {
+				} else if text.contains("wait for threads") || text.contains("wait for a job") {
 					emit(id, text.contains("wait for a job") ? ["type": "harness.waiting", "job": "0123456789ab"] : ["type": "harness.waiting", "count": 1])
 					waiting.insert(id)
 					turns[id] = nil
@@ -990,7 +976,7 @@ actor Demo: Transport {
 				}
 			}
 		}
-		if !stopped, !text.contains("fail"), text.contains("archive me"), queues[id]?.isEmpty != false,
+		if !stopped, !text.contains("fail"), text.contains("archive me"),
 		   let index = try? session(id), sessions[index]["run"] as? Bool != true,
 		   !sessions.contains(where: { $0["parentId"] as? String == id && $0["running"] as? Bool == true }) {
 			sessions[index]["ephemeralUntil"] = nil
@@ -999,22 +985,15 @@ actor Demo: Transport {
 		finish(id, stopped: stopped, failed: text.contains("fail"), told: text.contains("notify") ? [["id": "u-max", "name": "Max Weber"]] : nil)
 	}
 
-	private func finish(_ id: String, stopped: Bool = false, failed: Bool = false, told: [[String: String]]? = nil) {
+	private func finish(_ id: String, stopped: Bool = false, failed: Bool = false, told: [[String: String]]? = nil, next: [String: Any]? = nil) {
 		waiting.remove(id)
-		if stopped || failed {
-			for row in queues.removeValue(forKey: id) ?? [] {
-				if let queued = row["id"] { emit(id, ["type": "harness.unqueued", "id": queued]) }
-			}
-		}
 		let turn = log(id).count { $0.event["type"] as? String == "harness.user" }
 		var end: [String: Any] = ["type": "harness.turn_end", "turn": turn, "exitCode": 0]
 		if stopped { end["stopped"] = true } else if failed { end["error"] = "The demo turn failed, as the message asked." } else if let told { end["to"] = told }
-		let next = queues[id]?.first
 		if next != nil { end["continuing"] = true }
 		emit(id, end)
 		if !stopped, !failed, let row = sessions.first(where: { $0["id"] as? String == id }), provider(of: row)?.forks == true { emit(id, saved(turn)) }
 		if let next {
-			queues[id]?.removeFirst()
 			begin(id, next)
 		} else {
 			running(id, false)

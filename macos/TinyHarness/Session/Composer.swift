@@ -105,7 +105,7 @@ struct Composer: View {
 					}
 					.buttonStyle(ActStyle(stop: true))
 					.disabled(session.id == nil || (session.sending && !session.started) || session.stopping)
-					.help(session.queued.isEmpty ? "Stop (⌘.)" : "Stop and clear the queue (⌘.)")
+					.help("Stop (⌘.)")
 					.accessibilityLabel("Stop")
 					.accessibilityIdentifier("stop")
 					.padding(.trailing, 4)
@@ -186,49 +186,6 @@ private struct MentionMenu: View {
 		.background(Th.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 		.overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Th.line) }
 		.shadow(color: .black.opacity(0.16), radius: 16, y: 8)
-	}
-}
-
-// Queued messages are not part of the conversation until the agent receives them. Keep the composer in reach
-// even with a long queue, and leave room around each cancel button for the keyboard's focus ring.
-struct QueuedMessages: View {
-	let session: SessionModel
-
-	var body: some View {
-		ScrollView {
-			VStack(spacing: 0) {
-				ForEach(session.queued) { message in
-					HStack(spacing: 10) {
-						Text(message.fromAgent ? "Queued by agent" : "Queued")
-							.font(.ui(11.5, .semibold)).foregroundStyle(Th.ink2).fixedSize()
-						if !message.previews.isEmpty {
-							HStack(spacing: 4) {
-								ForEach(message.previews) { ImagePreview(picture: $0, side: 24) }
-							}
-						}
-						Text(message.text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
-							.font(.text(Th.text)).lineLimit(1).truncationMode(.tail)
-							.frame(maxWidth: .infinity, alignment: .leading)
-							.help("\(message.text)\n\(message.meta)")
-						Button { Task { await session.cancelQueued(message.id) } } label: { Icon(name: "x") }
-							.buttonStyle(.mark(size: 26))
-							.opacity(message.removable ? 1 : 0)
-							.accessibilityHidden(!message.removable)
-							.disabled(!message.removable || message.cancelling || session.stopping)
-							.help("Remove from queue")
-							.accessibilityLabel("Remove from queue: \(message.text.isEmpty ? Words.plural(message.previews.count, "image") : message.text)")
-							.accessibilityIdentifier("cancel-queued-\(message.id)")
-					}
-					.frame(height: 34).padding(.horizontal, 16)
-				}
-			}
-		}
-		.scrollBounceBehavior(.basedOnSize)
-		.defaultScrollAnchor(.bottom)
-		.frame(height: 34 * CGFloat(min(session.queued.count, 3)))
-		.background(Th.fill, in: RoundedRectangle(cornerRadius: Th.card, style: .continuous))
-		.frame(maxWidth: Th.column + (Th.phone ? 0 : 36))
-		.padding(.horizontal, Th.phone ? 10 : Th.gutter - 18).padding(.bottom, 6)
 	}
 }
 

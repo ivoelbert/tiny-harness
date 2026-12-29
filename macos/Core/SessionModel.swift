@@ -115,17 +115,6 @@ struct Item: Identifiable, Equatable {
 	}
 }
 
-struct QueuedMessage: Identifiable {
-	let id: String
-	let text: String
-	let previews: [Picture]
-	let meta: String
-	let fromAgent: Bool
-	// In a coworker's session, a person takes back only their own messages.
-	var removable = true
-	var cancelling = false
-}
-
 // The Worker chooses which efforts to offer and in what order. These are only the words on their controls.
 typealias EffortOption = (value: String, label: String, name: String, hint: String)
 private let effortLabels: [EffortOption] = [
@@ -154,7 +143,6 @@ final class SessionModel {
 	var id: String?
 	var projectId: String?
 	var items: [Item] = []
-	private(set) var queued: [QueuedMessage] = []
 	// The cards of the artifacts this turn published, by artifact.
 	@ObservationIgnored private var published: [String: Int] = [:]
 	@ObservationIgnored private var submittingFollowup: String?
@@ -383,14 +371,6 @@ final class SessionModel {
 		// The first timestamped event of a turn sets when it started, so a reopened session shows the right time.
 		if running, startedAt == nil, let at { startedAt = Date(timeIntervalSince1970: at / 1000) }
 		switch event["type"] as? String ?? "" {
-		case "harness.queued":
-			guard let id = event["id"] as? String, let text = event["text"] as? String, !queued.contains(where: { $0.id == id }) else { break }
-			let previews = Self.previews(event)
-			let meta = app?.meta(event["model"] as? String, event["effort"] as? String) ?? ""
-			queued.append(QueuedMessage(id: id, text: text, previews: previews, meta: meta, fromAgent: event["agent"] as? Bool == true,
-				removable: host == nil || (event["by"] as? [String: Any])?["id"] as? String == app?.me?.id))
-		case "harness.unqueued":
-			if let id = event["id"] as? String { queued.removeAll { $0.id == id } }
 		case "harness.chat":
 			// People writing to each other. The turn that may be running is not touched.
 			if let id = event["followupId"] as? String { _ = showMessage(event, followupId: id) }
@@ -398,8 +378,7 @@ final class SessionModel {
 		case "harness.followup":
 			if let id = event["followupId"] as? String { _ = showMessage(event, followupId: id) }
 		case "harness.user":
-			if let id = event["queuedId"] as? String { queued.removeAll { $0.id == id } }
-			// Count workspace setup from Send. A queued follow-up gets its own clock when it starts.
+			// Count workspace setup from Send. A follow-up the last turn missed gets its own clock when it starts.
 			let confirmed = showMessage(event, followupId: event["followupId"] as? String)
 			if !confirmed {
 				startedAt = at.map { Date(timeIntervalSince1970: $0 / 1000) } ?? (ready ? Date() : nil)
@@ -828,15 +807,14 @@ final class SessionModel {
 		}
 		sending = true
 		defer { sending = false }
-		let queue = running
-		if !queue {
+		let joins = running
+		if !joins {
 			status = "Starting"
 			startedAt = Date()
 			setRunning(true)
 		}
 		do {
-			var body: [String: Any] = ["text": item.text, "model": model, "effort": effort, "timezone": TimeZone.current.identifier, "followupId": message]
-			if queue { body["queue"] = true }
+			let body: [String: Any] = ["text": item.text, "model": model, "effort": effort, "timezone": TimeZone.current.identifier, "followupId": message]
 			let answer = try await app.api.object("POST", "/sessions/\(id)/messages", body)
 			if answer["accepted"] as? Bool != true { throw APIError(message: answer["reason"] as? String ?? "The message was not accepted.") }
 			app.touched(id)
@@ -844,7 +822,7 @@ final class SessionModel {
 		} catch {
 			// The stream may have confirmed it even if the reply was lost.
 			guard items.contains(where: { $0.id == item.id && $0.chat?.canAsk == true }) else { return }
-			if !queue { setRunning(false) }
+			if !joins { setRunning(false) }
 			app.report(error)
 		}
 	}
@@ -869,7 +847,7 @@ final class SessionModel {
 		let approved = event["approved"] as? Bool == true
 		if followupId == nil, let shown = sent {
 			sent = nil
-			if shown.text == text && shown.previews.map(\.data) == previews.map(\.data) && !agent && event["queuedId"] == nil && event["scheduled"] as? Bool != true && !approved { return true }
+			if shown.text == text && shown.previews.map(\.data) == previews.map(\.data) && !agent && event["scheduled"] as? Bool != true && !approved { return true }
 			removeMessage(shown.id)
 		}
 		// Approving a card continues the work beneath it. The person wrote no message.
@@ -891,9 +869,11 @@ final class SessionModel {
 		}
 		let said = sender.isEmpty && choice == lastChoice
 		let chat = event["type"] as? String == "harness.chat"
+		// A message that joins a running turn leaves it its own model.
+		let joins = event["type"] as? String == "harness.followup"
 		let to = Self.people(event)
 		func meta(tiny: Bool) -> String {
-			[person ?? sender, to.isEmpty ? "" : Mentions.words(to: Mentions.joined(to, in: project), me: app?.me?.id, tiny: tiny), chat || said && (person != nil || !to.isEmpty) ? "" : choice]
+			[person ?? sender, to.isEmpty ? "" : Mentions.words(to: Mentions.joined(to, in: project), me: app?.me?.id, tiny: tiny), chat || joins && agent || said && (person != nil || !to.isEmpty) ? "" : joins ? Self.next(choice) : choice]
 				.filter { !$0.isEmpty }.joined(separator: " · ")
 		}
 		if sender.isEmpty { endAsking() }
@@ -910,6 +890,8 @@ final class SessionModel {
 		items.append(item)
 		return false
 	}
+
+	private static func next(_ choice: String) -> String { choice.isEmpty ? "" : "\(choice) from the next turn" }
 
 	private func removeMessage(_ id: Int) {
 		guard let index = items.firstIndex(where: { $0.id == id }) else { return }
@@ -947,7 +929,9 @@ final class SessionModel {
 		draft = ""
 		draftImages = []
 		let choice = app.meta(model, effort)
-		var shown = make(.user, text: text, meta: choice)
+		// A running turn keeps its own model.
+		let choiceWords = followupId == nil ? choice : Self.next(choice)
+		var shown = make(.user, text: text, meta: choiceWords)
 		shown.previews = previews
 		shown.followupId = followupId
 		shown.choice = choice
@@ -956,7 +940,7 @@ final class SessionModel {
 		endAsking()
 		if !people.isEmpty {
 			func words(tiny: Bool) -> String { Mentions.words(to: people.map { ($0.id, $0.name) }, me: app.me?.id, tiny: tiny) }
-			shown.meta = route.tiny && choice != lastChoice ? "\(words(tiny: true)) · \(choice)" : words(tiny: route.tiny)
+			shown.meta = route.tiny && choice != lastChoice ? "\(words(tiny: true)) · \(choiceWords)" : words(tiny: route.tiny)
 			if !route.tiny { shown.chat = .init(asked: words(tiny: true), canAsk: previews.isEmpty) }
 		}
 		items.append(shown)
@@ -997,10 +981,7 @@ final class SessionModel {
 			if !attachments.isEmpty { body["images"] = attachments }
 			if !people.isEmpty { body["mentions"] = people.map(\.id) }
 			if let branch, route.tiny { body["branch"] = branch }
-			if let followupId {
-				if route.tiny { body["queue"] = true }
-				body["followupId"] = followupId
-			}
+			if let followupId { body["followupId"] = followupId }
 			let answer = try await app.api.object("POST", "/sessions/\(id!)/messages", body)
 			if answer["accepted"] as? Bool != true { throw APIError(message: answer["reason"] as? String ?? "The message was not accepted.", code: answer["code"] as? String) }
 			started = true
@@ -1022,18 +1003,6 @@ final class SessionModel {
 			if code == "checkout" { checkoutError = error.localizedDescription }
 			if let plan, code == "\(plan.rawValue)-missing", app.current === self { app.planEnded(plan) }
 			else if code != "checkout" || app.current !== self { app.report(error) }
-		}
-	}
-
-	func cancelQueued(_ message: String) async {
-		guard let id, let index = queued.firstIndex(where: { $0.id == message }), !queued[index].cancelling else { return }
-		queued[index].cancelling = true
-		// Whether removed or already delivered, the stream will retire this row by id.
-		do { try await app?.api.call("DELETE", "/sessions/\(id)/queue/\(message)") }
-		catch {
-			guard let index = queued.firstIndex(where: { $0.id == message }) else { return }
-			queued[index].cancelling = false
-			app?.report(error)
 		}
 	}
 

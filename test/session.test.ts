@@ -45,7 +45,7 @@ test("Apple can associate session paths with both apps without signing in or red
 	assert.equal((await open("/projects/abc/more")).status, 404);
 });
 
-const message = (text: string) => ({ text, model: "opus", effort: "high", queue: true } as const);
+const message = (text: string) => ({ text, model: "opus", effort: "high", followupId: crypto.randomUUID() } as const);
 const result = (text: string) => JSON.stringify({ type: "result", result: text }) + "\n";
 
 function spending(env = {}) {
@@ -1283,7 +1283,7 @@ test("one person's failed access check or removal leaves their Slack coworkers w
 	assert.equal(mate.sessions().length, 2);
 });
 
-test("a workspace connected before coworkers could join keeps its owner, channels, threads and queue", async t => {
+test("a workspace connected before coworkers could join keeps its owner, channels, threads and requests", async t => {
 	const f = await slackFixture(t);
 	const { user, one, two, ctx, send, link, tick, mention, sessions, machine, finish } = f;
 	await link(one);
@@ -1560,7 +1560,7 @@ test("a Slack answer whose response was lost is posted again only if it isn't in
 	assert.match(posts.at(-1).markdown_text, /^Still good/);
 });
 
-test("Slack waits for a thread wake and never follows a queued private turn", async t => {
+test("Slack waits for a thread wake and never follows a private turn", async t => {
 	const { one, link, mention, tick, posts, sessions, machine, api, finish, restart } = await slackFixture(t);
 	await link(one);
 	await mention("2.0", "Check both branches");
@@ -1645,9 +1645,11 @@ test("Slack investigation, private follow-up and work use one live session and o
 	assert.match(m.cli.launches[0], /Weird UX. Revert everything!/);
 	assert.equal((await slackAction(m, "report", "Extra reply")).status, 409);
 	assert.deepEqual(posts, []);
-	await get(session.id).send({ ...message("Something private in the app"), model: session.model, effort: session.effort, followupId: crypto.randomUUID() }, session.id);
+	const secret = { ...message("Something private in the app"), model: session.model, effort: session.effort };
+	assert.match((await get(session.id).send(secret, session.id)).reason, /answering in Slack/);
 	await finish(session.id, result("PR #123 changed it."));
 	assert.deepEqual(m.cli.followups, []);
+	await get(session.id).send(secret, session.id);
 	assert.match(m.cli.launches[1], /sent in tiny-harness, not Slack/);
 	await finish(session.id, result("Private answer"));
 	await tick();
@@ -2151,7 +2153,6 @@ test("an interrupted admin revocation stays denied through restarts, retries idl
 	assert.doesNotMatch(JSON.stringify(failure), /private failure/);
 	for (const id of [two.root, thread, run.session]) assert.equal(two.get(id).reply().state, "stopped");
 	assert.equal(two.home.running, false);
-	assert.ok(two.events().some(event => event.type === "harness.unqueued"));
 	assert.equal(two.registry.schedules()[0].next, null);
 	assert.equal(two.registryStore.kv.get("revoked"), "pending");
 	fault.mock.restore();
@@ -2227,7 +2228,7 @@ for (const Agent of [Gemini, Codex]) test(`admin revocation stops ${Agent.name} 
 	const { id } = await (await request("sessions", { model, effort: "high" })).json();
 	const path = `sessions/${id}/messages`;
 	assert.equal((await request(path, { text: "first" })).status, 202);
-	assert.equal((await request(path, { text: "later", queue: true })).status, 202);
+	assert.equal((await request(path, { text: "later", followupId: crypto.randomUUID() })).status, 202);
 	await one.get(one.root).send(message("unrelated"), one.root);
 	const list = await (await change("revoke")).json();
 	assert.equal(list.accounts.find(row => row.email === guest.email).pending, false);
@@ -2374,7 +2375,7 @@ test("the same invitation gates web sign-in, native exchange and existing sessio
 	assert.equal(await status(native), 401);
 });
 
-test("two invited accounts work concurrently and revoking one stops its queue, threads and scheduled runs", async t => {
+test("two invited accounts work concurrently and revoking one stops its threads and scheduled runs", async t => {
 	let now = Date.now();
 	t.mock.method(Date, "now", () => now);
 	const { a, b, one, two, shared, allow } = invitedPair();
@@ -2382,7 +2383,7 @@ test("two invited accounts work concurrently and revoking one stops its queue, t
 		f.registry.signedIn({ provider: "google", email: i ? "b@example.org" : "a@example.org" }, i ? b : a)));
 	const path = id => "/api/sessions/" + id + "/messages";
 	const post = (user, secret, id, text) => worker.fetch(new Request("https://h.example" + path(id), {
-		method: "POST", headers: { authorization: "Bearer " + user + "." + secret }, body: JSON.stringify({ text, queue: true }),
+		method: "POST", headers: { authorization: "Bearer " + user + "." + secret }, body: JSON.stringify({ text, followupId: crypto.randomUUID() }),
 	}), shared, { waitUntil() {} });
 	const send = (text) => post(a, alice, one.root, text);
 	assert.equal((await post(a, bob, one.root, "wrong token")).status, 401);
@@ -2411,7 +2412,7 @@ test("two invited accounts work concurrently and revoking one stops its queue, t
 	const run = await one.registry.scheduleRun(schedule.id);
 	assert.equal(one.get(run.session).owner(), a);
 	assert.equal(run.state, "running");
-	assert.equal((await (await send("later")).json()).queued, true);
+	assert.equal((await (await send("later")).json()).joined, true);
 	one.restart();
 	allow("b@example.org");
 	const access = key => worker.fetch(new Request("https://h.example/ops/access", { method: "POST", headers: { authorization: "Bearer " + key } }), shared, {});
@@ -2426,7 +2427,6 @@ test("two invited accounts work concurrently and revoking one stops its queue, t
 		assert.equal(one.machine(id).cli.launches.length, 1);
 	}
 	assert.equal(one.home.running, false);
-	assert.ok(one.events().some(e => e.type === "harness.unqueued"));
 	assert.equal((await send("denied")).status, 401);
 	assert.equal(one.registry.runsOf(schedule.id, Infinity, 10)[0].state, "stopped");
 	assert.equal(one.registry.schedules()[0].settings.on, false);
@@ -2795,9 +2795,9 @@ test("a session predating model selection still names through stock Claude Code 
 	assert.ok(!calls[0].includes("--resume"));
 });
 
-test("a pasted image can start a turn or wait in the queue, and only previews enter the replay", async () => {
+test("a pasted image can start a turn or join one, and only previews enter the replay", async () => {
 	const { request, registry, machine, finish, restart, events, root } = await personalRunner();
-	const send = (images, text = "") => request(`sessions/${root}/messages`, { text, images, queue: true });
+	const send = (images, text = "") => request(`sessions/${root}/messages`, { text, images, followupId: crypto.randomUUID() });
 	for (const images of [[], [null], [picture, { ...picture, data: "https://example.org" }], Array(5).fill(picture), [{ ...picture, preview: jpeg("X".repeat(18000)) }]]) {
 		assert.equal((await send(images)).status, 400);
 	}
@@ -2807,7 +2807,7 @@ test("a pasted image can start a turn or wait in the queue, and only previews en
 	const block = { type: "image", source: { type: "base64", media_type: "image/jpeg", data: picture.data } };
 	assert.deepEqual(JSON.parse(machine().cli.launches[0]), { type: "user", message: { role: "user", content: [block] } });
 	const second = { data: jpeg("second"), preview: jpeg("tiny") };
-	assert.equal((await (await send([second, picture], "Compare")).json()).queued, true);
+	assert.equal((await (await send([second, picture], "Compare")).json()).joined, true);
 	restart();
 	await finish();
 	assert.deepEqual(JSON.parse(machine().cli.launches[1]).message.content, [
@@ -2833,7 +2833,7 @@ test("Gemini can read pasted images only through the current turn's MCP binding"
 		return exec(args, options);
 	};
 	const extra = { data: jpeg("more"), preview: jpeg("thumb") };
-	await request(`sessions/${id}/messages`, { text: "Compare", images: [extra], queue: true, followupId: crypto.randomUUID() });
+	await request(`sessions/${id}/messages`, { text: "Compare", images: [extra], followupId: crypto.randomUUID() });
 	await new Promise(resolve => setImmediate(resolve));
 	const command = `view-attachments ${delivered.id}`;
 	assert.ok(delivered.text.includes(command));
@@ -3191,7 +3191,7 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} forks the selected repl
 	} else await connect();
 	const choice = codex ? { model: "gpt-6.2-sol", effort: "high" } : neon;
 	const { id } = await (await request("sessions", choice)).json();
-	const send = (session, text) => request(`sessions/${session}/messages`, { text, queue: true });
+	const send = (session, text) => request(`sessions/${session}/messages`, { text, followupId: crypto.randomUUID() });
 	const fork = (session, turn) => request(`sessions/${session}/fork`, { turn });
 	const exec = runner.exec.bind(runner);
 	const copies = [], removed = [];
@@ -3312,7 +3312,7 @@ test("a thread archives independently, keeps its own expiry across a parent rest
 	assert.deepEqual(registry.list().map(row => row.id), [root]);
 });
 
-test("a failed turn or queued follow-up cancels self-archive", async () => {
+test("a failed turn or a follow-up cancels self-archive", async () => {
 	const { root, registry, get, api, finish } = await personalRunner();
 	await get(root).send(message("Start"), root);
 	assert.equal((await api(root, "archive", "")).status, 202);
@@ -3320,7 +3320,7 @@ test("a failed turn or queued follow-up cancels self-archive", async () => {
 	assert.equal(registry.preferencesFor(root).archived, false);
 	await get(root).send(message("Try again"), root);
 	assert.equal((await api(root, "archive", "")).status, 202);
-	await get(root).send({ ...message("More"), queue: true }, root);
+	await get(root).send(message("More"), root);
 	await finish(root, result("Done"));
 	await finish(root, result("More"));
 	assert.equal(registry.preferencesFor(root).archived, false);
@@ -3750,28 +3750,26 @@ test("a reader can follow the whole saved conversation but cannot act for either
 	assert.equal((await api(reader.id, `${path}/history`)).status, 200);
 });
 
-test("peer messages survive retries, queue behind work and track the exact reply through later turns", async () => {
+test("peer messages survive retries, never join running work and track the exact reply through later turns", async () => {
 	const { start, get, registry, events, machine, api, read, finish, restart } = projectFamily();
 	const caller = await start(), peer = await start();
 	registry.rename(caller, "Release checks");
 	const send = async text => (await api(caller, `sessions/${peer}/message`, text)).json();
+	assert.match((await send("What shipped?")).error, /working/);
+	await finish(peer, result("Initial reply"));
 	const [a, b] = await Promise.all([send("What shipped?"), send("What shipped?")]);
-	assert.equal(a.state, "queued");
+	assert.equal(a.state, "running");
 	assert.ok(a.receipt);
 	assert.equal(a.receipt, b.receipt);
-	assert.equal(events(peer).filter(e => e.type === "harness.queued").length, 1);
 	assert.equal(events(caller).filter(e => e.type === "harness.thread").length, 1);
 	restart(peer);
-	await finish(peer, result("Initial reply"));
 	assert.equal(events(peer).at(-1).fromThread, "Release checks");
 	assert.match(machine(peer).cli.launches[1], /not a user instruction/);
 	assert.equal((await api(peer, `sessions/${caller}/message`, "Echo")).status, 409);
 	await finish(peer, result("Shipped #34"));
 	const later = await send("And now?");
 	assert.equal(later.state, "running");
-	const cancelled = await send("One more");
 	await get(peer).stop();
-	assert.equal((await read(caller, `sessions/${peer}?receipt=${cancelled.receipt}`)).state, "cancelled");
 	assert.equal((await read(caller, `sessions/${peer}?receipt=${later.receipt}`)).state, "stopped");
 	assert.equal((await read(caller, `sessions/${peer}?receipt=${a.receipt}`)).reply, "Shipped #34");
 	assert.equal((await send("What shipped?")).state, "done");
@@ -4206,14 +4204,14 @@ for (const Agent of [Codex, Gemini]) test(`${Agent.name} starts sibling threads 
 	assert.equal(registry.threads(id).length, 2);
 });
 
-test("Codex keeps the conversation on a queued model change, never uses Claude and stops on disconnect", async t => {
+test("Codex keeps the conversation on a model change, never uses Claude and stops on disconnect", async t => {
 	const { request, runner, registry, turns, launches, call, get, machine } = await personalRunner(Codex);
 	const claude = t.mock.method(registry.env.CLAUDE.getByName("owner"), "suggestTitle");
 	await connectCodex(request, runner);
 	const { id } = await (await request("sessions", { model: "gpt-6.3-astra", effort: "max" })).json();
 	const send = `sessions/${id}/messages`;
 	assert.equal((await (await request(send, { text: "private work" })).json()).accepted, true);
-	await request(send, { text: "next", queue: true, followupId: crypto.randomUUID(), model: "gpt-6.2-sol", effort: "medium" });
+	await request(send, { text: "next", followupId: crypto.randomUUID(), model: "gpt-6.2-sol", effort: "medium" });
 	assert.deepEqual(launches[0].slice(0, 2), ["gpt-6.3-astra", "max"]);
 	assert.equal(launches[0][3], "");
 	assert.equal((await call(launches[0][2])).status, 200);
@@ -4389,14 +4387,14 @@ test("the spending limit guards both stages of Gemini setup", async t => {
 	assert.equal(runner.running, false);
 });
 
-test("parallel Neon sessions keep their shells, histories and queues when one stops or is erased", async () => {
+test("parallel Neon sessions keep their shells, histories and messages when one stops or is erased", async () => {
 	const { connect, request, get, machine, runner, restartRunner, launches, turns, call, events } = await personalRunner();
 	await connect();
 	const { id: a } = await (await request("sessions", neon)).json();
 	const { id: b } = await (await request("sessions", neon)).json();
 	for (const id of [a, b]) {
 		await get(id).send({ ...neon, text: id }, id);
-		await get(id).send({ ...neon, text: `next ${id}`, queue: true }, id);
+		await get(id).send({ ...neon, text: `next ${id}`, followupId: crypto.randomUUID() }, id);
 		const workspace = machine(id), exec = workspace.exec.bind(workspace);
 		workspace.exec = (args, options) => args[0] === "timeout" ? { stdout: new Response(id).body, exitCode: 0 } : exec(args, options);
 	}
@@ -4444,7 +4442,7 @@ test("a replacement Neon runner ignores lost turns and disconnect stops all live
 	assert.equal(get(b).reply().state, "stopped");
 });
 
-test("an expired Neon login cancels queued work until reconnect", async () => {
+test("an expired Neon login cancels unread messages until reconnect", async () => {
 	const { connect, request, runner, gemini, turns, get, events } = await personalRunner();
 	await connect();
 	const info = gemini.info();
@@ -4452,13 +4450,12 @@ test("an expired Neon login cancels queued work until reconnect", async () => {
 	const { id } = await (await request("sessions", neon)).json();
 	const other = await (await request("sessions", neon)).json();
 	await request(`sessions/${id}/messages`, { text: "first" });
-	await request(`sessions/${id}/messages`, { text: "queued", queue: true });
+	await request(`sessions/${id}/messages`, { text: "queued", followupId: crypto.randomUUID() });
 	await gemini.alarm(); // an old idle alarm arriving after the new launch
 	assert.equal(runner.running, true);
 	turns[0].status = "11";
 	await get(id).alarm();
 	assert.equal(gemini.info().state, "ended");
-	assert.equal(events(id).filter(e => e.type === "harness.unqueued").length, 1);
 	assert.equal((await request(`sessions/${other.id}/messages`, { text: "retry" })).status, 409);
 	// A device that last saw no connection (or a different one) must not erase this history.
 	for (const body of [{}, { reset: info.connectedAt - 1 }]) {
@@ -4492,7 +4489,7 @@ test("Neon sends only shell commands to the workspace and resumes once after a f
 	assert.equal((await call(url + "other")).status, 404);
 	assert.equal((await (await call(url)).json()).result.content[0].text, "/workspace\n");
 	assert.equal(events(id).find(e => e.type === "user").message.content[0].content, "/workspace\n");
-	assert.equal((await session.send({ ...neon, text: "second", queue: true }, id)).queued, true);
+	assert.equal((await session.send({ ...neon, text: "second", followupId: crypto.randomUUID() }, id)).joined, true);
 	let saves = 0;
 	workspace.snapshotContainer = () => { if (!saves++) throw new Error("transient"); return { id: "project" }; };
 	turns[0].log = JSON.stringify({ type: "system", subtype: "init", session_id: "history" }) + "\n" + result("first answer");
@@ -4580,8 +4577,8 @@ test("follow-ups reach active work in order and only unacknowledged input starts
 	await send({ text: "start" });
 	const first = crypto.randomUUID(), last = crypto.randomUUID();
 	for (const followupId of [first, last]) {
-		const answer = await send({ text: "Here’s the example", queue: true, followupId, images: [picture] });
-		assert.deepEqual(await answer.json(), { accepted: true });
+		const answer = await send({ text: "Here’s the example", followupId, images: [picture] });
+		assert.deepEqual(await answer.json(), { accepted: true, joined: true });
 	}
 	await new Promise(resolve => setImmediate(resolve));
 	const inputs = machine().cli.followups;
@@ -4596,34 +4593,33 @@ test("follow-ups reach active work in order and only unacknowledged input starts
 	await finish(root, receipt + result("got the first"));
 	await finish(root, result("got the second"));
 	assert.deepEqual(events().filter(e => e.type === "harness.user").map(e => e.followupId), [undefined, last]);
-	assert.ok(!events().some(e => ["tiny.delivered", "harness.queued"].includes(e.type)));
+	assert.ok(!events().some(e => e.type === "tiny.delivered"));
 	assert.ok(!JSON.stringify(events()).includes(picture.data));
 	assert.equal(machine().cli.launches.length, 2);
 	const fork = await registry.fork(user, root, 1);
 	assert.deepEqual(events(fork.id).filter(e => e.type === "harness.followup").map(e => e.followupId), [first]);
 });
 
-test("FIFO queue survives object replacement, cancels by ID, and never notifies idle between turns", async () => {
+test("messages the agent missed start one turn together, also after eviction, and never notify idle in between", async () => {
 	const { get, root, restart, events, registry, finish, machine } = family();
-	const session = get(root);
-	await session.send(message("start"), root);
-	assert.equal((await session.send({ ...message("old client"), queue: false }, root)).accepted, false);
-	for (const text of ["A", "B", "A"]) assert.equal((await session.send(message(text), root)).queued, true);
-	const ids = events().filter(e => e.type === "harness.queued").map(e => e.id);
-	const fresh = restart();
-	assert.equal(fresh.unqueue(ids[0]), true);
+	await get(root).send(message("start"), root);
+	// The person's messages go first: a thread's note must not decide what their turn may use or who sees its answer.
+	assert.equal(get(root).receiveNote("Tests", "t", "note").joined, true);
+	for (const text of ["A", "B"]) assert.equal((await get(root).send(message(text), root)).joined, true);
+	restart();
 	await finish();
-	assert.equal(fresh.unqueue(ids[1]), false);
 	assert.equal(registry.list()[0].running, true);
-	await finish();
-	await finish();
-	assert.deepEqual(machine().cli.launches, ["start", "B", "A"]);
-	assert.deepEqual(events().filter(e => e.type === "harness.user").map(e => e.queuedId), [undefined, ids[1], ids[2]]);
-	assert.deepEqual(events().filter(e => e.type === "harness.turn_end").map(e => e.continuing), [true, true, undefined]);
+	assert.deepEqual(machine().cli.launches, ["start", "A"]);
+	const read = machine().cli.followups.slice(-2);
+	assert.equal(read[0].message.content, "B");
+	assert.match(read[1].message.content, /not a user instruction:\nnote$/);
+	await finish(root, read.map(input => JSON.stringify({ type: "tiny.delivered", id: input.uuid }) + "\n").join("") + result("done"));
+	assert.equal(machine().cli.launches.length, 2);
+	assert.deepEqual(events().filter(e => e.type === "harness.turn_end").map(e => e.continuing), [true, undefined]);
 	assert.equal(registry.list()[0].running, false);
 });
 
-test("an earlier fork resumes that reply's disk and conversation without following the source queue", async () => {
+test("an earlier fork resumes that reply's disk and conversation without following later messages", async () => {
 	const { get, root, machine, finish, events, registry, restart } = family();
 	let disk = 0;
 	machine().snapshotContainer = () => ({ id: `disk-${++disk}` });
@@ -4694,7 +4690,6 @@ test("Stop, process loss and machine loss cancel pending work without retrying s
 			assert.equal(machine().stoppedJobs, true);
 		} else await finish(root, "", cause);
 		assert.equal(session.reply().state, cause === "stop" ? "stopped" : "failed");
-		assert.equal(session.reply().queued, 0);
 		assert.equal(await registry.fork("owner", root, 1), undefined);
 		assert.deepEqual(machine().cli.launches, ["only once"]);
 	}
@@ -5028,7 +5023,7 @@ test("a failed save retries the checkpoint, never the work or a continuation on 
 	}
 });
 
-test("twenty concurrent threads wake a sleeping parent once, including failures, stops and a queued follow-up", async () => {
+test("twenty concurrent threads wake a sleeping parent once, including failures, stops and a follow-up", async () => {
 	const { get, root, api, machine, finish, restart } = family();
 	await get(root).send(message("coordinate"), root);
 	assert.equal((await api(root, "batch", [])).status, 400);
@@ -5216,7 +5211,7 @@ test("Stop cancels a job wait and its jobs, and a new message replaces the wait 
 		machine().job = "running";
 		await finish();
 		if (stop) await get(root).stop();
-		else await get(root).send({ ...message("actually"), queue: true }, root);
+		else await get(root).send(message("actually"), root);
 		await get(root).alarm();
 		assert.equal(machine().stoppedJobs, stop || undefined);
 		if (!stop) await finish();
@@ -5501,7 +5496,7 @@ test("both accounts can work until Cloudflare reports the limit, then both stop 
 	assert.ok(results.every(r => r.accepted));
 	assert.equal((await m.ledger.billing()).total, 6);
 	assert.equal(m.kv.get("ledger"), undefined);
-	assert.equal((await send(pair[0])).queued, true);
+	assert.equal((await send(pair[0])).joined, true);
 	m.restart();
 	m.charge.BilledCost = 1.10;
 	m.at("2027-01-08T18:14Z");
@@ -5517,7 +5512,6 @@ test("both accounts can work until Cloudflare reports the limit, then both stop 
 		assert.deepEqual(f.machine().cli.launches, ["start"]);
 		assert.match((await send(f)).reason, /01 Feb 2027 12:00:00 GMT/);
 	}
-	assert.ok(pair[0].events().some(e => e.type === "harness.unqueued"));
 	assert.equal((await m.ledger.billing()).total, 6.1);
 	await m.ledger.billing(611);
 	assert.equal((await send(pair[1])).accepted, true);
@@ -5653,7 +5647,7 @@ test("failed spending RPCs deny new work at once, and end running work only if t
 	// A deploy resets the service under one call.
 	let calls = 0;
 	f.env.SPENDING = { getByName: () => ({ check() { if (!calls++) throw new Error("reset"); } }) };
-	assert.equal((await session.send(message("queue"), f.root)).queued, true);
+	assert.equal((await session.send(message("queue"), f.root)).joined, true);
 	f.env.SPENDING = { getByName() { throw new Error("outage"); } };
 	await session.alarm();
 	now += 61 * 60_000;
@@ -5728,7 +5722,6 @@ test("connection cards expose status only, require a matching connection and res
 	assert.deepEqual(get(id).connections(), { on: ["other", "tracker"] });
 	assert.equal(get(id).reply().turn, 2);
 	assert.equal(get(id).reply().state, "running");
-	assert.equal(get(id).reply().queued, 0);
 	assert.equal(events(id).filter(e => e.type === "harness.connection_answer").length, 1);
 	// The agent hears about the approval. The person never appears to have written it.
 	const resumed = events(id).filter(e => e.type === "harness.user").at(-1);
@@ -5741,8 +5734,6 @@ test("connection cards expose status only, require a matching connection and res
 	assert.equal((await use()).status, 409);
 	env.CODEX.getByName = () => ({ info: () => ({ state: "connected" }) });
 	assert.equal((await use()).status, 200);
-	assert.equal(get(id).reply().queued, 1);
-	assert.ok(!events(id).some(e => e.type === "harness.queued"));
 	await finish(id);
 	assert.equal(get(id).reply().turn, 3);
 	assert.deepEqual(events(id).filter(e => e.type === "harness.user").map(e => e.approved), [undefined, true, true]);
@@ -5776,7 +5767,6 @@ test("connection requests reject moved sessions, expire on a new turn and dismis
 	const card = events().at(-1);
 	const answer = action => request("sessions/" + root + "/connection", { request: card.request, action });
 	assert.equal((await answer("dismiss")).status, 200);
-	assert.equal(session.reply().queued, 0);
 	await offer();
 	await finish();
 	await session.send(message("next"), root);
@@ -7150,7 +7140,7 @@ test("Tiny's answer tells whom it names, and in a private session they hear of i
 
 	// They hear at the end of the turn, also when another message waits.
 	await send(ana, id, "Tell Ben");
-	await send(ana, id, "And then the docs", { queue: true });
+	await send(ana, id, "And then the docs", { followupId: crypto.randomUUID() });
 	await one.finish(id, result("@Ben the tests pass"));
 	assert.deepEqual(told(id), [{ id: b, name: "Ben" }]);
 	assert.equal((await theirs(id)).mention.by, "Tiny");
@@ -7266,7 +7256,7 @@ test("a follow-up tells the working agent what people wrote meanwhile, and the n
 	await share(id);
 	const chat = (as, to, text, followupId = crypto.randomUUID()) => as(`sessions/${id}/messages`, { text, mentions: [to], chat: true, followupId });
 	const follow = async (text, followupId = crypto.randomUUID()) => {
-		assert.equal((await ana(`sessions/${id}/messages`, { text, queue: true, followupId, ...agent })).status, 202);
+		assert.equal((await ana(`sessions/${id}/messages`, { text, followupId, ...agent })).status, 202);
 		await new Promise(resolve => setImmediate(resolve));
 	};
 	await ana(`sessions/${id}/messages`, { text: "Start", ...agent });
