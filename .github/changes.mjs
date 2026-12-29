@@ -28,13 +28,11 @@ export function changes(paths) {
 		verifyApple: !phone && (ci || phoneWorkflow),
 		checkWeb: web || has("test/", "scripts/", "tsconfig.json", "macos/Fixtures/", ".github/"),
 		checkCore: shared || ci || macScheme || has("macos/CoreTests/", "macos/Fixtures/", "macos/check.sh"),
-		checkMac: mac || ci || has(".github/workflows/mac.yml"),
-		checkPhone: phone || ci || phoneWorkflow,
 	};
 }
 
 if (import.meta.main) {
-	// Diff the proposed merge against its base. See both sides of moves, even beyond GitHub's 300-file filter.
+	// Diff the merge against what was there. See both sides of moves, even beyond GitHub's 300-file filter.
 	const files = execFileSync("git", ["diff", "--no-renames", "--name-only", "-z", process.argv[2], "HEAD", "--"], { encoding: "utf8" });
 	for (const [key, value] of Object.entries(changes(files.split("\0")))) console.log(`${key}=${value}`);
 }
