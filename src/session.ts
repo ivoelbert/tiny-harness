@@ -1978,7 +1978,9 @@ export class Session extends DurableObject<Env> {
 				};
 			}
 		}
-		const pending = () => this.sql.exec<{ id: string; message: string }>("SELECT id, message FROM pending ORDER BY rowid LIMIT 1").toArray()[0];
+		// A person's message goes first. A turn an agent's message starts gets no secrets, and can answer in Slack.
+		const order = "ORDER BY json_extract(message, '$.agent') IS NOT NULL, rowid";
+		const pending = () => this.sql.exec<{ id: string; message: string }>(`SELECT id, message FROM pending ${order} LIMIT 1`).toArray()[0];
 		// Save the completed work before yielding the machine or starting another command on it.
 		const checkpoint = exitCode === 0 && !turn.stopping && !turn.waiting && (turn.watch || pending());
 		if (checkpoint) {
@@ -2055,7 +2057,7 @@ export class Session extends DurableObject<Env> {
 			if (next) this.sql.exec("DELETE FROM pending WHERE id = ?", next.id);
 			// Whatever else the agent missed joins the same turn.
 			this.sql.exec("UPDATE pending SET message = json_set(message, '$.liveTurn', ?)", turn.n + 1);
-			const rest = this.sql.exec<{ id: string; message: string }>("SELECT id, message FROM pending ORDER BY rowid").toArray();
+			const rest = this.sql.exec<{ id: string; message: string }>(`SELECT id, message FROM pending ${order}`).toArray();
 			await this.start(message, turn.id, turn.n + 1);
 			const started = this.turn;
 			if (started?.n === turn.n + 1) for (const row of rest) await this.steer(started, row.id, JSON.parse(row.message)).catch(cause => this.problem("follow-up", cause));

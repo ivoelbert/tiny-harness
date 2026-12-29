@@ -4603,13 +4603,16 @@ test("follow-ups reach active work in order and only unacknowledged input starts
 test("messages the agent missed start one turn together, also after eviction, and never notify idle in between", async () => {
 	const { get, root, restart, events, registry, finish, machine } = family();
 	await get(root).send(message("start"), root);
-	for (const text of ["A", "B", "C"]) assert.equal((await get(root).send(message(text), root)).joined, true);
+	// The person's messages go first: a thread's note must not decide what their turn may use or who sees its answer.
+	assert.equal(get(root).receiveNote("Tests", "t", "note").joined, true);
+	for (const text of ["A", "B"]) assert.equal((await get(root).send(message(text), root)).joined, true);
 	restart();
 	await finish();
 	assert.equal(registry.list()[0].running, true);
 	assert.deepEqual(machine().cli.launches, ["start", "A"]);
 	const read = machine().cli.followups.slice(-2);
-	assert.deepEqual(read.map(input => input.message.content), ["B", "C"]);
+	assert.equal(read[0].message.content, "B");
+	assert.match(read[1].message.content, /not a user instruction:\nnote$/);
 	await finish(root, read.map(input => JSON.stringify({ type: "tiny.delivered", id: input.uuid }) + "\n").join("") + result("done"));
 	assert.equal(machine().cli.launches.length, 2);
 	assert.deepEqual(events().filter(e => e.type === "harness.turn_end").map(e => e.continuing), [true, undefined]);
