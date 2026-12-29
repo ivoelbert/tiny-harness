@@ -10,8 +10,8 @@ Previews need a domain that is used for nothing else, such as `example-previews.
 
 1. In the [Cloudflare dashboard](https://dash.cloudflare.com), in the account that runs the harness, choose **Add a domain** (or buy one under **Domain Registration**) and wait until it is **Active**.
 2. In that domain, under **DNS**, **Add record**: type `AAAA`, name `*`, address `100::`, proxy status **Proxied**.
-3. Under **Workers & Pages**, open `tiny-harness`, then **Settings**, **Domains & Routes**, **Add**, **Route**. Choose the domain and enter `*.example-previews.com/*`.
-4. Set `PREVIEW_DOMAIN` in `wrangler.jsonc` to `example-previews.com` and merge.
+3. Set `PREVIEW_DOMAIN` in `wrangler.jsonc` to `example-previews.com`, merge, and wait until that is live. Before it is, a route would show the harness itself on the domain.
+4. Under **Workers & Pages**, open `tiny-harness`, then **Settings**, **Domains & Routes**, **Add**, **Route**. Choose the domain and enter `*.example-previews.com/*`.
 
 The deploy token needs nothing new, because the route is made by hand and a deploy leaves it alone. Don't add `routes` to `wrangler.jsonc`: Wrangler would then manage them, and the token would need **Zone, Workers Routes, Edit** for that domain.
 
