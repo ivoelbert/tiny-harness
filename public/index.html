@@ -951,7 +951,7 @@
 		</label>
 		<p class="field-help">Each run is a new session that starts with this message. It sees nothing of earlier runs.</p>
 		<div class="field">
-			<span class="field-label" id="repeat-label">When</span>
+			<span class="field-label" id="repeat-label">Frequency</span>
 			<div id="repeat-kind" class="segmented" role="radiogroup" aria-labelledby="repeat-label"></div>
 		</div>
 		<div class="form-grid form-grid-url">
@@ -962,12 +962,7 @@
 			</div>
 			<label class="field" id="repeat-hours-field"><span class="field-label">Every</span><select name="hours"></select></label>
 			<label class="field" id="repeat-month-field"><span class="field-label">Day of the month</span><input name="monthDay" type="number" min="1" max="31" inputmode="numeric"></label>
-			<label class="field" id="repeat-at-field"><span class="field-label" id="repeat-at-label">At</span><input name="at" type="time" required></label>
-			<label class="field" id="repeat-repo-field"><span class="field-label">Repository</span><input name="repo" required maxlength="140" placeholder="owner/repo" spellcheck="false" autocapitalize="off"></label>
-			<label class="field" id="repeat-event-field"><span class="field-label">Runs when</span><select name="event"></select></label>
-			<label class="field" id="repeat-workflow-field"><span class="field-label">Workflow</span><input name="workflow" maxlength="200" placeholder="Any" spellcheck="false"></label>
-			<label class="field" id="repeat-branch-field"><span class="field-label">Branch</span><input name="branch" maxlength="200" placeholder="Any" spellcheck="false" autocapitalize="off"></label>
-			<label class="field" id="repeat-label-field"><span class="field-label">Label</span><input name="label" required maxlength="200" placeholder="agent" spellcheck="false"></label>
+			<label class="field"><span class="field-label" id="repeat-at-label">At</span><input name="at" type="time" required></label>
 		</div>
 		<p class="field-help" id="schedule-zone"></p>
 		<div class="form-grid">

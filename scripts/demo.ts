@@ -25,11 +25,7 @@ const saved = (name: string) => readFileSync(join(root, "macos/Fixtures", name))
 const fixture = (name: string) => JSON.parse(saved(name).toString());
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-// GitHub agrees to every webhook, so that a schedule can wait for something there.
-globalThis.fetch = async input => {
-	if (/^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+\/hooks/.test(String(input))) return Response.json({ id: 1 });
-	throw new Error(`The demo has no network: ${input instanceof Request ? input.url : input}`);
-};
+globalThis.fetch = async input => { throw new Error(`The demo has no network: ${input instanceof Request ? input.url : input}`); };
 
 // ---- The platform ----
 
@@ -246,7 +242,6 @@ sql.exec("INSERT INTO mcp_oauth (name, sealed) VALUES ('github', ?)", await seal
 for (const project of fixture("projects.json")) sql.exec("INSERT INTO projects VALUES (?, ?)", project.id, JSON.stringify(project));
 for (const { id, settings, proposal } of fixture("schedules.json")) {
 	sql.exec("INSERT INTO schedules (id, proposal, created_at) VALUES (?, ?, ?)", id, proposal && JSON.stringify({ ...proposal, at: Date.now(), session: "s-nightly" }), Date.now());
-	if (settings?.repeat.event) registry.ctx.storage.kv.put(`hook:${id}`, { repo: settings.repeat.repo, id: 1, event: "workflow_run" });
 	if (settings) await registry.scheduleSave(ada.id, id, settings);
 }
 const artifacts = fixture("artifacts.json");
