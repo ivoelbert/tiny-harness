@@ -7,7 +7,7 @@ const environments = { production: ["CLOUDFLARE_API_TOKEN"], testflight: ["ASC_K
 function api(path, method = "GET", body) {
 	const args = ["api", repo + path, "-X", method];
 	if (body) args.push("--input", "-");
-	return JSON.parse(execFileSync("gh", args, { input: JSON.stringify(body), encoding: "utf8" }));
+	return JSON.parse(execFileSync("gh", args, { input: JSON.stringify(body), encoding: "utf8" }) || "null");
 }
 
 function checkEnvironment(name, create) {
@@ -30,16 +30,7 @@ function checkEnvironment(name, create) {
 	}
 }
 
-function protect(pr) {
-	const { head, base, state } = api(`/pulls/${pr}`);
-	if (state !== "open" || base.ref !== "main" || head.sha !== execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim()) {
-		throw new Error("Check out the latest commit of the open setup PR to main");
-	}
-	const { workflow_runs } = api(`/actions/runs?event=pull_request&head_sha=${head.sha}`);
-	const run = workflow_runs.find(run => run.path === ".github/workflows/ci.yml");
-	if (run?.conclusion !== "success" || !api(`/actions/runs/${run.id}/jobs`).jobs.some(job => job.name === "Ready to merge" && job.conclusion === "success")) {
-		throw new Error("Wait for Ready to merge to pass on the setup PR");
-	}
+function protect() {
 	const existing = api("/rulesets?includes_parents=false");
 	const main = existing.find(rule => rule.name === "Main checks");
 	const pullRequest = {
@@ -51,16 +42,15 @@ function protect(pr) {
 		conditions: { ref_name: { include: ["refs/heads/main"], exclude: [] } },
 		rules: [
 			{ type: "deletion" }, { type: "non_fast_forward" }, { type: "pull_request", parameters: pullRequest },
-			{ type: "required_status_checks", parameters: {
-				strict_required_status_checks_policy: true, required_status_checks: [{ context: "Ready to merge", integration_id: 15368 }],
-			} },
 		],
 	});
-	api("", "PATCH", { allow_squash_merge: true, allow_auto_merge: true, allow_update_branch: true, squash_merge_commit_title: "PR_TITLE" });
+	// Lets a release whose tests fail open the PR that reverts it.
+	api("/actions/permissions/workflow", "PUT", { default_workflow_permissions: "read", can_approve_pull_request_reviews: true });
+	api("", "PATCH", { allow_squash_merge: true, squash_merge_commit_title: "PR_TITLE" });
 }
 
-const [, , command, pr] = process.argv;
-if (command !== "prepare" && !(command === "protect" && /^\d+$/.test(pr))) throw new Error("Use prepare or protect <PR number>");
+const command = process.argv[2];
+if (command !== "prepare" && command !== "protect") throw new Error("Use prepare or protect");
 for (const name of Object.keys(environments)) checkEnvironment(name, command === "prepare");
-if (command === "protect") protect(pr);
-console.log(command === "prepare" ? "Both environments accept only main. Add their secrets before enabling protection." : "Main requires a checked squash PR.");
+if (command === "protect") protect();
+console.log(command === "prepare" ? "Both environments accept only main. Add their secrets before protecting it." : "Main takes only squashed PRs, and nothing has to pass first.");

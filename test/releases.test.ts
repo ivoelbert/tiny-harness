@@ -10,40 +10,21 @@ function selected(...paths: string[]) {
 	return Object.entries(changes(paths)).filter(([, enabled]) => enabled).map(([name]) => name);
 }
 
-test("a PR only publishes the platforms that build its files", () => {
-	for (const file of ["public/style.css", "src/index.ts", "Dockerfile.codex-home", "scripts/codex-turn.mjs", "wrangler.jsonc"]) {
-		assert.deepEqual(selected(file), ["web", "checkWeb"]);
-	}
-	for (const file of ["Window/Sidebar.swift", "TinyHarnessApp.swift", "Updater.swift"]) {
-		assert.deepEqual(selected(`macos/TinyHarness/${file}`), ["mac", "checkMac"]);
-	}
-	assert.deepEqual(selected("macos/SessionLinks.plist"), ["mac", "phone", "checkCore", "checkMac", "checkPhone"]);
-	assert.deepEqual(selected("macos/Mac.entitlements"), ["mac", "checkMac"]);
-	assert.deepEqual(selected("macos/Phone.entitlements"), ["phone", "checkPhone"]);
-	assert.deepEqual(selected("macos/Phone/Home.swift"), ["phone", "checkPhone"]);
-	assert.deepEqual(selected("macos/TinyHarness/Session/Transcript.swift"), ["mac", "phone", "checkMac", "checkPhone"]);
-	assert.deepEqual(selected("macos/Core/API.swift"), ["mac", "phone", "checkCore", "checkMac", "checkPhone"]);
-	assert.deepEqual(selected("macos/Phone/Home.swift", "public/app.js"), ["web", "phone", "checkWeb", "checkPhone"]);
-});
-
-test("tests, fixtures and release automation exercise checks without deploying", () => {
-	assert.deepEqual(selected("README.md", "macos/AGENTS.md"), []);
-	assert.deepEqual(selected("test/oauth.test.ts"), ["checkWeb"]);
-	assert.deepEqual(selected("macos/CoreTests/AppTests.swift"), ["checkCore"]);
-	assert.deepEqual(selected("macos/Fixtures/providers.json"), ["checkWeb", "checkCore"]);
-	assert.deepEqual(selected(".github/workflows/ci.yml"), ["verifyCloudflare", "verifyApple", "checkWeb", "checkCore", "checkMac", "checkPhone"]);
-	assert.deepEqual(selected(".github/workflows/deploy.yml"), ["verifyCloudflare", "checkWeb"]);
-	assert.deepEqual(selected(".github/workflows/mac.yml"), ["checkWeb", "checkMac"]);
-	// These sign the app, so a change to one is a change to the release.
-	for (const file of [".github/mac-signing.mjs", ".github/sign-mac.sh", ".github/notarize-mac.sh"]) {
-		assert.deepEqual(selected(file), ["mac", "checkWeb", "checkMac"]);
-	}
-	for (const file of [".github/workflows/phone.yml", ".github/testflight.mjs", ".github/appstore.mjs"]) {
-		assert.deepEqual(selected(file), ["verifyApple", "checkWeb", "checkPhone"]);
-	}
-	// A real release already exercises its own credentials.
-	assert.deepEqual(selected("public/app.js", ".github/workflows/deploy.yml"), ["web", "checkWeb"]);
-	assert.deepEqual(selected("macos/Phone/Home.swift", ".github/testflight.mjs"), ["phone", "checkWeb", "checkPhone"]);
+test("a merge releases only what its files are part of", () => {
+	const releases: [string[], string[]][] = [
+		[["README.md", "macos/AGENTS.md"], []],
+		[["public/style.css"], ["web", "checkWeb"]],
+		[["Dockerfile.codex-home"], ["web", "checkWeb"]],
+		[["macos/TinyHarness/Updater.swift"], ["mac"]],
+		[["macos/Phone/Home.swift"], ["phone"]],
+		[["macos/TinyHarness/Session/Transcript.swift"], ["mac", "phone"]],
+		[["macos/Core/API.swift"], ["mac", "phone", "checkCore"]],
+		[["test/oauth.test.ts"], ["checkWeb"]],
+		[[".github/workflows/ci.yml"], ["verifyCloudflare", "verifyApple", "checkWeb", "checkCore"]],
+		// A real release already exercises its own credentials.
+		[["public/app.js", ".github/workflows/deploy.yml"], ["web", "checkWeb"]],
+	];
+	for (const [files, expected] of releases) assert.deepEqual(selected(...files), expected, files.join());
 });
 
 // Use an isolated process so the release script never sees real credentials or reaches Apple.

@@ -551,7 +551,8 @@ To run it, build the `Phone` scheme of `macos/TinyHarness.xcodeproj`; `macos/AGE
 
 ```sh
 npm run check   # types
-npm test        # unit tests: private runners, event reader, MCP validation and sealing, the built-in servers, OAuth state and addresses, Markdown, snapshot cleanup, schedule times
+npm run gate    # the few tests that run before a deploy
+npm test        # all of them, which run after it: private runners, event reader, MCP validation and sealing, the built-in servers, OAuth state and addresses, Markdown, snapshot cleanup, schedule times
 npm run test:codex  # optional: run stock Codex against a local Responses fixture
 ```
 
