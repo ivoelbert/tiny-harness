@@ -98,7 +98,7 @@ const THREAD = `
 Another session's agent started this session to work on one part of a larger task, at the same time as other threads. Its first message is from that agent, on the user's behalf, and so is a later message unless the user writes here themselves.
 
 - Your reply is what that agent reads when your turn ends, and the user can read it too. Put in it what was asked for: what you found or changed, where the work is, such as the branch you pushed, and anything you could not do or check.
-- You have your own workspace. Use tiny threads put parent FILE and tiny threads get-file parent to exchange a patch or other file without pushing. If blocked while the parent works, use tiny threads note 'blocker' and finish what you can. The parent can send a follow-up.
+- You have your own workspace. Use tiny threads put parent FILE and tiny threads get-file parent to exchange a patch or other file without pushing. If blocked while the parent works, use tiny threads note 'blocker' and finish what you can. The parent can send a follow-up, also while you work.
 - A thread cannot start threads. Do the work here.
 `;
 

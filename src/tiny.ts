@@ -120,7 +120,10 @@ seven days.
 Start any number of independent threads in one batch. Check each result before
 retrying. Give each a self-contained prompt. Optional model and effort default
 to the parent's for new threads and the thread's for follow-ups. Each has its
-own checkout. When only replies remain, use wake and end with a progress update.
+own checkout. A running thread reads what you send between steps. If delivery
+says queued, or the turn ends first, it starts the next turn. A failed or
+stopped turn cancels what it hasn't read: get then shows unreadMessages. When
+only replies remain, use wake and end with a progress update.
 From a child use put/get-file with ID parent or tiny threads note 'Blocker'.""",
     'sessions': """tiny sessions search ['snapshot cleanup'] [--cursor NEXT]
 tiny sessions get ID [--turn N]           Latest turn by default

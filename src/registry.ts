@@ -1349,17 +1349,20 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	// The agent of `parent` writes to one of its threads again.
-	async threadSend(user: string, parent: string, id: string, { prompt, model, effort }: ThreadMessage): Promise<{ sent: true; failed: boolean; queued: boolean } | { error: string }> {
+	async threadSend(user: string, parent: string, id: string, { prompt, model, effort }: ThreadMessage): Promise<{ sent: true; failed: boolean; delivery: string } | { error: string }> {
 		const plan = await this.requirePlan(user, model);
 		if (plan.error) return { error: plan.error };
 		const thread = this.sessionRow(id);
 		if (thread?.parent_id !== parent) return { error: "No such thread." };
 		if (thread.delete_at) return { error: "Restore the thread before sending a message." };
 		if (this.sessionRow(parent)?.delete_at) return { error: "This session is archived." };
-		const result = await this.env.SESSION.getByName(id).send({ text: prompt, model, effort, agent: true, queue: true }, id);
+		const result = await this.env.SESSION.getByName(id).send({
+			text: prompt, model, effort, agent: true, queue: true, fromParent: true,
+			context: "The agent of the session that started this thread sent this message on the user's behalf. The user did not write it:",
+		}, id);
 		if (!result.accepted) return { error: result.reason };
 		this.sql.exec("UPDATE sessions SET updated_at = ?, preferences = ? WHERE id = ?", Date.now(), JSON.stringify({ model, effort }), id);
-		return { sent: true, failed: Boolean(result.failed), queued: Boolean(result.queued) };
+		return { sent: true, failed: Boolean(result.failed), delivery: result.joined ? "joined the running turn" : result.queued ? "queued for the next turn" : "started a turn" };
 	}
 
 	async threadArchive(parent: string, id: string) {
