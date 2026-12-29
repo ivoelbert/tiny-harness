@@ -3,6 +3,7 @@ import { JOBS } from "./jobs.ts";
 import { MAC_CLI } from "./macCli.ts";
 import { PAGE_POLICY, PAGE_SANDBOX } from "./page.ts";
 import { TOOLS_CLI } from "./toolsCli.ts";
+import { WEB_CLI } from "./webCli.ts";
 
 // One self-contained script, including on a disk restored from an older image.
 // The gateways decide what this turn can do. No credentials or account state here.
@@ -15,11 +16,13 @@ from urllib.parse import quote, urlencode
 ${JOBS}
 ${MAC_CLI}
 ${TOOLS_CLI}
+${WEB_CLI}
 
 groups = {
     'job': 'Run background commands and check their results',
     'chart': 'Draw a chart people can explore in the apps and in Slack',
     'artifacts': 'Publish an HTML page the user can open from a link',
+    'web': 'Show a web app from this workspace live beside the conversation',
     'mac': 'Run macOS commands, retrieve files and show an app live',
     'threads': 'Delegate work and collect replies or files',
     'sessions': 'Read your other sessions, ask questions and coordinate',
@@ -86,6 +89,41 @@ something from outside, and lists script errors. Include a viewport meta tag and
 check a narrow layout: people open it on phones too.
 Never put secrets in a page. Only the user can share it with the project, open
 it to the public, rename or delete it, from the page itself or in Artifacts.""",
+    'web': """tiny web start 'COMMAND'           Start the app's server and show the app
+tiny web start 'COMMAND' --also PORT   Its page also calls a server on PORT
+tiny web preview PORT              Show a server that already runs
+tiny web status                    What is shown, what answers and the log
+tiny web stop                      Close it and stop the server it started
+
+COMMAND is whatever runs this project in development: see its README, scripts,
+Makefile or framework. It runs in the current directory and stays in front, not
+as a daemon. Any language works. For plain files, serve their folder, such as
+python3 -m http.server PORT. Several servers go in one command:
+tiny web start '(cd api && COMMAND) & cd web && COMMAND' --also API_PORT
+
+start replaces the server it started before, waits up to 70 seconds, finds the
+port by itself, checks the page in a browser and leaves the server running when
+your turn ends. After the workspace has slept, the server starts again by itself
+with the user's next message and gets the project secrets it had, as they are by
+then. Keep their values out of COMMAND: in single quotes, $NAME is read when it
+starts. --port picks one of several ports, --path /admin opens a page, --phone
+starts at a phone's width and --title names it. preview takes --also, --path,
+--phone and --title.
+
+The user sees the real page beside the conversation, on the web and in the apps,
+and can click, type and switch between phone and desktop width. Hot reload shows
+each edit, and a server without it needs Reload there. Run this once, not after
+each edit. No Mac is needed. A session shows one app, and only its owner sees it.
+
+The page may call localhost:PORT as it does in development. That works for the
+ports you named and no others. The app sees requests to localhost, but in the
+page location.host is the preview's own https address. So code that picks its
+API by location.hostname === 'localhost' takes the other branch, maybe
+production: set the API's address another way. A sign-in at another site that
+returns to localhost can't finish. A server's page in a frame of another's, and
+calls to another port from inside a web worker, don't work.
+The workspace sleeps 10 minutes after your turn, or 15 after the user last used
+the app.""",
     'mac': """tiny mac request                 Show the user an access button
 tiny mac run 'xcodebuild -version'
 tiny mac get /tmp/shot.png [LOCAL_PATH]   Omit LOCAL_PATH for raw stdout
@@ -488,6 +526,8 @@ def main(args):
         return artifacts_command(rest)
     if group == 'mac':
         return mac_command(rest)
+    if group == 'web':
+        return web_command(rest)
     if group == 'tools':
         return tools_command(rest)
     return service_command(args)

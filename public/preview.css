@@ -8,7 +8,7 @@ body { position: fixed; inset: 0; display: flex; flex-direction: column; backgro
 #screen.phone { box-shadow: 0 0 0 5px #111, 0 0 0 6px #4a4a4a, var(--shadow-menu); }
 #screen.old { opacity: 0.45; }
 #screen { transition: opacity 0.2s var(--ease); }
-#status { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; text-wrap: balance; color: var(--ink-2); pointer-events: none; }
+#status { position: absolute; inset: 0; height: auto; margin: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; text-wrap: balance; color: var(--ink-2); pointer-events: none; }
 #status button { pointer-events: auto; }
 #screen:not([hidden]) + #status > span { padding: 8px 14px; border-radius: var(--r-card); background: var(--surface); color: var(--ink); box-shadow: var(--shadow-menu); }
 #controls { display: flex; justify-content: center; gap: 4px; padding: 0 12px max(12px, env(safe-area-inset-bottom)); }

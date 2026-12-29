@@ -1,0 +1,31 @@
+/* The page around a web app that runs in the workspace. It is as quiet as the one around a Mac's app (preview.css). */
+html, body { overflow: hidden; overscroll-behavior: none; }
+body { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--side); }
+#stage { position: relative; flex: 1; min-height: 0; margin: 0 12px; display: grid; place-items: center; }
+/* The screen has the size that is seen. The page in it keeps the size it was laid out for, drawn smaller. A page
+   without a ground of its own is white, as in any browser. */
+#screen { position: relative; overflow: hidden; width: 100%; height: 100%; border-radius: var(--r-card); background: #fff; box-shadow: 0 0 0 1px var(--line); transition: opacity 0.2s var(--ease); }
+#screen iframe { position: absolute; top: 0; left: 0; display: block; border: 0; width: 100%; height: 100%; transform-origin: 0 0; color-scheme: normal; }
+/* Phones have a dark rim around the glass. */
+#screen.phone { border-radius: 34px; box-shadow: 0 0 0 5px #111, 0 0 0 6px #4a4a4a, var(--shadow-menu); }
+#screen.old { opacity: 0.45; pointer-events: none; }
+#screen.loading { opacity: 0; }
+#message { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; text-wrap: balance; color: var(--ink-2); pointer-events: none; }
+#message span { max-width: 340px; }
+#message button, #message a { pointer-events: auto; }
+#screen:not([hidden], .loading) + #message > span { padding: 8px 14px; border-radius: var(--r-card); background: var(--surface); color: var(--ink); box-shadow: var(--shadow-menu); }
+/* Most waits are over before there is anything to say. */
+#message.brief { animation: appear 0.2s 0.5s both; }
+@keyframes appear { from { opacity: 0; } }
+/* What the app lacks, while the rest of it works. */
+#note { flex: none; margin: 0; padding: 10px 16px 0; text-align: center; text-wrap: balance; font-size: 13px; color: var(--ink-2); }
+#controls { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; height: 52px; padding: 0 12px; }
+#controls .chip { height: 28px; }
+/* On a phone the app has the whole width, and its natural size is a phone's. */
+@media (max-width: 519px) {
+	#stage { margin: 0; }
+	#screen:not(.phone) { border-radius: 0; box-shadow: 0 1px 0 var(--line), 0 -1px 0 var(--line); }
+	#controls { height: calc(52px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); }
+	#controls .chip, #width button { height: 36px; }
+	#width button { padding: 0 14px; font-size: 13.5px; }
+}

@@ -53,7 +53,7 @@ These are decisions, not gaps. Do not "fix" them toward the page.
 - **The working shape has no edge.** In the sidebar it is its color alone, as everywhere else.
 - **Moving a session and choosing a project are menus**, as are a session's other actions, offered in the toolbar, on a right click, and in the Session menu.
 - **The calendar's view, its project filter, and New Schedule are in the toolbar**, as in Calendar. The month's name and its arrows stay on the paper.
-- **A live app is the window's inspector**, whose edge the person can drag. It opens by itself when the window is at least 1080 points wide. In a narrower one it is a sheet, which only the person opens. The view in it is the page's own (`preview.html`), as with the Mac's desktop.
+- **A live app is the window's inspector**, whose edge the person can drag. It opens by itself when the window is at least 1080 points wide. In a narrower one it is a sheet, which only the person opens. The view in it is the page's own (`preview.html`, or `web.html` for a web app), as with the Mac's desktop.
 - **The transcript begins under the toolbar** and its words go out over 14 points there, so none stand behind the session's name.
 
 ## Text

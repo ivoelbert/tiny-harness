@@ -22,12 +22,16 @@ def live(job):
     finally:
         os.close(fd)
 
-def run(job, command, limit):
-    tail = b''
+# What finds the project's secrets in output, and the length of the longest.
+def secret_mask():
     values = [os.environ[k] for k in os.getenv('TINY_INTERNAL_SECRET_NAMES', '').split(',') if os.getenv(k)]
     forms = {s.encode() for v in values for s in (v, json.dumps(v, ensure_ascii=False)[1:-1])}
-    keep = 8192 + max(map(len, forms), default=0)
-    mask = re.compile(b'|'.join(map(re.escape, sorted(forms, key=len, reverse=True)))) if forms else None
+    return re.compile(b'|'.join(map(re.escape, sorted(forms, key=len, reverse=True)))) if forms else None, max(map(len, forms), default=0)
+
+def run(job, command, limit):
+    tail = b''
+    mask, longest = secret_mask()
+    keep = 8192 + longest
 
     def save(state):
         # Don't publish half a value split across two reads, or truncate before masking.

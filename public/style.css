@@ -1152,17 +1152,17 @@ details.sub .form-grid { margin-top: 12px; }
 
 /* ---- The live preview ---- */
 
-/* An app on the cloud Mac stands beside the conversation, on the sidebar's shade. A phone needs less room than a window. */
+/* An app on the cloud Mac or in the workspace stands beside the conversation, on the sidebar's shade. A phone needs less room than a window. */
 #app.previewing { grid-template-columns: var(--side-w) minmax(0, 1fr) var(--preview-w); --preview-w: clamp(340px, 30vw, 480px); }
-#app.previewing:has(#preview-pane[data-kind="mac"]) { --preview-w: clamp(420px, 46vw, 1000px); }
+#app.previewing:has(#preview-pane:is([data-kind="mac"], [data-kind="web"])) { --preview-w: clamp(420px, 46vw, 1000px); }
 #preview-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--side); border-left: var(--hair); }
 #preview-pane header { display: flex; align-items: center; gap: 4px; height: 52px; flex: none; padding: 0 8px 0 16px; }
 #preview-name { font-size: 13.5px; font-weight: 600; }
 #preview-pane iframe { width: 100%; flex: 1; min-height: 0; border: 0; }
 #open-preview { flex: none; }
 #open-preview[aria-pressed="true"] { background: var(--fill-strong); }
-/* The preview has a button for the whole Mac. */
-#open-preview:not([hidden]) ~ #open-mac { display: none; }
+/* The preview of a Mac's app has a button for the whole Mac. A web app has nothing to do with one. */
+#open-preview:not([hidden], [data-kind="web"]) ~ #open-mac, #preview-pane[data-kind="web"] #preview-desktop { display: none; }
 #app:not([data-view="session"]) :is(#open-preview, #preview-pane) { display: none; }
 #app.previewing:not([data-view="session"]) { grid-template-columns: var(--side-w) minmax(0, 1fr); }
 @media (max-width: 1100px) {

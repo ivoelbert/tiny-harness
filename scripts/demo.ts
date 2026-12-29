@@ -3,13 +3,22 @@
 // and the agent are stand-ins, and nothing reaches the network. It prints an address for each person, and PORT moves
 // them. Everything is kept in memory, so restart it to start over. Files in public/ are read on each request: reload
 // the page to see a change there, and restart after one in src/.
-import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
+// Live web previews are real, of a server on this computer: a message such as "tiny web preview 5173" runs that command,
+// here or in the folder DEMO_FOLDER names, and "tiny sleep" stops the session's machine. "tiny web start" needs Linux.
+// The apps want https: put a proxy in front that sends x-forwarded-proto, and name its domain in PREVIEW_DOMAIN.
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
+import type { Socket } from "node:net";
+import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { Readable } from "node:stream";
 import { storage } from "./worker.ts";
 
-const { default: worker, Accounts, Artifact, Registry, Session, Slack, Spending } = await import("../src/index.ts");
+const { default: worker, Accounts, Artifact, Registry, Session, Slack, Spending, WebEgress } = await import("../src/index.ts");
+const { START_BRIDGE, webName } = await import("../src/webPreview.ts");
+const { TINY } = await import("../src/tiny.ts");
 const { seal } = await import("../src/vault.ts");
 const root = join(import.meta.dirname, "..");
 const saved = (name: string) => readFileSync(join(root, "macos/Fixtures", name));
@@ -20,22 +29,50 @@ globalThis.fetch = async input => { throw new Error(`The demo has no network: ${
 
 // ---- The platform ----
 
-// A session's machine. Every command succeeds and prints nothing.
+// A session's machine. Every command succeeds and prints nothing, except those of a web preview, which run here.
 class Machine {
 	running = false;
+	web?: { fetch(request: Request): Promise<Response> };
 	images = { base: "demo" };
 	start() { this.running = true; }
 	async destroy() { this.running = false; }
 	async setInactivityTimeout() {}
-	async interceptOutboundHttp() {}
+	async interceptOutboundHttp(host: string, handler: any) { if (host === "web.internal") this.web = handler; }
 	async interceptOutboundHttps() {}
 	monitor() { return new Promise(() => {}); }
 	async snapshotContainer() { return { id: "demo" }; }
-	async exec() { return { stdout: new Response("").body, output: async () => ({ exitCode: 0, stdout: Buffer.alloc(0) }) }; }
+	async exec(command: string[], { env, stdin }: { env?: Record<string, string>; stdin?: ReadableStream } = {}) {
+		const real = command.includes(START_BRIDGE) || command.some(text => /^tiny web /.test(text));
+		if (!real) return { stdout: new Response("").body, exitCode: Promise.resolve(0), output: async () => ({ exitCode: 0, stdout: Buffer.alloc(0) }) };
+		if (command[0] === "timeout") command = command.slice(4);
+		const run = spawn(command[0], command.slice(1), { cwd: process.env.DEMO_FOLDER ?? process.cwd(), env: { ...process.env, ...env, HOME: process.env.HOME, PATH: `${tinyFor(this)}:${process.env.PATH}` }, stdio: ["pipe", "pipe", "inherit"] });
+		run.stdin.end(stdin && Buffer.from(await new Response(stdin).arrayBuffer()));
+		const exitCode = new Promise<number>(resolve => run.on("close", code => resolve(code ?? 1)));
+		const stdout = Readable.toWeb(run.stdout) as ReadableStream;
+		return { stdout, exitCode, output: async () => ({ stdout: Buffer.from(await new Response(stdout).arrayBuffer()), exitCode: await exitCode }) };
+	}
+	getTcpPort(port: number) {
+		return { fetch: (input: Request | string) => new Promise<any>((resolve, reject) => {
+			const { url, method, headers, body } = new Request(input, { duplex: "half" } as RequestInit), { host, pathname, search } = new URL(url);
+			const sent = httpRequest({ host: "127.0.0.1", port, path: pathname + search, method, headers: { ...Object.fromEntries(headers), host, ...(headers.has("upgrade") && { connection: "upgrade" }) } });
+			sent.on("error", reject);
+			// The runtime hands a WebSocket on as an object. Here it is the connection itself.
+			sent.on("upgrade", (answer, socket, head) => resolve({ status: 101, webSocket: { socket, head }, headers: headersOf(answer) }));
+			sent.on("response", answer => resolve(new Response([204, 304].includes(answer.statusCode!) ? null : Readable.toWeb(answer) as any, { status: answer.statusCode, headers: headersOf(answer) })));
+			if (body) Readable.fromWeb(body as any).pipe(sent);
+			else sent.end();
+		}) };
+	}
+}
+
+function headersOf({ rawHeaders }: IncomingMessage) {
+	const headers = new Headers();
+	for (let i = 0; i < rawHeaders.length; i += 2) if (!/^(host|connection|transfer-encoding|keep-alive)$/i.test(rawHeaders[i])) headers.append(rawHeaders[i], rawHeaders[i + 1]);
+	return headers;
 }
 
 const waitUntil = (task: Promise<unknown>) => { task.catch(error => console.error(error)); };
-const exports = new Proxy({}, { get: () => () => ({}) });
+const exports = new Proxy({}, { get: (_, name) => (options: object) => name === "WebEgress" ? new WebEgress(options as any, env) : {} });
 
 // A Durable Object for each name, with a clock that rings its alarm.
 function objects(make: (ctx: any) => any) {
@@ -54,7 +91,29 @@ function objects(make: (ctx: any) => any) {
 		live.set(id, entry);
 		return entry.object = make({ id, storage: store, container: new Machine(), exports, waitUntil, blockConcurrencyWhile: (task: () => unknown) => task() });
 	};
-	return { get, getByName: get, idFromString: String, idFromName: String, newUniqueId: () => crypto.randomUUID() };
+	const idFromName = (name: string) => createHash("sha256").update(name).digest("hex");
+	return { get, getByName: (name: string) => get(idFromName(name)), idFromString: String, idFromName, newUniqueId: () => idFromName(crypto.randomUUID()) };
+}
+
+// The real tiny, with this computer as the workspace. What it asks the harness for reaches the session's own gateway.
+const gateway = createServer(async (incoming, response) => {
+	const [, machine, path] = incoming.url!.split("/");
+	const body = incoming.method === "GET" ? undefined : Readable.toWeb(incoming) as ReadableStream;
+	const headers = { "x-tiny-turn": String(incoming.headers["x-tiny-turn"] ?? "") };
+	const answer = await machines[Number(machine)].web!.fetch(new Request(`http://web.internal/${path}`, { method: incoming.method, headers, body, duplex: "half" } as RequestInit));
+	response.writeHead(answer.status, Object.fromEntries(answer.headers)).end(Buffer.from(await answer.arrayBuffer()));
+}).listen(0, "127.0.0.1").unref();
+const machines: Machine[] = [], folders: string[] = [];
+function tinyFor(machine: Machine) {
+	let index = machines.indexOf(machine);
+	if (index < 0) {
+		index = machines.push(machine) - 1;
+		folders[index] = mkdtempSync(join(tmpdir(), "tiny-demo-"));
+		// Also where python3 is not in /usr/bin, or an old one is.
+		const script = TINY.replace(/^#!.*/, "#!/usr/bin/env python3").replace("service + '.internal'", `'127.0.0.1:${(gateway.address() as { port: number }).port}'`);
+		writeFileSync(join(folders[index], "tiny"), script.replace("conn.request(method, path,", `conn.request(method, '/${index}' + path,`), { mode: 0o755 });
+	}
+	return folders[index];
 }
 
 // ---- The agent ----
@@ -75,22 +134,27 @@ class Agent {
 	fork() { return true; }
 	disconnect() { this.connected = undefined; }
 
-	launch({ key }: { key: string }, _choice: unknown, text: string) {
+	launch({ key, session, user }: { key: string; session: string; user: string }, _choice: unknown, text: string) {
 		const run = { log: "", done: false, stopped: false, error: undefined as string | undefined };
 		this.runs.set(key, run);
-		waitUntil(this.play(run, text.trim().split("\n").at(-1)!));
+		waitUntil(this.play(run, text.trim().split("\n").at(-1)!, async command => {
+			if (command === "sleep") return env.SESSION.getByName(session).container.destroy();
+			return (await env.SESSION.getByName(session).workspaceShell(user, key, `tiny ${command} 2>&1`))?.content[0].text;
+		}));
 	}
 
-	private async play(run: { log: string; done: boolean; stopped: boolean; error?: string }, text: string) {
+	private async play(run: { log: string; done: boolean; stopped: boolean; error?: string }, text: string, tiny: (command: string) => Promise<string | void>) {
 		const emit = (event: object) => { run.log += JSON.stringify(event) + "\n"; };
 		const say = (type: string, content: object) => emit({ type, timestamp: new Date().toISOString(), message: { role: type, content: [content] } });
 		const id = `toolu_${crypto.randomUUID()}`, start = Date.now();
 		emit({ type: "system", subtype: "init", session_id: crypto.randomUUID() });
-		say("assistant", { type: "tool_use", id, name: "Bash", input: { command: "ls -la", description: "List the workspace" } });
+		const command = /^tiny (web .+|sleep)$/s.exec(text)?.[1];
+		say("assistant", { type: "tool_use", id, name: "Bash", input: command ? { command: text } : { command: "ls -la", description: "List the workspace" } });
 		await wait(350);
+		const printed = command && await tiny(command);
 		while (text.includes("slow") && !run.stopped) await wait(100);
 		if (!run.stopped) {
-			say("user", { type: "tool_result", tool_use_id: id, content: "README.md\nsrc\ntest" });
+			say("user", { type: "tool_result", tool_use_id: id, content: printed || "README.md\nsrc\ntest" });
 			emit({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "text" } } });
 			const reply = text.includes("long reply") ? long : `This is the demo, so nothing ran. You wrote: ${text}`;
 			for (const word of reply.split(" ")) {
@@ -145,7 +209,7 @@ Object.assign(env, {
 	ACCOUNTS: objects(ctx => new Accounts(ctx, env)), REGISTRY: objects(ctx => new Registry(ctx, env)), SESSION: objects(ctx => new Session(ctx, env)),
 	ARTIFACT: objects(ctx => new Artifact(ctx, env)), SLACK: objects(ctx => new Slack(ctx, env)), SPENDING: objects(ctx => new Spending(ctx, env)),
 	CLAUDE: objects(() => new Agent(true)), GEMINI: objects(() => new Agent(false)), CODEX: objects(() => new Agent(false)),
-	ASSETS: { fetch: async () => file("/index.html")! },
+	ASSETS: { fetch: async ({ url }: Request) => file(new URL(url).pathname.replace(/^\/$/, "/index")) ?? new Response(null, { status: 404 }) },
 });
 const directory = env.ACCOUNTS.getByName("main");
 directory.setOwner("ada@example.com");
@@ -212,8 +276,9 @@ await ada.call("PATCH", "sessions/s-changelog", { shared: true });
 const types: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png" };
 const policy = Object.fromEntries(readFileSync(join(root, "public/_headers"), "utf8").split("\n").filter(line => /^\s+\S+: /.test(line)).map(line => line.trim().split(/: (.*)/)));
 
-// As on Cloudflare, a file in public/ answers before the Worker does.
+// As on Cloudflare, a page has an address without .html too.
 function file(path: string) {
+	if (!extname(path)) path += ".html";
 	const type = types[extname(path)];
 	if (!type || path.includes("..")) return;
 	try { return new Response(readFileSync(join(root, "public", path)), { headers: { ...policy, "content-type": type } }); } catch {}
@@ -223,15 +288,25 @@ const people = [{ ...ada, about: "sessions, projects, schedules and artifacts" }
 	{ ...jin, about: "a new account with an invitation" }, { name: "Nobody", about: "signed out", cookie: "" }];
 const port = Number(process.env.PORT ?? 8787);
 for (const [index, { name, about, cookie }] of people.entries()) {
-	const server = createServer(async (request, response) => {
+	const asked = (request: IncomingMessage) => {
+		const url = new URL(request.url!, `${request.headers["x-forwarded-proto"] ?? "http"}://${request.headers.host}`), app = webName(env, url) !== undefined;
+		const headers = new Headers(Object.entries(request.headers).flatMap(([key, value]) => value === undefined ? [] : [[key, String(value)] as [string, string]]));
+		if (!app) headers.set("cookie", cookie);
+		const body = request.method === "GET" || request.method === "HEAD" ? undefined : Readable.toWeb(request) as ReadableStream;
+		return { url, app, request: new Request(url, { method: request.method, headers, body, duplex: "half" } as RequestInit) };
+	};
+	const server = createServer(async (incoming, response) => {
 		try {
-			const url = new URL(request.url!, `http://${request.headers.host}`);
-			const headers = new Headers(Object.entries(request.headers).flatMap(([key, value]) => value === undefined ? [] : [[key, String(value)] as [string, string]]));
-			headers.set("cookie", cookie);
-			const body = request.method === "GET" || request.method === "HEAD" ? undefined : Readable.toWeb(request) as ReadableStream;
-			const answer = file(url.pathname === "/" ? "/index.html" : url.pathname)
-				?? await worker.fetch(new Request(url, { method: request.method, headers, body, duplex: "half" } as RequestInit), env, { waitUntil } as any);
-			response.writeHead(answer.status, Object.fromEntries(answer.headers));
+			const { url, app, request } = asked(incoming);
+			// To the browser, the page and a web preview are two sites, as when they are deployed. Only browsers know these names.
+			if (url.hostname === "localhost" && incoming.headers["sec-fetch-mode"] === "navigate") {
+				url.hostname = "tiny.localhost";
+				return void response.writeHead(302, { location: url.href }).end();
+			}
+			const answer = await worker.fetch(request, env, { waitUntil } as any);
+			const sent = Object.fromEntries(answer.headers) as Record<string, string | string[]>;
+			if (sent["set-cookie"]) sent["set-cookie"] = answer.headers.getSetCookie();
+			response.writeHead(answer.status, sent);
 			if (!answer.body) return void response.end();
 			const stream = Readable.fromWeb(answer.body as any);
 			response.on("close", () => stream.destroy());
@@ -240,5 +315,18 @@ for (const [index, { name, about, cookie }] of people.entries()) {
 			console.error(error);
 			response.writeHead(500).end();
 		}
-	}).listen(port && port + index, () => console.log(`http://localhost:${(server.address() as { port: number }).port}  ${name}: ${about}`));
+	}).on("upgrade", async (incoming: IncomingMessage, socket: Socket) => {
+		const { app, request } = asked(incoming);
+		const answer: any = app ? await worker.fetch(request, env, { waitUntil } as any) : undefined;
+		if (answer?.status !== 101) return socket.end("HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n");
+		const { socket: other, head } = answer.webSocket as { socket: Socket; head: Buffer };
+		socket.write(`HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\n${[...answer.headers].map(([key, value]) => `${key}: ${value}\r\n`).join("")}\r\n`);
+		if (head.length) socket.write(head);
+		socket.pipe(other).pipe(socket);
+		for (const [one, two] of [[socket, other], [other, socket]]) one.on("error", () => two.destroy()).on("close", () => two.destroy());
+	}).listen(port && port + index, () => {
+		const { port } = server.address() as { port: number };
+		if (!index) env.PREVIEW_DOMAIN = process.env.PREVIEW_DOMAIN ?? `previews.localhost:${port}`;
+		console.log(`http://localhost:${port}  ${name}: ${about}`);
+	});
 }

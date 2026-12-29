@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+	<title>Live web preview</title>
+	<script src="/theme.js"></script>
+	<link rel="stylesheet" href="/style.css">
+	<link rel="stylesheet" href="/web.css">
+	<script type="module" src="/web.js"></script>
+</head>
+<body>
+	<div id="stage">
+		<div id="screen" hidden></div>
+		<div id="message">
+			<span role="status">Connecting…</span>
+			<button type="button" class="btn btn-secondary" hidden>Reconnect</button>
+			<a class="btn btn-secondary" target="_blank" rel="noopener" hidden>Open in a new tab</a>
+		</div>
+	</div>
+	<p id="note" role="status" hidden></p>
+	<div id="controls">
+		<div id="width" class="segmented" role="radiogroup" aria-label="Width">
+			<button type="button" role="radio" value="fit">Fit</button>
+			<button type="button" role="radio" value="phone">Phone</button>
+			<button type="button" role="radio" value="desktop">Desktop</button>
+		</div>
+		<button type="button" class="chip" id="reload">Reload</button>
+	</div>
+</body>
+</html>

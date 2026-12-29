@@ -36,6 +36,8 @@ Only an interactive parent session can request access. Scheduled runs and thread
 
 ## Live previews
 
+This is for iPhone and Mac apps. A web app opens the same way [from the workspace](web-preview.md), without a Mac.
+
 The agent builds an app with `tiny mac run`, then runs `tiny mac preview PATH`. Once there is a picture, a card appears in the conversation (`harness.preview`), and where there is room the app opens beside it. A session shows one app at a time, and only its owner can open it.
 
 - **Any framework works, because each ends in an `.app`.** `PATH` is that bundle, a folder that holds one, or the program a Swift package builds, which gets a bundle of its own so that it has menus and a keyboard. `OPEN` in `src/macPreview.ts` runs on the Mac as an ordinary command. It reads the bundle to tell an iPhone app from a Mac app, and says so when the build is for a real iPhone. How to build stays the agent's work: `tiny mac --help` has the lines for the usual tools.

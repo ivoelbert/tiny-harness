@@ -10,6 +10,7 @@ import { githubToken } from "./checkout";
 import { MAC_LIMIT } from "./mac";
 import { MCP_HOST, parseRoute, redact, summary, toKey } from "./mcp";
 import { parsePreview } from "./preview";
+import { parseStart, parseWeb } from "./webPreview";
 import { connectionRegistry } from "./projects";
 import { modelChoices, plansFor } from "./providers";
 import type { ScheduleInfo } from "./registry";
@@ -53,6 +54,22 @@ export class MacEgress extends WorkerEntrypoint<Env, { user: string; session: st
 			if (command.trim() && !command.includes("\0")) return target.macCommand(user, "run", command, request.body);
 		}
 		return new Response("See tiny mac --help.", { status: url.pathname === "/" ? 200 : 400 });
+	}
+}
+
+export class WebEgress extends WorkerEntrypoint<Env, { user: string; session: string }> {
+	async fetch(request: Request): Promise<Response> {
+		const { user, session } = this.ctx.props;
+		if (!await canWork(this.env, user)) return new Response(null, { status: 403 });
+		const target = this.env.SESSION.get(this.env.SESSION.idFromString(session));
+		const { pathname } = new URL(request.url), key = request.headers.get("x-tiny-turn") ?? "";
+		if (request.method === "GET" && pathname === "/status") return Response.json(await target.webShown(user) ?? {});
+		if (request.method === "POST" && pathname === "/stop") return target.webCommand(user, key);
+		const start = request.method === "POST" && pathname === "/start" ? parseStart(await request.text()) : undefined;
+		if (start) return target.webStarts(user, key, start);
+		const choice = request.method === "POST" && pathname === "/preview" ? parseWeb(await request.text()) : undefined;
+		if (choice) return target.webCommand(user, key, choice);
+		return new Response("See tiny web --help.", { status: 400 });
 	}
 }
 

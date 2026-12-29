@@ -81,7 +81,7 @@ async function follow(session) {
 					// Replay can describe an old Mac, even on reconnect. Only the snapshot and later events count.
 					if (event.type === "harness.mac") {
 						if (caughtUp) setMac(event.state);
-						if (caughtUp && event.state === "stopped") setPreview();
+						if (caughtUp && event.state === "stopped" && session.live?.kind !== "web") setPreview();
 						continue;
 					}
 					if (event.type === "harness.caught_up") {
@@ -89,7 +89,7 @@ async function follow(session) {
 						setMac(event.mac);
 					}
 					if (event.type === "harness.preview_ended") {
-						if (caughtUp) setPreview();
+						if (caughtUp && session.live?.preview === event.preview) setPreview();
 						continue;
 					}
 					show(event, caughtUp);

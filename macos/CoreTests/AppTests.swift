@@ -1688,6 +1688,17 @@ final class AppTests: XCTestCase {
 		XCTAssertNil(session.preview)
 		session.apply(["type": "harness.caught_up", "mac": "ready", "preview": ["preview": "four", "kind": "mac", "name": "Notes"]])
 		XCTAssertEqual(session.preview?.kind, .mac)
+		// A web app runs in the workspace, so the Mac takes only its own app along.
+		session.apply(["type": "harness.preview", "preview": "five", "kind": "web", "name": "Garden"])
+		session.apply(["type": "harness.mac", "state": "stopped"])
+		session.apply(["type": "harness.preview_ended", "preview": "four"])
+		XCTAssertEqual(session.previewBeside?.id, "five")
+		// Nobody asked to see that a workspace is asleep. What is shown next opens again.
+		session.apply(["type": "harness.caught_up", "preview": ["preview": "six", "kind": "web", "name": "Garden", "asleep": true]])
+		XCTAssertEqual(session.preview?.id, "six")
+		XCTAssertNil(session.previewBeside)
+		show("seven")
+		XCTAssertEqual(session.previewBeside?.id, "seven")
 		// Without room it is a sheet, which only the person opens.
 		app.previewsBeside = false
 		XCTAssertNil(session.previewBeside)
@@ -1700,7 +1711,7 @@ final class AppTests: XCTestCase {
 		let api = API(base: URL(string: "https://example.com:8443")!, token: "demo")
 		let viewer = try XCTUnwrap(MacViewer(api: api, session: "s-flaky"))
 		XCTAssertEqual(viewer.url.absoluteString, "https://example.com:8443/mac.html#s-flaky")
-		XCTAssertEqual(MacViewer(api: api, session: "s-flaky", page: "preview")?.url.absoluteString, "https://example.com:8443/preview.html#s-flaky")
+		XCTAssertEqual(MacViewer(api: api, session: "s-flaky", page: "preview.html")?.url.absoluteString, "https://example.com:8443/preview.html#s-flaky")
 		XCTAssertEqual(viewer.cookie.name, "__Host-th-session")
 		XCTAssertEqual(viewer.cookie.domain, "example.com")
 		XCTAssertEqual(viewer.cookie.path, "/")
@@ -1710,6 +1721,14 @@ final class AppTests: XCTestCase {
 		XCTAssertFalse(viewer.allows(URL(string: "http://example.com:8443/")))
 		XCTAssertFalse(viewer.allows(URL(string: "https://example.com/")))
 		XCTAssertFalse(viewer.allows(URL(string: "https://other.example.com:8443/")))
+		// Only a web app goes to other origins, in the page's frame or in its place.
+		let other = URL(string: "https://p1.example.com/")
+		XCTAssertFalse(viewer.allows(other, inFrame: true))
+		let web = try XCTUnwrap(MacViewer(api: api, session: "s-flaky", page: "web-preview", framesApp: true))
+		XCTAssertEqual(web.url.absoluteString, "https://example.com:8443/web-preview#s-flaky")
+		XCTAssertTrue(web.allows(other, inFrame: true))
+		XCTAssertTrue(web.allows(other))
+		XCTAssertFalse(web.allows(URL(string: "file:///etc/hosts")))
 	}
 
 	func testSessionLinkWaitsForLaunchAndSignInAndSupersedesRestore() async {

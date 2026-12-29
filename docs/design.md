@@ -191,7 +191,7 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
   - `people.js` holds who is in a project and who is invited.
   - `tools.js` holds the tools a project installs, and the card of a proposed tool.
   - `plans.js` connects AI providers and shows each plan’s usage.
-  - `live.js` shows a live app beside the conversation, and its card. The view in it is `preview.html`, which the apps load too.
+  - `live.js` shows a live app beside the conversation, and its card. The view in it is `preview.html` for an app on a Mac and `web.html` for a web app, which the apps load too.
   - `mac-app.js` decides whether a Mac can run the app the sidebar suggests.
   - `settings.js` holds Settings and moves between its pages, and `microphones.js` the microphone chosen there.
   - `ui.js` has the small shared pieces.
