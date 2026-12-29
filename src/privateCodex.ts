@@ -1,26 +1,105 @@
 // One stock app-server per private machine owns the ChatGPT login and coordinates refreshes.
 // Only this machine's turn clients can reach it. Project commands run on separate machines.
-const PORT = 47515;
-export const CODEX_ENDPOINT = `ws://127.0.0.1:${PORT}`;
+export const CODEX_SOCKET = "/run/agent/codex.sock";
 export const CODEX_SERVER = ["app-server", "-c", 'web_search="disabled"',
 	...["shell_tool", "view_image", "apps", "plugins", "multi_agent", "multi_agent_v2",
 		"image_generation", "browser_use", "computer_use", "hooks"].flatMap(feature => ["--disable", feature])];
 
-// Launches are serialized by the account's runner. A restored disk never restores a process.
+// Launches are serialized by the account's runner. A restored disk can hold the socket's file but
+// never its process, so only a connection shows that the server is up.
+// A machine that was awake during the move to this socket still has a server on the old port. Stop it
+// once its last turn ends, so that one process renews the login. The brackets keep this script from matching itself.
 export const START_CODEX = `
-listening() { (true > /dev/tcp/127.0.0.1/${PORT}) 2>/dev/null; }
+pgrep -f '[4]7515 gpt-' >/dev/null || pkill -f 'listen ws://127.0.0.1:[4]7515'
+listening() { node -e 'require("net").connect(process.argv[1]).on("connect", () => process.exit(0)).on("error", () => process.exit(1))' ${CODEX_SOCKET}; }
 if ! listening; then
-  setsid codex "$@" --listen ${CODEX_ENDPOINT} </dev/null >/dev/null 2>&1 &
+  setsid codex "$@" --listen unix://${CODEX_SOCKET} </dev/null >/dev/null 2>&1 &
   for _ in $(seq 200); do listening && exit 0; sleep 0.1; done
   exit 1
 fi`;
 
+// The server speaks WebSocket over its Unix socket, which Node's own WebSocket can't open. This is the
+// part of that class the clients below use. It travels with them, so homes restored from older images have it.
+export const CODEX_CLIENT = String.raw`
+import { randomBytes } from "node:crypto";
+import { request } from "node:http";
+class Socket {
+  static OPEN = 1;
+  readyState = 0;
+  constructor(socketPath) {
+    this.request = request({ socketPath, headers: { Connection: "Upgrade", Upgrade: "websocket",
+      "Sec-WebSocket-Version": 13, "Sec-WebSocket-Key": randomBytes(16).toString("base64") } });
+    this.request.on("error", () => this.ended()).on("response", () => this.close());
+    this.request.on("upgrade", (_, stream, head) => {
+      this.stream = stream;
+      this.readyState = 1;
+      let buffer = head, parts = [];
+      const read = () => {
+        while (this.readyState === 1 && buffer.length > 1) {
+          let size = buffer[1] & 127, start = 2;
+          if (size > 125) {
+            start = size === 126 ? 4 : 10;
+            if (buffer.length < start) return;
+            size = size === 126 ? buffer.readUInt16BE(2) : Number(buffer.readBigUInt64BE(2));
+          }
+          if (buffer.length < start + size) return;
+          const [first] = buffer, data = buffer.subarray(start, start + size);
+          buffer = buffer.subarray(start + size);
+          const type = first & 15;
+          if (type === 8) this.close();
+          else if (type === 9) this.frame(10, data);
+          else if (type < 3) {
+            parts.push(data);
+            if (first < 128) continue;
+            const message = Buffer.concat(parts).toString();
+            parts = [];
+            this.onmessage?.({ data: message });
+          }
+        }
+      };
+      stream.on("data", chunk => { buffer = Buffer.concat([buffer, chunk]); read(); });
+      stream.on("error", () => {}).on("close", () => this.ended());
+      this.onopen?.();
+      read();
+    });
+    this.request.end();
+  }
+  frame(type, data) {
+    const long = data.length > 65535, head = Buffer.alloc(long ? 14 : data.length > 125 ? 8 : 6);
+    head[0] = 128 | type;
+    head[1] = 128 | (long ? 127 : data.length > 125 ? 126 : data.length);
+    if (long) head.writeBigUInt64BE(BigInt(data.length), 2);
+    else if (data.length > 125) head.writeUInt16BE(data.length, 2);
+    const mask = randomBytes(4);
+    mask.copy(head, head.length - 4);
+    this.stream.write(Buffer.concat([head, data.map((byte, i) => byte ^ mask[i & 3])]));
+  }
+  send(text) {
+    if (this.readyState === 1) this.frame(1, Buffer.from(text));
+  }
+  close() {
+    if (this.readyState > 1) return;
+    if (this.stream) {
+      this.frame(8, Buffer.alloc(0));
+      this.stream.end();
+      this.stream.unref();
+    } else this.request.destroy();
+    this.readyState = 2;
+  }
+  ended() {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.onclose?.();
+  }
+}
+`;
+
 // Only the verification code leaves the private machine. Keep the CLI login ID,
 // errors, notifications and credentials here, away from turn output and logs.
-export const CODEX_DEVICE = String.raw`
+export const CODEX_DEVICE = CODEX_CLIENT + String.raw`
 import { renameSync, writeFileSync } from "node:fs";
 const [endpoint, path] = process.argv.slice(1);
-const socket = new WebSocket(endpoint);
+const socket = new Socket(endpoint);
 const send = (method, params) => socket.send(JSON.stringify({ id: method, method, params }));
 let login, done = false;
 function publish(value) {
@@ -33,7 +112,7 @@ function finish(success) {
   publish(success ? "approved" : "failed");
   socket.close();
 }
-socket.onclose = socket.onerror = () => finish(false);
+socket.onclose = () => finish(false);
 socket.onopen = () => send("initialize", { clientInfo: { name: "tiny_harness", version: "1" } });
 socket.onmessage = ({ data }) => {
   if (done) return;
@@ -67,12 +146,12 @@ exit 1`;
 
 // Send this client with the turn, including to homes restored from older images. Never forward
 // raw notifications: the server can announce other conversations on the same account.
-export const CODEX_TURN = String.raw`
+export const CODEX_TURN = CODEX_CLIENT + String.raw`
 import { readFileSync, readdirSync, watch } from "node:fs";
 
 const [endpoint, model, effort, url, conversation] = process.argv.slice(1);
 const { prompt, text, images, dir, title } = JSON.parse(readFileSync(0, "utf8"));
-const socket = new WebSocket(endpoint);
+const socket = new Socket(endpoint);
 const send = (method, params) => socket.send(JSON.stringify({ id: method, method, params }));
 const emit = event => console.log(JSON.stringify(event));
 const windows = {};
@@ -87,7 +166,7 @@ function input(text, images = []) {
 }
 
 function steer() {
-  if (pending || completed || stopping || socket.readyState !== WebSocket.OPEN) return;
+  if (pending || completed || stopping || socket.readyState !== Socket.OPEN) return;
   const name = readdirSync(dir).filter(name => name.startsWith("steer-")).sort()[delivered];
   if (!name) return;
   pending = JSON.parse(readFileSync(dir + "/" + name, "utf8"));

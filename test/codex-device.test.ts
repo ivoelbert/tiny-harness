@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CODEX_DEVICE } from "../src/privateCodex.ts";
+import { CODEX_CLIENT, CODEX_DEVICE } from "../src/privateCodex.ts";
 
 test("the private Codex client accepts only its device completion and emits no CLI diagnostics", t => {
 	const dir = mkdtempSync(join(tmpdir(), "codex-device-"));
@@ -15,7 +15,7 @@ test("the private Codex client accepts only its device completion and emits no C
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 const mode = process.argv[3];
-globalThis.WebSocket = class {
+globalThis.Socket = class {
   constructor() { queueMicrotask(() => this.onopen()); }
   close() { this.onclose(); }
   send(line) {
@@ -35,7 +35,7 @@ globalThis.WebSocket = class {
     complete("private", mode === "success");
   }
 };
-${CODEX_DEVICE}`, "endpoint", file, mode], { timeout: 3000, encoding: "utf8" });
+${CODEX_DEVICE.replace(CODEX_CLIENT, "")}`, "endpoint", file, mode], { timeout: 3000, encoding: "utf8" });
 		assert.equal(output, "");
 		return readFileSync(file, "utf8");
 	};
