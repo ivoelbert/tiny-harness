@@ -57,7 +57,7 @@ The Mac and iPhone apps share views in `macos/`. See `macos/AGENTS.md` for the n
 
 - Commit on a feature branch, push it, open a PR to `main`, read the diff once and merge right away with `gh pr merge --squash --match-head-commit "$(git rev-parse HEAD)"`. Nothing runs on the PR and nobody has to approve it. It is there as the record of the change and the way to undo it. Never push to `main`.
 - GitHub releases every affected surface on merge. A web release first checks for a few seconds that the code compiles, starts and keeps stored data. The full tests run once it is live, and if they fail GitHub puts the previous version back and opens a revert PR. Mac and iPhone releases can't be rolled back, only followed by a new build. See `docs/releases.md`.
-- After merging, start one job that waits for the run on the squash commit, and end your turn. Say “merged” while a release is pending and “live” only for a successful release job. Docs and test-only changes need no release.
+- After merging, start one job that waits for the run on the squash commit, and end your turn. Say “merged” while a release is pending and “live” only for a successful release job. Tiny also posts each release and each problem to #topic-tiny. Docs and test-only changes need no release.
 - If the run fails because of your change, merge a fix if it takes minutes, and close the revert PR. Otherwise merge the revert. Don't leave `main` broken: the next release ships everything on it.
 - Never run `wrangler deploy` or upload a build from a session to ship a PR.
 - Worker secrets are separate from code and safe to change from any checkout: `npm run sign-in`, `npm run oauth-app`, `npx wrangler secret put`.
