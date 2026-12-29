@@ -151,7 +151,7 @@ A row answers two questions, one at each end. The start says whether it is worth
 Every session is listed in its project, in the order they started, whoever started it. A row never moves because someone replied to it or kept it.
 
 - **A grey mark at the end of the row names the origin**: a calendar for a schedule's run, Slack's own mark for a Slack thread. The person's sessions have none, because theirs is the usual case. The mark is grey, since an origin is neither the person, the agent at work, nor something that acts.
-- **Who can see it is last.** People mark one's own session that is shared with the project, and nothing marks a private one.
+- **Who can see it is last.** People mark one's own session that is shared with the project, and nothing marks a private one. No place is kept for a missing mark, so the last mark a row has is always at its end.
 - **A coworker's session ends in their initial**, which also says it is shared, in a small grey circle (`.person-mark`, `PersonMark`). It is grey because blue is the person reading. Their shared sessions stand among one's own, in the same order. In a conversation, someone else's message is grey too, with their name under it.
 - **A run also shows when it started**, because the runs of one schedule share a name: the time today, the date before that.
 - **What goes by itself says so** in the row's tooltip and over the composer, beside Keep session.

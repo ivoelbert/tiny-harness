@@ -20,7 +20,7 @@ struct SessionName: View {
 }
 
 // Their own sessions that the project can see end in people, and a coworker's in who that is. A thread is under the
-// session that has the mark. Beside other marks an empty place keeps them in one column.
+// session that has the mark. A private session keeps no place for it, so its last mark ends the row.
 struct AudienceMark: View {
 	@Environment(AppModel.self) private var app
 	let row: SessionRow
@@ -30,11 +30,9 @@ struct AudienceMark: View {
 		if row.parentId == nil {
 			if row.owner != nil {
 				PersonMark(person: row.owner, size: size)
-			} else if let project = app.projects.first(where: { $0.id == row.projectId }), project.takesShares {
-				if row.shared {
-					Image(systemName: "person.2").font(.caption).foregroundStyle(.secondary).frame(width: size)
-						.help("Shared with \(project.name)").accessibilityLabel("Shared with \(project.name)")
-				} else if row.origin != nil || row.muted { Color.clear.frame(width: size, height: 1) }
+			} else if let project = app.projects.first(where: { $0.id == row.projectId }), project.takesShares, row.shared {
+				Image(systemName: "person.2").font(.caption).foregroundStyle(.secondary).frame(width: size)
+					.help("Shared with \(project.name)").accessibilityLabel("Shared with \(project.name)")
 			}
 		}
 	}
