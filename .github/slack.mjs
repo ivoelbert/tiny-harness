@@ -56,7 +56,7 @@ export function report({ run, jobs, shipping, commit, revert }) {
 	if (run.status === "completed" && !jobs.length) problem("start", "Release didn’t start", "Nothing shipped.");
 
 	const next = [coming.length && `${list(coming)} to follow`, later.length && `${list(later)} with the next release`].filter(Boolean).join(", ");
-	const news = live.length ? [post("🚀", `Deployed to ${list(live)}`, ...(next ? [`_${next[0].toUpperCase()}${next.slice(1)}_`] : []))]
+	const news = live.length ? [post("🚀", `Deployed to ${list(live)}`, ...(next ? [`_${next.replace(/^web/, "Web")}_`] : []))]
 		: later.length && !coming.length ? [post("🚀", `Deploying to ${list(later)} with the next release`)] : [];
 	return [...news.map(text => ({ id: String(run.id), text })), ...problems];
 }
