@@ -1,3 +1,5 @@
+# Ships main to Cloudflare, tests it there, and puts the last good commit back if the tests fail. All of it is one job in
+# one queue, so the commit that is live when a deploy starts has always passed.
 name: Deploy
 
 on:
@@ -10,6 +12,11 @@ on:
       CLOUDFLARE_API_TOKEN:
         required: true
   workflow_dispatch:
+    inputs:
+      rehearse:
+        description: Pretend the tests failed, to watch the rollback and the revert PR
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,6 +34,9 @@ jobs:
     runs-on: ubuntu-latest
     # Pushing every image took over 15 minutes on a day the registry was slow.
     timeout-minutes: 40
+    outputs:
+      failed: ${{ steps.failed.outputs.failed }}
+      live: ${{ steps.deploy.outputs.live }}
     steps:
       # The whole history, to compare this commit with the one that is live.
       - uses: actions/checkout@v6
@@ -38,12 +48,20 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
+      # All that stands between a merge and production. Keep it to seconds: everything else runs after the deploy.
+      - name: Check that it compiles, starts and keeps stored data
+        if: ${{ !inputs.verify_only }}
+        run: |
+          npm run check & check=$!
+          npm run gate
+          wait $check
       # The version's message names the commit, so `wrangler deployments list` shows what is live.
       # Building and rolling out the container images takes minutes; the Worker alone takes seconds.
       # Rebuild only when an image input changed or the live commit is unknown.
       # Secret changes make deployments of their own and change no image, so they are skipped, also when the new
       # secret was uploaded first and deployed later under a message of its own.
-      - name: ${{ inputs.verify_only && 'Check Cloudflare access' || 'Deploy' }}
+      - id: deploy
+        name: ${{ inputs.verify_only && 'Check Cloudflare access' || 'Deploy' }}
         run: |
           : "${CLOUDFLARE_API_TOKEN:?Missing production environment secret CLOUDFLARE_API_TOKEN}"
           set -o pipefail
@@ -69,7 +87,59 @@ jobs:
             echo "The container images may have changed since ${live:-an unknown commit}, so they are rebuilt."
           fi
           npx wrangler deploy --message "$GITHUB_SHA" "${rollout[@]}"
+          { echo "deployed=true"; echo "live=$live"; echo "rollout=${rollout[*]}"; } >> "$GITHUB_OUTPUT"
         env:
           VERIFY_ONLY: ${{ inputs.verify_only }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 044370c7cf0a904fdd78e219cb09df54
+      - name: Test
+        if: steps.deploy.outputs.deployed == 'true'
+        timeout-minutes: 3
+        run: npm test
+      - name: Check the live site
+        if: steps.deploy.outputs.deployed == 'true'
+        run: .github/live.sh
+      - name: Rehearse a failure
+        if: inputs.rehearse && steps.deploy.outputs.deployed == 'true'
+        run: exit 1
+      - id: failed
+        if: failure() && steps.deploy.outputs.deployed == 'true'
+        run: echo "failed=true" >> "$GITHUB_OUTPUT"
+      # Deploys the old commit again instead of using `wrangler rollback`, which would also bring back the secrets of
+      # that day and hide from the next deploy which commit is live.
+      - name: Roll back
+        if: failure() && steps.failed.outputs.failed == 'true'
+        run: |
+          if [[ ! $LIVE =~ ^[0-9a-f]{40}$ || $LIVE == "$GITHUB_SHA" ]]; then
+            echo "::error::No earlier commit to go back to: '$LIVE' was live. Production still runs $GITHUB_SHA."
+            exit 1
+          fi
+          cp .github/live.sh "$RUNNER_TEMP/live.sh"
+          git checkout --quiet --detach "$LIVE"
+          npm ci
+          npx wrangler deploy --message "$LIVE" $ROLLOUT
+          "$RUNNER_TEMP/live.sh"
+          echo "::warning::Rolled back to $LIVE."
+        env:
+          LIVE: ${{ steps.deploy.outputs.live }}
+          ROLLOUT: ${{ steps.deploy.outputs.rollout }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 044370c7cf0a904fdd78e219cb09df54
+
+  # Without the Cloudflare token, because this job may write to the repository.
+  revert:
+    needs: deploy
+    if: failure() && needs.deploy.outputs.failed == 'true'
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - run: .github/revert.sh
+        env:
+          LIVE: ${{ needs.deploy.outputs.live }}
+          GH_TOKEN: ${{ github.token }}

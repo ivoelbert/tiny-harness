@@ -344,6 +344,12 @@ function family(account = "owner") {
 	return { env, get, root, machine, events, registry, finish, api, store, claude, home, routes, privateStore, registryStore: ctx.storage, rootStore: store(), restart(id = root) { sessions.delete(id); return get(id); } };
 }
 
+// Reading and what comes after it are told apart by the millisecond, so let one pass.
+async function tick() {
+	const now = Date.now();
+	while (Date.now() === now) await new Promise(r => setTimeout(r, 1));
+}
+
 // The Mac's answer when it's asked about a command: its state or exit code on the first line, then its output.
 const isMacWait = data => data.command?.command[2].includes("echo missing");
 const macAnswer = (state, stdout = "", stderr = "") => Response.json({ stdout: btoa(`${state}\n${stdout}`), stderr: btoa(stderr) });
@@ -6978,7 +6984,7 @@ test("work turns unread for whoever asked for it, and what an agent asked of a t
 	for (const name of ["One", "Two"]) late.push((await (await api(root, "", { name, prompt: "Go" })).json()).id);
 	await finish(root, result("They go on alone"));
 	registry.mark(root, { unread: false });
-	await new Promise(r => setTimeout(r, 2));
+	await tick();
 	await finish(late[0], result("One"));
 	assert.deepEqual(dots(registry), []);
 	await finish(late[1], result("Two"));
@@ -7001,6 +7007,7 @@ test("a muted session stays quiet and nothing missed returns, and muting a run c
 	assert.deepEqual([row(root).muted, row(root).unread], [true, undefined]);
 	registry.mark(root, { muted: false });
 	assert.deepEqual([row(root).muted, row(root).unread], [undefined, undefined]);
+	await tick();
 	await ask(root);
 	assert.equal(row(root).unread, true);
 
@@ -7024,6 +7031,7 @@ test("people in a project each have their own unread and muted sessions, and onl
 	const id = await start();
 	const mine = async () => (await body(ana("sessions?runs=1")))[0], theirs = async () => (await body(ben("sessions?shared=1")))[0];
 	const say = async as => {
+		await tick();
 		assert.equal((await as(`sessions/${id}/messages`, { text: "Go", model: "opus", effort: "high" })).status, 202);
 		await one.finish(id, result("Done"));
 	};
@@ -7045,7 +7053,7 @@ test("people write to each other in a shared session without starting the agent,
 	await join();
 	const id = await start();
 	const uuid = () => crypto.randomUUID();
-	const chat = (as, to, text, more = {}) => as(`sessions/${id}/messages`, { text, mentions: to, chat: true, followupId: uuid(), ...more });
+	const chat = async (as, to, text, more = {}) => (await tick(), as)(`sessions/${id}/messages`, { text, mentions: to, chat: true, followupId: uuid(), ...more });
 	const mine = async () => (await body(ana("sessions")))[0], theirs = async () => (await body(ben("sessions?shared=1")))[0];
 	const launches = () => one.machine(id)?.cli.launches ?? [];
 
@@ -7070,8 +7078,7 @@ test("people write to each other in a shared session without starting the agent,
 
 	// A mention gets through a mute, which finished work does not.
 	await ana(`sessions/${id}/mark`, { muted: true }, "PUT");
-	// Reading and what comes after it are told apart by the millisecond.
-	await new Promise(r => setTimeout(r, 2));
+	await tick();
 	await chat(ben, [a], "Yes, but drop the old table");
 	assert.deepEqual([(await mine()).unread, (await mine()).mention.by, (await mine()).muted], [true, "Ben", true]);
 	assert.equal(launches().length, 0);
@@ -7131,7 +7138,7 @@ test("Tiny's answer tells whom it names, and in a private session they hear of i
 	await ben(`sessions/${id}/mark`, { unread: false }, "PUT");
 
 	// The owner can be told too, and a turn that fails tells nobody.
-	await new Promise(r => setTimeout(r, 2));
+	await tick();
 	await send(ben, id, "Ask Ana");
 	await one.finish(id, result("@Ana which one?"));
 	assert.deepEqual(told(id), [{ id: a, name: "Ana" }]);
@@ -7233,7 +7240,7 @@ test("a message can name someone who was invited, and it is unread for them once
 	assert.equal((await body(ben("sessions?shared=1"))).length, 1, "a private session stays out of reach");
 
 	// An app that still shows the invitation reaches the person, by either ID and only once.
-	await new Promise(r => setTimeout(r, 2));
+	await tick();
 	assert.equal((await chat(ana, [waiting.id, b], "One more thing")).status, 202);
 	assert.deepEqual(to(), [{ id: b, name: "Ben" }]);
 	assert.equal((await theirs()).unread, true);

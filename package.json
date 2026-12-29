@@ -6,6 +6,7 @@
 		"prepare": "esbuild node_modules/@novnc/novnc/core/rfb.js --bundle --format=esm --minify --outfile=public/novnc.js --banner:js='/*! noVNC, MPL 2.0. Source and licenses: https://www.npmjs.com/package/@novnc/novnc/v/1.7.0 */'",
 		"types": "wrangler types",
 		"check": "wrangler types && tsc --noEmit",
+		"gate": "node --test --test-name-pattern='web demo|upgrad|legacy|migrat|old disk|delet' test/",
 		"test": "node --test test/",
 		"demo": "node scripts/demo.ts",
 		"test:codex": "npm exec --yes --package=@openai/codex@0.178.0 -- node --test scripts/check-codex.mjs",

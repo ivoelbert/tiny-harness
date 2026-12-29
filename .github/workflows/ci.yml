@@ -40,7 +40,8 @@ jobs:
 
   web:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.checkWeb == 'true'
+    # A deploy runs these tests itself.
+    if: needs.changes.outputs.checkWeb == 'true' && (github.event_name == 'pull_request' || needs.changes.outputs.web != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -57,7 +58,7 @@ jobs:
 
   core:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.checkCore == 'true'
+    if: needs.changes.outputs.checkCore == 'true'
     runs-on: macos-26
     timeout-minutes: 10
     steps:
@@ -107,10 +108,29 @@ jobs:
             if (!expected || job.result !== expected) throw new Error(`${name}: ${job.result}, expected ${expected}`);
           }
 
+  revert-core:
+    needs: core
+    if: failure() && github.event_name == 'push' && needs.core.result == 'failure'
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - run: .github/revert.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   # Each caller must name the environment secrets that its reusable workflow reads.
   deploy:
     needs: changes
     if: github.event_name == 'push' && (needs.changes.outputs.web == 'true' || needs.changes.outputs.verifyCloudflare == 'true')
+    permissions:
+      contents: write
+      pull-requests: write
     uses: ./.github/workflows/deploy.yml
     with:
       verify_only: ${{ needs.changes.outputs.web != 'true' }}
