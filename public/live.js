@@ -1,12 +1,13 @@
-// The live preview: an app on the session's cloud Mac, beside the conversation. preview.html draws and drives it, here
-// and in both apps. This is the room it stands in, its button in the bar, and its card in the conversation.
+// The live preview: an app on the session's cloud Mac, or a web app in its workspace, beside the conversation.
+// preview.html draws and drives the first and web.html holds the second, here and in both apps. This is the room it
+// stands in, its button in the bar, and its card in the conversation.
 import { $, el, icon } from "./ui.js";
 import { state, hostOf } from "./state.js";
 
 const pane = $("preview-pane"), chip = $("open-preview");
 // Narrower than this there is no room beside the conversation, so the preview covers it, and only when asked.
 const roomy = matchMedia("(min-width: 1101px)");
-const KINDS = { phone: ["phone", "iPhone preview"], mac: ["window", "Mac app preview"] };
+const KINDS = { phone: ["phone", "iPhone preview"], mac: ["window", "Mac app preview"], web: ["globe", "Web app preview"] };
 let shown;
 
 // What the session shows now, or nothing. A preview opens by itself where there is room, until the person closes one.
@@ -16,7 +17,8 @@ export function setPreview(info) {
 	const fresh = info && info.preview !== session.live?.preview;
 	session.live = info && { preview: info.preview, kind: info.kind, name: info.name };
 	if (fresh && shown) close();
-	if (fresh && roomy.matches && !session.liveClosed) open();
+	// Nobody asked to see that a workspace is asleep.
+	if (fresh && roomy.matches && !session.liveClosed && !info.asleep) open();
 	paint();
 }
 
@@ -32,7 +34,7 @@ function open() {
 	shown = live.preview;
 	const frame = el("iframe");
 	frame.title = "Live preview";
-	frame.src = `/preview.html#${id}`;
+	frame.src = live.kind === "web" ? `/web-preview#${id}` : `/preview.html#${id}`;
 	$("preview-name").textContent = live.name;
 	pane.dataset.kind = live.kind;
 	pane.append(frame);
@@ -61,6 +63,7 @@ function paint() {
 	const { live, liveCards } = state.current;
 	chip.hidden = !live;
 	chip.setAttribute("aria-pressed", String(!!shown));
+	chip.dataset.kind = live?.kind ?? "";
 	if (live) chip.querySelector("use").setAttribute("href", `#i-${KINDS[live.kind][0]}`);
 	liveCards?.forEach(paintCard);
 }

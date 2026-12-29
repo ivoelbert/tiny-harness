@@ -9,8 +9,11 @@
 	// People sign in with Google or GitHub, once `npm run sign-in <provider>` has stored the deployment's app.
 	// The account directory stores the owner and all individual invitations.
 	"secrets": { "required": ["MCP_KEY"] },
-	// The page. Requests that match no file reach the Worker, which serves the page for a session's address, /s/<id>.
-	"assets": { "directory": "./public", "binding": "ASSETS" },
+	// A domain for live web previews and nothing else, such as example-previews.com (docs/web-preview.md). Its wildcard
+	// route is made once in the dashboard. While this is empty, there are no web previews.
+	"vars": { "PREVIEW_DOMAIN": "" },
+	// The page. The Worker comes first and hands out the files itself, so that none answers on the preview domain.
+	"assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
 	// Every 30 minutes the Worker deletes container snapshots that no session needs, if `npm run snapshot-cleanup` gave it a token.
 	"triggers": { "crons": ["*/30 * * * *"] },
 	"containers": [

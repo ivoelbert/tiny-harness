@@ -43,12 +43,13 @@ import {
 } from "./signin";
 import { cleanUp, cleanupConfig } from "./snapshots";
 import { TITLE_LENGTH, nameFor } from "./title";
+import { moved, sessionOfName, WEB_VIEW, webPath, webName, webRequest, webView } from "./webPreview";
 
 export { Spending } from "./spending";
 export { Accounts } from "./accounts";
 export { Artifact } from "./artifacts";
 export { GitEgress } from "./checkout";
-export { ArtifactsEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress } from "./egress";
+export { ArtifactsEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress, WebEgress } from "./egress";
 export { Claude, Codex, Gemini, WorkspaceEgress } from "./runner";
 export { Registry } from "./registry";
 export { Session } from "./session";
@@ -431,6 +432,17 @@ async function sharedSession(request: Request, env: Env, ctx: ExecutionContext, 
 	return json({ error: `Only ${owner.name} can do that. Fork the session to work on your own copy.` }, 403);
 }
 
+// An app in a tab of its own asks here who has it open, and only its owner goes back to it.
+async function webReturn(request: Request, env: Env, url: URL, app: string) {
+	const user = await signedInUser(request, env).catch(() => null);
+	if (user === null) return accessUnavailable();
+	if (!user) return redirect("/signin?next=" + encodeURIComponent(url.pathname + url.search));
+	const id = sessionOfName(app);
+	let link;
+	try { link = id && await env.SESSION.get(env.SESSION.idFromString(id)).webReturn(user, url.origin, app, webPath(url.searchParams)); } catch {}
+	return link ? moved(link) : new Response("This preview has ended. Open the app from its session.\n", { status: 404, headers: { "cache-control": "no-store" } });
+}
+
 // Spend refusals from private runner setup and forks can cross a Durable Object boundary.
 async function paid(action: () => Promise<Response>) {
 	try {
@@ -450,6 +462,9 @@ export default {
 
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const url = new URL(request.url);
+		// First of all, before any page, file or route of the harness: a name on the preview domain is a session's app.
+		const app = webName(env, url);
+		if (app !== undefined) return webRequest(request, env, url, app);
 		const [root, collection, id, action, extra] = url.pathname.split("/").filter(Boolean);
 		// Apple verifies the apps before handing them session links. Leave sign-in and every other path on the web.
 		if (url.pathname === "/.well-known/apple-app-site-association" && (request.method === "GET" || request.method === "HEAD")) {
@@ -482,7 +497,14 @@ export default {
 		if (page && (request.method === "GET" || request.method === "HEAD")) {
 			return env.ASSETS.fetch(new Request(new URL("/", url), request));
 		}
-		if (root !== "api") return new Response("Not found\n", { status: 404 });
+		// The page around a web preview. It holds nothing of anyone's: what it shows it asks for below, signed in.
+		if (url.pathname === WEB_VIEW && request.method === "GET") return webView(env, url);
+		if (root === "web-preview" && collection && !id && request.method === "GET") return webReturn(request, env, url, collection);
+		if (root !== "api") {
+			// The files of the page. They come last here because wrangler.jsonc has every request pass this Worker.
+			const file = request.method === "GET" || request.method === "HEAD" ? await env.ASSETS.fetch(request as Request<unknown, any>) : undefined;
+			return file && file.status !== 404 ? file : new Response("Not found\n", { status: 404 });
+		}
 		const native = slackNative(url);
 		if (native) return native;
 		const user = await signedInUser(request, env).catch(() => null);
@@ -907,6 +929,13 @@ export default {
 			const headers = new Headers({ "X-Account": user });
 			if (socket) headers.set("Upgrade", "websocket");
 			return session.fetch(new Request(`https://session/mac/${extra}`, { headers }));
+		}
+
+		// How the session's web app is, and what its view needs to show it.
+		if (action === "web" && method === "POST" && !extra) {
+			const { opening, used } = await request.json<Record<string, unknown>>().catch(() => null) ?? {};
+			const status = await session.webStatus(user, url.origin, { opening: opening === true, used: used === true });
+			return status ? json(status) : json({ error: "No app is shown." }, 409);
 		}
 
 		if (action === "fork" && method === "POST") {

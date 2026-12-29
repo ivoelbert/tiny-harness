@@ -12,14 +12,15 @@ import { LineReader, shellCall, shellResult, turnOutput, type Line } from "./eve
 import { Media, references, turnBytes } from "./media";
 import { MCP_HOST } from "./mcp";
 import { parsePreview, Relay, type Preview, type PreviewInfo } from "./preview";
+import { ALONE_MS, BRIDGE, CHECK_PORT, framed, fromApp, moved, newWebName, OPEN_MS, OPEN_PATH, PIPE_PORT, portOf, preparePage, READY_PATH, START_BRIDGE, stranger, toApp, USED_MS, WEB_HOST, WEB_VIEW, webBlocked, webClosed, webDomain, webDoor, webDown, webEnter, webKey, webLink, webMissed, webPath, webTurn, type Web, type WebChoice, type WebStart } from "./webPreview";
 import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MAC_RUN_MINUTES, MacEnded, MacError, MacRefused, macToken, Namespace, type Mac } from "./mac";
 import { INSTALL_TINY } from "./tiny";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR, within } from "./process";
 import { builderKey, builderName, MACHINES, type Project, type Setup } from "./projects";
 import { namedIn, peopleIn } from "../public/mentions.js";
-import { chatPrompt, crowdPrompt, MAC_PROMPT, MAC_REQUEST_PROMPT, memberPrompt, mentionPrompt, readerPrompt, slackPrompt } from "./prompt";
+import { chatPrompt, crowdPrompt, MAC_PROMPT, MAC_REQUEST_PROMPT, memberPrompt, mentionPrompt, previewPrompt, readerPrompt, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
-import { accessOf, canWork } from "./signin";
+import { accessOf, canWork, sameText } from "./signin";
 import { savedDisk, type SavedDisk } from "./snapshots";
 import { checkRunning, checkSpending, spendingRefusal } from "./spending";
 import type { Outcome } from "./registry";
@@ -81,6 +82,8 @@ type Turn = {
 	attachmentBytes?: number; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true;
 	runnerKey?: string; conversation?: string; runnerDone?: { error?: string; forkable?: boolean };
 	secrets?: { scope: string; versions: SecretInfo[] };
+	// Only the commands the agent runs in this turn hold it. It says that a web preview is the agent's doing.
+	commandKey?: string;
 	// How much of the log each follow-up told the agent, for what people wrote to each other meanwhile. It counts for
 	// later turns once the agent has read that follow-up.
 	told?: Record<string, number>;
@@ -92,7 +95,10 @@ type TemporarySecrets = { records: StoredSecret[]; pendingUntil?: number };
 type MacLease = { tag: string; instanceId?: string; uncertainUntil?: number; ready?: Mac; used: number; stopping?: boolean; run?: { id: string; until: number; ended?: boolean }; preview?: Preview };
 type MacRequest = { request: string; projectId: string; projectName: string; turn: number };
 
-const previewInfo = ({ preview, kind, name }: Preview): PreviewInfo => ({ preview, kind, name });
+// What a command gets: the values, and their names, by which tiny keeps them out of what it saves.
+const withNames = (secrets: Record<string, string>) => ({ ...secrets, ...(Object.keys(secrets).length && { TINY_INTERNAL_SECRET_NAMES: Object.keys(secrets).join(",") }) });
+
+const previewInfo = ({ preview, kind, name }: PreviewInfo): PreviewInfo => ({ preview, kind, name });
 
 const TURN_TICK_MS = 15_000;
 // A container with no turn running is saved and stopped after this long.
@@ -152,6 +158,9 @@ export class Session extends DurableObject<Env> {
 	private readonly desktops = new Desktops();
 	private readonly relay = new Relay(message => this.previewSaid(message));
 	private readonly previewWaits = new Set<() => void>();
+	// The web app the session shows. It runs in the container and needs no Mac.
+	private web?: Web;
+	private bridging?: Promise<boolean>;
 	private macStops = 0;
 	private macBusy = false;
 	private queue: Promise<unknown> = Promise.resolve();
@@ -167,6 +176,7 @@ export class Session extends DurableObject<Env> {
 		this.media = new Media(this.sql);
 		this.kv = ctx.storage.kv;
 		this.mac = this.kv.get<MacLease>("mac");
+		this.web = this.kv.get<Web>("web");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, json TEXT NOT NULL)");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, message TEXT NOT NULL)");
 		this.sql.exec("CREATE TABLE IF NOT EXISTS forks (turn INTEGER PRIMARY KEY, seq INTEGER NOT NULL, disk TEXT NOT NULL, until INTEGER NOT NULL)");
@@ -397,6 +407,7 @@ export class Session extends DurableObject<Env> {
 		this.kv.delete("secretCards");
 		const turn: Turn = { id, n, offset: 0, stopping: false, agent: message.agent };
 		if (this.owner()) turn.runnerKey = crypto.randomUUID(); // The offline Codex fixture runs locally.
+		turn.commandKey = crypto.randomUUID();
 		this.turn = turn;
 		this.noteAsker(message);
 		this.kv.put("turn", turn);
@@ -444,7 +455,8 @@ export class Session extends DurableObject<Env> {
 		try {
 			if (turn.stopping) return { accepted: true, turn: n };
 			// Only pin metadata. The CLI, checkout, supervisor and saved turn never get values.
-			if (setup?.scope && !setup.reader && !origin && !message.agent && !message.slack && !slack) {
+			const personal = !origin && !message.agent && !message.slack && !slack;
+			if (setup?.scope && !setup.reader && personal) {
 				const access = await this.env.REGISTRY.getByName(this.owner()!).secretAccess(setup.scope, id, undefined, this.owner()!);
 				if (access.secrets) {
 					// Pin a single version per name. A temporary value shadows the project value until sleep.
@@ -457,6 +469,7 @@ export class Session extends DurableObject<Env> {
 			let stdin = message.context ? `${message.context}\n${message.text}` : message.text;
 			const [access, crowd] = await Promise.all([this.macAccess(), message.agent || message.slack ? [] : this.crowd()]);
 			if (crowd.length) stdin = crowdPrompt(crowd.map(person => person.handle)) + stdin;
+			stdin = previewPrompt({ web: !!webDomain(this.env) && !setup?.reader, mac: !!access?.enabled }) + stdin;
 			if (access?.enabled || access?.admin) stdin = (access.enabled ? MAC_PROMPT : MAC_REQUEST_PROMPT) + stdin;
 			stdin = this.addressed(message) + stdin;
 			// Slack sees the answer, so what people wrote here stays out of it. A wake-up continues work already under way.
@@ -470,6 +483,7 @@ export class Session extends DurableObject<Env> {
 			const images = message.images?.map(image => image.data);
 			const installed = await this.run(INSTALL_TINY, []);
 			if (installed.exitCode !== 0) throw new Error("Couldn’t install the session commands.");
+			if (this.web?.waits && !setup?.reader) await this.webWakes(turn, personal);
 			const input = this.runnerInput(stdin, images);
 			const claude = this.provider() === "claude";
 			if (n === 1 && setup?.scope && !setup.reader) input.text = await this.describeTools(id, setup.scope) + input.text;
@@ -1294,7 +1308,7 @@ export class Session extends DurableObject<Env> {
 		try {
 			const secrets = await this.commandSecrets(user, turn);
 			if (this.turn !== turn || turn.stopping || turn.waiting) return;
-			const env = Object.keys(secrets).length ? { ...CONTAINER_ENV, ...secrets, TINY_INTERNAL_SECRET_NAMES: Object.keys(secrets).join(",") } : CONTAINER_ENV;
+			const env = { ...CONTAINER_ENV, ...withNames(secrets), TINY_INTERNAL_TURN: turn.commandKey ?? "" };
 			// Drain the pipe even beyond the display limit: closing it early can change the command's result.
 			const process = await this.container.exec(["timeout", "-k", "5", "110", "bash", "-c", command], {
 				cwd: "/workspace", env, stderr: "combined", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(125_000)]),
@@ -1613,6 +1627,8 @@ export class Session extends DurableObject<Env> {
 			if (typeof name === "string" && name) preview.name = name.slice(0, 200);
 			preview.state = "live";
 			this.append({ type: "harness.preview", ...previewInfo(preview) });
+			this.web = undefined;
+			this.kv.delete("web");
 		} else return;
 		this.kv.put("mac", lease);
 		for (const resolve of this.previewWaits) resolve();
@@ -1623,6 +1639,191 @@ export class Session extends DurableObject<Env> {
 		const lease = this.mac, key = lease?.preview?.key;
 		if (!key || lease?.stopping || request.headers.get("authorization") !== `Bearer ${key}`) return new Response(null, { status: 403 });
 		return this.relay.attach();
+	}
+
+	// ---- The web preview (webPreview.ts) ----
+
+	// The turn whose agent asks. Anything in the container can reach this, also a server that a page talked into it, so
+	// `key` shows that it is a command of the agent's.
+	private webTurn(user: string, key: string): Turn | Response {
+		const turn = this.turn;
+		if (user !== this.owner() || !turn || turn.stopping || ((turn.waiting || turn.runnerDone) && !jobOf(turn.watch)) || !turn.commandKey || !sameText(key, turn.commandKey)) return new Response("This turn has ended.", { status: 403 });
+		if (!webDomain(this.env)) return new Response("Live web previews aren’t set up here. Show screenshots instead.", { status: 409 });
+		return turn;
+	}
+
+	// Remembers what the agent starts, so that it is back after a sleep. The harness keeps it and not the disk, which the
+	// app can write to. Of secrets it keeps only the names.
+	async webStarts(user: string, key: string, start: Omit<WebStart, "secrets">): Promise<Response> {
+		const turn = this.webTurn(user, key);
+		if (turn instanceof Response) return turn;
+		const secrets = await this.commandSecrets(user, turn), text = JSON.stringify(start);
+		if (scrubOutput(text, secrets) !== text) return new Response("Keep the values of secrets out of the command.", { status: 409 });
+		this.kv.put<WebStart>("webStart", { ...start, secrets: Object.keys(secrets) });
+		if (this.web) {
+			this.web = { ...this.web, returns: undefined, waits: undefined, gone: undefined };
+			this.kv.put("web", this.web);
+		}
+		return new Response(null, { status: 204 });
+	}
+
+	// Shows a web app that runs in this container, or ends that. tiny has seen that the server answers.
+	async webCommand(user: string, key: string, choice?: WebChoice): Promise<Response> {
+		const turn = this.webTurn(user, key);
+		if (turn instanceof Response) return turn;
+		if (!choice) {
+			const { web } = this;
+			this.web = undefined;
+			this.kv.delete("web");
+			this.kv.delete("webStart");
+			if (web) this.append({ type: "harness.preview_ended", preview: web.preview });
+			return new Response(null, { status: 204 });
+		}
+		const secrets = await this.commandSecrets(user, turn);
+		choice.name = scrubOutput(choice.name, secrets);
+		if (scrubOutput(choice.path, secrets) !== choice.path) return new Response("Keep the values of secrets out of the path.", { status: 409 });
+		if (choice.returns && !this.kv.get("webStart")) delete choice.returns;
+		if (!await this.bridge(choice.ports)) return new Response("The preview couldn’t reach the server. Try again.", { status: 502 });
+		// A session shows one app at a time.
+		const lease = this.mac;
+		if (lease?.preview) {
+			delete lease.preview;
+			this.kv.put("mac", lease);
+			this.relay.close();
+		}
+		this.web = { ...choice, preview: crypto.randomUUID(), key: crypto.randomUUID() + crypto.randomUUID(), until: 0, asked: 0, used: Date.now() };
+		this.kv.put("web", this.web);
+		this.append({ type: "harness.preview", preview: this.web.preview, kind: "web", name: choice.name });
+		return Response.json({ state: "live", name: choice.name, returns: choice.returns });
+	}
+
+	webShown(user: string) {
+		if (user !== this.owner()) return;
+		const { command, folder } = this.kv.get<WebStart>("webStart") ?? {};
+		const { name, ports, path, missed, gone } = this.web ?? {};
+		return { name, ports, path, missed, gone, start: command && { command, folder } };
+	}
+
+	// Starts the app's server again after a sleep, with the secrets it had, as the project has them now. They come the way
+	// a command of this turn gets them. A turn that gets none, because nobody wrote its message in the session, leaves
+	// such a server to one that does.
+	private async webWakes(turn: Turn, personal: boolean) {
+		const { web } = this, start = this.kv.get<WebStart>("webStart"), user = this.owner();
+		if (!web || !start || !user || (start.secrets.length && !personal)) return;
+		const now = start.secrets.length ? await this.commandSecrets(user, turn) : {};
+		if (turn.stopping || this.web !== web) return;
+		const secrets = Object.fromEntries(Object.entries(now).filter(([name]) => start.secrets.includes(name)));
+		const gone = start.secrets.filter(name => !Object.hasOwn(secrets, name));
+		web.waits = undefined;
+		web.gone = gone.length ? gone : undefined;
+		this.kv.put("web", web);
+		try {
+			const { command, folder } = start;
+			const { exitCode, text } = await this.run("tiny web wake", [], { cwd: "/workspace", env: withNames(secrets), stdin: JSON.stringify({ command, folder, port: web.ports[0] }) });
+			if (exitCode) this.problem("web preview", scrubOutput(text, secrets).slice(-500));
+		} catch (error) { this.problem("web preview", error); }
+	}
+
+	// The view of the app asks how the app is, every few seconds, for as long as someone has it open. That is also what
+	// keeps the app answering. The Worker has checked that this is the session's owner, at the address `home`.
+	async webStatus(user: string, home: string, { opening, used }: { opening: boolean; used: boolean }) {
+		const web = this.webOpen(user, home, opening || used);
+		if (!web) return;
+		const { state, down } = await this.webState(web);
+		const { preview, name, ports: [port], phone, returns, waits, gone, missed } = web;
+		return { preview, name, port, phone, returns, waits, gone, link: await webLink(web), state, down, missed };
+	}
+
+	// The way into the app for its owner, who came to it without the harness's page around it.
+	async webReturn(user: string, home: string, name: string, to: string) {
+		const web = name === this.kv.get("webName") ? this.webOpen(user, home, true) : undefined;
+		return web && webLink(web, to);
+	}
+
+	private webOpen(user: string, home: string, used: boolean): Web | undefined {
+		const { web } = this, domain = webDomain(this.env);
+		if (!web || !domain || user !== this.owner()) return;
+		if (!web.origin || !web.origin.endsWith(`.${domain}`)) {
+			// The session keeps its name, so what the app stored in the browser is there the next time.
+			const name = this.kv.get<string>("webName") ?? newWebName(this.ctx.id.toString());
+			this.kv.put("webName", name);
+			web.origin = `${new URL(home).protocol}//${name}.${domain}`;
+		}
+		web.home = home;
+		web.asked = Date.now();
+		this.webStays(web, used);
+		return web;
+	}
+
+	// Both times only have to be about right after a restart, so most calls write nothing.
+	private webStays(web: Web, used: boolean) {
+		const now = Date.now(), saved = this.kv.get<Web>("web");
+		web.until = Math.min(now + OPEN_MS, web.asked + ALONE_MS);
+		if (used) web.used = now;
+		if (!saved || saved.key !== web.key || saved.origin !== web.origin || saved.home !== web.home || web.until - saved.until > 60_000 || web.used - saved.used > 60_000) this.kv.put("web", web);
+	}
+
+	// `down` is another port the app needs that doesn't answer.
+	private async webState({ ports }: Web): Promise<{ state: "live" | "down" | "asleep"; down?: number }> {
+		const check = async () => {
+			const response = await within(this.container.getTcpPort(CHECK_PORT).fetch("http://localhost/"), 5_000);
+			const down = (await response.text()).split(",").filter(Boolean).map(Number);
+			return response.headers.get("x-tiny-web") === ports.join() ? down : undefined;
+		};
+		if (!this.container.running) return { state: "asleep" };
+		let down = await check().catch(() => undefined);
+		// The container has started again since, so its bridge is gone.
+		if (!down && await this.bridge(ports)) down = await check().catch(() => undefined);
+		if (!down) return { state: this.container.running ? "down" : "asleep" };
+		return down.includes(ports[0]) ? { state: "down" } : { state: "live", down: down[0] };
+	}
+
+	private bridge(ports: number[]): Promise<boolean> {
+		return this.bridging ??= this.run(START_BRIDGE, [BRIDGE, ports.join()], { timeoutMs: 15_000 }).then(({ exitCode, text }) => {
+			if (exitCode) this.problem("web preview", text.slice(-500));
+			return !exitCode;
+		}, (error: unknown) => {
+			this.problem("web preview", error);
+			return false;
+		}).finally(() => { this.bridging = undefined; });
+	}
+
+	private webInUse() { return this.web ? this.web.used + USED_MS : 0; }
+
+	// A request from the browser to the app, at the app's own name. It never starts a container, and never waits for one.
+	private async webFetch(request: Request): Promise<Response> {
+		const { web } = this, { headers } = request, url = new URL(request.url), origin = headers.get("x-tiny-origin");
+		if (!web?.origin || origin !== web.origin) return webClosed();
+		const now = Date.now(), open = now < web.until && sameText(webKey(headers), web.key);
+		if (url.pathname === OPEN_PATH) return (now < web.until ? await webEnter(web, url) : undefined) ?? webClosed();
+		if (url.pathname === READY_PATH) {
+			const to = webPath(url.searchParams);
+			return !open ? webBlocked() : framed(headers) ? webDoor(web, to) : moved(origin + to);
+		}
+		if (stranger(request, origin)) return webClosed();
+		const visits = request.method === "GET" && headers.get("sec-fetch-mode") === "navigate";
+		if (!open) {
+			// A tab of its own has other cookies than a frame, or none any more. The harness knows who is there.
+			if (visits && headers.get("sec-fetch-dest") === "document") return moved(`${web.home}${WEB_VIEW}/${new URL(origin).hostname.split(".", 1)[0]}?to=${encodeURIComponent(url.pathname + url.search)}`);
+			return webClosed();
+		}
+		if (visits && framed(headers)) return moved(`${origin}${READY_PATH}?to=${encodeURIComponent(url.pathname + url.search)}`);
+		this.webStays(web, visits || request.method === "POST");
+		const { ports } = web;
+		const { port, root, path, named } = portOf(url.pathname, headers, ports);
+		if (!ports.includes(port)) {
+			web.missed = port;
+			return webMissed(port);
+		}
+		if (named && (!path || headers.get("sec-fetch-mode") === "navigate")) return webTurn(port, path && `${origin}${path}${url.search}`);
+		if (!this.container.running) return webDown(port, request);
+		const response = await this.container.getTcpPort(PIPE_PORT + ports.indexOf(port)).fetch(new Request(new Request(`http://localhost:${port}${path}${url.search}`, request), {
+			headers: toApp(headers, origin, root, path), redirect: "manual",
+		})).catch(() => undefined);
+		if (!response || (response.status === 502 && response.headers.get("x-tiny-web") === "down")) return webDown(port, request);
+		if (response.webSocket) return response;
+		const seen = { port, ports, origin, home: web.home!, path, named };
+		return preparePage(new Response(response.body, { status: response.status, statusText: response.statusText, headers: fromApp(response.headers, seen) }), headers, seen);
 	}
 
 	private async macResult(provider: Namespace, mac: Mac, run: NonNullable<MacLease["run"]>) {
@@ -1679,6 +1880,10 @@ export class Session extends DurableObject<Env> {
 		await this.stopMac();
 		if (!this.container.running || this.turn) return;
 		this.kv.delete("idleSince");
+		if (this.web) {
+			this.web.used = 0;
+			this.kv.put("web", this.web);
+		}
 		await this.ctx.storage.setAlarm(Date.now());
 	}
 
@@ -1696,13 +1901,14 @@ export class Session extends DurableObject<Env> {
 			await this.ctx.storage.deleteAlarm();
 			await this.ctx.storage.deleteAll();
 			this.problems.length = 0;
-			this.turn = undefined;
+			this.turn = this.web = undefined;
 		});
 	}
 
 	// The page's event stream: every stored event after `after`, then events as they happen.
 	async fetch(request: Request): Promise<Response> {
 		const url = new URL(request.url);
+		if (url.host === WEB_HOST) return this.webFetch(request);
 		if (url.pathname === "/preview") return this.previewSource(request);
 		if (url.pathname.startsWith("/mac/")) return this.desktop(request.headers.get("X-Account") ?? "", url.pathname.slice(5));
 		this.follow();
@@ -1726,7 +1932,8 @@ export class Session extends DurableObject<Env> {
 					else {
 						client.caughtUp = true;
 						const mac = this.mac && (this.mac.ready ? "ready" : "starting");
-						const preview = this.mac?.preview?.state === "live" ? previewInfo(this.mac.preview) : undefined;
+						const preview = this.mac?.preview?.state === "live" ? previewInfo(this.mac.preview)
+							: this.web && { ...previewInfo({ ...this.web, kind: "web" }), asleep: !this.container.running || undefined };
 						controller.enqueue(frame(JSON.stringify({ type: "harness.caught_up", running: Boolean(this.turn), mac, preview })));
 					}
 				},
@@ -1806,7 +2013,7 @@ export class Session extends DurableObject<Env> {
 			return;
 		}
 		if (!this.container.running || this.kv.get("report")) return;
-		const due = (this.kv.get<number>("idleSince") ?? 0) + IDLE_STOP_MS;
+		const due = Math.max((this.kv.get<number>("idleSince") ?? 0) + IDLE_STOP_MS, this.webInUse());
 		if (Date.now() < due) {
 			// Background jobs can outlive the turn that launched them.
 			await this.ctx.storage.setAlarm(Math.min(due, Date.now() + 60_000));
@@ -2031,7 +2238,7 @@ export class Session extends DurableObject<Env> {
 				turn.waiting = Date.now();
 				this.kv.put("turn", turn);
 				this.append({ type: "harness.waiting", ...("ids" in turn.watch ? { count: turn.watch.ids.length } : turn.watch) });
-			} else if (!job && this.container.running && Date.now() - turn.waiting >= IDLE_STOP_MS) {
+			} else if (!job && this.container.running && Date.now() >= Math.max(turn.waiting + IDLE_STOP_MS, this.webInUse())) {
 				await this.snapshot();
 				this.kv.delete("temporarySecrets");
 				await this.container.destroy();
@@ -2263,6 +2470,7 @@ export class Session extends DurableObject<Env> {
 		await this.container.interceptOutboundHttp(ARTIFACTS_HOST, this.ctx.exports.ArtifactsEgress({ props }));
 		await this.container.interceptOutboundHttp(THREADS_HOST, this.ctx.exports.ThreadsEgress({ props }));
 		await this.container.interceptOutboundHttp(MCP_HOST, this.ctx.exports.McpEgress({ props }));
+		await this.container.interceptOutboundHttp(WEB_HOST, this.ctx.exports.WebEgress({ props }));
 		// The project's read-only origin also works after a session snapshot is restored.
 		const setup = this.kv.get<Setup>("setup");
 		if (setup?.repo && setup.scope) {
@@ -2287,6 +2495,10 @@ export class Session extends DurableObject<Env> {
 		await this.intercept();
 		const pending = this.temporarySecrets();
 		if (pending) this.kv.put<TemporarySecrets>("temporarySecrets", { records: pending.records });
+		if (this.web?.returns) {
+			this.web.waits = true;
+			this.kv.put("web", this.web);
+		}
 		const snapshot = this.snapshotId() ?? base;
 		container.start({
 			...(snapshot ? { containerSnapshot: { id: snapshot } } : { image: container.images.base }),

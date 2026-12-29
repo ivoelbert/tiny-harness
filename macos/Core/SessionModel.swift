@@ -497,9 +497,13 @@ final class SessionModel {
 			var item = make(.preview)
 			item.preview = info
 			items.append(item)
-			if !replay && host == nil { preview = info }
+			if !replay && host == nil {
+				// Only sleep kept it closed.
+				if preview?.asleep == true { previewClosed = false }
+				preview = info
+			}
 		case "harness.preview_ended":
-			if !replay { preview = nil }
+			if !replay, preview?.id == event["preview"] as? String { preview = nil }
 		case "harness.tool_answer":
 			settleTool(event, live: ready && !replay)
 		case "harness.notice":
@@ -542,10 +546,13 @@ final class SessionModel {
 			items[index].savedUntil = Date(timeIntervalSince1970: until / 1000)
 		case "harness.mac":
 			if !replay && host == nil { mac = (event["state"] as? String).flatMap(MacState.init(rawValue:)) }
-			if !replay && mac == nil { preview = nil }
+			// A web app runs without the Mac.
+			if !replay && mac == nil && preview?.kind != .web { preview = nil }
 		case "harness.caught_up":
 			mac = host == nil ? (event["mac"] as? String).flatMap(MacState.init(rawValue:)) : nil
-			preview = host == nil ? PreviewInfo(event["preview"] as? [String: Any]) : nil
+			let shown = host == nil ? PreviewInfo(event["preview"] as? [String: Any]) : nil
+			if let shown, shown.asleep, shown.id != preview?.id { previewClosed = true }
+			preview = shown
 			if sent == nil { setRunning(event["running"] as? Bool ?? false) }
 			if !running { settlePending(); summary = nil }
 			else if startedAt == nil { startedAt = Date() }

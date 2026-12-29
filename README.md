@@ -46,6 +46,8 @@ Ask Claude, Codex or Gemini to build an app in Xcode or open it in Simulator. If
 
 **Ask to see an app and it opens live beside the conversation**, for example “Build the iPhone app and show me”. Tap, scroll and type in it while the agent works. It shows each rebuild by itself. This works for apps in the iPhone simulator and for Mac apps, on the web, Mac and iPhone.
 
+**A web app opens the same way and needs no Mac**: “Start the site and show me”. It is the real page from the session's workspace, at a phone's or a desktop's width, and each edit shows as it is made. [How web previews work](docs/web-preview.md).
+
 **GitHub is one connection for your account.** Connect it once and it works in every project. To keep a project’s sessions from pushing or opening pull requests, switch GitHub off in the project’s **Connections**, or in a single session. Projects from before this change keep the access they had: those where GitHub wasn’t connected stay without it until you switch it on, and those signed in as a different GitHub user keep that sign-in.
 
 Connect other services separately in each project, even when you use the same provider. A new session starts with that project's connected services, minus any you switch off. Moving a session only changes where it appears. Existing sessions keep their original connections, including account connections for sessions created before project-specific sign-ins.
@@ -177,6 +179,7 @@ Claude, Codex and Gemini use Bash to run `tiny` in the Linux workspace. Start wi
 ```sh
 tiny --help
 tiny job start 'npm test'
+tiny web start 'COMMAND'
 tiny mac run 'xcodebuild -version'
 tiny threads --help
 tiny sessions search 'snapshot cleanup'
@@ -202,6 +205,7 @@ The harness installs `tiny` at the start of every turn, including after a worksp
 - **Registry** (`src/registry.ts`): one Durable Object per account for its profile, sign-ins, sessions, projects and account MCP servers. It checks the selected plan before starting work. Each project stores its own MCP servers in a separate Registry named for the account and project.
 - **Session** (`src/session.ts`): one Durable Object per session. It owns the workspace container, streams events to the apps and keeps a SQLite log for replay.
 - **Cloud Mac** (`src/mac.ts`): the session can rent a disposable Namespace Mac. `tiny mac run` copies the Linux working tree before each command, and `tiny mac get` copies a file back. Only the Linux workspace gets a snapshot.
+- **[Web previews](docs/web-preview.md)** (`src/webPreview.ts`): a web app in the workspace is shown live at a hostname of its own on a separate domain. Only the session's owner can open it.
 - **Container** (`Dockerfile`): Debian with Node, Python, git, GitHub's `gh`, FFmpeg, ffprobe and Playwright with Chromium. Bash commands run in the foreground by default. Use `tiny job` (`src/jobs.ts`) to start, wait for, check or stop background work. A job keeps the last 8 KiB of output and runs for at most an hour while the machine is awake. With `tiny job wake` the agent ends its turn and the Session checks the job every 15 seconds, keeps the machine awake and resumes the conversation when the job ends. No agent process stays open.
 - Each account has a separate private machine per connected CLI (Claude Code, Codex or Antigravity). The runner in `src/runner.ts` saves the CLI home independently of project disks. Each CLI contacts its provider directly. Its one shell tool goes through the Worker to the current session’s workspace, which checks the account and turn key and masks project secrets in the result.
 - **Turn** (`src/process.ts`, `src/events.ts`): a detached process writes JSON events to a file. The Session translates the CLI’s output into the shared transcript and checks the process and file size every 15 seconds. After a disconnect it reads from the last saved byte rather than running the command again.
@@ -420,6 +424,10 @@ Upgrading keeps the same private homes, including the original owner’s. `CODEX
 
 Set [`NAMESPACE_TOKEN`](docs/mac.md) to offer cloud Macs to every invited account. Each project starts with Mac access off. Check Mac charges in Namespace. The [shared spending limit](docs/spending.md) uses Cloudflare charges only.
 
+### Live web previews, optional
+
+They need a domain on Cloudflare that is used for nothing else. [Set it up once](docs/web-preview.md#set-up), then name it in `PREVIEW_DOMAIN` in `wrangler.jsonc`.
+
 ### Shared spending limit, optional
 
 The owner can pause paid work for everyone when reported Cloudflare charges reach a USD limit. Open **Spending** on the web, Mac or iPhone to see the Workers Paid cycle, local reset time, latest usage date, account charges and current limit. Delayed reporting means charges can exceed the limit. People pay for their model subscriptions separately. **The limit starts off.**
@@ -476,6 +484,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `POST /api/sessions/<id>/stop` | Stop the running turn or wait and cancel pending messages |
 | `POST /api/sessions/<id>/connection` | Answer a pending connection card with its `request` and `action` of `use` or `dismiss`. The server checks connection status and scope before granting access |
 | `POST /api/sessions/<id>/tool` | Answer a `harness.tool` card with its `request` and an `action` of `add` or `dismiss`. Adding takes a project admin. Answers 409 when the card is no longer waiting |
+| `POST /api/sessions/<id>/web` | Owner only: how the session's web preview is, as a `state` of `live`, `down` or `asleep`, and a `link` that opens the app in this browser within two minutes. Asking keeps the app open for five. Send `opening: true` when the view opens and `used: true` after the person did something in it |
 | `POST /api/sessions/<id>/mac/access` | Answer a `harness.mac_request` with its `request` and an `action` of `enable` or `dismiss`. Enabling grants project access. With `resume: true`, the agent can continue and start a Mac. |
 | `DELETE /api/sessions/<id>/mac` | Stop the cloud Mac independently of the turn |
 | `POST /api/sessions/<id>/mac/desktop`, `GET /api/sessions/<id>/mac/socket`, `POST /api/sessions/<id>/mac/heartbeat` | Connect to the running Mac, proxy its WebSocket and keep it awake while visible |

@@ -8,7 +8,7 @@ struct PreviewCard: View {
 	var body: some View {
 		let live = session.preview?.id == info.id
 		HStack(spacing: 12) {
-			Icon(name: info.kind == .phone ? "phone" : "artifact", size: 20).foregroundStyle(live ? Th.ink : Th.ink3)
+			Icon(name: info.icon, size: 20).foregroundStyle(live ? Th.ink : Th.ink3)
 			VStack(alignment: .leading, spacing: 1) {
 				Text(verbatim: info.name).font(.ui(13.5, .medium)).lineLimit(1)
 				Text(live ? info.label : "\(info.label) · \(session.host.map { "Only \($0.name) can open it" } ?? "Ended")").font(.ui(11.5)).foregroundStyle(Th.ink3)
@@ -39,7 +39,7 @@ struct PreviewView: View {
 			if failed {
 				SheetError(text: "Couldn’t load the preview.")
 				Button("Try Again") { failed = false }
-			} else if let id = session.id, let viewer = MacViewer(api: app.api, session: id, page: "preview") {
+			} else if let id = session.id, let info = session.preview, let viewer = MacViewer(api: app.api, session: id, page: info.page, framesApp: info.kind == .web) {
 				MacDesktop(viewer: viewer) { failed = true }
 			} else {
 				SheetError(text: "Couldn’t sign in to the preview.")

@@ -542,18 +542,22 @@ final class API {
 struct MacViewer {
 	let url: URL
 	let cookie: HTTPCookie
+	// The page shows a web app at another origin, in a frame. What the frame may do is the page's to say (public/web.js).
+	// On some systems, such as iOS 26.4, WebKit keeps no cookies for such a frame, and the page lets the app take its place.
+	let framesApp: Bool
 
-	@MainActor init?(api: API, session: String, page: String = "mac") {
+	@MainActor init?(api: API, session: String, page: String = "mac.html", framesApp: Bool = false) {
+		self.framesApp = framesApp
 		#if DEBUG
 		// The demo has no Worker. A preview from somewhere else can stand in for its own.
-		if page == "preview", let demo = ProcessInfo.processInfo.environment["TH_DEMO_PREVIEW"].flatMap(URL.init(string:)), let nothing = HTTPCookie(properties: [.name: "demo", .value: "", .domain: demo.host ?? "", .path: "/"]) {
+		if page != "mac.html", let demo = ProcessInfo.processInfo.environment["TH_DEMO_PREVIEW"].flatMap(URL.init(string:)), let nothing = HTTPCookie(properties: [.name: "demo", .value: "", .domain: demo.host ?? "", .path: "/"]) {
 			url = demo
 			cookie = nothing
 			return
 		}
 		#endif
 		guard let token = api.token, api.base.scheme == "https", api.base.host != nil,
-			let url = URL(string: "/\(page).html#\(session)", relativeTo: api.base)?.absoluteURL else { return nil }
+			let url = URL(string: "/\(page)#\(session)", relativeTo: api.base)?.absoluteURL else { return nil }
 		let headers = ["Set-Cookie": "__Host-th-session=\(token); Path=/; Secure; HttpOnly; SameSite=Lax"]
 		guard let cookie = HTTPCookie.cookies(withResponseHeaderFields: headers, for: url).first,
 			cookie.isHTTPOnly, cookie.isSecure, cookie.value == token else { return nil }
@@ -561,8 +565,9 @@ struct MacViewer {
 		self.cookie = cookie
 	}
 
-	func allows(_ destination: URL?) -> Bool {
+	func allows(_ destination: URL?, inFrame: Bool = false) -> Bool {
 		guard let destination else { return false }
+		if framesApp && (inFrame || destination.scheme == "https") { return true }
 		return destination.scheme == url.scheme && destination.host?.lowercased() == url.host?.lowercased()
 			&& (destination.port ?? 443) == (url.port ?? 443)
 	}

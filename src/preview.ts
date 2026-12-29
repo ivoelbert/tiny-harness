@@ -3,7 +3,8 @@
 // types goes the other way.
 import { BRIDGE, KEYBOARD, SERVE_SIM, WINDOW } from "./macPreview.ts";
 
-export type PreviewKind = "phone" | "mac";
+// "web" is a web app in the session's own workspace, which needs no Mac (webPreview.ts).
+export type PreviewKind = "phone" | "mac" | "web";
 export type PreviewInfo = { preview: string; kind: PreviewKind; name: string };
 // Kept with the Mac. `key` lets that Mac connect to this session and nothing else.
 export type Preview = PreviewInfo & { key: string; state: "starting" | "live" | "failed"; error?: string };

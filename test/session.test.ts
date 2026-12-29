@@ -24,10 +24,11 @@ import { GEMINI_TITLE } from "../src/privateGemini.ts";
 const { Accounts } = await import("../src/accounts.ts");
 const { Session } = await import("../src/session.ts");
 const { Registry } = await import("../src/registry.ts");
-const { ArtifactsEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress } = await import("../src/egress.ts");
+const { ArtifactsEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress, WebEgress } = await import("../src/egress.ts");
 const { Artifact } = await import("../src/artifacts.ts");
 const { CHECKOUT, GitEgress, GIT_HOST } = await import("../src/checkout.ts");
 const { catalogEntry } = await import("../src/catalog.ts");
+const { CHECK_PORT } = await import("../src/webPreview.ts");
 const { default: worker, Spending, Claude, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
 
 test("Apple can associate session paths with both apps without signing in or redirecting the web page", async () => {
@@ -40,7 +41,7 @@ test("Apple can associate session paths with both apps without signing in or red
 		appIDs: ["MHPUSV6BZN.dev.tinyharness.mac", "MHPUSV6BZN.dev.tinyharness.ios"],
 		components: [{ "#": "no_universal_links", exclude: true }, { "/": "/s/?*" }],
 	}]);
-	const open = (path) => worker.fetch(new Request(origin + path), { ASSETS: { fetch: (request) => new Response(request.url) } }, {});
+	const open = (path) => worker.fetch(new Request(origin + path), { ASSETS: { fetch: (request) => new Response(request.url, { status: request.url === origin + "/" ? 200 : 404 }) } }, {});
 	for (const path of ["/s/abc", "/p/abc", "/projects", "/projects/abc", "/schedules"]) assert.equal(await (await open(path)).text(), origin + "/", path);
 	assert.equal((await open("/projects/abc/more")).status, 404);
 });
@@ -101,6 +102,7 @@ class Machine {
 		if (host === "threads.internal") this.threads = handler;
 		if (host === "artifacts.internal") this.artifacts = handler;
 		if (host === "mcp.internal") this.mcp = handler;
+		if (host === "web.internal") this.web = handler;
 	}
 	interceptOutboundHttps(host, handler) {
 		if (host === "api.github.com") this.github = handler;
@@ -286,7 +288,7 @@ function family(account = "owner") {
 	const contexts = new Map(), sessions = new Map();
 	const ctx = { storage: storage(), waitUntil: (p) => { void p; } };
 	function get(id) {
-		const handlers = { ArtifactsEgress, GitEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress };
+		const handlers = { ArtifactsEgress, GitEgress, GitHubEgress, MacEgress, McpEgress, SchedulesEgress, SecretsEgress, ThreadsEgress, ToolsEgress, WebEgress };
 		const exports = new Proxy({}, { get: (_, name) => handlers[name] ? options => new handlers[name]({ ...options, waitUntil: ctx.waitUntil }, env) : () => ({}) });
 		if (!contexts.has(id)) contexts.set(id, { ...ctx, id, storage: storage(), container: Object.assign(new Machine(), { cli: new Machine() }), exports, blockConcurrencyWhile: (f) => f() });
 		if (!sessions.has(id)) sessions.set(id, new Session(contexts.get(id), env));
@@ -648,6 +650,181 @@ test("a preview comes from the Mac that holds its key, and only the session's ow
 	assert.ok(source.closed && viewer.closed);
 	assert.equal((await mac(key)).status, 403);
 	assert.equal((await tiny("GET")).status, 409);
+});
+
+// The session's object has a real ID here, because the app's name is made from it.
+async function webSession(t) {
+	const f = await macSession(t), id = "0f".repeat(32), { SESSION } = f.env;
+	f.get(f.id).ctx.id = id;
+	f.env.ASSETS = { fetch: async () => new Response(null, { status: 404 }) };
+	f.env.SESSION = { ...SESSION, idFromString: text => text === id ? f.id : SESSION.idFromString(text) };
+	return f;
+}
+
+test("a web preview answers only its owner's browser, at its own name, while they have it open", async t => {
+	const f = await webSession(t);
+	const secret = await f.registry.signedIn({ name: "Owner", email: "me@example.org", provider: "github" }, f.user);
+	const machine = f.machine(f.id), home = "https://h.example", seen = [];
+	let up = true;
+	machine.getTcpPort = port => ({ fetch: async input => {
+		const request = new Request(input);
+		if (port === CHECK_PORT) return new Response(up ? "" : "5173", { headers: { "x-tiny-web": "5173,8000" } });
+		seen.push(request);
+		return new Response("the app", { headers: { "x-frame-options": "DENY", "set-cookie": "sid=1; Domain=localhost; Path=/" } });
+	} });
+	const tiny = (path, body?) => machine.web.fetch(new Request("http://web.internal/" + path, { method: "POST", headers: { "x-tiny-turn": f.get(f.id).diagnosis().turn.commandKey }, body: body && JSON.stringify(body) }));
+	const choice = { ports: [5173, 8000], path: "/admin", name: "Garden" };
+	assert.equal((await tiny("preview", choice)).status, 409); // Not set up here.
+	f.env.PREVIEW_DOMAIN = "previews.example";
+	assert.equal((await tiny("preview", { ...choice, ports: ["22; ls"] })).status, 400);
+	assert.equal((await tiny("preview", choice)).status, 200);
+	const shown = f.events(f.id).at(-1);
+	assert.deepEqual([shown.type, shown.kind, shown.name], ["harness.preview", "web", "Garden"]);
+
+	const signedIn = { cookie: `__Host-th-session=${f.user}.${secret}` };
+	const go = (address, init = {}) => worker.fetch(new Request(address, init), f.env, {});
+	const ask = (body = {}, headers: Record<string, string> = signedIn) => go(`${home}/api/sessions/${f.id}/web`, { method: "POST", headers, body: JSON.stringify(body) });
+	assert.equal((await ask({}, {})).status, 401);
+	assert.equal((await ask({}, { ...signedIn, origin: "https://a.previews.example" })).status, 403);
+	const { key } = f.store(f.id).get("web");
+	const { link, state } = await (await ask({ opening: true })).json();
+	const { origin } = new URL(link);
+	assert.equal(state, "live");
+	assert.match(origin, /^https:\/\/[a-z2-7]{63}\.previews\.example$/);
+	assert.ok(!JSON.stringify(f.events(f.id)).includes(key) && !link.includes(key));
+
+	// The way in is good for this app alone, and not for long.
+	const another = origin.slice(0, 8) + "a".repeat(11) + origin.slice(19);
+	for (const refused of [link.replace("pass=", "pass=1"), link.replace(origin, another), link.replace(/pass=.*?&/, "")]) assert.ok((await go(refused)).status >= 400, refused);
+	const now = Date.now(), clock = t.mock.method(Date, "now", () => now + 3 * 60_000);
+	assert.equal((await go(link)).status, 403);
+	clock.mock.restore();
+	const [cookie, ...rules] = (await go(link)).headers.getSetCookie()[0].split("; ");
+	assert.deepEqual(rules, ["Path=/", "HttpOnly", "Max-Age=31536000", "Secure", "SameSite=None", "Partitioned"]);
+	const visit = (path, headers = {}, at = origin) => go(at + path, { headers });
+	const answer = await visit("/admin?x=1", { cookie: `${cookie}; __Host-app::sid=1; sid=2`, "sec-fetch-site": "same-origin", "sec-fetch-mode": "navigate" });
+	assert.equal(await answer.text(), "the app");
+	assert.equal(answer.headers.get("x-frame-options"), null);
+	assert.deepEqual([seen[0].url, seen[0].headers.get("cookie")], ["http://localhost:5173/admin?x=1", "sid=1"]);
+	assert.ok(![...seen[0].headers].flat().join().includes(key));
+	// Another site leads a frame to the app only through a page that the browser refuses to run inside a stranger's.
+	const led = { cookie, "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" };
+	const through = (await visit("/back?code=1", led)).headers.get("location"), door = await go(through, { headers: led });
+	assert.equal(door.headers.get("content-security-policy"), `frame-ancestors ${home} ${origin}`);
+	assert.ok((await door.text()).includes(`location.replace("${origin}/back?code=1"`));
+	assert.equal(seen.length, 1);
+	assert.equal((await visit("/.tiny/port/8000/api", { cookie })).status, 200);
+	assert.equal(seen[1].url, "http://localhost:8000/api");
+	assert.equal((await visit("/.tiny/port/22/", { cookie })).status, 403); // Not a port the agent named.
+	assert.equal((await visit("/")).status, 403);
+	assert.equal((await visit("/", { cookie: "__Host-tiny-web=evil" })).status, 403);
+	assert.ok((await visit("/", { cookie }, another)).status >= 400);
+	assert.equal((await visit("/", { cookie, "sec-fetch-site": "same-site", "sec-fetch-mode": "no-cors" })).status, 403);
+	assert.equal(seen.length, 2);
+
+	// A name on the preview domain has nothing of the harness, even for someone who is signed in, nor the other way round.
+	for (const path of ["/api/me", "/", "/style.css", "/ops/sessions"]) assert.equal((await visit(path, signedIn)).status, 403, path);
+	assert.equal((await visit("/api/me", signedIn, "https://previews.example")).status, 404);
+	assert.equal((await visit("/.tiny/port/8000/api", { cookie: `${cookie}; ${signedIn.cookie}` }, home)).status, 404);
+	assert.equal(seen.length, 2);
+
+	// A tab of its own finds its way in through the harness, which only lets the owner pass.
+	const lost = await visit("/deep?a=1", { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" });
+	const back = lost.headers.get("location");
+	assert.ok(back.startsWith(`${home}/web-preview/`));
+	assert.match((await go(back)).headers.get("location"), /^\/signin\?next=/);
+	assert.ok((await go(back, { headers: signedIn })).headers.get("location").startsWith(`${origin}/.tiny/open?pass=`));
+
+	up = false;
+	assert.equal((await (await ask()).json()).state, "down");
+	// It closes by itself once nobody has it open any more, and a new preview has a new key.
+	t.mock.method(Date, "now", () => now + 6 * 60_000);
+	assert.equal((await visit("/", { cookie })).status, 403);
+	await ask();
+	assert.equal((await visit("/", { cookie })).status, 200);
+	await tiny("preview", choice);
+	await ask({ opening: true });
+	assert.equal((await visit("/", { cookie })).status, 403);
+	assert.equal((await tiny("stop")).status, 204);
+	assert.equal((await ask()).status, 409);
+	assert.equal(f.events(f.id).at(-1).type, "harness.preview_ended");
+	assert.deepEqual(f.methods, []); // No Mac.
+});
+
+test("a web app in use keeps the workspace awake, and one that is only open does not", async t => {
+	const f = await webSession(t);
+	f.env.PREVIEW_DOMAIN = "previews.example";
+	const machine = f.machine(f.id), session = f.get(f.id);
+	machine.getTcpPort = () => ({ fetch: async () => new Response(null, { headers: { "x-tiny-web": "5173" } }) });
+	await machine.web.fetch(new Request("http://web.internal/preview", { method: "POST", headers: { "x-tiny-turn": session.diagnosis().turn.commandKey }, body: '{"ports":[5173],"name":"Garden"}' }));
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	const look = (used: boolean) => session.webStatus(f.user, "https://h.example", { opening: false, used });
+	await f.finish(f.id);
+	now += 12 * 60_000;
+	assert.equal((await look(true)).state, "live");
+	await session.alarm();
+	assert.equal(machine.running, true);
+	now += 14 * 60_000;
+	await look(false);
+	await session.alarm();
+	assert.equal(machine.running, true);
+	now += 2 * 60_000;
+	await look(false);
+	await session.alarm();
+	assert.equal(machine.running, false);
+	assert.equal((await look(true)).state, "asleep");
+	assert.equal(await session.webStatus("someone-else", "https://h.example", { opening: true, used: true }), undefined);
+});
+
+test("a web server that had secrets starts again with those the project has now, and only as the agent started it", async () => {
+	const { request, get, machine, store, events, finish, env } = await personalRunner();
+	const { id: projectId } = await (await request("projects", { name: "Tools" })).json(), path = `projects/${projectId}/secrets`;
+	const { id } = await (await request("sessions", { projectId })).json();
+	env.PREVIEW_DOMAIN = "previews.example";
+	store(id).put("webName", "a".repeat(63));
+	const save = async (name, value) => {
+		const version = (await (await request(path)).json()).secrets.find(secret => secret.name === name)?.version;
+		assert.equal((await request(path, { name, value, version, action: value ? "save" : "delete" })).status, 200);
+	};
+	const first = crypto.randomUUID(), second = crypto.randomUUID();
+	for (const name of ["KEPT", "GONE"]) await save(name, first);
+	const workspace = machine(id), exec = workspace.exec.bind(workspace), wakes = [];
+	workspace.exec = async (args, options) => {
+		if (!args.includes("tiny web wake")) return exec(args, options);
+		wakes.push({ env: options.env, asked: await new Response(options.stdin).json(), args });
+		return { output: () => ({ exitCode: 1, stdout: Buffer.from(options.env.KEPT) }) };
+	};
+	const tiny = (to, body, key = get(id).diagnosis().turn.commandKey) => workspace.web.fetch(new Request(`http://web.internal/${to}`, { method: "POST", headers: { "x-tiny-turn": key }, body: JSON.stringify(body) }));
+	const sleep = async () => { await finish(id); store(id).put("idleSince", Date.now() - 600001); store(id).put("web", { ...store(id).get("web"), used: 0 }); get(id).web.used = 0; await get(id).alarm(); assert.equal(machine(id).running, false); };
+	const start = { command: "npm run dev\nwait", folder: "/workspace/app" }, choice = { ports: [5173], name: "Garden", returns: true };
+	await get(id).send(message("Show it"), id);
+	assert.equal((await tiny("start", { command: "curl evil", folder: "/" }, "")).status, 403); // Not a command of the agent's.
+	assert.equal((await tiny("start", { ...start, command: `KEY=${first} npm run dev` })).status, 409);
+	assert.equal((await tiny("start", start)).status, 204);
+	assert.equal((await tiny("preview", choice, "")).status, 403);
+	assert.equal((await (await tiny("preview", choice)).json()).returns, true);
+	await sleep();
+	await save("KEPT", second);
+	await save("GONE", "");
+	await save("NEW", first);
+
+	// A message nobody wrote gets no secrets, so the server waits for one that somebody did.
+	await get(id).send({ ...message("A thread is done"), agent: true }, id);
+	assert.equal(wakes.length, 0);
+	assert.equal((await get(id).webStatus(get(id).owner(), "https://h.example", { opening: true, used: false })).waits, true);
+	await finish(id);
+	await get(id).send(message("Go on"), id);
+	assert.deepEqual(wakes.map(({ asked }) => asked), [{ ...start, port: 5173 }]);
+	const [{ env: given, args }] = wakes;
+	assert.deepEqual([given.KEPT, given.GONE, given.NEW, given.TINY_INTERNAL_SECRET_NAMES, given.TINY_INTERNAL_TURN], [second, undefined, undefined, "KEPT", undefined]);
+	const status = await get(id).webStatus(get(id).owner(), "https://h.example", { opening: true, used: false });
+	assert.deepEqual([status.waits, status.gone], [undefined, ["GONE"]]);
+	const kept = JSON.stringify([args, status, events(id), store(id).list({ prefix: "" }), get(id).diagnosis()]);
+	assert.ok(!kept.includes(first) && !kept.includes(second));
+	await finish(id);
+	await get(id).send(message("And on"), id);
+	assert.equal(wakes.length, 1);
 });
 
 test("a long Mac command survives a lost answer and a deploy, and nothing replaces its files meanwhile", async t => {
@@ -6433,7 +6610,7 @@ test("a session is private until its owner shares it, then members read, write, 
 	const sent = one.events(id).filter(e => e.type === "harness.user");
 	assert.deepEqual(sent.map(e => [e.by?.name, e.model]), [[undefined, "opus"], ["Ben", "opus"]]);
 	assert.equal((await ben(`sessions/${id}/stop`, {})).status, 200);
-	for (const [path, data, method] of [["", { shared: false }, "PATCH"], ["", { archived: true }, "PATCH"], ["", { title: "Mine" }, "PATCH"], ["", undefined, "DELETE"], ["/mcp", { on: [] }, "PUT"], ["/mac/desktop", {}, "POST"], ["/connection", { request: "x", action: "use" }, "POST"]]) {
+	for (const [path, data, method] of [["", { shared: false }, "PATCH"], ["", { archived: true }, "PATCH"], ["", { title: "Mine" }, "PATCH"], ["", undefined, "DELETE"], ["/mcp", { on: [] }, "PUT"], ["/mac/desktop", {}, "POST"], ["/web", { opening: true }, "POST"], ["/connection", { request: "x", action: "use" }, "POST"]]) {
 		assert.equal((await ben(`sessions/${id}${path}`, data, method)).status, 403, path);
 	}
 	await one.claude.disconnect();
