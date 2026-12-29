@@ -9,9 +9,9 @@ const escape = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").rep
 const link = (url, text) => `<${url}|${escape(text)}>`;
 const list = names => new Intl.ListFormat("en-GB").format(names);
 const surfaces = {
-	web: { name: "web", job: "deploy", still: "It still runs the previous version." },
-	mac: { name: "Mac", job: "release-mac", still: "The app stays on the previous version." },
-	phone: { name: "iPhone", job: "testflight", still: "TestFlight stays on the previous version." },
+	web: { name: "web", job: "deploy / deploy", still: "It still runs the previous version." },
+	mac: { name: "Mac", job: "release-mac / release", still: "The app stays on the previous version." },
+	phone: { name: "iPhone", before: "testflight / upload", job: "testflight / release", still: "TestFlight stays on the previous version." },
 };
 const manual = { "deploy.yml": "web", "mac.yml": "mac", "phone.yml": "phone" };
 
@@ -25,7 +25,12 @@ export function report({ run, jobs, shipping, commit, revert }) {
 	const post = (icon, title, ...lines) => [`${icon} *${title}* (${link(commit.url, commit.name)})`, `• ${escape(commit.title)}`, ...lines].join("\n");
 	const problems = [];
 	const problem = (id, title, ...what) => problems.push({ id: `${run.id}.${run.run_attempt}:${id}`, text: post("⚠️", title, `${what.join(" ")} ${link(run.html_url, "See what failed")}`) });
-	const jobOf = key => jobs.find(job => run.path.endsWith("/ci.yml") ? job.name.startsWith(`${surfaces[key].job} / `) && !job.name.endsWith("/ revert") : job.name !== "revert");
+	// A workflow started by hand names its jobs without the caller's.
+	const named = name => jobs.find(job => job.name === (run.path.endsWith("/ci.yml") ? name : name.split(" / ")[1]));
+	const jobOf = key => {
+		const { before, job } = surfaces[key], first = before && named(before);
+		return first?.status === "completed" && first.conclusion !== "success" ? first : named(job);
+	};
 	const undo = name => revert ? `${link(revert, "Merge the revert")} or merge a fix.`
 		: jobs.some(job => job.name.endsWith(name) && job.status !== "completed") || run.status !== "completed" ? "A revert PR is on its way."
 		: "GitHub couldn’t open a revert PR, so this needs a fix or a revert by hand.";

@@ -18,16 +18,16 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ inputs.verify_only && 'testflight-check' || 'testflight' }}
-  cancel-in-progress: false
-
 jobs:
-  release:
-    if: github.ref == 'refs/heads/main'
+  # One upload at a time, so builds reach Apple in order. It ends once Apple has the build and frees the queue.
+  upload:
+    if: github.ref == 'refs/heads/main' && !inputs.verify_only
+    concurrency:
+      group: testflight-upload
+      cancel-in-progress: false
     environment: testflight
-    runs-on: ${{ inputs.verify_only && 'ubuntu-latest' || 'xcode-27' }}
-    timeout-minutes: 50
+    runs-on: xcode-27
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:
@@ -35,7 +35,6 @@ jobs:
           persist-credentials: false
       # Signing the archive would require a development profile and a registered device.
       - name: Archive with the entitlements for TestFlight
-        if: ${{ !inputs.verify_only }}
         run: |
           build=$(git rev-list --count HEAD)
           echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
@@ -44,10 +43,31 @@ jobs:
           # Carry the domain entitlement into automatic export without a development certificate.
           codesign --force --sign - --entitlements macos/Phone.entitlements \
             "$RUNNER_TEMP/Phone.xcarchive/Products/Applications/tiny-harness.app"
-      - name: ${{ inputs.verify_only && 'Check App Store Connect access' || 'Sign, upload and verify Team access' }}
+      - name: Sign and upload
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: node .github/testflight.mjs upload
+
+  # Apple takes from one to twenty minutes to process a build. Any number of builds can wait for it side by side.
+  release:
+    needs: upload
+    if: github.ref == 'refs/heads/main' && !cancelled() && (inputs.verify_only || needs.upload.result == 'success')
+    environment: testflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: ${{ inputs.verify_only && 'Check App Store Connect access' || 'Give the build to Team' }}
         env:
           VERIFY_ONLY: ${{ inputs.verify_only }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
-        run: node .github/testflight.mjs
+        run: |
+          export BUILD_NUMBER=$(git rev-list --count HEAD)
+          node .github/testflight.mjs
