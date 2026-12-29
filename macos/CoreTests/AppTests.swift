@@ -752,9 +752,9 @@ final class AppTests: XCTestCase {
 		XCTAssertTrue(session.showStatus)
 		XCTAssertEqual(app.sessions.first { $0.id == session.id }?.running, true)
 		session.apply(note.merging(["type": "harness.user"]) { $1 })
-		XCTAssertEqual(session.items.filter { $0.text == "Done" }.count, 1)
-		XCTAssertEqual(session.items.last?.fromAgent, true)
-		XCTAssertEqual(session.items.last?.meta, "From thread “Check docs”")
+		let shown = session.items.filter { $0.text == "Done" }
+		XCTAssertEqual(shown.map(\.fromAgent), [true])
+		XCTAssertEqual(shown.map(\.meta), ["From thread “Check docs”"])
 		session.apply(["type": "harness.turn_end", "exitCode": 0])
 		XCTAssertFalse(session.showStatus)
 	}
@@ -1158,7 +1158,7 @@ final class AppTests: XCTestCase {
 		app.choose(model: "gpt-6.2-sol", effort: "medium")
 		session.draft = "next"
 		await session.send()
-		await TestApp.wait("GPT follow-up") { phone.current.items.last { $0.kind == .user }?.meta == "GPT-6.2 Sol · Medium effort" }
+		await TestApp.wait("GPT follow-up") { phone.current.items.last { $0.kind == .user }?.meta == "GPT-6.2 Sol · Medium effort from the next turn" }
 		await app.disconnect(.codex)
 		await TestApp.wait("stopped on both devices") { !session.running && !phone.current.running }
 		XCTAssertEqual(app.connectedPlans, [.gemini])
@@ -1260,7 +1260,7 @@ final class AppTests: XCTestCase {
 		await a.send()
 		await app.refresh()
 		let reopened = await opened(id, in: app)
-		XCTAssertEqual(reopened.items.last { $0.kind == .user }?.meta, "Gemini 4 Neon · Medium effort")
+		XCTAssertEqual(reopened.items.last { $0.kind == .user }?.meta, "Gemini 4 Neon · Medium effort from the next turn")
 		XCTAssertEqual(reopened.models.map(\.value), ["neon"])
 		XCTAssertTrue(reopened.running)
 		other.fresh(nil, carry: false)
