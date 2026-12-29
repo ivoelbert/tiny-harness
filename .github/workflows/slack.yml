@@ -1,0 +1,39 @@
+# Has Tiny post every release and every problem with one to #topic-tiny. It runs beside the release, so it never delays it.
+name: Slack
+
+on:
+  push:
+    branches: [main]
+  # Releases started by hand, and reruns.
+  workflow_run:
+    workflows: [Release, Deploy, Mac app, iPhone TestFlight]
+    types: [in_progress]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+  id-token: write
+
+concurrency:
+  group: slack-${{ github.event.workflow_run.id || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  report:
+    if: >-
+      github.event_name == 'push' || (github.event.workflow_run.head_branch == 'main' &&
+      (github.event.workflow_run.event == 'workflow_dispatch' || github.event.workflow_run.run_attempt > 1))
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - run: node .github/slack.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          RUN: ${{ github.event.workflow_run.id }}

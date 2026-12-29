@@ -8,6 +8,7 @@ import { chartLink } from "./chart";
 import { manages, type Project } from "./projects";
 import { LEGACY_MODEL, type Preferences } from "./providers";
 import type { SessionInfo } from "./registry";
+import type { Release } from "./releases";
 import type { PostedChart } from "./session";
 import { managedHost, type Person } from "./sharing";
 import { fallbackTitle } from "./title";
@@ -304,6 +305,31 @@ export class Slack extends DurableObject<Env> {
 		if (account.version !== this.account(user)?.version || this.pin(thread)?.session !== session) return false;
 		await slack(token, "chat.postMessage", { channel, thread_ts: root, markdown_text: escape(text), unfurl_links: false, unfurl_media: false });
 		return true;
+	}
+
+	// News of a release. The same ID edits its message. With `silence`, Slack itself posts that text unless more news comes
+	// within five minutes, because a release that breaks this Worker can't say so.
+	async release(channel: string, { id, text, silence }: Release) {
+		const current = this.installation();
+		if (!current) throw new Error("Slack isn’t connected.");
+		const token = await this.token(current);
+		const all = () => this.kv.get<Record<string, { ts: string; text: string; alarm?: string }>>("releases") ?? {};
+		const said = all()[id] ?? { ts: "", text: "" };
+		if (said.text !== text) {
+			const message = { channel, text, unfurl_links: false, unfurl_media: false };
+			said.ts = (await slack<{ ts: string }>(token, said.ts ? "chat.update" : "chat.postMessage", said.ts ? { ...message, ts: said.ts } : message)).ts;
+			said.text = text;
+		}
+		const save = () => this.kv.put("releases", Object.fromEntries(Object.entries({ ...all(), [id]: said }).slice(-50)));
+		save();
+		const old = said.alarm;
+		delete said.alarm;
+		if (silence) {
+			said.alarm = (await slack<{ scheduled_message_id: string }>(token, "chat.scheduleMessage", { channel, text: silence, post_at: Math.floor(Date.now() / 1000) + 300, unfurl_links: false })).scheduled_message_id;
+		}
+		// Already posted, if the news was late.
+		if (old) await slack(token, "chat.deleteScheduledMessage", { channel, scheduled_message_id: old }).catch(error => console.error("release", id, String(error)));
+		save();
 	}
 
 	private async process(job: Job, current: Installed, account: Account, token: string) {
