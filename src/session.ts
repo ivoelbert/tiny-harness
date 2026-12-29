@@ -432,7 +432,7 @@ export class Session extends DurableObject<Env> {
 		if (message.slack) {
 			const { team, thread, event } = message.slack;
 			this.kv.put("slack", { team, thread, event, turn: n });
-			message.context = slackPrompt(message.slack.history, message.slack.member);
+			message.context = slackPrompt(message.slack.history, thread, message.slack.member);
 		} else if (message.agent && slack?.turn === n - 1) {
 			// Follow a wake or thread note through to the answer, but never cross a private message.
 			this.kv.put("slack", { ...slack, turn: n });
