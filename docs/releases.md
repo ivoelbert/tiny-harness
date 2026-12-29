@@ -31,6 +31,17 @@ A rollback deploys the old code again. It can't undo what the bad version wrote 
 
 To see all of this work, start `Deploy` by hand on `main` with **rehearse**. It pretends the tests failed: production goes back to the commit that was live before, and a revert PR opens. Close that PR, then start `Deploy` again without it. It needs a commit on `main` that isn't live yet, such as a documentation change.
 
+## News in Slack
+
+Tiny posts every release to #topic-tiny. One message follows the web, Mac and iPhone until each is live, and is edited as they get there. Every problem is a message of its own, so it notifies people: what failed, what people are running now, and the revert PR. Merges that release nothing, such as documentation, post nothing unless something fails.
+
+- [`slack.yml`](../.github/workflows/slack.yml) runs beside each release and never delays it. [`slack.mjs`](../.github/slack.mjs) asks GitHub how the release is going and sends what changed to `POST /releases`. Releases started by hand and reruns are covered too.
+- **There is no secret.** GitHub signs a token that says which workflow is asking, and [`releases.ts`](../src/releases.ts) accepts only `slack.yml` on `main`. The channel is set there, and Tiny must be in it.
+- **A release can break the Worker that posts.** While a web deploy runs, Slack holds a scheduled message saying the site may be down. News cancels it, and five minutes without news posts it.
+- If a message can't be delivered within 10 minutes of the end of a release, the **Slack** run fails, and GitHub emails whoever merged.
+
+It reports releases, not errors people run into later. Those are in Workers Observability.
+
 ## Keep it fast
 
 Two times matter: merge to live on the web, and merge to each app's release. When you change CI or deployment, compare them with earlier runs and fix or revert a slowdown. Put nothing in front of a deploy that takes more than a few seconds, and don't add a check to PRs. Don't make one platform wait for another.
