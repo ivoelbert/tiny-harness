@@ -1,7 +1,7 @@
 // The project page and a request in a conversation open the same secure editor. Neither can read a saved value.
 import SwiftUI
 
-private let secretNotice = "Any code in this project’s interactive sessions can read these environment variables. Changes apply next turn. Running processes may keep old values."
+private let secretNotice = "Any code in this project’s interactive sessions and scheduled runs can read these environment variables. Changes apply next turn. Running processes may keep old values."
 
 struct SecretsSheet: View {
 	@Environment(AppModel.self) private var app

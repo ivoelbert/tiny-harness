@@ -850,6 +850,12 @@ export class Registry extends DurableObject<Env> {
 		if (row?.project_id === project && !row.delete_at && !row.parent_id && !row.schedule_id && !row.slack_thread) return this.activeProject(project);
 	}
 
+	// A scheduled run gets the project's secrets as the person's own sessions do: they approved what it does.
+	private secretProject(project: string, session: string) {
+		const row = this.sessionRow(session);
+		return this.interactiveProject(project, row && { ...row, schedule_id: null });
+	}
+
 	connectionScope(session: string, scope?: string) {
 		const row = this.sessionRow(session);
 		if (!row || row.delete_at || row.parent_id || row.schedule_id || row.slack_thread || (row.project_id ?? undefined) !== scope) return;
@@ -889,7 +895,7 @@ export class Registry extends DurableObject<Env> {
 
 	// A turn can lose a secret but never gain a new value halfway through a command sequence.
 	shellSecrets(project: string, session: string, versions: SecretInfo[], user = "") {
-		const active = this.interactiveProject(project, this.sessionRow(session));
+		const active = this.secretProject(project, session);
 		if (!active) return;
 		if (active.owner) return this.env.REGISTRY.getByName(active.owner.id).sealedSecrets(active.owner.id, project, versions, user);
 		return this.sealedSecrets(user, project, versions, user);
@@ -919,8 +925,8 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	private secretCard(project: string, session: string, secrets: SecretInfo[], user: string, proposal?: SecretProposal): SecretAccess {
-		const active = this.interactiveProject(project, this.sessionRow(session));
-		if (!active) return { error: "Secrets require an interactive session in its original project." };
+		const active = this.secretProject(project, session);
+		if (!active) return { error: "Secrets require an interactive session or a scheduled run in its original project." };
 		if (!proposal) return { secrets };
 		if (!proposal.ephemeral && !manages(active, user)) return { error: "Only an admin can change this project’s secrets, and this user is a developer in it. Request a temporary value with --ephemeral, or tell the user to ask an admin." };
 		const { name, remove } = proposal;
@@ -949,7 +955,7 @@ export class Registry extends DurableObject<Env> {
 			if (!card || card.request !== request || card.projectId !== project || card.version !== version) return { error: "This request is no longer pending." };
 			if (card.ephemeral && action === "save") return { error: "Update the app to share a temporary secret." };
 			if (action !== "dismiss" && (card.remove !== (action === "delete") || Date.now() - card.at >= DAY_MS
-				|| this.interactiveProject(project, this.sessionRow(session))?.name !== card.projectName)) return { error: "This request is out of date. Open the project’s secrets instead." };
+				|| this.secretProject(project, session)?.name !== card.projectName)) return { error: "This request is out of date. Open the project’s secrets instead." };
 		}
 		const owner = this.projects().find(p => p.id === project)?.owner;
 		const result = owner && action !== "dismiss"

@@ -126,7 +126,7 @@ Open **Secrets** on a project to add, replace or delete a shell variable such as
 
 For a **temporary secret**, ask the agent for temporary access or select **Only until this machine sleeps** when answering a regular request. The agent can request this directly with `"ephemeral":true`. The encrypted value stays in this session and takes precedence over a project secret with the same name. It expires when the machine stops, normally after 10 idle minutes. If you answer while the machine is asleep, send your next message within 10 minutes. Waking the machine again won’t recover an expired secret.
 
-New values reach commands on your next turn in that project. Scheduled runs, Slack sessions, child threads, agent-initiated turns and sessions outside their original project get no variables. Replacing or deleting a value stops the harness from giving the old value to later commands. Running processes can keep it. Revoke the old credential at its issuer too.
+New values reach commands on your next turn in that project and in its next scheduled runs. Slack sessions, child threads, agent-initiated turns and sessions outside their original project get no variables. Replacing or deleting a value stops the harness from giving the old value to later commands. Running processes can keep it. Revoke the old credential at its issuer too.
 
 **Only use secrets with code you trust.** Every command in an eligible turn inherits the available secrets. Dependencies can read them, save them to files that end up in snapshots or send them over the internet. The harness masks literal values in shell output, including JSON escapes, but transformations such as base64 can bypass masking. Prefer a connection when one is available.
 
