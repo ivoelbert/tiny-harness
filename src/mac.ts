@@ -57,6 +57,26 @@ elif [[ -f "$1/exit" ]]; then cat "$1/exit"
 else echo 137; fi
 tail -c 100000 "$1/out"
 tail -c 100000 "$1/err" >&2`;
+// Makes ~/workspace match the archive in $1. A file goes when it came from the last archive and is gone from this one.
+// What the Mac made there stays, such as installed packages, which a development server may be reading.
+export const UNPACK = `set -e
+dir=$(mktemp -d)
+trap 'rm -rf "$dir" "$1"' EXIT
+tar -xzf "$1" -C "$dir"
+mkdir -p ~/workspace
+cd ~/workspace
+stale=(--delete)
+if [[ -f ~/.tiny-synced ]]; then
+	stale=()
+	while IFS= read -r -d '' file; do
+		[[ -f "$dir/$file" ]] && continue
+		rm -f -- "$file"
+		rmdir -p -- "\${file:h}" 2>/dev/null || true
+	done < ~/.tiny-synced
+fi
+(cd "$dir" && find . -type f -print0) > ~/.tiny-synced.new
+mv ~/.tiny-synced.new ~/.tiny-synced
+rsync -a --force $stale --checksum "$dir/" ./`;
 const END = `sudo -n kill -KILL -- "-$(<"$1/pid")"`;
 
 function bytes(value = "") {
@@ -166,12 +186,7 @@ export class Namespace {
 		}
 		if (chunk) await flush();
 		check();
-		const result = await this.exec(mac, `set -e
-dir=$(mktemp -d)
-trap 'rm -rf "$dir" "$1"' EXIT
-tar -xzf "$1" -C "$dir"
-mkdir -p ~/workspace
-rsync -a --delete --checksum "$dir/" ~/workspace/`, archive);
+		const result = await this.exec(mac, UNPACK, archive);
 		if (result.exitCode) throw new MacError("Couldn’t unpack the workspace on the Mac.");
 	}
 

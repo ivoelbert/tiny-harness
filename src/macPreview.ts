@@ -6,15 +6,153 @@
 // Simulator's screen and touches it. WINDOW does the same for a Mac app.
 export const SERVE_SIM = "serve-sim@0.1.50";
 
+// Device Hub in Xcode 27 takes the simulator's input for itself while it is open, and leaves it cut off when it closes.
+// Taking it back closes the apps in the simulator.
+const FREE_INPUT = String.raw`
+async function freeInput(id) {
+	const flag = "com.apple.coredevice.dtuhidd.active";
+	const inside = (...args) => run("xcrun", ["simctl", "spawn", id, ...args]);
+	const { stdout } = await inside("notifyutil", "-g", flag).catch(() => ({ stdout: "" }));
+	if (!stdout.trim().endsWith(" 1")) return false;
+	await run("pkill", ["-9", "-x", "DeviceHub"]).catch(() => {});
+	await inside("notifyutil", "-s", flag, "0");
+	await inside("launchctl", "kickstart", "-k", "system/com.apple.backboardd").catch(() => {});
+	return true;
+}
+`.trimStart();
+
+// Installs and launches a built app, whatever built it, and says on its last line what the preview should show. tiny
+// sends it to the Mac as a command (macCli.ts), so nothing of it stays there.
+export const OPEN = String.raw`
+import { execFile } from "node:child_process";
+import { cp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { promisify } from "node:util";
+
+const [given, wanted] = process.argv.slice(2), path = given.replace(/^~(?=\/)/, process.env.HOME), OUTPUT = "/tmp/tiny-app.log";
+const run = promisify(execFile), wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const simctl = async (...args) => (await run("xcrun", ["simctl", ...args], { maxBuffer: 1e8 })).stdout;
+const lines = (text) => text.split("\n").filter(Boolean);
+${FREE_INPUT}
+async function read(app) {
+	const mac = await stat(join(app, "Contents")).then(() => true, () => false);
+	const plist = join(app, mac ? "Contents/Info.plist" : "Info.plist");
+	const get = (key, as = "raw") => run("plutil", ["-extract", key, as, "-o", "-", plist]).then(({ stdout }) => stdout.trim(), () => "");
+	const [id, name, platform, sdk, least, families] = await Promise.all([get("CFBundleIdentifier"), get("CFBundleExecutable"), get("DTPlatformName"), get("DTPlatformVersion"), get("MinimumOSVersion"), get("UIDeviceFamily", "json")]);
+	return { app, id, name, platform: mac ? "macosx" : platform || "iphonesimulator", sdk, least, families, built: (await stat(join(app, mac ? "Contents/MacOS" : "", name)).catch(() => stat(app))).mtimeMs };
+}
+
+// The app at the path or in the folder. What only tests or a real iPhone can use doesn't count.
+async function find() {
+	const found = await stat(path).catch(() => { throw "There is no " + path + " on the Mac. If the Mac stopped after the build, its files went with it: build again, then repeat this."; });
+	if (found.isFile() && found.mode & 0o111) return read(await wrap(await realpath(path)));
+	const { stdout } = await run("find", [await realpath(path), "-name", "node_modules", "-prune", "-o", "-name", "Index.noindex", "-prune", "-o", "-type", "d", "-name", "*.app", "-prune", "-print"], { maxBuffer: 1e8 });
+	const all = await Promise.all(lines(stdout).filter((app) => !app.endsWith("-Runner.app")).map(read));
+	const newest = new Map();
+	for (const app of all.sort((a, b) => a.built - b.built)) if (["iphonesimulator", "macosx"].includes(app.platform)) newest.set(app.id + app.platform, app);
+	const apps = [...newest.values()];
+	if (apps.length > 1) throw "Several apps are in " + path + ". Name one:\n" + apps.map(({ app }) => app).join("\n");
+	if (apps.length) return apps[0];
+	if (all.length) throw all[0].app + " is built for " + all[0].platform + ". A preview shows apps for the iPhone and iPad simulator (iphonesimulator) and for the Mac.";
+	throw "There is no .app in " + path + ".";
+}
+
+// A Swift package makes a program without a bundle, and macOS gives those no menus and no keyboard.
+async function wrap(program) {
+	const name = basename(program), app = "/private/tmp/tiny-apps/" + name + ".app", inside = join(app, "Contents/MacOS");
+	await rm(app, { recursive: true, force: true });
+	await mkdir(inside, { recursive: true });
+	await cp(program, join(inside, name));
+	for (const other of await readdir(dirname(program))) if (/\.(bundle|framework|dylib)$/.test(other)) await symlink(join(dirname(program), other), join(inside, other));
+	const keys = { CFBundleExecutable: name, CFBundleName: name, CFBundleIdentifier: "local." + name.replace(/[^A-Za-z0-9]/g, "-"), CFBundlePackageType: "APPL", NSHighResolutionCapable: true };
+	await writeFile(join(app, "Contents/Info.plist"), JSON.stringify(keys));
+	await run("plutil", ["-convert", "xml1", join(app, "Contents/Info.plist")]);
+	return app;
+}
+
+const version = (text) => { const [major = 0, minor = 0] = text.split(/[.-]/).map(Number); return major * 100 + minor; };
+async function simulator({ sdk, least, families }, last) {
+	const { devices } = JSON.parse(await simctl("list", "devices", "available", "-j"));
+	const all = Object.entries(devices).flatMap(([runtime, list]) => {
+		const os = runtime.split("SimRuntime.iOS-")[1];
+		return os ? list.map(({ udid, name, state, dataPath }) => ({ udid, name, dataPath, os: os.replace("-", "."), on: state === "Booted" })) : [];
+	});
+	// First what is on, then the system the app was built for, or the nearest one.
+	const built = version(sdk) || 1e6, far = ({ os }) => version(os) > built ? 1e6 + version(os) : built - version(os);
+	all.sort((a, b) => (b.udid === last) - (a.udid === last) || b.on - a.on || far(a) - far(b));
+	const fits = all.filter(({ os }) => version(os) >= version(least));
+	if (!fits.length) throw "The app needs iOS " + least + ", and no simulator on this Mac has it.";
+	const kind = families && !families.includes("1") ? /^iPad/ : /^iPhone/;
+	const chosen = fits.find(({ udid, name }) => wanted ? udid === wanted || name === wanted : kind.test(name));
+	if (!chosen) throw "No simulator is named " + wanted + ". There are: " + [...new Set(fits.map(({ name }) => name))].join(", ");
+	return chosen;
+}
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch ({ code }) { return code === "EPERM"; } };
+async function stays(app, pid) {
+	for (let i = 0; i < 25; i++, await wait(200)) if (!alive(pid)) {
+		const printed = (await readFile(OUTPUT, "utf8").catch(() => "")).trim();
+		throw app.name + " quit right after it started. " + (printed ? "It printed:\n" + printed.slice(-3000) : "It printed nothing. macOS may have a report in ~/Library/Logs/DiagnosticReports.");
+	}
+}
+
+async function phone(app, last) {
+	const { udid, name, os, dataPath } = await simulator(app, last);
+	await run("xcrun", ["simctl", "bootstatus", udid, "-b"], { timeout: 300_000 });
+	await freeInput(udid);
+	await simctl("install", udid, app.app);
+	// simctl writes what the app prints to a path inside the simulator.
+	const printed = join(dataPath, OUTPUT);
+	await rm(printed, { force: true });
+	await symlink(printed, OUTPUT);
+	const pid = Number((await simctl("launch", "--terminate-running-process", "--stdout=" + OUTPUT, "--stderr=" + OUTPUT, udid, app.id)).split(": ")[1]);
+	await stays(app, pid);
+	return [{ device: udid }, app.id + " runs on " + name + ", iOS " + os + " (" + udid + ")."];
+}
+
+async function mac(app) {
+	const program = join(app.app, "Contents/MacOS", app.name);
+	const running = async () => lines((await run("ps", ["-axo", "pid=,comm="])).stdout).map((line) => line.trim().split(/ (.*)/)).filter(([, name]) => name === program).map(([pid]) => Number(pid));
+	for (const pid of await running()) {
+		process.kill(pid);
+		for (let i = 0; alive(pid) && i < 25; i++) await wait(200);
+		if (alive(pid)) process.kill(pid, "SIGKILL");
+	}
+	await run("open", ["-F", "--stdout", OUTPUT, "--stderr", OUTPUT, app.app]).catch(({ stderr }) => {
+		throw /spawn failed/.test(stderr) ? "macOS refuses to start " + app.app + ". An entitlement that needs an Apple account, such as iCloud or push, does that. Build it with CODE_SIGNING_ALLOWED=NO for the preview." : stderr;
+	});
+	let pid;
+	for (let i = 0; !pid && i < 50; i++, await wait(200)) [pid] = await running();
+	await stays(app, pid ?? 0);
+	return [{ app: app.app }, app.id + " runs on the Mac."];
+}
+
+try {
+	await rm(OUTPUT, { force: true });
+	// What the preview shows now. The same app launched again shows there by itself.
+	const now = await readFile("/tmp/tiny-preview/config.json", "utf8").then(JSON.parse, () => ({}));
+	if (!alive(Number(await readFile("/tmp/tiny-preview/pid", "utf8").catch(() => "")) || 1e9)) now.kind = "";
+	const app = await find();
+	const [choice, said] = await (app.platform === "macosx" ? mac(app) : phone(app, now.kind === "phone" && now.device));
+	// One app is shown at a time, and a second simulator slows everything down. The new preview turns off the last one.
+	if (now.kind === "phone" && now.device && now.device !== choice.device) await writeFile("/tmp/tiny-preview/last", now.device);
+	console.log(said + " What it prints is in " + OUTPUT + ".");
+	console.log(JSON.stringify({ choice, shown: now.kind !== "" && (choice.device ?? choice.app) === (now.device ?? now.app) }));
+} catch (error) {
+	console.error(error.stderr || error.message || error);
+	process.exit(1);
+}
+`.trimStart();
+
 export const BRIDGE = String.raw`
 import { execFile, spawn } from "node:child_process";
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, rm } from "node:fs/promises";
 import { promisify } from "node:util";
 
 const { url, key, kind, app, device, tool } = JSON.parse(await readFile("config.json", "utf8"));
 const run = promisify(execFile);
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
+${FREE_INPUT}
 // ---- The session ----
 
 let socket, state = null, lost = Date.now();
@@ -115,25 +253,13 @@ class Phone {
 	async start() {
 		const { devices } = JSON.parse((await run("xcrun", ["simctl", "list", "devices", "booted", "-j"])).stdout);
 		const booted = Object.values(devices).flat().filter((entry) => !device || entry.udid === device || entry.name === device);
-		if (!booted.length) throw new Error((device ? "No booted simulator is named " + device + "." : "No simulator is booted.") + " Boot one with simctl and launch the app, then run this again.");
+		if (!booted.length) throw new Error((device ? "No booted simulator is named " + device + "." : "No simulator is booted.") + " Run tiny mac preview with the path of the .app you built, which boots one and launches the app in it.");
 		if (booted.length > 1) throw new Error("Several simulators are booted. Choose one with --device: " + booted.map((entry) => entry.name + " (" + entry.udid + ")").join(", "));
 		this.id = booted[0].udid;
 		this.name = booted[0].name;
-		await this.freeInput();
+		if (await freeInput(this.id)) throw new Error("Device Hub had taken over the simulator’s input, so it was closed, and the apps in the simulator with it. Run tiny mac preview with the path of the app again, or launch the app and run this again. Don’t open Device Hub during a preview.");
 		await Promise.all([this.serve(), this.keyboard()]);
 		tell({ state: "ready", kind, name: this.name });
-	}
-
-	// Device Hub in Xcode 27 takes the simulator's input for itself while it is open, and leaves it cut off when it closes.
-	async freeInput() {
-		const flag = "com.apple.coredevice.dtuhidd.active";
-		const inside = (...args) => run("xcrun", ["simctl", "spawn", this.id, ...args]);
-		const { stdout } = await inside("notifyutil", "-g", flag).catch(() => ({ stdout: "" }));
-		if (!stdout.trim().endsWith(" 1")) return;
-		await run("pkill", ["-9", "-x", "DeviceHub"]).catch(() => {});
-		await inside("notifyutil", "-s", flag, "0");
-		await inside("launchctl", "kickstart", "-k", "system/com.apple.backboardd").catch(() => {});
-		throw new Error("Device Hub had taken over the simulator’s input, so it was closed, and the apps in the simulator with it. Launch the app again with simctl and run this again. Don’t open Device Hub during a preview.");
 	}
 
 	async serve() {
@@ -237,11 +363,16 @@ class Desktop {
 		this.program = spawn("./window", [app], { stdio: ["pipe", "pipe", "inherit"] });
 		this.program.stdin.on("error", () => {});
 		this.program.on("exit", () => fail("The window’s stream ended. Run tiny mac preview again."));
+		let missing, seen = false;
 		void read(this.program.stdout, (tag, data) => {
 			if (tag !== 9) return show(tag, data);
-			const { state, name } = JSON.parse(data);
+			const { state, name, others } = JSON.parse(data);
+			seen ||= state === "ready";
+			missing = others ? "No app named " + name + " is running. These are: " + (others.join(", ") || "none") + "." : name + " is running but has no window on the screen.";
 			tell({ state, kind, name });
 		});
+		// Later it may well be gone for a while, during a build.
+		setTimeout(() => { if (!seen && missing) fail(missing); }, 30_000);
 	}
 	write(data) { this.program?.stdin.write(JSON.stringify(data) + "\n"); }
 	refresh() { this.write({ type: "refresh" }); }
@@ -267,6 +398,11 @@ function heard(message) {
 	else if (state?.state === "ready") source.heard(message);
 }
 connect();
+// The simulator tiny chose for the app shown before, now that another took its place.
+readFile("last", "utf8").then(async (last) => {
+	await rm("last");
+	await run("xcrun", ["simctl", "shutdown", last]);
+}).catch(() => {});
 source.start().catch((error) => fail(error.stderr ? String(error.stderr).slice(-1500) : error.message));
 `.trimStart();
 
@@ -342,10 +478,12 @@ final class Show: NSObject, SCStreamOutput, SCStreamDelegate {
 	// Where the window was when a drag began, because dragging its title bar moves it under the pointer.
 	var held: CGRect?
 
-	func say(_ state: String, _ name: String) {
-		guard said != state + name else { return }
-		said = state + name
-		emit(9, try! JSONSerialization.data(withJSONObject: ["state": state, "name": name]))
+	// "others" is what runs instead of an app that doesn't.
+	func say(_ state: String, _ name: String, _ others: [String]? = nil) {
+		let message = "\(state) \(name) \(others ?? [])"
+		guard said != message else { return }
+		said = message
+		emit(9, try! JSONSerialization.data(withJSONObject: ["state": state, "name": name, "others": others as Any? ?? NSNull()]))
 	}
 
 	// Follows the app as it is quit, built, opened again, moved, and resized.
@@ -363,7 +501,7 @@ final class Show: NSObject, SCStreamOutput, SCStreamDelegate {
 		}
 		guard let (found, rect) = best else {
 			if stream != nil { stop() }
-			return say("waiting", running.first?.localizedName ?? CommandLine.arguments[1])
+			return say("waiting", running.first?.localizedName ?? CommandLine.arguments[1], running.isEmpty ? NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName) : nil)
 		}
 		if found.processIdentifier != app?.processIdentifier || stream == nil {
 			guard !starting else { return }

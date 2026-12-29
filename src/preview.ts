@@ -15,7 +15,7 @@ export function parsePreview(text: string): PreviewChoice | undefined {
 	let value: Record<string, unknown> | null;
 	try { value = JSON.parse(text); } catch { return; }
 	const { app, device } = value ?? {};
-	const name = (text: unknown): text is string => typeof text === "string" && !!text.trim() && text.length <= 200 && !/[\0-\x1f]/.test(text);
+	const name = (text: unknown): text is string => typeof text === "string" && !!text.trim() && text.length <= 1024 && !/[\0-\x1f]/.test(text);
 	if (app !== undefined) return name(app) && device === undefined ? { kind: "mac", app: app.trim() } : undefined;
 	if (device !== undefined) return name(device) ? { kind: "phone", device: device.trim() } : undefined;
 	return { kind: "phone" };

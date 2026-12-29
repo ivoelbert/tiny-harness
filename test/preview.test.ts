@@ -12,7 +12,7 @@ test("a preview shows the simulator, a named simulator or a Mac app, and nothing
 	assert.deepEqual(parsePreview("{}"), { kind: "phone" });
 	assert.deepEqual(parsePreview('{"device":" iPhone 17 "}'), { kind: "phone", device: "iPhone 17" });
 	assert.deepEqual(parsePreview('{"app":"Notes"}'), { kind: "mac", app: "Notes" });
-	for (const bad of ["", "null!", '{"app":""}', '{"app":3}', '{"app":"a\\nb"}', '{"app":"a","device":"b"}', JSON.stringify({ app: "a".repeat(201) })]) assert.equal(parsePreview(bad), undefined, bad);
+	for (const bad of ["", "null!", '{"app":""}', '{"app":3}', '{"app":"a\\nb"}', '{"app":"a","device":"b"}', JSON.stringify({ app: "a".repeat(1025) })]) assert.equal(parsePreview(bad), undefined, bad);
 });
 
 test("the program for the Mac is whole JavaScript", () => {

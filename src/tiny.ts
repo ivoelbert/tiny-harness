@@ -89,20 +89,51 @@ it to the public, rename or delete it, from the page itself or in Artifacts.""",
     'mac': """tiny mac request                 Show the user an access button
 tiny mac run 'xcodebuild -version'
 tiny mac get /tmp/shot.png [LOCAL_PATH]   Omit LOCAL_PATH for raw stdout
-tiny mac preview                 Show the booted iPhone simulator to the user
-tiny mac preview --app 'My App'  Show a running Mac app instead
+tiny mac preview PATH            Install, launch and show an app you built
+tiny mac preview PATH --device 'iPhone Air'   Choose the simulator
+tiny mac preview --app 'My App'  Show a Mac app that is already running
+tiny mac preview                 Show the booted simulator as it is
 tiny mac stop
 
-Edit on Linux. Each run mirrors the workspace to ~/workspace on the Mac.
+Edit on Linux. Each run mirrors the workspace to ~/workspace on the Mac. Files
+made there stay until the Mac stops, except where the workspace has its own.
+node_modules and what Git ignores aren't sent, so install packages on the Mac.
 Keep build products in /tmp and secrets and signing keys off the Mac.
 Use tiny job start for long runs. The Mac stops after ${MAC_IDLE_MINUTES} idle minutes.
 
-Preview opens the app live beside the conversation, where the user can tap and
-type in it. Build and launch it first. It stays through rebuilds: install and
-launch again, and the user sees the new version. For an iPhone app, boot the
-simulator with xcrun simctl and don't open the Simulator app or Device Hub. Name
-a simulator with --device if several are booted. Any Xcode in /Applications
-works: set DEVELOPER_DIR in your command to use another than the default.""",
+Preview
+The app opens live beside the conversation, where the user can tap and type in
+it. PATH is on the Mac: an .app from any framework, a folder that holds one, or
+the program a Swift package builds. tiny picks and boots a simulator that fits,
+or opens a Mac app. After an edit, build and run it again: the same preview shows
+the new version. A simulator's first start can take minutes, so use a job.
+Look at a screenshot before you say the app works:
+xcrun simctl io booted screenshot /tmp/shot.png
+
+When the Mac stops, its builds and the preview go too. Keep one line that does
+everything, in a script if it is long, and run it again to get them back:
+tiny job start "tiny mac run './build.sh' && tiny mac preview /tmp/build"
+
+Builds for a preview need no signing account. First generate the project if it
+is generated (xcodegen generate, tuist generate, pod install). Use brew for
+missing tools, and DEVELOPER_DIR for another Xcode from /Applications.
+Xcode      xcodebuild -list shows the schemes. For iPhone and iPad:
+           xcodebuild -scheme NAME -destination 'generic/platform=iOS Simulator'
+             -derivedDataPath /tmp/build -quiet build
+           For the Mac, drop -destination and add CODE_SIGN_STYLE=Manual
+             CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+Swift      swift build --scratch-path /tmp/build, then PATH is /tmp/build/debug/NAME
+Flutter    flutter build ios --simulator, or flutter build macos
+
+Hot reload: leave the development server running on the Mac. An edit then shows
+after tiny mac run true, which sends it, without a build.
+Expo and React Native debug builds need theirs, or they show a red error:
+           nohup npx expo start </dev/null >/tmp/server.log 2>&1 &
+           npx expo run:ios --no-bundler, then
+           tiny mac preview '~/Library/Developer/Xcode/DerivedData'
+Flutter    Preview the build first, which prints the simulator's UDID. Then
+           nohup flutter run -d UDID --pid-file /tmp/pid </dev/null >/tmp/run.log 2>&1 &
+           and kill -USR1 $(cat /tmp/pid) after each edit""",
     'threads': """tiny threads list [--wait SECONDS]       Show threads and model choices
 tiny threads start '{"name":"Review","prompt":"Review the latest commit."}'
 tiny threads batch '[{"name":"Tests","prompt":"Run npm test."}]'
