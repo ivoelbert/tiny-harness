@@ -9,13 +9,14 @@ import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch
 import { builderKey, builderName, connectionRegistry, declarable, manages, startingPoint, type Project, type ProjectSettings, type NewSession, type Setup, type Suggestion } from "./projects";
 import { PROVIDERS, LEGACY_MODEL, enabled, planFor, plansFor, type Preferences, type Provider } from "./providers";
 import { privateHome } from "./runner";
-import { describe, nextAfter, occurrences, PAST_DATE, validTimezone, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
+import { describe, nextAfter, occurrences, PAST_DATE, validTimezone, type RunInfo, type GitHubRule, type RunState, type ScheduleSettings } from "./schedules";
 import type { SecretChange, SecretInfo, SecretProposal, StoredSecret } from "./secrets";
 import type { Connections } from "./session";
 import { SESSION_MS, addressOf, randomToken, sha256, type Identity } from "./signin";
 import { sharedArtifacts, sharedSessions, type Member, type Person, type Role, type SharedSession } from "./sharing";
 import type { NewThread, ThreadMessage } from "./threads";
 import { TITLE_LENGTH } from "./title";
+import { addHook, hooked, removeHook, type Hook } from "./triggers";
 import { MAX_TOOLS, sameTool, type Tool } from "./tools";
 import { seal, unseal } from "./vault";
 
@@ -49,8 +50,9 @@ const RENEW_BEFORE_MS = 60_000;
 // A schedule as the page sees it. `settings` is null until the person starts a schedule the agent proposed, and
 // `proposal` holds what the agent asked for, a new schedule, a change or with `remove` its deletion, until the person
 // answers. `when` says the timing in words. `next` is null while off or archived. An elapsed one-time schedule needs a new time to run again.
+// `waits` is set while something on GitHub can start it, which has no time.
 type Shown = ScheduleSettings & { when: string };
-export type ScheduleInfo = { id: string; createdAt: number; settings: Shown | null; proposal: { id: string; at: number; settings: Shown; remove?: true } | null; next: number | null; elapsed?: boolean };
+export type ScheduleInfo = { id: string; createdAt: number; settings: Shown | null; proposal: { id: string; at: number; settings: Shown; remove?: true } | null; next: number | null; waits?: true; elapsed?: boolean };
 type ScheduleRow = { id: string; settings: string | null; proposal: string | null; next: number | null; created_at: number };
 // A proposal as stored. `session` is the Durable Object ID of the session whose agent made it, which is told the answer.
 // One to delete keeps the schedule's settings, because apps from before `remove` read them from every proposal.
@@ -72,6 +74,10 @@ const MAX_VERSIONS = 30;
 const MAX_WAITING = 10;
 // A run still going after this long is stopped: a turn has no time limit of its own, and nobody watches a run.
 const RUN_LIMIT_MS = HOUR_MS;
+// What an agent does on GitHub can set off the schedule that started it. One that runs this often in an hour is switched off.
+const MAX_TRIGGERED = 10;
+// The most events one run is told of. The rest wait for the next.
+const MAX_EVENTS = 20;
 // A run this late is skipped instead, as after an outage.
 const LATE_MS = HOUR_MS;
 // Each run's session keeps a saved disk, so only a schedule's newest runs keep their sessions. What happened in
@@ -80,7 +86,8 @@ const KEEP_RUN_SESSIONS = 20;
 const KEEP_RECORDS_MS = 365 * DAY_MS;
 const CALENDAR_MS = 62 * DAY_MS;
 
-const shown = (settings: ScheduleSettings): Shown => ({ ...settings, when: describe(settings.repeat) });
+// Apps from before events expect a time in every `repeat`, and can't read the list without one.
+const shown = (settings: ScheduleSettings): Shown => ({ ...settings, ...("event" in settings.repeat && { repeat: { ...settings.repeat, at: "" } }), when: describe(settings.repeat) });
 
 const info = (row: Row): SessionInfo => ({
 	id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at, projectId: row.project_id, running: Boolean(row.running),
@@ -153,6 +160,9 @@ export class Registry extends DurableObject<Env> {
 			)`,
 		);
 		this.sql.exec("CREATE INDEX IF NOT EXISTS runs_by_schedule ON runs (schedule_id, at)");
+		// What happened on GitHub that a schedule waits for (triggers.ts). `taken` is 1 once a run was told, and the row
+		// stays a day so that a delivery GitHub repeats doesn't start another.
+		this.sql.exec("CREATE TABLE IF NOT EXISTS schedule_events (delivery TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, taken INTEGER NOT NULL DEFAULT 0)");
 		// The pages agents published (artifacts.ts). An artifact without a version is one still being stored, and is only
 		// here so that its bytes can always be found and deleted. `link` is the ID its public address carries.
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS artifacts (
@@ -318,6 +328,8 @@ export class Registry extends DurableObject<Env> {
 		if (kv.get("erased")) return;
 		if (!await this.reconcileAccess(user, removal)) throw new Error("Account still active.");
 		await this.ctx.storage.deleteAlarm();
+		// This needs the GitHub connection that goes below.
+		for (const [, hook] of kv.list<Hook>({ prefix: "hook:" })) await removeHook(this.env, user, null, hook);
 		// Stop all builders before destroying any private home. A previous checkout may
 		// still be used by an older session, including after the project is archived.
 		const projects = this.projects();
@@ -1173,6 +1185,8 @@ export class Registry extends DurableObject<Env> {
 		if (outcome && !outcome.stopped) this.answered(id, row?.parent_id, outcome);
 		const state: RunState = outcome?.stopped ? "stopped" : outcome?.ok ? "done" : "failed";
 		this.sql.exec("UPDATE runs SET state = ?, ended_at = ? WHERE session_id = ? AND state = 'running'", state, Date.now(), id);
+		// More can have happened while it ran.
+		if (this.told().length) await this.arm(true);
 		if (outcome?.archive && state === "done") await this.archive(id, true);
 	}
 
@@ -1257,6 +1271,7 @@ export class Registry extends DurableObject<Env> {
 		this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
 		this.sql.exec("DELETE FROM marks WHERE id = ?", id);
 		this.sql.exec("UPDATE runs SET state = 'stopped', ended_at = ? WHERE session_id = ? AND state = 'running'", Date.now(), id);
+		if (this.told().length) this.ctx.waitUntil(this.arm(true));
 	}
 
 	// Deletes a session with its machine, its files, and its conversation, and its threads with it.
@@ -1402,7 +1417,7 @@ export class Registry extends DurableObject<Env> {
 			return {
 				id: row.id, createdAt: row.created_at, settings: settings && shown(settings),
 				proposal: proposal && { id: proposal.id, at: proposal.at, settings: shown(proposal.settings), ...(proposal.remove && { remove: true }) },
-				next: idle ? null : row.next, ...(elapsed && { elapsed: true }),
+				next: idle ? null : row.next, ...(settings?.on && !idle && "event" in settings.repeat && { waits: true }), ...(elapsed && { elapsed: true }),
 			};
 		});
 	}
@@ -1423,8 +1438,9 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	// The person's own schedule or change. It takes effect at once and replaces a proposal that was waiting.
-	// `user` is this account's ID, which the registry needs when it starts a run by itself.
-	async scheduleSave(user: string, id: string | null, settings: ScheduleSettings): Promise<ScheduleInfo | { error: string }> {
+	// `user` is this account's ID, which the registry needs when it starts a run by itself, and `origin` this
+	// deployment's address, for GitHub to send events to.
+	async scheduleSave(user: string, id: string | null, settings: ScheduleSettings, origin = ""): Promise<ScheduleInfo | { error: string }> {
 		if (this.ctx.storage.kv.get("revoked") || this.ctx.storage.kv.get("erased")) return { error: "This account no longer has access." };
 		this.ctx.storage.kv.put("user", user);
 		if (settings.projectId && !this.activeProject(settings.projectId)) return { error: "This project is no longer available." };
@@ -1432,8 +1448,15 @@ export class Registry extends DurableObject<Env> {
 		const key = id ?? crypto.randomUUID();
 		// A one-time proposal can expire while it waits for approval.
 		const due = nextAfter(settings.repeat, settings.timezone, Date.now());
-		if (due === null) return { error: PAST_DATE };
+		if (due === null && !("event" in settings.repeat)) return { error: PAST_DATE };
 		const next = settings.on ? due : null;
+		const stale = await this.watch(user, key, settings, origin);
+		if (stale && "error" in stale) return stale;
+		// It was deleted while GitHub answered.
+		if (id && !this.scheduleRow(id)) {
+			this.unwatch(user, id, settings.projectId);
+			return { error: "No such schedule." };
+		}
 		// Older clients don't know this setting. A schedule without a project has nobody to share with.
 		const previous = id && this.scheduleRow(id)?.settings;
 		const shared = !!settings.projectId && (settings.shared ?? (previous ? !!(JSON.parse(previous) as ScheduleSettings).shared : false));
@@ -1442,8 +1465,73 @@ export class Registry extends DurableObject<Env> {
 			"INSERT INTO schedules (id, settings, next, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings, proposal = NULL, next = excluded.next",
 			key, JSON.stringify(settings), next, Date.now(),
 		);
+		if (stale) this.ctx.waitUntil(removeHook(this.env, user, settings.projectId, stale));
+		// What it was still to be told of belongs to the rule it had.
+		if (!settings.on || stale) this.sql.exec("UPDATE schedule_events SET taken = 1 WHERE schedule_id = ?", key);
 		await this.arm();
 		return this.schedules().find((schedule) => schedule.id === key)!;
+	}
+
+	// Sees to it that GitHub reports what a schedule waits for. Answers a webhook that is no longer needed.
+	private async watch(user: string, id: string, { repeat, projectId }: ScheduleSettings, origin: string): Promise<Hook | { error: string } | undefined> {
+		const kv = this.ctx.storage.kv, key = `hook:${id}`, had = kv.get<Hook>(key);
+		if (!("event" in repeat)) {
+			kv.delete(key);
+			return had;
+		}
+		if (hooked(had, repeat)) return;
+		const hook = await addHook(this.env, user, projectId, id, repeat, origin);
+		if ("error" in hook) return hook;
+		kv.put(key, hook);
+		return had;
+	}
+
+	private unwatch(user: string, id: string, project: string | null) {
+		const key = `hook:${id}`, hook = this.ctx.storage.kv.get<Hook>(key);
+		if (!hook) return;
+		this.ctx.storage.kv.delete(key);
+		this.ctx.waitUntil(removeHook(this.env, user, project, hook));
+	}
+
+	// What a schedule waits for on GitHub, while it is on.
+	trigger(id: string): { rule: GitHubRule; hook: number; project: string | null } | undefined {
+		const saved = this.scheduleRow(id)?.settings, hook = this.ctx.storage.kv.get<Hook>(`hook:${id}`);
+		const settings = saved && JSON.parse(saved) as ScheduleSettings;
+		if (!settings || !hook || !settings.on || !("event" in settings.repeat) || (settings.projectId && !this.activeProject(settings.projectId))) return;
+		return { rule: settings.repeat, hook: hook.id, project: settings.projectId };
+	}
+
+	// It happened. The alarm starts the run, so that GitHub gets its answer in time and nothing is lost in between.
+	async triggered(id: string, delivery: string, text: string): Promise<boolean> {
+		if (!this.trigger(id)) return false;
+		this.sql.exec("DELETE FROM schedule_events WHERE taken = 1 AND at < ?", Date.now() - DAY_MS);
+		this.sql.exec("INSERT INTO schedule_events (delivery, schedule_id, at, text) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", delivery, id, Date.now(), text);
+		await this.arm(true);
+		return true;
+	}
+
+	// Schedules with something to be told that have no run going.
+	private told(): string[] {
+		return this.sql.exec<{ id: string }>(`SELECT DISTINCT e.schedule_id AS id FROM schedule_events e JOIN schedules s ON s.id = e.schedule_id
+			WHERE e.taken = 0 AND json_extract(s.settings, '$.on') AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.schedule_id = e.schedule_id AND r.state = 'running')`).toArray().map(row => row.id);
+	}
+
+	// Everything that happened since the last run goes to one new run.
+	private async tell(id: string, now: number): Promise<void> {
+		const settings = JSON.parse(this.scheduleRow(id)!.settings!) as ScheduleSettings;
+		const events = this.sql.exec<{ delivery: string; text: string }>("SELECT delivery, text FROM schedule_events WHERE schedule_id = ? AND taken = 0 ORDER BY at, rowid LIMIT ?", id, MAX_EVENTS).toArray();
+		if (!this.trigger(id)) return void this.sql.exec("UPDATE schedule_events SET taken = 1 WHERE schedule_id = ?", id);
+		const { n } = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM runs WHERE schedule_id = ? AND started_at > ?", id, now - HOUR_MS).one();
+		if (n >= MAX_TRIGGERED) {
+			this.sql.exec("UPDATE schedule_events SET taken = 1 WHERE schedule_id = ?", id);
+			this.sql.exec("UPDATE schedules SET settings = ? WHERE id = ?", JSON.stringify({ ...settings, on: false }), id);
+			this.sql.exec("INSERT INTO runs (schedule_id, at, state, reason, ended_at) VALUES (?, ?, 'skipped', ?, ?)", id, now, `Switched off after ${n} runs in an hour.`, now);
+			return;
+		}
+		// Taken first, so nothing that fails below can start this run again.
+		for (const { delivery } of events) this.sql.exec("UPDATE schedule_events SET taken = 1 WHERE delivery = ?", delivery);
+		await this.start(id, { ...settings, prompt: `${settings.prompt}\n\nWhat started this run:\n${events.map(event => `- ${event.text}`).join("\n")}` }, now);
+		await this.prune(id);
 	}
 
 	// What the agent of `session` asks for through the gateway: a new schedule, or with `id` a change to one or its
@@ -1462,7 +1550,7 @@ export class Registry extends DurableObject<Env> {
 	// The person's answer to a proposal. Answers the schedule, which is null when dismissing removed one that never
 	// started or accepting deleted it, and the session to tell. `remove` says the person was asked about a deletion:
 	// an app from before there were any shows one as a change, and must not delete what it offered to edit.
-	async scheduleAnswer(user: string, id: string, proposal: string, accept: boolean, shared?: boolean, remove = false): Promise<{ schedule: ScheduleInfo | null; session: string } | { error: string }> {
+	async scheduleAnswer(user: string, id: string, proposal: string, accept: boolean, shared?: boolean, remove = false, origin = ""): Promise<{ schedule: ScheduleInfo | null; session: string } | { error: string }> {
 		const row = this.scheduleRow(id);
 		const waiting = row?.proposal ? (JSON.parse(row.proposal) as Proposal) : undefined;
 		if (!row || waiting?.id !== proposal) return { error: "This proposal is no longer waiting." };
@@ -1476,7 +1564,7 @@ export class Registry extends DurableObject<Env> {
 			return { schedule: null, session: waiting.session };
 		}
 		if (accept) {
-			const saved = await this.scheduleSave(user, id, { ...waiting.settings, ...(shared !== undefined && { shared }) });
+			const saved = await this.scheduleSave(user, id, { ...waiting.settings, ...(shared !== undefined && { shared }) }, origin);
 			return "error" in saved ? saved : { schedule: saved, session: waiting.session };
 		}
 		if (row.settings) this.sql.exec("UPDATE schedules SET proposal = NULL WHERE id = ?", id);
@@ -1486,6 +1574,9 @@ export class Registry extends DurableObject<Env> {
 
 	// Deletes a schedule, what is recorded of its runs, and the sessions of the runs the person never wrote in.
 	async scheduleRemove(id: string): Promise<void> {
+		const saved = this.scheduleRow(id)?.settings, user = this.ctx.storage.kv.get<string>("user");
+		if (saved && user) this.unwatch(user, id, (JSON.parse(saved) as ScheduleSettings).projectId);
+		this.sql.exec("DELETE FROM schedule_events WHERE schedule_id = ?", id);
 		const sessions = this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE schedule_id = ? AND run = 1", id).toArray();
 		this.sql.exec("DELETE FROM schedules WHERE id = ?", id);
 		this.sql.exec("DELETE FROM runs WHERE schedule_id = ?", id);
@@ -1566,9 +1657,9 @@ export class Registry extends DurableObject<Env> {
 			this.sql.exec("UPDATE runs SET state = ?, reason = ?, ended_at = ? WHERE id = ?", state, reason, now, run.id);
 			if (run.session_id) await this.env.SESSION.getByName(run.session_id).stop().catch((error: unknown) => console.error(JSON.stringify({ schedules: "stop failed", error: String(error) })));
 		}
-		if (!this.sql.exec("SELECT 1 FROM schedules WHERE next <= ? LIMIT 1", now).toArray().length) return;
+		if (!this.told().length && !this.sql.exec("SELECT 1 FROM schedules WHERE next <= ? LIMIT 1", now).toArray().length) return;
 		if (!await this.invited()) return;
-		const starting: Promise<void>[] = [];
+		const starting: Promise<void>[] = this.told().map(id => this.tell(id, now));
 		for (const row of this.sql.exec<ScheduleRow>("SELECT * FROM schedules WHERE settings IS NOT NULL AND next <= ?", now).toArray()) {
 			const settings = JSON.parse(row.settings!) as ScheduleSettings;
 			const at = row.next!;
@@ -1651,7 +1742,8 @@ export class Registry extends DurableObject<Env> {
 	}
 
 	// Runs and expiring sessions share the account's one alarm. Retry overdue deletions in a minute.
-	private async arm(): Promise<void> {
+	// `soon` is for something that just became ready to run.
+	private async arm(soon = false): Promise<void> {
 		const { next } = this.sql.exec<{ next: number | null }>("SELECT MIN(next) AS next FROM schedules WHERE settings IS NOT NULL").one();
 		const { started } = this.sql.exec<{ started: number | null }>("SELECT MIN(started_at) AS started FROM runs WHERE state = 'running'").one();
 		const { expiry } = this.sql.exec<{ expiry: number | null }>(`SELECT MIN(deadline) AS expiry FROM (
@@ -1659,7 +1751,8 @@ export class Registry extends DurableObject<Env> {
 			SELECT MIN(ephemeral_until) FROM sessions WHERE ephemeral_until IS NOT NULL)`).one();
 		// Back off if the account lookup failed before we advanced a due run.
 		const due = next !== null && next <= Date.now() ? Date.now() + 15_000 : next;
-		const times = [due, started === null ? null : started + RUN_LIMIT_MS].filter((time) => time !== null);
+		const told = this.told().length ? Date.now() + (soon ? 0 : 15_000) : null;
+		const times = [due, told, started === null ? null : started + RUN_LIMIT_MS].filter((time) => time !== null);
 		if (expiry !== null) times.push(expiry <= Date.now() ? Date.now() + 60_000 : expiry);
 		if (times.length === 0) await this.ctx.storage.deleteAlarm();
 		else await this.ctx.storage.setAlarm(Math.max(Math.min(...times), Date.now() + 1000));

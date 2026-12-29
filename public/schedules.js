@@ -476,7 +476,7 @@ function scheduleList(mine) {
 	$("cal-schedules").replaceChildren(...(rows.length ? [el("p", "group-label", "Schedules"), ...rows] : []));
 }
 
-const nextText = (schedule) => (schedule.elapsed ? "Ended" : !schedule.settings.on ? "Off" : schedule.next ? `Next ${whenText(schedule.next)}` : "Project archived");
+const nextText = (schedule) => (schedule.elapsed ? "Ended" : !schedule.settings.on ? "Off" : schedule.next ? `Next ${whenText(schedule.next)}` : schedule.waits ? "When it happens" : "Project archived");
 
 function renderCalendar() {
 	$("calendar").hidden = !state.schedules;
@@ -606,7 +606,7 @@ function paintSchedule() {
 	$("schedule-switch").hidden = !!owner || !!schedule.elapsed;
 	$("schedule-switch").setAttribute("aria-checked", String(settings.on));
 	const waitsFor = settings.on && schedule.next;
-	$("schedule-next").textContent = waitsFor ? "Next run" : "Runs";
+	$("schedule-next").textContent = waitsFor || schedule.waits ? "Next run" : "Runs";
 	$("schedule-state").textContent = waitsFor ? whenText(schedule.next) : nextText(schedule);
 	$("schedule-prompt").textContent = settings.prompt;
 	const waits = schedule.proposal && statusOf(infoOf(schedule)) === "waiting";
@@ -729,7 +729,9 @@ $("schedule-delete").addEventListener("click", async () => {
 
 const form = $("schedule-form");
 const fields = form.elements;
-const KINDS = [["once", "Once"], ["days", "Days"], ["hours", "Hours"], ["month", "Monthly"]];
+const KINDS = [["once", "Once"], ["days", "Days"], ["hours", "Hours"], ["month", "Monthly"], ["event", "Event"]];
+// What can start a run on GitHub (GitHubRule in src/schedules.ts).
+const EVENTS = [["workflow_failed", "A workflow fails"], ["issue_opened", "An issue is opened"], ["issue_labeled", "An issue gets a label"], ["pull_request_opened", "A pull request is opened"]];
 let editing = null;
 let kind = "days";
 let days = new Set();
@@ -740,6 +742,8 @@ const option = (value, label) => {
 	return node;
 };
 fields.hours.replaceChildren(...HOUR_STEPS.map((hours) => option(String(hours), hours === 1 ? "Hour" : `${hours} hours`)));
+fields.event.replaceChildren(...EVENTS.map(([event, label]) => option(event, label)));
+fields.event.addEventListener("change", () => paintRepeat());
 
 // Only an automatic choice follows a change of project or plan connections.
 let pinnedModel, preferredEffort;
@@ -766,7 +770,12 @@ function paintShare() {
 	fields.shared.querySelector(".field-label").textContent = `Share with ${project?.name ?? "project"}`;
 }
 fields.shared.onclick = () => { fields.shared.ariaChecked = String(fields.shared.ariaChecked !== "true"); };
+const repoOf = (id) => state.projects.find((project) => project.id === id)?.repo ?? "";
+let projectBefore = "";
 fields.project.addEventListener("change", () => {
+	// The repository follows the project until the person names another.
+	if (fields.repo.value === repoOf(projectBefore)) fields.repo.value = repoOf(fields.project.value);
+	projectBefore = fields.project.value;
 	// Another project has other people, so sharing starts again from private.
 	fields.shared.ariaChecked = String(fields.project.value === editing?.settings.projectId && !!editing.settings.shared);
 	paintShare();
@@ -816,7 +825,14 @@ function paintRepeat() {
 	$("repeat-days-field").hidden = kind !== "days";
 	$("repeat-hours-field").hidden = fields.hours.disabled = kind !== "hours";
 	$("repeat-month-field").hidden = fields.monthDay.disabled = kind !== "month";
+	$("repeat-at-field").hidden = fields.at.disabled = kind === "event";
 	$("repeat-at-label").textContent = kind === "hours" ? "First run of the day" : "At";
+	const event = kind === "event" && fields.event.value;
+	$("repeat-event-field").hidden = $("repeat-repo-field").hidden = fields.repo.disabled = !event;
+	$("repeat-workflow-field").hidden = $("repeat-branch-field").hidden = event !== "workflow_failed";
+	$("repeat-label-field").hidden = fields.label.disabled = event !== "issue_labeled";
+	$("schedule-zone").textContent = event ? "Only people who can write to the repository start runs. You must be an admin."
+		: `Times are in ${editing && elsewhere(editing.settings.timezone) ? zoneName(editing.settings.timezone) : "your timezone"}.`;
 }
 
 function edit(schedule) {
@@ -831,6 +847,7 @@ function edit(schedule) {
 	const projects = state.projects.filter((project) => !project.archived || project.id === settings?.projectId);
 	fields.project.replaceChildren(option("", "No project"), ...projects.map((project) => option(project.id, project.name)));
 	fields.project.value = (settings ? settings.projectId : cal.project) ?? "";
+	projectBefore = fields.project.value;
 	fields.shared.ariaChecked = String(!!settings?.shared);
 	paintShare();
 	const repeat = settings?.repeat ?? { days: ["mon", "tue", "wed", "thu", "fri"], at: "09:00" };
@@ -838,15 +855,19 @@ function edit(schedule) {
 	const today = new Date().toLocaleDateString("sv-SE", { timeZone: settings?.timezone ?? ZONE });
 	fields.date.min = today;
 	fields.date.value = repeat.date ?? new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10);
-	kind = "date" in repeat ? "once" : "hours" in repeat ? "hours" : "monthDay" in repeat ? "month" : "days";
+	kind = "event" in repeat ? "event" : "date" in repeat ? "once" : "hours" in repeat ? "hours" : "monthDay" in repeat ? "month" : "days";
 	days = new Set(repeat.days ?? ["mon", "tue", "wed", "thu", "fri"]);
 	fields.hours.value = String(repeat.hours ?? 6);
 	fields.monthDay.value = String(repeat.monthDay ?? 1);
-	fields.at.value = repeat.at;
+	fields.at.value = repeat.at || "09:00";
+	fields.event.value = repeat.event ?? EVENTS[0][0];
+	fields.repo.value = repeat.repo ?? repoOf(fields.project.value);
+	fields.workflow.value = repeat.workflow ?? "";
+	fields.branch.value = repeat.event ? repeat.branch ?? "" : "main";
+	fields.label.value = repeat.label ?? "";
 	pinnedModel = settings?.model;
 	preferredEffort = settings?.effort ?? localStorage.getItem("effort");
 	paintModels();
-	$("schedule-zone").textContent = `Times are in ${settings && elsewhere(settings.timezone) ? zoneName(settings.timezone) : "your timezone"}.`;
 	paintRepeat();
 	form.scrollTop = 0;
 	$("schedule-editor").showModal();
@@ -857,8 +878,10 @@ form.addEventListener("submit", async (event) => {
 	const at = fields.at.value.slice(0, 5);
 	if (kind === "days" && !days.size) return void ($("schedule-error").textContent = "Choose at least one day.");
 	if (!fields.effort.value) return void ($("schedule-error").textContent = "Choose an available model for this schedule.");
+	const what = fields.event.value;
 	const repeat =
-		kind === "once" ? { date: fields.date.value, at }
+		kind === "event" ? { event: what, repo: fields.repo.value.trim(), ...(what === "workflow_failed" && { workflow: fields.workflow.value, branch: fields.branch.value }), ...(what === "issue_labeled" && { label: fields.label.value }) }
+		: kind === "once" ? { date: fields.date.value, at }
 		: kind === "hours" ? { hours: Number(fields.hours.value), at }
 		: kind === "month" ? { monthDay: Number(fields.monthDay.value), at }
 		: { days: WEEKDAYS.filter((day) => days.has(day)), at };

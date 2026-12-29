@@ -21,6 +21,7 @@ import { acceptInvitation, accessTo, invitationsFor, managedHost, openInvitation
 import { projectBase, projectTools, type Message, type Session } from "./session";
 import { releaseNews } from "./releases";
 import { slackApi, slackNative, slackWebhook } from "./slack";
+import { githubWebhook } from "./triggers";
 import {
 	PROVIDERS,
 	appsFor,
@@ -489,6 +490,7 @@ export default {
 			const headers = { Upgrade: "websocket", authorization: request.headers.get("authorization") ?? "" };
 			return env.SESSION.get(session).fetch(new Request("https://session/preview", { headers }));
 		}
+		if (root === "hooks" && collection && !id && request.method === "POST") return githubWebhook(request, env, collection);
 		if (root === "c" && collection && !id && request.method === "GET") return postedChart(env, url, collection);
 		if (root === "pub" && collection && !id && request.method === "GET") return publicArtifact(env, url, collection);
 		// The addresses of a session, an artifact, a project and the calendar, and the sign-in page, are the page itself;
@@ -817,7 +819,7 @@ export default {
 				const model = data && data.model === undefined ? await registry.defaultModel(user, typeof data.projectId === "string" ? data.projectId : null, id) : undefined;
 				const settings = parseSchedule(body, plans, model);
 				if ("error" in settings) return json(settings, 400);
-				const saved = await registry.scheduleSave(user, id ?? null, settings);
+				const saved = await registry.scheduleSave(user, id ?? null, settings, url.origin);
 				return json(saved, "error" in saved ? 409 : id ? 200 : 201);
 			}
 			if (id && !action && method === "PATCH") {
@@ -840,7 +842,7 @@ export default {
 			}
 			if (id && (action === "start" || action === "dismiss") && method === "POST") {
 				const { proposal, shared, remove } = (body ?? {}) as { proposal?: unknown; shared?: unknown; remove?: unknown };
-				const answered = await registry.scheduleAnswer(user, id, typeof proposal === "string" ? proposal : "", action === "start", typeof shared === "boolean" ? shared : undefined, remove === true);
+				const answered = await registry.scheduleAnswer(user, id, typeof proposal === "string" ? proposal : "", action === "start", typeof shared === "boolean" ? shared : undefined, remove === true, url.origin);
 				if ("error" in answered) return json(answered, 409);
 				// The session that proposed it shows the answer on its card. That session may be gone by now.
 				const told = Promise.resolve().then(() => env.SESSION.get(env.SESSION.idFromString(answered.session)).recordScheduleAnswer(proposal as string, action === "start"));
