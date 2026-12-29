@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -12,7 +12,11 @@ import { STEER } from "../src/process.ts";
 function turn(t) {
 	const dir = mkdtempSync(join(tmpdir(), "steer-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	const steer = (id, text, images = []) => execFileSync("bash", ["-c", STEER, "agent", dir, id], { input: JSON.stringify({ id, text, images }) });
+	// From a file, because a duplicate ends the script before it reads, and a pipe would then fail now and then.
+	const steer = (id, text, images = []) => {
+		writeFileSync(join(dir, "sent"), JSON.stringify({ id, text, images }));
+		execFileSync("bash", ["-c", STEER, "agent", dir, id], { stdio: [openSync(join(dir, "sent"), "r"), "pipe", "pipe"] });
+	};
 	const run = (...args) => execFileSync(process.execPath, ["--input-type=module", "-e", ...args], {
 		cwd: dir, env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir }, timeout: 5000,
 		input: JSON.stringify({ dir, prompt: "prompt", text: "initial" }), encoding: "utf8",
