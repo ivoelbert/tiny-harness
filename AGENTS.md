@@ -1,16 +1,3 @@
-# Velocity
-
-Velocity is what we value most in how we work here. The number to lower is the time from someone's request to the change being live in their hands. A bad version that is live for a minute and rolled back costs less than making every change wait.
-
-- **Ship by default.** A request to fix, change or build something is also the request to ship it. Do it, merge it, then show what changed, with pictures if it can be seen. Don't stop to ask whether to ship. If the person says "undo", merge a revert. A question gets an answer, not a PR.
-- **Ask first only when a mistake can't be undone**: a change that deletes or rewrites people's data, touches billing, or widens who has access to what. Also ask when the request leaves a real product choice open and guessing wrong would waste the work.
-- **Don't write tests by default.** Most changes here need none, and a PR without tests is normal. Write one only for money, access, secrets, account deletion or stored data, where a mistake is expensive and nobody would see it. One test that fails for the mistake you fear is enough. Never add tests for wording, layout, markup, what the types already guarantee, or a bug only because you just fixed it.
-- **Delete tests that slow us down.** A flaky test now rolls back good code: fix its cause in minutes or delete it. When a correct change breaks a test outside that short list, delete it unless the repair is a line or two.
-- **Look once, then ship.** Open what you changed on the web and in one native app. The Mac and iPhone share almost all their views, so look at both only when the change is in one app's frame or depends on the size of the screen. When it works, stop checking.
-- **Add no gates.** No required checks, reviews, approvals or checklists before a merge. When something slips through, make it quicker to notice or undo. If a rule in these files slows work more than it helps, remove it in your PR and say so.
-
-This is about waiting and ceremony. It doesn't lower the bar for what people see, which the Design section sets. Ship the good version now and the next improvement in its own PR.
-
 # Product
 
 - Cloud Sessions must work from a browser or phone without a local checkout, terminal or toolchain. Run setup and verification in the cloud. When a person needs to sign in or approve access, give them a browser or in-app action. Keep credentials out of chat.
@@ -42,24 +29,23 @@ Motion. Motion explains a change and then gets out of the way: short, soft, and 
 
 The details. Text that turns into a field keeps its exact place. Focus rings are whole, never clipped. Truncation is deliberate. Empty, loading, failed, long, and narrow states get the same care as the common one. When you notice something slightly off, that is exactly what this project exists to fix.
 
-Look at the state you changed. Check the other theme only for color changes and a narrow width only for layout changes.
+Look at the states you changed. Check both themes for color changes and narrow widths for layout changes.
 
 The Mac and iPhone apps share views in `macos/`. See `macos/AGENTS.md` for the native development loop and `docs/mac-app.md` for their design.
 
 # Development
 
-- Exercise the feature while you build it, with the smallest check that would catch a mistake in what you changed. For example, `node --test test/schedules.test.ts` checks scheduling in a second. You don't need to run the full suite: GitHub does after the merge.
+- Exercise the feature while you build it. Use the smallest check that would catch a mistake in the changed behavior. For example, `node --test test/schedules.test.ts` checks scheduling without starting a browser or a Mac.
 - `npm run demo` serves the web page with saved sessions, no sign-in and no network. It runs the real Worker, so don't write a stand-in server. It prints an address for each person: one with everything, a coworker in the same project, a new account, and signed out. Messages with "slow", "fail" and "long reply" show those states. Open it with Playwright. The Mac and iPhone apps have their own demo (`macos/AGENTS.md`).
-- No test launches an app or a browser. Benchmarks run only after a merge that changed how the transcript draws or scrolls.
+- Try UI changes in the app during development. Keep regression tests at the logic layer so the suite runs in seconds. The full test suite is `npm test` and `macos/check.sh`. Benchmarks are for performance investigations only.
 - Fix failures caused by your change. Report unrelated problems separately rather than turning the task into a second investigation.
 
 # Shipping
 
-- Commit on a feature branch, push it, open a PR to `main`, read the diff once and merge right away with `gh pr merge --squash --match-head-commit "$(git rev-parse HEAD)"`. Nothing runs on the PR and nobody has to approve it. It is there as the record of the change and the way to undo it. Never push to `main`.
-- GitHub releases every affected surface on merge. A web release first checks for a few seconds that the code compiles, starts and keeps stored data. The full tests run once it is live, and if they fail GitHub puts the previous version back and opens a revert PR. Mac and iPhone releases can't be rolled back, only followed by a new build. See `docs/releases.md`.
-- After merging, start one job that waits for the run on the squash commit, and end your turn. Say “merged” while a release is pending and “live” only for a successful release job. Docs and test-only changes need no release.
-- If the run fails because of your change, merge a fix if it takes minutes, and close the revert PR. Otherwise merge the revert. Don't leave `main` broken: the next release ships everything on it.
-- Never run `wrangler deploy` or upload a build from a session to ship a PR.
+- “Ship it” means take the change through a PR, merge and verify the affected releases. Commit on a feature branch, push it, and open or update a PR to `main`. Review the diff yourself, including release inputs, then use `gh pr merge --auto --squash --match-head-commit "$(git rev-parse HEAD)"`. If the PR falls behind, use `gh pr update-branch` and follow the new checks. Never bypass rules or push to `main`.
+- GitHub releases every affected surface on merge. If the user wants only part of a release, split the PR before merging. Never run `wrangler deploy` or upload a build from a session to ship a PR.
+- Follow checks on the PR and releases on the squash commit. Say “merged” while a release is pending and “live” only for a successful release job. Fix failures you caused. Docs and test-only changes need no release. See `docs/releases.md` for setup and recovery.
+- Shipping speed is a requirement. Changes to CI or deployment must not slow down PR checks or releases. Follow `docs/releases.md` to compare timings and fix regressions without weakening checks or branch protection.
 - Worker secrets are separate from code and safe to change from any checkout: `npm run sign-in`, `npm run oauth-app`, `npx wrangler secret put`.
 
 # Inspecting sessions

@@ -122,12 +122,10 @@ xcrun simctl io booted screenshot /tmp/phone.png
 
 ## Tests
 
-The root AGENTS.md says when a change needs a test, and most don't. GitHub runs the whole suite after a merge.
-
-- `macos/check.sh` runs the native suite on Mac without building the apps or starting a simulator. To check one flow, pass `-only-testing:CoreTests/AppTests/testScheduledRunsStayTogetherUntilAReplyMovesOneToItsProject`.
-- Test shared rules through `AppModel` with `TestApp.make()`. It uses the demo without simulated network and typing delays. Check layout and interaction in one app on the demo, and in the other only when the change depends on the platform or the size of the screen. Keep app launches out of the test suite.
-- After merging a change to how the transcript draws or scrolls, run `macos/check.sh perf mac` or `macos/check.sh perf phone`, and fix or revert a real regression. Never hold a PR for it. Small differences between cloud runs are noise.
+- `macos/check.sh` runs the whole native suite on Mac without building the apps or starting a simulator. To check one flow, pass `-only-testing:CoreTests/AppTests/testScheduledRunsStayTogetherUntilAReplyMovesOneToItsProject`.
+- Test shared rules through `AppModel` with `TestApp.make()`. It uses the demo without simulated network and typing delays. Check layout and interaction in the affected apps on the demo, including both platforms for shared views. Keep app launches out of the test suite.
+- For a scrolling or streaming performance investigation, use `macos/check.sh perf mac` or `macos/check.sh perf phone`. Small differences between cloud runs are noise.
 
 ## Shipping
 
-Follow the root shipping instructions. Shared changes need both the Mac disk image and a TestFlight build for the internal Team group. GitHub first compiles both when it releases them after the merge, and a build that fails publishes nothing. It publishes them independently. A Mac frame change needs only the disk image. A `Phone/` change needs only TestFlight.
+Follow the root shipping instructions. Shared changes need both the Mac disk image and a TestFlight build for the internal Team group. GitHub checks both targets before merging and publishes them independently afterward. A Mac frame change needs only the disk image. A `Phone/` change needs only TestFlight.
