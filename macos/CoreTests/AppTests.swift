@@ -1446,15 +1446,18 @@ final class AppTests: XCTestCase {
 		XCTAssertTrue(reported.isEmpty)
 	}
 
-	func testOnlyArchivedSessionsThreadsAndRunsCanBeDeleted() async {
+	func testOnlyRunsAndWhatIsArchivedCanBeDeleted() async {
 		let app = await TestApp.make()
 		await app.delete("s-hello")
 		await app.delete("t-audit")
 		await app.delete("r-nightly")
 		await app.refresh()
 		XCTAssertTrue(app.sessions.contains { $0.id == "s-hello" })
-		XCTAssertTrue(app.sessions.contains { $0.id == "s-flaky" })
-		XCTAssertFalse(app.sessions.contains { ["t-audit", "r-nightly"].contains($0.id) })
+		XCTAssertTrue(app.sessions.contains { $0.id == "t-audit" })
+		XCTAssertFalse(app.sessions.contains { $0.id == "r-nightly" })
+		await app.setArchived("t-audit", true)
+		await app.delete("t-audit")
+		XCTAssertFalse(app.sessions.contains { $0.id == "t-audit" })
 	}
 
 	func testDeletingASessionAsksAndTakesItsThreadsAlong() async {

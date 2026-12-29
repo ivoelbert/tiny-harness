@@ -791,9 +791,14 @@ final class AppModel {
 		} catch { report(error) }
 	}
 
+	// Sessions and threads are archived first, and only what is archived offers Delete. A scheduled run can go at once.
+	func canDelete(_ row: SessionRow) -> Bool {
+		row.owner == nil && (row.run || archive(for: row.id) != nil)
+	}
+
 	// Asks first: a deleted session cannot come back.
 	func delete(_ id: String) async {
-		guard let row = sessions.first(where: { $0.id == id }), !row.isActiveSession else { return }
+		guard let row = sessions.first(where: { $0.id == id }), canDelete(row) else { return }
 		let under = sessions.filter { $0.parentId == id }
 		let thread = row.parentId != nil
 		let too = under.isEmpty ? "" : under.count == 1 ? ", and so is its thread" : ", and so are its \(under.count) threads"

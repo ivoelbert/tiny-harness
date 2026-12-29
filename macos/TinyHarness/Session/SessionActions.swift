@@ -69,7 +69,7 @@ struct SessionActions: View {
 			}
 			.disabled(app.filing.contains(row.id))
 		}
-		if mine && !row.isActiveSession {
+		if app.canDelete(row) {
 			Button(thread ? "Delete Thread…" : "Delete Session…", role: .destructive) { Task { await app.delete(row.id) } }
 		}
 	}
