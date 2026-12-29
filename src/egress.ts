@@ -125,6 +125,13 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 			const result = await session.requestConnection(user, target);
 			return reply("error" in result ? 409 : post ? 202 : 200, result);
 		}
+		if (request.method === "GET" && url.pathname === "/-/slack") {
+			const [before, replies] = ["before", "thread"].map(key => url.searchParams.get(key) ?? undefined);
+			if ([before, replies].some(ts => ts !== undefined && !/^\d+\.\d+$/.test(ts))) return reply(400, { error: "Expected a Slack message timestamp, such as 1798586894.681469." });
+			const read = await session.slackRead(user, { before, replies });
+			if (!read) return reply(409, { error: "Only a request from Slack can read its channel, while the thread is linked." });
+			return reply("error" in read ? 502 : 200, read);
+		}
 		if (request.method === "POST" && (url.pathname === "/-/keep" || url.pathname === "/-/report")) {
 			const report = url.pathname === "/-/report" ? (await request.text()).trim() : undefined;
 			if (report !== undefined && (!report || report.length > 3600)) return reply(400, { error: "Send 1–3600 characters of Markdown." });

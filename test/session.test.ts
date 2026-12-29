@@ -1227,6 +1227,10 @@ async function slackFixture(t, native = false) {
 			if (history.delay) return new Response(null, { status: 429, headers: { "retry-after": String(history.delay) } });
 			return Response.json({ ok: true, messages });
 		}
+		if (method === "conversations.history") {
+			assert.equal(new URL(url).searchParams.get("channel"), "C1");
+			return Response.json({ ok: true, messages: [{ ts: "0.9", username: "Alerts", attachments: [{ title: "Release failed" }] }] });
+		}
 		if (method.startsWith("chat.")) {
 			const post = { method, ...JSON.parse(options.body) };
 			if (history.refuseBlocks && post.blocks) return Response.json({ ok: false, error: "invalid_blocks" });
@@ -1820,6 +1824,8 @@ test("Slack investigation, private follow-up and work use one live session and o
 	assert.equal(events(session.id).find(e => e.type === "harness.user").text, "Can you check Glide?");
 	assert.match(m.cli.launches[0], /Weird UX. Revert everything!/);
 	assert.equal((await slackAction(m, "report", "Extra reply")).status, 409);
+	const read = () => m.mcp.fetch(new Request("http://mcp.internal/-/slack?channel=C2"));
+	assert.deepEqual((await (await read()).json()).messages, [{ ts: "0.9", author: "Alerts", text: "Release failed" }]);
 	assert.deepEqual(posts, []);
 	const secret = { ...message("Something private in the app"), model: session.model, effort: session.effort };
 	assert.match((await get(session.id).send(secret, session.id)).reason, /answering in Slack/);
@@ -1827,6 +1833,7 @@ test("Slack investigation, private follow-up and work use one live session and o
 	assert.deepEqual(m.cli.followups, []);
 	await get(session.id).send(secret, session.id);
 	assert.match(m.cli.launches[1], /sent in tiny-harness, not Slack/);
+	assert.equal((await read()).status, 409);
 	await finish(session.id, result("Private answer"));
 	await tick();
 	assert.equal(posts[0].markdown_text, `PR #123 changed it.\n\n[Open session](https://h.example/s/${session.id})`);

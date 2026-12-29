@@ -1198,6 +1198,14 @@ export class Session extends DurableObject<Env> {
 		return this.env.SLACK.getByName(link.team).report(user, link.thread, turn.id, report);
 	}
 
+	// Only while answering Slack: in the app, people outside a private channel can direct the session.
+	async slackRead(user: string, options: { before?: string; replies?: string }) {
+		const turn = this.turn;
+		const link = this.kv.get<SlackThread & { turn: number }>("slack");
+		if (!turn || turn.stopping || link?.turn !== turn.n || this.owner() !== user) return;
+		return this.env.SLACK.getByName(link.team).read(user, link.thread, turn.id, options);
+	}
+
 	// ---- Called by the operator API (/ops), for whoever runs the harness to find what went wrong ----
 
 	// Two fixed turns in a fresh, unregistered object. No account, project disk, credentials or external model.

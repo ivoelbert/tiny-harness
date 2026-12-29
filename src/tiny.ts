@@ -31,7 +31,7 @@ groups = {
     'schedules': 'Inspect or run schedules and propose changes for approval',
     'connect': 'List or request AI providers, GitHub and MCP servers',
     'mcp': 'Discover and call connected tools',
-    'slack': 'Keep a Slack session or report back to its thread',
+    'slack': 'Read the Slack channel, keep the session or report back',
 }
 
 examples = {
@@ -270,10 +270,14 @@ tiny mcp describe SERVER TOOL         Check the input schema before calling
 tiny mcp call SERVER TOOL '{"key":"value"}'
 
 The harness adds credentials outside the workspace. A tool error exits 1.""",
-    'slack': """tiny slack keep                       Keep the linked session for work
+    'slack': """tiny slack read                       The 20 channel messages before this thread
+tiny slack read --before TS           Older or newer ones, before any timestamp
+tiny slack read --thread TS           Another thread in the channel
+tiny slack keep                       Keep the linked session for work
 tiny slack report 'Update for the original thread'
 
-Only report back when explicitly asked in the current private message.""",
+Read works only while answering a request from Slack. Only report back when
+explicitly asked in the current private message.""",
 }
 
 def usage(group=None):
@@ -464,6 +468,10 @@ def service_command(args):
             return api('mcp', '/' + segment(server) + '/' + segment(tool))
         case ['mcp', 'call', server, tool, data] if server != '-':
             return api('mcp', '/' + segment(server) + '/' + segment(tool), 'POST', payload(data))
+        case ['slack', 'read']:
+            return api('mcp', '/-/slack')
+        case ['slack', 'read', '--before' | '--thread' as option, ts]:
+            return api('mcp', '/-/slack', **{option[2:]: ts})
         case ['slack', 'keep']:
             return api('mcp', '/-/keep', 'POST')
         case ['slack', 'report', text]:
