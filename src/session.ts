@@ -455,7 +455,7 @@ export class Session extends DurableObject<Env> {
 		try {
 			if (turn.stopping) return { accepted: true, turn: n };
 			// Only pin metadata. The CLI, checkout, supervisor and saved turn never get values.
-			const personal = !origin && !message.agent && !message.slack && !slack;
+			const personal = origin !== "thread" && !message.agent && !message.slack && !slack;
 			if (setup?.scope && !setup.reader && personal) {
 				const access = await this.env.REGISTRY.getByName(this.owner()!).secretAccess(setup.scope, id, undefined, this.owner()!);
 				if (access.secrets) {
@@ -848,7 +848,7 @@ export class Session extends DurableObject<Env> {
 
 	async requestSecret(user: string, proposal?: SecretProposal) {
 		const turn = this.turn;
-		if (user !== this.owner() || !turn?.secrets || turn.stopping || turn.waiting) return { error: "Only an interactive project turn can request secrets." };
+		if (user !== this.owner() || !turn?.secrets || turn.stopping || turn.waiting) return { error: "Only an interactive or scheduled project turn can request secrets." };
 		if (proposal && turn.secrets.versions.length) {
 			const secrets = await this.commandSecrets(user, turn);
 			if (scrubOutput(proposal.reason, secrets) !== proposal.reason) return { error: "Keep values out of the reason." };

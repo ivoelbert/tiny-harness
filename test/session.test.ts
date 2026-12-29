@@ -466,7 +466,6 @@ test("a scheduled run and its threads use the project's Mac until access is revo
 	const f = await macSession(t);
 	const id = await sourcedSession(f, { schedule: "daily", title: "Run" });
 	assert.match(f.machine(id).cli.launches[0], /tiny mac run/);
-	assert.ok(f.registry.secretAccess(f.project.id, id).error);
 	const child = await f.thread(id);
 	assert.equal((await f.run(id)).status, 200);
 	assert.equal((await f.run(child)).status, 200);
@@ -3177,11 +3176,17 @@ test("a regular card can be answered temporarily while asleep, with a deadline a
 	assert.deepEqual(get(id).diagnosis().turn.secrets.versions, []);
 });
 
-test("project secrets stay out of scheduled, Slack and agent turns", async () => {
+test("a scheduled run gets the project's secrets, and Slack and agent turns get none", async () => {
 	const { request, registry, get, machine, user } = await personalRunner();
 	const { id: projectId } = await (await request("projects", { name: "Tools" })).json();
 	await request(`projects/${projectId}/secrets`, { action: "save", name: "TOKEN", value: crypto.randomUUID() });
-	for (const source of [{ schedule: "daily", title: "Run" }, { slackThread: "channel", title: "Slack" }, undefined]) {
+	const run = registry.create({ projectId }, { schedule: "daily", title: "Run" });
+	get(run.session.id).setOwner(user, { provider: "claude", setup: run.setup, origin: "schedule" });
+	await get(run.session.id).send(message("Check"), run.session.id);
+	assert.deepEqual((await (await machine(run.session.id).secrets.fetch(new Request("http://secrets.internal/"))).json()).names, ["TOKEN"]);
+	const { versions } = get(run.session.id).diagnosis().turn.secrets;
+	assert.equal((await registry.shellSecrets(projectId, run.session.id, versions, user)).records.length, 1);
+	for (const source of [{ slackThread: "channel", title: "Slack" }, undefined]) {
 		const { session: { id }, setup } = registry.create({ projectId }, source);
 		get(id).setOwner(user, { provider: "claude", setup });
 		await get(id).send({ ...message("Check"), agent: !source }, id);
@@ -3987,7 +3992,7 @@ test("a GPT session proposes a schedule on its own model, and only approval lets
 	const { id } = await (await request("sessions", { ...choice, projectId })).json();
 	await request(`sessions/${id}/messages`, { text: "Review daily", timezone: "America/Argentina/Cordoba" });
 	assert.match(runner.prompt, /tiny schedules/);
-	assert.doesNotMatch(runner.prompt, /scheduled run/);
+	assert.doesNotMatch(runner.prompt, /This is a scheduled run/);
 	const gateway = machine(id).schedules;
 	const url = "http://schedules.internal/";
 	const help = await (await gateway.fetch(new Request(url))).text();
