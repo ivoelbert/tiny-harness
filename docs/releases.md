@@ -12,7 +12,7 @@ Open a PR to `main` and squash-merge it right away. Nothing runs on the PR and n
 | Tests or fixtures | | The tests they belong to |
 | Documentation | | |
 
-The [selector](../.github/changes.mjs) reads the Phone target's exclusions from Xcode. When the release automation itself changes, the merge also checks access to Cloudflare or App Store Connect without publishing an unchanged app. Releases run independently. Each destination finishes its current release before starting another. GitHub can replace a pending run with a newer one that includes the same changes.
+The [selector](../.github/changes.mjs) reads the Phone target's exclusions from Xcode. When the release automation itself changes, the merge also checks access to Cloudflare or App Store Connect without publishing an unchanged app. Releases run independently. Each destination finishes its current release before starting another, except that iPhone builds only upload one at a time and wait for Apple side by side. GitHub can replace a pending run with a newer one that includes the same changes.
 
 ## When a release is bad
 
@@ -81,4 +81,4 @@ After deploying, check that the association URL responds with HTTP 200 without a
 
 If the web's tests failed, see [When a release is bad](#when-a-release-is-bad). Otherwise check the failed job under **Release**. For a transient error, rerun the failed job. To release the current `main` manually, dispatch just `Deploy`, `Mac app` or `iPhone TestFlight` on `main`. Fix code in a new PR. Never retry uploads in a loop.
 
-Both native apps use the count of commits on `main` for the build number. TestFlight signs at export because the team has no registered development devices. It uses the squash title for What to Test, waits for Apple to process the build and verifies the internal Team group can test it. If Apple is slow, check App Store Connect before rerunning. The job resumes an existing build of that number. If Apple rejects the binary, fix it and merge a new revision.
+Both native apps use the count of commits on `main` for the build number. TestFlight signs at export because the team has no registered development devices. It uses the squash title for What to Test, waits for Apple to process the build and verifies the internal Team group can test it. If Apple is slow, check App Store Connect before rerunning. Rerunning the failed jobs resumes an existing build of that number, and the log of `release` shows what Apple is doing with it. If Apple rejects the binary, fix it and merge a new revision.

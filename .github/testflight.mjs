@@ -42,16 +42,22 @@ if (!number) throw new Error("Missing TestFlight build number");
 
 // Like the Mac build, a main commit always has the same number. Resume an interrupted distribution without uploading twice.
 const query = `builds?filter[app]=${app}&filter[version]=${number}&include=betaGroups,buildBetaDetail,betaBuildLocalizations`;
-let distributed = false;
-for (let attempt = 0; ; attempt++) {
-	if (attempt === 36) throw new Error(`Apple hasn't made build ${number} available to Team. Check App Store Connect before retrying.`);
-	if (attempt) await wait(60_000);
+if (process.argv[2] === "upload") {
+	if ((await apple(query)).data.length) console.log(`Apple already has build ${number}.`);
+	else upload();
+	process.exit(0);
+}
+
+const deadline = Date.now() + 60 * 60_000;
+let distributed = false, seen;
+for (;; await wait(10_000)) {
+	if (Date.now() > deadline) throw new Error(`Apple hasn't made build ${number} available to Team. Check App Store Connect before retrying.`);
 	const { data: [build], included = [] } = await apple(query);
-	if (!build && attempt === 0) upload();
 	const state = included.find(item => item.type === "buildBetaDetails")?.attributes.internalBuildState;
+	const now = build ? `${build.attributes.processingState}, ${state ?? "no beta state yet"}` : "not listed yet";
+	if (now !== seen) console.log(`Build ${number}: ${seen = now}`);
 	// A build can be VALID before TestFlight knows it. Until it has a beta state, Apple answers 404 when Team is added.
 	if (!build || build.attributes.processingState === "PROCESSING" || (build.attributes.processingState === "VALID" && !state)) continue;
-	console.log(`Build ${number}: ${build.attributes.processingState}, ${state}`);
 	if (build.attributes.processingState !== "VALID" || build.attributes.expired || state === "MISSING_EXPORT_COMPLIANCE") {
 		throw new Error(`Apple requires attention for build ${number}`);
 	}
