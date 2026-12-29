@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { CLAUDE_TURN, claudeInput } from "../src/claudeTurn.ts";
-import { CODEX_TURN } from "../src/privateCodex.ts";
+import { CODEX_CLIENT, CODEX_TURN } from "../src/privateCodex.ts";
 import { NEON_TURN } from "../src/privateGemini.ts";
 import { STEER } from "../src/process.ts";
 
@@ -48,7 +48,7 @@ for (const accepted of [true, false]) test(`Codex waits for a ${accepted ? "succ
 	steer("third", "too late");
 	const events = run(`
 import assert from "node:assert/strict";
-globalThis.WebSocket = class {
+globalThis.Socket = class {
   static OPEN = 1;
   readyState = 1;
   constructor() { queueMicrotask(() => this.onopen()); }
@@ -74,7 +74,7 @@ globalThis.WebSocket = class {
     } else if (id) reply({ id, result: { thread: { id: "thread" }, turn } });
   }
 };
-${CODEX_TURN}`, "endpoint", "model", "high", "url");
+${CODEX_TURN.replace(CODEX_CLIENT, "")}`, "endpoint", "model", "high", "url");
 	assert.doesNotMatch(JSON.stringify(events), /private/);
 	assert.deepEqual(events.filter(e => e.type === "tiny.usage").map(e => e.windows), [
 		{ five_hour: { utilization: 0.37 } },

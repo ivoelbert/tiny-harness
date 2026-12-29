@@ -1,7 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { CLAUDE_CHECK, CLAUDE_HISTORY, CLAUDE_LOGIN, CLAUDE_STATUS, CLAUDE_TITLE, TERMINAL, claudeCommand, claudeInput, type ClaudeContext } from "./claudeTurn";
 import { turnOutput } from "./events";
-import { CODEX_DEVICE, CODEX_ENDPOINT, CODEX_SERVER, CODEX_TURN, START_CODEX, START_DEVICE } from "./privateCodex";
+import { CODEX_DEVICE, CODEX_SOCKET, CODEX_SERVER, CODEX_TURN, START_CODEX, START_DEVICE } from "./privateCodex";
 import { PRIVATE_FORK } from "./privateFork";
 import { GEMINI_TITLE, LOGIN, NEON_TURN, PASTE } from "./privateGemini";
 import { CODEX_PROMPT, NEON_PROMPT, originPrompt } from "./prompt";
@@ -257,7 +257,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 					pending = crypto.randomUUID();
 					this.kv.put("device", pending);
 					await this.watchSetup(user);
-					state = await this.run(START_DEVICE, [CODEX_DEVICE, CODEX_ENDPOINT]);
+					state = await this.run(START_DEVICE, [CODEX_DEVICE, CODEX_SOCKET]);
 				}
 				if (!valid() || !await this.eligible(user)) return stop(expired);
 				if (state.exitCode) return stop();
@@ -380,7 +380,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 				if (launched.exitCode) throw new Error("Claude Code did not start.");
 				return;
 			}
-			const command = codex ? [CODEX_TURN, CODEX_ENDPOINT, model] : [NEON_TURN, "/opt/neon-turn.mjs", dir];
+			const command = codex ? [CODEX_TURN, CODEX_SOCKET, model] : [NEON_TURN, "/opt/neon-turn.mjs", dir];
 			const args = [dir, "node", "--input-type=module", "-e", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
 			const prompt = (codex ? CODEX_PROMPT : NEON_PROMPT) + originPrompt(origin);
 			const launched = await this.run(DETACH, args, JSON.stringify({ dir, prompt, text, images }), 120_000);
@@ -414,7 +414,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, CLAUDE_TITLE, text, 15_000);
 			return reply.exitCode ? undefined : reply.text;
 		}
-		const args = this.provider === "codex" ? [CODEX_TURN, CODEX_ENDPOINT, model, "low"] : [GEMINI_TITLE];
+		const args = this.provider === "codex" ? [CODEX_TURN, CODEX_SOCKET, model, "low"] : [GEMINI_TITLE];
 		const input = JSON.stringify({ title: true, prompt: TITLE_PROMPT, text });
 		const reply = await this.run('exec timeout -k 2 15 node --input-type=module -e "$@"', args, input, 18_000);
 		if (!reply.exitCode) return reply.text;

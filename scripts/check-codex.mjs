@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { json } from "node:stream/consumers";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { classify, toStored, turnOutput } from "../src/events.ts";
 import { CODEX_SERVER, CODEX_TURN } from "../src/privateCodex.ts";
@@ -108,19 +109,15 @@ requires_openai_auth=false
 supports_websockets=false
 `);
 	const env = { PATH: process.env.PATH, HOME: home, CODEX_HOME: home };
-	const daemon = spawn("codex", [...CODEX_SERVER, "--listen", "ws://127.0.0.1:0"], { cwd: home, env });
+	const endpoint = join(home, "codex.sock");
+	const daemon = spawn("codex", [...CODEX_SERVER, "--listen", `unix://${endpoint}`], { cwd: home, env, stdio: "ignore" });
 	const exited = once(daemon, "exit");
 	t.after(async () => {
 		daemon.kill();
 		await exited;
 		rmSync(home, { recursive: true, force: true });
 	});
-	let endpoint;
-	for await (const line of createInterface({ input: daemon.stderr })) {
-		endpoint = line.match(/listening on: (ws:\/\/127\.0\.0\.1:\d+)/)?.[1];
-		if (endpoint) break;
-	}
-	assert.ok(endpoint);
+	while (!existsSync(endpoint)) await setTimeout(50);
 	const jpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/wAALCAAQABABAREA/8QAFQABAQAAAAAAAAAAAAAAAAAAAAL/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAA/AIAf/9k=";
 	const turn = (text, ...resume) => new Promise((resolve, reject) => {
 		const workspace = resume.length ? "/mcp/resumed" : text === "Sibling question" ? "/mcp/sibling" : "/mcp";
