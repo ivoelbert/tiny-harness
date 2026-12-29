@@ -146,6 +146,13 @@ Choose **Once** to run on a specific date, or ask the agent to do something “t
 
 A recurring schedule runs on chosen weekdays at a time, every 1, 2, 3, 4, 6, 8, or 12 hours, or on a day of the month. In a month without that day it runs on the month's last day. Times are in the timezone the schedule was made in, and follow its daylight saving.
 
+**A schedule can wait for something on GitHub instead of a time**: a workflow fails, an issue is opened or gets a label, or a pull request is opened. Ask “when a release fails on main, find out why and open a PR with the fix”, or choose **Event** in a schedule's form. Each run is told what happened after the saved message.
+
+- The harness adds a webhook to the repository with your GitHub connection, so you must be an admin of it. Deleting the schedule removes the webhook.
+- **Only people who can write to the repository start a run.** Anybody can open an issue in a public repository, and a run has your connections and the project's secrets. To let an agent take on a stranger's issue, wait for a label and add it yourself.
+- What happens during a run waits, and goes to the next one together.
+- An agent acts on GitHub as you, so its work can set off the schedule that started it. After 10 runs in an hour the schedule switches itself off, and its list of runs says so.
+
 A run uses the selected model's plan. The calendar shows a skipped run and the reason when that plan is disconnected, the previous run is still going, or the harness could not start it within an hour of its time. A run still going after an hour is stopped. Each schedule keeps the sessions of its 20 newest runs, besides the ones you keep or archive, and the record of each run for a year. An account can have 50 schedules.
 
 ## Artifacts
@@ -222,6 +229,7 @@ The harness installs `tiny` at the start of every turn, including after a worksp
 
 The agent runs arbitrary commands with open internet access. The Worker keeps plan and connection credentials outside the session container. Project secrets are the explicit exception.
 
+- **GitHub events** (`src/triggers.ts`): GitHub signs each delivery with a secret that belongs to one schedule, and the Worker refuses any other. It then asks GitHub whether the person can write to the repository. A failed workflow skips that question when only writers could have started it, and never counts when it ran for a fork. Titles reach the agent on one line, marked as text that can come from anyone.
 - **Cloud Mac**: interactive sessions, scheduled runs and their threads can each start a separately billed Mac in their original, opted-in project. Slack sessions cannot. Namespace receives the synced files. The Worker verifies the guest's restricted permissions before syncing and keeps the Namespace token out of both machines and the desktop viewer. Don't put secrets in synced files or sign in on the remote desktop.
 
 - **Project secrets** (`src/secrets.ts`): the Worker derives a key per account and project from `MCP_KEY` with HKDF-SHA-256 and encrypts each value with AES-256-GCM, authenticating its name and version. The registry stores project ciphertext and metadata. Temporary values are also bound to the session ID and stored encrypted in the Session until sleep. The settings API never returns a value. The Session checks the project and version for each command and passes values as environment variables only to that command.

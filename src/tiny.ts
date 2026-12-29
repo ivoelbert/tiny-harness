@@ -236,6 +236,7 @@ Only an admin can remove a tool, under Tools in the project.""",
 tiny schedules get ID                     Inspect prompt and latest runs
 tiny schedules run ID                     Start an approved schedule now
 tiny schedules propose '{"name":"Review","prompt":"Review open issues in owner/repo.","repeat":{"days":["mon"],"at":"09:00"}}'
+tiny schedules propose '{"name":"Fix releases","prompt":"Find out why it failed and open a PR with the fix.","repeat":{"event":"workflow_failed","workflow":"Release","branch":"main"}}'
 tiny schedules propose ID '{"name":"Weekly review"}'
 tiny schedules propose ID --delete        Ask the user to delete it and its runs
 
@@ -245,6 +246,10 @@ Read a run with tiny sessions get SESSION_ID --turn 1.
 Send only changed fields for edits. Each run starts a fresh session. Include
 all instructions in prompt. Use a local 24-hour time and one of days (sun–sat),
 hours (1,2,3,4,6,8,12), monthDay or date (YYYY-MM-DD for a future one-off run).
+To run when something happens on GitHub, give repeat an event: workflow_failed
+(workflow and branch optional), issue_opened, issue_labeled (with label) or
+pull_request_opened. repo is owner/repo, the project's own unless given. Each run
+is told what happened, and only people who can write to the repo start one.
 Optional fields are timezone (IANA), model, effort and shared (true shows the
 schedule and its runs to the project's members, private otherwise). A proposal,
 --delete included, does nothing until the user accepts it on its card. Only

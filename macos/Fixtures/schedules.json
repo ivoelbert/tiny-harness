@@ -42,6 +42,27 @@
 		"proposal": null
 	},
 	{
+		"id": "sch-release",
+		"settings": {
+			"projectId": "p-harness",
+			"name": "Fix failed releases",
+			"prompt": "Find out why the release failed. Open a pull request with the fix, and say what went wrong in two sentences.",
+			"repeat": {
+				"event": "workflow_failed",
+				"repo": "acme/harness",
+				"workflow": "Release",
+				"branch": "main",
+				"at": ""
+			},
+			"timezone": "UTC",
+			"on": true,
+			"model": "opus",
+			"effort": "high",
+			"when": "when “Release” fails on main · acme/harness"
+		},
+		"proposal": null
+	},
+	{
 		"id": "sch-links",
 		"settings": {
 			"projectId": "p-site",

@@ -382,6 +382,9 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 		if (unknown.length > 0) return reply(400, { error: `A schedule has no ${unknown.map((key) => JSON.stringify(key)).join(", ")}. Its fields are ${SCHEDULE_FIELDS.join(", ")}.` });
 
 		const { when: _when, ...base } = existing?.settings ?? existing?.proposal?.settings ?? { when: "", timezone, model: defaults.model, effort: defaults.effort };
+		// The project's own repository, unless the agent names another.
+		const { repeat } = body as { repeat?: { event?: unknown; repo?: unknown } }, repo = projects.find((project) => project.id === projectId)?.repo;
+		if (repeat?.event !== undefined && repeat.repo === undefined && repo) repeat.repo = repo;
 		const settings = parseSchedule({ ...base, ...body, projectId, on: existing?.settings?.on ?? true }, plans);
 		if ("error" in settings) return reply(400, settings);
 		const proposed = await registry.schedulePropose(user, existing?.id ?? null, settings, sessionId);
@@ -403,7 +406,9 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 			name, model, effort,
 			when: proposal.settings.when,
 			timezone: settings.timezone,
-			"first runs once started": runs.map((run) => localLabel(run, settings.timezone)),
+			...("event" in settings.repeat
+				? { runs: "Each time that happens, if someone who can write to the repository did it. What happened follows the prompt. The user must be an admin of the repository." }
+				: { "first runs once started": runs.map((run) => localLabel(run, settings.timezone)) }),
 			note: `Nothing ${change ? "changed" : "runs"} yet. The user now sees this as a card in the conversation, with its prompt, and ${change ? "applies" : "starts"} or dismisses it there.`,
 		});
 	}

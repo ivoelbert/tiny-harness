@@ -2,12 +2,14 @@
 // storage or network code. It checks what a schedule may hold, says in words when one runs, and works out the
 // instants of its runs in the person's timezone. The account's registry stores schedules and starts their runs.
 //
-// A schedule uses one of four shapes, never cron syntax, so every schedule reads back as a short phrase, a small
-// form can edit it, and none can run more often than once an hour:
+// A schedule uses one of these shapes, never cron syntax, so every schedule reads back as a short phrase, a small
+// form can edit it, and none runs by the clock more often than once an hour:
 //   { date: "2027-01-15", at: "09:00" }    once, on this local date
 //   { days: ["mon", "wed"], at: "09:00" }  on these weekdays, and every day when all seven are named
 //   { hours: 6, at: "03:00" }              every 6 hours; `at` is the day's first run
 //   { monthDay: 31, at: "09:00" }          on that day of each month, or on the last day of a shorter month
+//   { event: "workflow_failed", repo: "owner/repo", workflow: "Release", branch: "main" }
+//                                          when that happens on GitHub (triggers.ts), and at no time of its own
 
 // With its extension, so that Node can load this file in the tests.
 import { PUBLIC_PLANS, modelChoices, preferences, type Plans, type Preferences } from "./providers.ts";
@@ -19,7 +21,12 @@ export const HOUR_STEPS = [1, 2, 3, 4, 6, 8, 12];
 
 type Once = { date: string; at: string };
 type Recurring = { days: Weekday[]; at: string } | { hours: number; at: string } | { monthDay: number; at: string };
-export type Repeat = Once | Recurring;
+// Without `workflow` or `branch`, any of them counts.
+export type GitHubRule =
+	| { event: "workflow_failed"; repo: string; workflow?: string; branch?: string }
+	| { event: "issue_opened" | "pull_request_opened"; repo: string }
+	| { event: "issue_labeled"; repo: string; label: string };
+export type Repeat = Once | Recurring | GitHubRule;
 export type ScheduleSettings = Preferences & { projectId: string | null; name: string; prompt: string; repeat: Repeat; timezone: string; on: boolean; shared?: boolean };
 
 // `shared` lets the project's members see a schedule and open the sessions of its later runs.
@@ -35,15 +42,29 @@ const DAY_MS = 24 * HOUR_MS;
 // ---- Checking ----
 
 export const PAST_DATE = "Choose a future date and time for a one-time run.";
-const REPEAT_HELP = `For a one-time run, use "repeat": {"date": "YYYY-MM-DD", "at": "09:00"}. For recurring runs, "repeat" is one of {"days": ["mon", "wed", "fri"], "at": "09:00"}, {"hours": 6, "at": "09:00"} with hours of ${HOUR_STEPS.join(", ")}, or {"monthDay": 1, "at": "09:00"}. Times are 24-hour HH:MM.`;
+const REPEAT_HELP = `For a one-time run, use "repeat": {"date": "YYYY-MM-DD", "at": "09:00"}. For recurring runs, "repeat" is one of {"days": ["mon", "wed", "fri"], "at": "09:00"}, {"hours": 6, "at": "09:00"} with hours of ${HOUR_STEPS.join(", ")}, or {"monthDay": 1, "at": "09:00"}. Times are 24-hour HH:MM. To run when something happens on GitHub, "repeat" is one of {"event": "workflow_failed", "repo": "owner/repo", "workflow": "Release", "branch": "main"} with workflow and branch optional, {"event": "issue_opened", "repo": "owner/repo"}, {"event": "issue_labeled", "repo": "owner/repo", "label": "agent"}, or {"event": "pull_request_opened", "repo": "owner/repo"}.`;
 
 const clock = (at: unknown) => (typeof at === "string" ? /^([01]\d|2[0-3]):([0-5]\d)$/.exec(at) : null);
 const two = (n: number) => String(n).padStart(2, "0");
 
+function parseEvent({ event, repo, workflow, branch, label }: Record<string, unknown>): GitHubRule | undefined {
+	if (typeof repo !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[\w.-]{1,100}$/.test(repo) || /\/\.{1,2}$/.test(repo)) return undefined;
+	const text = (value: unknown) => (typeof value === "string" && value.length <= 200 && !/\p{Cc}/u.test(value) ? value.trim() : undefined);
+	if (event === "issue_opened" || event === "pull_request_opened") return { event, repo };
+	if (event === "issue_labeled") {
+		const named = text(label);
+		return named ? { event, repo, label: named } : undefined;
+	}
+	const [named, on] = [text(workflow ?? ""), text(branch ?? "")];
+	if (event !== "workflow_failed" || named === undefined || on === undefined) return undefined;
+	return { event, repo, ...(named && { workflow: named }), ...(on && { branch: on }) };
+}
+
 // Returns the recurrence in its one stored form: weekdays in week order, and an hourly rule's first run of the day.
 export function parseRepeat(input: unknown): Repeat | undefined {
 	if (typeof input !== "object" || input === null) return undefined;
-	const { date, days, hours, monthDay, at } = input as Record<string, unknown>;
+	const { date, days, hours, monthDay, at, event } = input as Record<string, unknown>;
+	if (event !== undefined) return [date, days, hours, monthDay].some((value) => value !== undefined) ? undefined : parseEvent(input as Record<string, unknown>);
 	const time = clock(at);
 	if (!time || [date, days, hours, monthDay].filter((value) => value !== undefined).length !== 1) return undefined;
 	if (date !== undefined) {
@@ -102,6 +123,14 @@ const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ([
 
 // When a schedule runs, as the page and the agent read it: "every day · 09:00".
 export function describe(repeat: Repeat): string {
+	if ("event" in repeat) {
+		const what =
+			repeat.event === "workflow_failed" ? `${repeat.workflow ? `“${repeat.workflow}”` : "a workflow"} fails${repeat.branch ? ` on ${repeat.branch}` : ""}`
+			: repeat.event === "issue_labeled" ? `an issue gets the label “${repeat.label}”`
+			: repeat.event === "issue_opened" ? "an issue is opened"
+			: "a pull request is opened";
+		return `when ${what} · ${repeat.repo}`;
+	}
 	if ("date" in repeat) {
 		const day = new Date(repeat.date).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
 		return `once on ${day} · ${repeat.at}`;
@@ -169,6 +198,7 @@ function onceAt(repeat: Once, timezone: string): number {
 
 // Every run of a schedule from `from` up to, not including, `to`, in order.
 export function occurrences(repeat: Repeat, timezone: string, from: number, to: number): number[] {
+	if ("event" in repeat) return [];
 	if ("date" in repeat) {
 		const at = onceAt(repeat, timezone);
 		return at >= from && at < to ? [at] : [];
@@ -192,8 +222,9 @@ export function occurrences(repeat: Repeat, timezone: string, from: number, to: 
 	return [...found].sort((a, b) => a - b);
 }
 
-// The first run after `after`. Every recurrence runs at least once a month.
+// The first run after `after`. Every recurrence runs at least once a month, and an event has no time.
 export function nextAfter(repeat: Repeat, timezone: string, after: number): number | null {
+	if ("event" in repeat) return null;
 	if ("date" in repeat) {
 		const at = onceAt(repeat, timezone);
 		return at > after ? at : null;

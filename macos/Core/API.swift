@@ -223,15 +223,25 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 		case id, title, createdAt, updatedAt, projectId, running, model, effort, scheduleId, run, parentId, deleteAt, ephemeralUntil, slackThread, shared, owner, unread, muted, mention
 	}
 }
-// A local date or a recurrence (src/schedules.ts). `at` is a 24-hour HH:MM in the schedule's timezone.
+// A local date, a recurrence or something on GitHub (src/schedules.ts). `at` is a 24-hour HH:MM in the schedule's
+// timezone, and empty for an `event`.
 struct Repeat: Decodable, Equatable {
 	var days: [String]?
 	var hours: Int?
 	var monthDay: Int?
 	var date: String?
+	var event: String?
+	var repo: String?
+	var workflow: String?
+	var branch: String?
+	var label: String?
 	var at: String
 
 	var json: [String: Any] {
+		if let event {
+			let named = ["event": event, "repo": repo, "workflow": workflow, "branch": branch, "label": label]
+			return named.compactMapValues { $0 }
+		}
 		if let date { return ["date": date, "at": at] }
 		if let hours { return ["hours": hours, "at": at] }
 		if let monthDay { return ["monthDay": monthDay, "at": at] }
@@ -265,6 +275,8 @@ struct Schedule: Decodable, Identifiable, Equatable {
 	var settings: ScheduleSettings?
 	var proposal: Proposal?
 	var next: Double?
+	// Something on GitHub starts it, at no time of its own.
+	var waits: Bool?
 	var elapsed: Bool?
 	// Whose it is, when a coworker shared it. Only they change it.
 	var owner: Person?

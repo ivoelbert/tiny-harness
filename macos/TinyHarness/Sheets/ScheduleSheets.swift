@@ -63,7 +63,7 @@ struct ScheduleSheet: View {
 				if mine && schedule.elapsed != true {
 					Toggle("Run on its schedule", isOn: Binding { settings.on } set: { on in Task { await schedules.setOn(id, on) } })
 				}
-				LabeledContent(settings.on && schedule.next != nil ? "Next run" : "Runs", value: settings.on && schedule.next != nil ? Times.when(schedule.next ?? 0) : schedules.next(schedule)) 
+				LabeledContent(settings.on && (schedule.next != nil || schedule.waits == true) ? "Next run" : "Runs", value: settings.on && schedule.next != nil ? Times.when(schedule.next ?? 0) : schedules.next(schedule)) 
 				if mine {
 					LabeledContent("Start a run now") {
 						Button("Run Now") {
@@ -212,11 +212,12 @@ private struct ScheduleEditor: View {
 				SheetNote(text: "Each run is a new session that starts with this message. It sees nothing of earlier runs.")
 			}
 			Section {
-				Picker("Frequency", selection: $form.kind) {
+				Picker("When", selection: $form.kind) {
 					Text("Once").tag(ScheduleForm.Kind.once)
 					Text("Days").tag(ScheduleForm.Kind.days)
 					Text("Hours").tag(ScheduleForm.Kind.hours)
 					Text("Monthly").tag(ScheduleForm.Kind.month)
+					Text("Event").tag(ScheduleForm.Kind.event)
 				}
 				.pickerStyle(.segmented)
 				switch form.kind {
@@ -246,11 +247,24 @@ private struct ScheduleEditor: View {
 					}
 				case .month:
 					SheetField("Day of the month", text: $form.monthDay, prompt: "1")
+				case .event:
+					Picker("Runs when", selection: $form.event) {
+						ForEach(Times.events, id: \.0) { Text($0.1).tag($0.0) }
+					}
+					SheetField("Repository", text: $form.repo, prompt: "owner/repo").typedExactly()
+					if form.event == "workflow_failed" {
+						SheetField("Workflow", text: $form.workflow, prompt: "Any").typedExactly()
+						SheetField("Branch", text: $form.branch, prompt: "Any").typedExactly()
+					}
+					if form.event == "issue_labeled" { SheetField("Label", text: $form.label, prompt: "agent").typedExactly() }
 				}
-				SheetField(form.kind == .hours ? "First run of the day" : "At", text: $form.at, prompt: "09:00")
-					.accessibilityIdentifier("schedule-at")
+				if form.kind != .event {
+					SheetField(form.kind == .hours ? "First run of the day" : "At", text: $form.at, prompt: "09:00")
+						.accessibilityIdentifier("schedule-at")
+				}
 			} footer: {
-				SheetNote(text: "Times are on a 24-hour clock in \(Times.elsewhere(form.timezone) ? Times.zoneName(form.timezone) : "your timezone").")
+				SheetNote(text: form.kind == .event ? "Only people who can write to the repository start runs. You must be an admin."
+					: "Times are on a 24-hour clock in \(Times.elsewhere(form.timezone) ? Times.zoneName(form.timezone) : "your timezone").")
 			}
 			Section {
 				let models = app.newSessionModels
