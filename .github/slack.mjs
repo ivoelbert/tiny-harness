@@ -7,10 +7,11 @@ const site = "https://tiny-harness.ivo-elbert1.workers.dev";
 const minute = 60_000;
 const escape = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const link = (url, text) => `<${url}|${escape(text)}>`;
+const list = names => new Intl.ListFormat("en-GB").format(names);
 const surfaces = {
-	web: { name: "Web", job: "deploy", live: "is live", to: "the web", still: "It still runs the previous version." },
-	mac: { name: "Mac", job: "release-mac", live: "is live", to: "Mac", still: "The app stays on the previous version." },
-	phone: { name: "iPhone", job: "testflight", live: "is on TestFlight", to: "iPhone", still: "TestFlight stays on the previous version." },
+	web: { name: "web", job: "deploy", still: "It still runs the previous version." },
+	mac: { name: "Mac", job: "release-mac", still: "The app stays on the previous version." },
+	phone: { name: "iPhone", job: "testflight", still: "TestFlight stays on the previous version." },
 };
 const manual = { "deploy.yml": "web", "mac.yml": "mac", "phone.yml": "phone" };
 
@@ -19,49 +20,45 @@ const failed = job => job.status === "completed" && !["success", "skipped"].incl
 const replaced = job => job.conclusion === "cancelled" && !job.runner_id;
 const did = (job, step) => job?.steps?.find(({ name }) => name === step)?.conclusion === "success";
 
-// What to say now: one message about the release, and one for each problem.
+// What to say now: one message about what is live, and one for each problem.
 export function report({ run, jobs, shipping, commit, revert }) {
-	const what = `*${link(commit.url, commit.title)}*`, details = link(run.html_url, "See what failed");
+	const post = (icon, title, ...lines) => [`${icon} *${title}* (${link(commit.url, commit.name)})`, `• ${escape(commit.title)}`, ...lines].join("\n");
+	const problems = [];
+	const problem = (id, title, ...what) => problems.push({ id: `${run.id}.${run.run_attempt}:${id}`, text: post("⚠️", title, `${what.join(" ")} ${link(run.html_url, "See what failed")}`) });
 	const jobOf = key => jobs.find(job => run.path.endsWith("/ci.yml") ? job.name.startsWith(`${surfaces[key].job} / `) && !job.name.endsWith("/ revert") : job.name !== "revert");
-	const problems = [], problem = (id, text) => problems.push({ id: `${run.id}.${run.run_attempt}:${id}`, text: `🔴 ${text}\n${details}` });
 	const undo = name => revert ? `${link(revert, "Merge the revert")} or merge a fix.`
 		: jobs.some(job => job.name.endsWith(name) && job.status !== "completed") || run.status !== "completed" ? "A revert PR is on its way."
 		: "GitHub couldn’t open a revert PR, so this needs a fix or a revert by hand.";
 
-	const lines = shipping.map(key => {
-		const { name, live, to, still } = surfaces[key], job = jobOf(key);
-		if (!job || job.status !== "completed") {
-			if (key === "web" && did(job, "Deploy")) return job.steps.some(step => step.conclusion === "failure") ? "🔴 Web failed its tests, rolling back" : "🟡 Web is live, running the tests";
-			return run.status === "completed" ? `🔴 ${name} didn’t ship` : `🟡 ${name} is on its way`;
-		}
-		if (job.conclusion === "success") return `🟢 ${name} ${live}`;
-		// What it needed failed, which is a problem of its own below.
-		if (job.conclusion === "skipped") return `🔴 ${name} didn’t ship`;
-		if (replaced(job)) return `⚪ ${name} ships with a newer release`;
-		if (key === "web" && did(job, "Deploy")) {
+	const live = [], coming = [], later = [];
+	for (const key of shipping) {
+		const { name, still } = surfaces[key], job = jobOf(key);
+		if (job?.status !== "completed") {
+			if (run.status !== "completed") coming.push(name);
+		} else if (job.conclusion === "success") live.push(name);
+		else if (replaced(job)) later.push(name);
+		// Skipped, because what it needed failed. That is a problem of its own below.
+		else if (job.conclusion === "skipped") continue;
+		else if (key === "web" && did(job, "Deploy")) {
 			const step = job.steps.find(step => step.conclusion === "failure")?.name ?? "the release";
-			const why = step.startsWith("Rehearse") ? `This is a rehearsal. ${what} pretended to fail` : `${what} went live and failed at “${escape(step)}”`;
-			if (did(job, "Roll back")) {
-				problem(key, `${why}. The web is back on the previous version. ${undo("revert")}`);
-				return "🔴 Web was rolled back";
-			}
-			problem(key, `${why}, and the rollback failed too. *The web still runs the broken version.* ${undo("revert")}`);
-			return "🔴 Web is broken";
-		}
-		problem(key, `${what} didn’t ship to ${to}. ${still}`);
-		return `🔴 ${name} didn’t ship`;
-	});
+			const why = step.startsWith("Rehearse") ? "This is a rehearsal." : `It failed at “${escape(step)}” after going live.`;
+			if (did(job, "Roll back")) problem(key, "Web rolled back", why, "The previous version is back.", undo("revert"));
+			else problem(key, "Web is broken", why, "The rollback failed too, so *the broken version is still live*.", undo("revert"));
+		} else problem(key, `${name === "web" ? "Web" : name} release failed`, still);
+	}
 	const releases = shipping.map(jobOf);
 	for (const job of jobs.filter(job => failed(job) && !releases.includes(job))) {
-		if (job.name === "core") problem("core", `${what} failed the tests that Mac and iPhone share, and may already be out on both. ${undo("revert-core")}`);
-		else if (job.name === "web") problem("web", `The web tests fail on main since ${what}. Nothing was deployed, but the next deploy will be rolled back.`);
+		if (job.name === "core") problem("core", "Mac and iPhone tests failed", "The new version may already be out on both.", undo("revert-core"));
+		else if (job.name === "web") problem("web", "Web tests fail on main", "Nothing was deployed, but the next deploy will be rolled back.");
 		// Said above, by the release it belongs to.
-		else if (!/revert(-core)?$/.test(job.name)) problem(job.name, `${escape(job.name)} failed for ${what}.`);
+		else if (!/revert(-core)?$/.test(job.name)) problem(job.name, `${escape(job.name)} failed`);
 	}
-	if (run.status === "completed" && !jobs.length) problem("start", `The release of ${what} didn’t start. Nothing shipped.`);
+	if (run.status === "completed" && !jobs.length) problem("start", "Release didn’t start", "Nothing shipped.");
 
-	const news = lines.length ? [{ id: String(run.id), text: `${what} by ${escape(commit.author)}\n${lines.join("   ")}` }] : [];
-	return [...news, ...problems];
+	const next = [coming.length && `${list(coming)} to follow`, later.length && `${list(later)} with the next release`].filter(Boolean).join(", ");
+	const news = live.length ? [post("🚀", `Deployed to ${list(live)}`, ...(next ? [`_${next[0].toUpperCase()}${next.slice(1)}_`] : []))]
+		: later.length && !coming.length ? [post("🚀", `Deploying to ${list(later)} with the next release`)] : [];
+	return [...news.map(text => ({ id: String(run.id), text })), ...problems];
 }
 
 async function github(path) {
@@ -86,9 +83,8 @@ async function tell(news) {
 async function follow() {
 	const { SHA: sha, GITHUB_REPOSITORY: repo } = process.env;
 	const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
-	const [subject, author] = git("log", "-1", "--format=%s%n%an", sha).split("\n");
-	const [, title, pr] = /^(.*?)(?: \(#(\d+)\))?$/.exec(subject);
-	const commit = { title, author, url: `https://github.com/${repo}/${pr ? `pull/${pr}` : `commit/${sha}`}` };
+	const [, title, pr] = /^(.*?)(?: \(#(\d+)\))?$/.exec(git("log", "-1", "--format=%s", sha).trim());
+	const commit = { title, name: pr ? `#${pr}` : sha.slice(0, 7), url: `https://github.com/${repo}/${pr ? `pull/${pr}` : `commit/${sha}`}` };
 	const changed = changes(git("diff", "--no-renames", "--name-only", "-z", `${sha}^`, sha, "--").split("\0"));
 
 	const said = new Map();
