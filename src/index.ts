@@ -19,6 +19,7 @@ import { parseSchedule, validTimezone } from "./schedules";
 import { secretChange } from "./secrets";
 import { acceptInvitation, accessTo, invitationsFor, managedHost, openInvitation, sharedCalendar, sharedRuns, sharedSchedules, sharedSessions, waitingInvites, type Access, type Person } from "./sharing";
 import { projectBase, projectTools, type Message, type Session } from "./session";
+import { releaseNews } from "./releases";
 import { slackApi, slackNative, slackWebhook } from "./slack";
 import {
 	PROVIDERS,
@@ -464,6 +465,7 @@ export default {
 		}
 		if (root === "auth") return handleAuth(request, env, url, collection, id);
 		if (root === "ops") return handleOps(request, env, url, collection, id, action, extra);
+		if (url.pathname === "/releases" && request.method === "POST") return releaseNews(request, env, url.origin);
 		if (url.pathname === "/slack/events" && request.method === "POST") return slackWebhook(request, env);
 		// A cloud Mac that shows an app. The session it names checks the key that Mac was given.
 		if (root === "preview" && collection && !id) {
