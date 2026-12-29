@@ -1,4 +1,4 @@
-// The draft owns both sizes. Only the small JPEG follows a message into the queue and the transcript.
+// The draft owns both sizes. Only the small JPEG follows a message into the transcript.
 import CoreGraphics
 import Foundation
 import ImageIO

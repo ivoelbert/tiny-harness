@@ -28,7 +28,7 @@ export function blankSession(id) {
 	const log = el("div", "transcript");
 	// A finished entrance animation is removed, so it does not play again when the transcript is shown again.
 	log.addEventListener("animationend", (event) => event.target.classList.remove("enter", "reveal"));
-	return { id, lastSeq: 0, stream: null, running: false, connections: { off: [] }, loadingSetup: !!id, log, pending: new Map(), queued: new Map(), followups: new Map(), artifacts: new Map(), startedAt: 0, ready: !id, usage: null, sent: null };
+	return { id, lastSeq: 0, stream: null, running: false, connections: { off: [] }, loadingSetup: !!id, log, pending: new Map(), followups: new Map(), artifacts: new Map(), startedAt: 0, ready: !id, usage: null, sent: null };
 }
 
 let timer;
@@ -144,7 +144,6 @@ loader.append(el("div", "bone user-bone"), el("div", "bone"), el("div", "bone"),
 // Remember the reader's place, or keep following if they were at the end.
 export const readingPosition = () => nearBottom() ? undefined : scroller.scrollTop;
 export function mount(node) {
-	$("queue").replaceChildren(...(state.current.ready ? state.current.queued.values() : []));
 	const shown = $("column").querySelector(":scope > .transcript");
 	if (shown !== node) shown.replaceWith(node);
 	// An entrance cut short when the transcript was last taken off the page would otherwise play again.
@@ -259,35 +258,6 @@ function updateActivity(card) {
 	summary.querySelector(".cut").textContent = active ? active.activityLabel : parts.join(" · ");
 }
 
-// Older sessions and agent messages can still have removable queue entries.
-function showQueued(message) {
-	const { current } = state;
-	const { id, text, agent } = message;
-	if (id && current.queued.has(id)) return;
-	const row = el("li");
-	const caption = message.previews?.length ? [plural(message.previews.length, "image"), text].filter(Boolean).join(" · ") : text;
-	const preview = el("span", "cut grow", caption);
-	preview.title = caption;
-	row.append(el("span", "", agent ? "Queued by agent" : "Queued"), preview);
-	// In someone else's session, only one's own message can be taken back.
-	if (id && (!hostOf() || message.by?.id === state.me?.id)) {
-		const cancel = el("button", "icon-btn");
-		cancel.type = "button";
-		cancel.dataset.id = id;
-		cancel.title = "Remove from queue";
-		cancel.setAttribute("aria-label", `Remove from queue: ${caption}`);
-		cancel.append(icon("x"));
-		row.append(cancel);
-	}
-	current.queued.set(id, row);
-	if (current.ready) $("queue").append(row);
-}
-
-function unqueue(session, key) {
-	session.queued.get(key)?.remove();
-	session.queued.delete(key);
-}
-
 // Either event can arrive first. Keep just the ID once the stream confirms the optimistic message.
 function showFollowup(event) {
 	const { followups } = state.current;
@@ -307,7 +277,7 @@ function asked(id) {
 }
 
 // A schedule sends the person's saved words. Messages between agents aren't the person's, in either direction.
-export function showUserMessage({ type, text, previews, model, effort, by, to, scheduled, agent, fromThread, fromJob, queuedId, followupId }) {
+export function showUserMessage({ type, text, previews, model, effort, by, to, scheduled, agent, fromThread, fromJob, followupId, joins = type === "harness.followup" }) {
 	$("welcome").hidden = true;
 	const chat = type === "harness.chat";
 	const from = by?.id ?? hostOf()?.id ?? state.me?.id;
@@ -336,12 +306,13 @@ export function showUserMessage({ type, text, previews, model, effort, by, to, s
 		const thread = state.sessions.find((session) => session.id === state.current.id)?.parentId;
 		sender = thread ? "Sent by its session’s agent" : "Resumed after waiting for threads";
 	}
-	// The model and effort go without saying when the message went out as the person's last one did.
+	// The model and effort go without saying when the message went out as the person's last one did. A running turn
+	// keeps its own.
 	const choice = modelText({ model, effort });
 	const before = [...state.current.log.querySelectorAll(":scope > .turn-start[data-choice]")].at(-1);
 	const said = (!sender || person) && before?.dataset.choice === choice;
 	if (!agent && !chat) turn.dataset.choice = choice;
-	const words = (tiny) => [sender, to?.length && toWords(joined(to, projectOf(state.current.projectId)), state.me?.id, tiny), !chat && !said && choice].filter(Boolean).join(" · ");
+	const words = (tiny) => [sender, to?.length && toWords(joined(to, projectOf(state.current.projectId)), state.me?.id, tiny), !chat && !said && !(joins && agent) && (joins ? `${choice} from the next turn` : choice)].filter(Boolean).join(" · ");
 	const meta = words(!chat);
 	if (meta) {
 		const line = el("div", "turn-meta");
@@ -358,7 +329,7 @@ export function showUserMessage({ type, text, previews, model, effort, by, to, s
 		turn.append(line);
 	}
 	append(state.current.log, turn);
-	if (state.current.ready && !agent && !queuedId) toBottom();
+	if (state.current.ready && !agent) toBottom();
 	return turn;
 }
 
@@ -725,14 +696,7 @@ export function show(event, live) {
 				updateAct();
 			}
 			break;
-		case "harness.queued":
-			showQueued(event);
-			break;
-		case "harness.unqueued":
-			unqueue(current, event.id);
-			break;
 		case "harness.user": {
-			if (event.queuedId) unqueue(current, event.queuedId);
 			const shown = current.sent;
 			if (beginTurn(current, event)) {
 				setStatus("Working");

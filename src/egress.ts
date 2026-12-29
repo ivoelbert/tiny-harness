@@ -553,7 +553,7 @@ async function otherSessions(env: Env, user: string, session: DurableObjectStub<
 		for (;;) {
 			const status = await target.peerReply(user, receipt);
 			if (!status) return unavailable();
-			if (Date.now() >= until || (status.state !== "running" && status.state !== "queued")) return reply(200, { id, ...status });
+			if (Date.now() >= until || status.state !== "running") return reply(200, { id, ...status });
 			await scheduler.wait(Math.min(WAIT_STEP_MS, Math.max(0, until - Date.now())));
 			if (!(await registry.peers(user, caller, id)).length) return unavailable();
 		}

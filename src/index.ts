@@ -100,11 +100,11 @@ function parseContent(body: unknown): Pick<Message, "text" | "images"> | undefin
 function parseMessage(body: unknown, defaults: Partial<Preferences>): Message | undefined {
 	const content = parseContent(body);
 	if (!content) return undefined;
-	const { model = defaults.model ?? LEGACY_MODEL, effort = defaults.effort ?? "high", branch, timezone, queue, followupId } = body as Record<string, unknown>;
+	const { model = defaults.model ?? LEGACY_MODEL, effort = defaults.effort ?? "high", branch, timezone, followupId } = body as Record<string, unknown>;
 	if (branch !== undefined && !validBranch(branch)) return undefined;
 	const choice = { model, effort };
 	if (!sessionPreferences(choice, defaults.model)) return undefined;
-	const message: Message = { ...content, ...choice, branch, timezone: validTimezone(timezone) ? timezone : undefined, queue: queue === true };
+	const message: Message = { ...content, ...choice, branch, timezone: validTimezone(timezone) ? timezone : undefined };
 	if (followupId !== undefined) {
 		if (!uuid(followupId)) return undefined;
 		message.followupId = followupId;
@@ -389,7 +389,6 @@ async function sharedSession(request: Request, env: Env, ctx: ExecutionContext, 
 	}
 	if (action === "files" && extra && method === "GET") return replyFile(request, env, session, extra);
 	if (action === "stop" && method === "POST") return json(await session.stop());
-	if (action === "queue" && extra && method === "DELETE") return json({ removed: await session.unqueue(extra, user) });
 	if (action === "fork" && method === "POST") {
 		const { turn, model, effort } = (await request.json().catch(() => null) ?? {}) as { turn?: number; model?: string; effort?: string };
 		if (!turn || !Number.isSafeInteger(turn) || turn < 1) return json({ error: "Choose a completed reply." }, 400);
@@ -829,7 +828,7 @@ export default {
 			return json({ error: "Not found" }, 404);
 		}
 		if (collection === "artifacts" && !extra) return artifactApi(request, env, user, id, action);
-		if (collection !== "sessions" || (extra && action !== "queue" && action !== "mac" && action !== "files")) return json({ error: "Not found" }, 404);
+		if (collection !== "sessions" || (extra && action !== "mac" && action !== "files")) return json({ error: "Not found" }, 404);
 		if (!id) {
 			// The list leaves out a schedule's runs and their threads unless asked, as clients from before runs were listed expect.
 			if (method === "GET") {
@@ -919,7 +918,6 @@ export default {
 				return fork ? json(fork, 201) : json({ error: "Couldn’t restore the conversation and files for this reply." }, 409);
 			});
 		}
-		if (action === "queue" && extra && method === "DELETE") return json({ removed: await session.unqueue(extra) });
 		if (!action && method === "GET") return json(await session.view());
 		if (!action && method === "PATCH") {
 			const data = (await request.json().catch(() => null)) ?? {};

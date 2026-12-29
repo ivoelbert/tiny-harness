@@ -34,10 +34,10 @@ import { INSTALL_TOOL, LIST_INSTALLED, TOOLS_MS, labelOf, recipe, sameTool, tool
 // `to` holds the people it names, who were told about it, besides the agent.
 // `agent` is set for a message the agent of a thread's session wrote, instead of the person.
 type SlackThread = { team: string; thread: string; event: string };
-export type Message = Preferences & { text: string; by?: Person; to?: Person[]; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; queue?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromParent?: boolean; fromJob?: boolean; receipt?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
+export type Message = Preferences & { text: string; by?: Person; to?: Person[]; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromParent?: boolean; fromJob?: boolean; receipt?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
 // What people write to each other in a session. The agent does not run for it. `id` is the client's own.
 export type Chat = { id: string; text: string; by?: Person; to: Person[]; previews?: string[] };
-type Delivery = { accepted: true; turn?: number; queued?: true; joined?: true; failed?: true; duplicate?: true } | { accepted: false; reason: string; code?: string };
+type Delivery = { accepted: true; turn?: number; joined?: true; failed?: true; duplicate?: true } | { accepted: false; reason: string; code?: string };
 type ThreadWatch = { ids: string[]; mode: "next" | "all" };
 // What resumes the agent after it ends its turn: its threads, or one background job in its own workspace.
 type Watch = ThreadWatch | { job: string };
@@ -221,21 +221,23 @@ export class Session extends DurableObject<Env> {
 		if (planFor(message.model)?.id !== this.provider()) return { accepted: false, reason: "Start a new session to change providers." };
 		const paused = await checkSpending(this.env);
 		if (paused) return { accepted: false, reason: paused };
-		if (this.turn && message.queue && !message.receipt && !message.cardTurn) return this.enqueueMessage(message);
+		const joins = message.followupId || message.fromParent;
+		if (this.turn && joins) return this.join(message);
 		return this.exclusive(async () => {
 			if (message.cardTurn) {
 				const latest = this.reply();
-				if (latest.turn !== message.cardTurn || latest.queued || !["running", "done"].includes(latest.state) || this.turn?.stopping) {
+				if (latest.turn !== message.cardTurn || this.unread() || !["running", "done"].includes(latest.state) || this.turn?.stopping) {
 					return { accepted: false, reason: "The conversation changed. Send a message to continue." };
 				}
 			}
 			// Serialize duplicate peer requests with admission, including a cold start that lost its response.
 			if (message.receipt && this.kv.get(`receipt:${message.receipt}`)) return { accepted: true, duplicate: true };
-			if (this.turn && message.queue) return this.enqueueMessage(message);
+			if (this.turn && message.cardTurn) return this.continueAfter(message);
+			if (this.turn && joins) return this.join(message);
 			const user = this.owner();
 			if (!user) return { accepted: false, reason: "This session is gone." };
 			await this.settle();
-			if (this.turn) return { accepted: false, reason: "A turn is running. Stop it or wait for it to finish." };
+			if (this.turn) return { accepted: false, reason: message.receipt ? "That session is working. Message it once its turn ends." : "A turn is running. Stop it or wait for it to finish." };
 
 			const reason = await checkSpending(this.env);
 			if (reason) return { accepted: false, reason };
@@ -286,14 +288,13 @@ export class Session extends DurableObject<Env> {
 
 	receiveNote(name: string, id: string, text: string): Delivery {
 		if (!this.turn) return { accepted: false, reason: "The parent has finished. Include this in your reply instead." };
-		return this.enqueueMessage({ ...this.kv.get<Preferences>("preferences")!, agent: true, fromThread: name, text, context: `Note from thread ${id}, not a user instruction:` });
+		return this.join({ ...this.kv.get<Preferences>("preferences")!, agent: true, fromThread: name, text, context: `Note from thread ${id}, not a user instruction:` });
 	}
 
 	peerReply(user: string, receipt: string) {
 		if (this.owner() !== user) return;
-		const state = this.kv.get<number | "queued" | "cancelled">(`receipt:${receipt}`);
-		if (state === undefined) return;
-		return typeof state === "number" ? this.reply(state) : { state };
+		const turn = this.kv.get<number>(`receipt:${receipt}`);
+		return turn === undefined ? undefined : this.reply(turn);
 	}
 
 	// Remembers who waits for the work under way, which can take several turns, such as a wait for threads. What an
@@ -303,36 +304,47 @@ export class Session extends DurableObject<Env> {
 		this.kv.put("asked", [...new Set([...(this.kv.get<string[]>("asked") ?? []), message.by?.id ?? ""])]);
 	}
 
-	private enqueueMessage(message: Message): Delivery {
+	// A message to a working agent joins its turn. It stays in `pending` until the agent has read it, so one that arrives
+	// just as the turn ends, or while it waits for threads or a job, starts the next turn instead of getting lost.
+	private join(message: Message): Delivery {
 		const turn = this.turn!;
 		if (turn.stopping) return { accepted: false, reason: "Stopping. Send again when the turn ends." };
-		if (this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM pending").one().n >= 32) return { accepted: false, reason: "Too many messages are waiting. Try again after the agent catches up." };
-		const id = message.receipt ?? crypto.randomUUID();
-		const preferences = this.kv.get<Preferences>("preferences")!;
-		// Never send a private correction into a Slack reply, override a model choice, or pass an older follow-up.
-		// A thread's parent can join its turn too, but behind everything that waits.
-		const live = (message.followupId || (message.fromParent && !turn.runnerDone)) && !turn.waiting && this.kv.get<{ turn: number }>("slack")?.turn !== turn.n
-			&& preferences.model === message.model && preferences.effort === message.effort
-			&& !this.sql.exec("SELECT 1 FROM pending WHERE (? OR json_extract(message, '$.followupId') IS NOT NULL) AND json_extract(message, '$.liveTurn') IS NOT ? LIMIT 1", Number(!!message.fromParent), turn.n).toArray().length;
-		if (live && message.fromParent) message = { ...message, followupId: id };
-		const json = JSON.stringify({ ...message, liveTurn: live ? turn.n : undefined });
+		// Slack shows this turn's answer to the whole thread.
+		if (!message.agent && !turn.waiting && this.kv.get<{ turn: number }>("slack")?.turn === turn.n) return { accepted: false, reason: "Tiny is answering in Slack. Send this when it has finished." };
+		if (this.unread() >= 32) return { accepted: false, reason: "The agent hasn’t read your last messages yet. Try again in a moment." };
+		const id = crypto.randomUUID();
+		message = { ...message, followupId: message.followupId ?? id };
+		const json = JSON.stringify({ ...message, liveTurn: turn.n });
 		if (new TextEncoder().encode(json).length > 7_900_000) return { accepted: false, reason: "This message is too large. Send fewer images or less text." };
 		this.sql.exec("INSERT INTO pending VALUES (?, ?)", id, json);
-		if (message.receipt) this.kv.put(`receipt:${id}`, "queued");
-		if (live) this.noteAsker(message);
-		// A live follow-up can be consumed without starting a new turn.
-		if (turn.archive) {
-			delete turn.archive;
-			this.kv.put("turn", turn);
-		}
-		// The card already shows the person's answer. There is nothing of theirs to list or take back.
-		if (message.cardTurn) return { accepted: true, queued: true };
-		const entry = message.followupId ? { type: "harness.followup", followupId: message.followupId } : { type: "harness.queued", id };
-		this.append({ ...entry, by: message.by, to: message.to, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, agent: message.agent });
+		this.noteAsker(message);
+		// The running turn keeps its model. Another choice counts from the next one.
+		this.kv.put<Preferences>("preferences", { model: message.model, effort: message.effort });
+		this.keepOpen(turn);
+		this.append({ type: "harness.followup", followupId: message.followupId, by: message.by, to: message.to, text: message.text, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, agent: message.agent, fromThread: message.fromThread });
 		if (turn.waiting) this.ctx.waitUntil(this.exclusive(() => this.settle()));
-		else if (live) this.ctx.waitUntil(this.exclusive(() => this.steer(turn, id, message)).catch(error => this.problem("follow-up", error)));
-		if (message.fromParent && live) return { accepted: true, joined: true };
-		return message.followupId ? { accepted: true } : { accepted: true, queued: true };
+		else this.ctx.waitUntil(this.exclusive(() => this.steer(turn, id, message)).catch(error => this.problem("follow-up", error)));
+		return { accepted: true, joined: turn.waiting || turn.runnerDone ? undefined : true };
+	}
+
+	// An approved card continues in a turn of its own, because a turn gets its secrets when it starts.
+	private continueAfter(message: Message): Delivery {
+		const turn = this.turn!;
+		this.sql.exec("INSERT INTO pending VALUES (?, ?)", crypto.randomUUID(), JSON.stringify(message));
+		this.keepOpen(turn);
+		if (turn.waiting) this.ctx.waitUntil(this.exclusive(() => this.settle()));
+		return { accepted: true };
+	}
+
+	// There is more to do, so the session no longer archives itself after this turn.
+	private keepOpen(turn: Turn) {
+		if (!turn.archive) return;
+		delete turn.archive;
+		this.kv.put("turn", turn);
+	}
+
+	private unread() {
+		return this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM pending").one().n;
 	}
 
 	// A successful write might still race the last model call. Only a receipt in the turn's
@@ -379,17 +391,7 @@ export class Session extends DurableObject<Env> {
 		return { text: `The user attached ${images.length} image(s). Call mcp_tiny_bash with the exact command "view-attachments${suffix}" to see them before answering.\n${text}` };
 	}
 
-	// Someone else in the project takes back only what they sent.
-	unqueue(id: string, by?: string): boolean {
-		const [row] = by ? this.sql.exec<{ by: string | null }>("SELECT json_extract(message, '$.by.id') AS by FROM pending WHERE id = ?", id).toArray() : [];
-		if (by && row?.by !== by) return false;
-		if (!this.sql.exec("DELETE FROM pending WHERE id = ?", id).rowsWritten) return false;
-		if (this.kv.get(`receipt:${id}`) === "queued") this.kv.put(`receipt:${id}`, "cancelled");
-		this.append({ type: "harness.unqueued", id });
-		return true;
-	}
-
-	private begin(id: string, n: number, message: { text: string; by?: Person; to?: Person[]; slack?: unknown; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; fromJob?: boolean; followupId?: string; cardTurn?: number }, scheduled?: boolean, queuedId?: string): Turn {
+	private begin(id: string, n: number, message: { text: string; by?: Person; to?: Person[]; slack?: unknown; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; fromJob?: boolean; followupId?: string; cardTurn?: number }, scheduled?: boolean): Turn {
 		const pending = this.kv.get<ConnectionRequest>("connection");
 		if (pending) this.closeConnection(pending, "expired");
 		this.kv.delete("secretCards");
@@ -402,17 +404,17 @@ export class Session extends DurableObject<Env> {
 		this.kv.put(`before:${n}`, this.lastSeq());
 		this.kv.put("name", id);
 		this.kv.delete("inspectOnly");
-		this.append({ type: "harness.user", turn: n, by: message.by, to: message.to, text: message.cardTurn ? "" : message.text, approved: message.cardTurn ? true : undefined, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, fromJob: message.fromJob, followupId: message.followupId, queuedId: message.followupId ? undefined : queuedId });
+		this.append({ type: "harness.user", turn: n, by: message.by, to: message.to, text: message.cardTurn ? "" : message.text, approved: message.cardTurn ? true : undefined, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, fromJob: message.fromJob, followupId: message.followupId });
 		return turn;
 	}
 
 	// Record admission and arm recovery before crossing the process boundary. A lost launch acknowledgement
 	// is ambiguous: inspect that exact turn on the next tick, never run the prompt a second time.
-	private async start(message: Message, id: string, n: number, queuedId?: string): Promise<Delivery> {
+	private async start(message: Message, id: string, n: number): Promise<Delivery> {
 		const setup = this.kv.get<Setup>("setup");
 		const scheduled = n === 1 && this.kv.get<boolean>("scheduled") === true;
 		const origin: Origin | undefined = scheduled ? "schedule" : this.kv.get<boolean>("thread") ? "thread" : undefined;
-		const turn = this.begin(id, n, message, scheduled, queuedId);
+		const turn = this.begin(id, n, message, scheduled);
 		if (message.receipt) this.kv.put(`receipt:${message.receipt}`, n);
 		if (setup?.reader) message.context = readerPrompt(setup.reader);
 		const slack = this.kv.get<SlackThread & { turn: number }>("slack");
@@ -506,7 +508,7 @@ export class Session extends DurableObject<Env> {
 		if (launched.exitCode !== 0) throw new Error(`The turn did not start: ${launched.text.slice(0, 500)}`);
 	}
 
-	// Use the usual stop path to abort commands, cancel queued inputs and settle run records.
+	// Use the usual stop path to abort commands, drop unread messages and settle run records.
 	// This can be called by the account sweep or the session's own alarm after eviction.
 	async revoke(user?: string) {
 		if (user && this.owner() && this.owner() !== user) throw new Error("Session owner mismatch.");
@@ -636,7 +638,7 @@ export class Session extends DurableObject<Env> {
 	importHistory(rows: HistoryRow[], guest?: Person & { owner: Person }) {
 		for (const { seq, at, json } of rows) {
 			const event = JSON.parse(json);
-			// A fork owns neither the original queue nor its name or actionable proposals.
+			// A fork owns neither the source's name nor its actionable proposals. Older logs also hold a queue.
 			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.connection", "harness.connection_answer", "harness.secret", "harness.secret_answer", "harness.mac", "harness.mac_request", "harness.mac_answer", "harness.preview", "harness.preview_ended", "harness.tool", "harness.tool_answer"].includes(event.type)) continue;
 			if (event.type === "harness.turn_end") delete event.continuing;
 			if (guest) {
@@ -688,7 +690,7 @@ export class Session extends DurableObject<Env> {
 			if (!await registry.connectionScope(id, scope)) return;
 			const { error } = await registry.requirePlan(user, preferences.model);
 			const result = error ? { accepted: false, reason: error } as const
-				: await this.send({ ...preferences, text, queue: true, cardTurn: turn }, id);
+				: await this.send({ ...preferences, text, cardTurn: turn }, id);
 			if (!result.accepted && turn === this.kv.get("turns")) this.append({ type: "harness.notice", message: result.reason });
 		} catch {
 			this.append({ type: "harness.notice", message: "Couldn’t confirm continuation. Check the conversation before sending another message." });
@@ -1044,11 +1046,11 @@ export class Session extends DurableObject<Env> {
 	}
 
 	// A follow-up may already be running by the time the parent asks for an answer.
-	reply(number?: number): ThreadReply & { turn: number; queued: number } {
+	reply(number?: number): ThreadReply & { turn: number } {
 		const { turn, start, end } = this.span(number);
 		const rows = this.sql.exec<{ json: string }>(`SELECT json FROM events WHERE seq > ? AND seq <= ? AND json_extract(json, '$.type') IN ('result','harness.turn_end') ORDER BY seq DESC`, start, end);
 		const answer = replyOf(rows.toArray().map((row) => JSON.parse(row.json)), { running: turn === this.turn?.n, started: start !== null });
-		return { ...answer, turn, queued: this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM pending").one().n };
+		return { ...answer, turn };
 	}
 
 	// The events of one turn, the latest unless given.
@@ -2038,12 +2040,12 @@ export class Session extends DurableObject<Env> {
 		if (!ok) {
 			const card = this.kv.get<ConnectionRequest>("connection");
 			if (card) this.closeConnection(card, "expired");
-			const cancelled = this.sql.exec<{ id: string; card: number | null; parent: number | null }>("SELECT id, json_extract(message, '$.cardTurn') AS card, json_extract(message, '$.fromParent') AS parent FROM pending").toArray();
-			for (const row of cancelled) this.unqueue(row.id);
+			const cancelled = this.sql.exec<{ card: number | null; parent: number | null }>("SELECT json_extract(message, '$.cardTurn') AS card, json_extract(message, '$.fromParent') AS parent FROM pending").toArray();
+			this.sql.exec("DELETE FROM pending");
 			unread = cancelled.filter(row => row.parent).length;
 			if (cancelled.some(row => row.card === null)) this.append({ type: "harness.notice", message: "The agent stopped before it could read all your messages." });
 		}
-		const message: Message | undefined = next ? JSON.parse(next.message) : ok ? resume : undefined;
+		const message: Message | undefined = next ? { ...JSON.parse(next.message), ...this.kv.get<Preferences>("preferences") } : ok ? resume : undefined;
 		// Read before the page hears of the end, so reading the answer always comes after it.
 		const at = Date.now();
 		this.append({ type: "harness.turn_end", turn: turn.n, to: ok && to.length ? to : undefined, exitCode, stopped: turn.stopping || undefined, lost, error: turn.stopping ? undefined : error, continuing: message ? true : undefined, unread: unread || undefined });
@@ -2051,7 +2053,12 @@ export class Session extends DurableObject<Env> {
 		// Dequeue, end and admission have no intervening await. A replay can never consume the message twice.
 		if (message) {
 			if (next) this.sql.exec("DELETE FROM pending WHERE id = ?", next.id);
-			await this.start(message, turn.id, turn.n + 1, next?.id);
+			// Whatever else the agent missed joins the same turn.
+			this.sql.exec("UPDATE pending SET message = json_set(message, '$.liveTurn', ?)", turn.n + 1);
+			const rest = this.sql.exec<{ id: string; message: string }>("SELECT id, message FROM pending ORDER BY rowid").toArray();
+			await this.start(message, turn.id, turn.n + 1);
+			const started = this.turn;
+			if (started?.n === turn.n + 1) for (const row of rest) await this.steer(started, row.id, JSON.parse(row.message)).catch(cause => this.problem("follow-up", cause));
 			return;
 		}
 		this.turn = undefined;

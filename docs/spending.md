@@ -23,7 +23,7 @@ Compare the report with [Usage Explorer](https://cloud.namespace.so/workspace/us
 
 - Active work under a limit refreshes Cloudflare data every five minutes at most. Opening Spending or saving a limit requests a fresh reading. A failed refresh leaves the last reading visible, and work continues on it for up to an hour. Automatic retries back off for one minute. The Worker logs each failure as `refresh failed` with its cause.
 - With a limit set, missing, incomplete, expired or non-USD reports pause paid work once the last good reading is an hour old. A reading that has reached the limit pauses it at once. Cloudflare can correct a total downwards. If it reports no Workers Paid plan, the pause says so. The latest usage date must be less than three days old. A new cycle needs a current subscription and a usage report, which can include a zero-cost day. An unreachable spending service always blocks new paid work, and stops running work after an hour.
-- Sessions, private runners, project builders and Mac commands check the same limit. A pause stops jobs and queued continuations, saves work and shuts down compute. Normal alarms retry failed cleanup. Saved conversations, owner controls and stop actions remain available. Retry interrupted work manually after the pause lifts.
+- Sessions, private runners, project builders and Mac commands check the same limit. A pause stops jobs and continuations, saves work and shuts down compute. Normal alarms retry failed cleanup. Saved conversations, owner controls and stop actions remain available. Retry interrupted work manually after the pause lifts.
 
 ## API
 

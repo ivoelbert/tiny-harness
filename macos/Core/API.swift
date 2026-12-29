@@ -453,7 +453,7 @@ final class API {
 			request.setValue("no-store", forHTTPHeaderField: "cache-control")
 		}
 		// The first message may need to start both the workspace and the private runner.
-		if method == "POST", path.hasSuffix("/messages"), (body as? [String: Any])?["queue"] as? Bool != true {
+		if method == "POST", path.hasSuffix("/messages"), (body as? [String: Any])?["followupId"] == nil {
 			request.timeoutInterval = 5 * 60
 		}
 		// Starting a private machine and saving its first snapshot can take a few minutes.
