@@ -1,6 +1,10 @@
+import { OPEN } from "./macPreview.ts";
+
 // The Mac commands for tiny. The gateway owns the Mac and its credentials.
 export const MAC_CLI = String.raw`
-import base64, errno, io, tarfile, tempfile
+import base64, errno, gzip, io, shlex, tarfile, tempfile
+
+open_app = ${JSON.stringify(OPEN)}
 
 excluded = ('.git', '.amp', 'node_modules', '.env')
 
@@ -61,26 +65,56 @@ def archive():
                     tar.addfile(info, source)
     return body.getvalue()
 
+def mac_run(command):
+    data = command.encode()
+    if len(data) > 8192:
+        sys.exit('Command exceeds 8192 bytes.')
+    result = json.load(request('mac', 'POST', '/run', archive(), {
+        'Content-Type': 'application/gzip', 'X-Mac-Command': base64.b64encode(data),
+    }))
+    # The command runs on the Mac by itself, so a lost answer costs nothing and asking again is
+    # safe. Give up when the harness refuses, or after two minutes without an answer.
+    heard = time.monotonic()
+    while name := result.get('running'):
+        try:
+            result = json.load(request('mac', 'GET', '/run/' + name))
+            heard = time.monotonic()
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            if getattr(e, 'status', 500) < 500 or time.monotonic() - heard > 120:
+                raise
+            time.sleep(2)
+    return result
+
+# Installs and launches a built app on the Mac. Returns what the preview should show, or nothing if it already does.
+def mac_open(path, device):
+    script = base64.b64encode(gzip.compress(open_app.encode())).decode()
+    result = mac_run(f'echo {script} | base64 -D | gunzip | node --input-type=module - {shlex.join([path, *device])}')
+    if result['exitCode']:
+        sys.exit(result['stderr'].strip() or 'The app did not start.')
+    *said, last = result['stdout'].strip().split('\n')
+    print('\n'.join(said), flush=True)
+    opened = json.loads(last)
+    if opened['shown']:
+        try:
+            if json.load(request('mac', 'GET', '/preview'))['state'] == 'live':
+                return
+        except Refused:
+            pass
+    return opened['choice']
+
+def mac_show(choice):
+    result = json.load(request('mac', 'POST', '/preview', json.dumps(choice).encode()))
+    end = time.monotonic() + 120
+    while result['state'] == 'starting' and time.monotonic() < end:
+        result = json.load(request('mac', 'GET', '/preview'))
+    if result['state'] != 'live':
+        sys.exit('The preview did not start.\n' + (result.get('log') or ''))
+    print(result['name'] + ' is live beside the conversation, and the user can use it there.')
+
 def mac_command(args):
     match args:
         case ['run', command] if command.strip():
-            data = command.encode()
-            if len(data) > 8192:
-                sys.exit('Command exceeds 8192 bytes.')
-            result = json.load(request('mac', 'POST', '/run', archive(), {
-                'Content-Type': 'application/gzip', 'X-Mac-Command': base64.b64encode(data),
-            }))
-            # The command runs on the Mac by itself, so a lost answer costs nothing and asking again is
-            # safe. Give up when the harness refuses, or after two minutes without an answer.
-            heard = time.monotonic()
-            while name := result.get('running'):
-                try:
-                    result = json.load(request('mac', 'GET', '/run/' + name))
-                    heard = time.monotonic()
-                except (OSError, http.client.HTTPException, ValueError) as e:
-                    if getattr(e, 'status', 500) < 500 or time.monotonic() - heard > 120:
-                        raise
-                    time.sleep(2)
+            result = mac_run(command)
             sys.stdout.write(result['stdout'])
             sys.stderr.write(result['stderr'])
             return result['exitCode']
@@ -91,16 +125,14 @@ def mac_command(args):
                     shutil.copyfileobj(response, dest)
             else:
                 shutil.copyfileobj(response, sys.stdout.buffer)
-        case ['preview', *options] if options[::2] in ([], ['--app'], ['--device']) and len(options) % 2 == 0:
-            choice = {options[0][2:]: options[1]} if options else {}
-            result = json.load(request('mac', 'POST', '/preview', json.dumps(choice).encode()))
-            end = time.monotonic() + 120
-            while result['state'] == 'starting' and time.monotonic() < end:
-                result = json.load(request('mac', 'GET', '/preview'))
-            if result['state'] != 'live':
-                sys.exit('The preview did not start.\n' + (result.get('log') or ''))
-            print(result['name'] + ' is live beside the conversation, and the user can use it there. It shows\n'
-                  'each rebuild once you launch the app again, so there is no need to run this twice.')
+        case ['preview'] | ['preview', '--app' | '--device', _]:
+            mac_show({args[1][2:]: args[2]} if args[1:] else {})
+        case ['preview', path] | ['preview', path, '--device', _] if path and not path.startswith('-'):
+            choice = mac_open(path, args[3:])
+            if choice:
+                mac_show(choice)
+            else:
+                print('The preview beside the conversation shows it now.')
         case ['stop' | 'request' as action]:
             sys.stdout.buffer.write(request('mac', 'POST', '/' + action).read())
         case _:

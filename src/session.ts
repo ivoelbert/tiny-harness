@@ -1495,7 +1495,7 @@ export class Session extends DurableObject<Env> {
 		if (action === "wait" && (!this.mac?.ready || this.mac.stopping || this.mac.run?.id !== value)) return new Response("The Mac stopped before the command ended.", { status: 409 });
 		if ((this.macBusy && action === "run") || this.mac?.stopping || (this.mac?.uncertainUntil && !this.mac.instanceId)) return new Response("The Mac is busy. Wait for the previous command to finish.", { status: 409 });
 		if (action === "file" && !this.mac?.ready) return new Response("The Mac isn’t running.", { status: 409 });
-		if ((action === "preview" || action === "shown") && !this.mac?.ready) return new Response("The Mac isn’t running. Build and launch the app with tiny mac run first.", { status: 409 });
+		if ((action === "preview" || action === "shown") && !this.mac?.ready) return new Response("The Mac isn’t running, and what was built there is gone. Build the app with tiny mac run, then run tiny mac preview with its path.", { status: 409 });
 		if (action === "run") this.macBusy = true;
 		const provider = new Namespace(token);
 		const lease: MacLease = this.mac ??= { tag: crypto.randomUUID(), used: Date.now() };

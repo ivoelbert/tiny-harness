@@ -592,7 +592,7 @@ test("Mac startup is lazy, the checkout precedes every command, and the desktop 
 	assert.equal(f.commands.length, 8);
 	for (const i of [0, 4]) {
 		assert.equal(atob(f.commands[i].at(-2)), "archive");
-		assert.match(f.commands[i+1][2], /rsync .*--delete/);
+		assert.match(f.commands[i+1][2], /rsync -a /);
 		assert.ok(f.commands[i+2].includes("echo ☀"));
 	}
 	assert.equal((await f.api("/socket", "GET", { upgrade: "websocket", origin: "https://elsewhere.example" })).status, 403);
