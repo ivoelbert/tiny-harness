@@ -5,6 +5,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { appsOf } from "./catalog";
 import { chartLink } from "./chart";
+import { withEmoji } from "./emoji";
 import { manages, type Project } from "./projects";
 import { LEGACY_MODEL, type Preferences } from "./providers";
 import type { SessionInfo } from "./registry";
@@ -254,7 +255,7 @@ export class Slack extends DurableObject<Env> {
 		}
 		const root = invite ? id : event.thread_ts ?? ts;
 		const thread = `${channel}:${root}`;
-		const text = (event.text ?? "").replaceAll(`<@${current.bot}>`, "").trim();
+		const text = withEmoji((event.text ?? "").replaceAll(`<@${current.bot}>`, "")).trim();
 		const data: Request = { channel, root, ts, text, invite };
 		const sender = this.accountOf(invite ? event.inviter : user);
 		let account = sender;
