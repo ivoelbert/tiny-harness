@@ -181,7 +181,7 @@ input:not([type="checkbox"]), textarea:not(#input), select {
 	box-shadow: var(--edge); font-size: 13.5px; outline: none; transition: box-shadow 0.15s;
 }
 input::placeholder, textarea::placeholder { color: var(--ink-3); opacity: 1; }
-input:not([type="checkbox"]):focus-visible, textarea:not(#input):focus-visible, select:focus-visible, :is(#choose-repo, #open-tools):focus-visible {
+input:not([type="checkbox"]):focus-visible, textarea:not(#input):focus-visible, select:focus-visible, :is(#choose-repo, #open-tools, #open-connections):focus-visible {
 	outline: none; box-shadow: inset 0 0 0 1px var(--blue-mark), 0 0 0 3px color-mix(in srgb, var(--blue-mark) 22%, transparent);
 }
 input[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--danger); }
@@ -815,8 +815,8 @@ dialog:not([open])::backdrop { opacity: 0; }
 .sheet[open] { display: flex; }
 /* At night a dialog is a step lighter than the page, so what lies on it steps up too. */
 .sheet { --field: light-dark(var(--surface), #323130); }
-.sheet :is(input:not([type="checkbox"]), textarea, select, .btn-secondary, #choose-repo, #open-tools) { background-color: var(--field); }
-.sheet .btn-secondary:hover:not(:disabled, [aria-disabled="true"]), .sheet :is(#choose-repo, #open-tools):hover { background-color: light-dark(var(--fill), var(--fill-strong)); }
+.sheet :is(input:not([type="checkbox"]), textarea, select, .btn-secondary, #choose-repo, #open-tools, #open-connections) { background-color: var(--field); }
+.sheet .btn-secondary:hover:not(:disabled, [aria-disabled="true"]), .sheet :is(#choose-repo, #open-tools, #open-connections):hover { background-color: light-dark(var(--fill), var(--fill-strong)); }
 #people { width: min(480px, calc(100vw - 32px)); }
 #invitation-list:not([hidden]) { display: grid; gap: 12px; align-content: start; }
 #invitation-list:has(.loading) { align-content: center; text-align: center; }
@@ -845,7 +845,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 /* Keep the return sheet mounted for focus and scroll, with just one frame and one backdrop visible. */
 :is(#channels, #secrets, #project-editor, #repo-picker, #tools, #schedule)[open]:has(~ dialog[open]), #settings[open]:has(~ #plan[open]) { opacity: 0; }
 :is(#channels, #secrets, #project-editor, #repo-picker, #tools, #schedule)[open] ~ dialog::backdrop, #settings[open] ~ #plan::backdrop { background: transparent; }
-.repo-field, #choose-repo, #open-tools { display: flex; align-items: center; gap: 8px; }
+.repo-field, #choose-repo, #open-tools, #open-connections { display: flex; align-items: center; gap: 8px; }
 .choices .group-label { padding: 0 10px; }
 .choices small { max-width: 46%; font-size: 12px; font-weight: 400; color: var(--ink-3); }
 #project-editor { width: min(428px, calc(100vw - 24px)); }
@@ -859,7 +859,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 #schedule-message summary { min-height: 30px; font-weight: 500; }
 #schedule-message summary:hover { color: var(--ink); }
 #repo-help { overflow-wrap: anywhere; }
-#choose-repo, #open-tools { flex: 1; min-width: 0; height: 34px; padding: 0 10px; border-radius: var(--r-control); box-shadow: var(--edge); font-size: 13.5px; }
+#choose-repo, #open-tools, #open-connections { flex: 1; min-width: 0; height: 34px; padding: 0 10px; border-radius: var(--r-control); box-shadow: var(--edge); font-size: 13.5px; }
 .project-actions { padding: 0 24px 20px; }
 .project-actions .sheet-actions { margin: 0; }
 .project-actions .field-error { margin: 0 0 10px; }
@@ -943,11 +943,6 @@ dialog:not([open])::backdrop { opacity: 0; }
 .link-btn { position: relative; font-weight: 500; color: var(--ink-2); }
 .link-btn:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
 .link-btn::after { content: ""; position: absolute; inset: -8px; }
-/* Services a project uses, pressed when chosen. */
-.chip-set { display: flex; flex-wrap: wrap; gap: 8px; }
-.chip.choice { max-width: 100%; box-shadow: var(--edge); }
-.chip.choice[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--blue-mark); color: var(--ink); }
-.chip-set + .field-help { margin-top: 0; }
 #join .sheet-actions { margin-top: 8px; }
 #add-secret, #secrets-list .secret-row + p, #secret-form .field, #secret-key { margin-top: 14px; }
 #secret-temporary { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; margin-top: 14px; padding-block: 4px; }

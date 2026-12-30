@@ -39,11 +39,10 @@ extension AppModel {
 		let setup = setups[project.id]
 		let names = others(in: project).map { String($0.name.split(separator: " ").first ?? "") }
 		let invited = project.invites.isEmpty ? "" : " · \(project.invites.count) invited"
-		let services = (project.repo.isEmpty ? [] : ["GitHub"]) + project.suggested.filter { $0.name != "github" }.map(\.title)
 		var facts = [
 			fact(.people, project.isTeam ? (["You"] + names).joined(separator: ", ") + invited : "", none: "Only you\(invited)"),
 			fact(.schedules, schedules.nextRun(in: project.id) ?? "", none: "Nothing scheduled"),
-			fact(.connections, services.joined(separator: ", "), none: "None yet"),
+			fact(.connections, project.services.joined(separator: ", "), none: "None yet"),
 			fact(.channels, setup?.channels?.joined(separator: ", ") ?? "", none: setup?.channels == nil ? "" : "No Slack channels"),
 			fact(.secrets, setup?.secrets.flatMap { $0 > 0 ? "\($0) saved" : nil } ?? "", none: setup?.secrets == nil ? "" : "None saved"),
 		]

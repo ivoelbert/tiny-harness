@@ -25,13 +25,11 @@ struct ProjectEditorSheet: View {
 	@State private var defaultModel: String?
 	@State private var machine = Project.defaultMachine
 	@State private var mac = false
-	// The services on offer, and the names of those the project uses.
-	@State private var offered: [Suggestion] = []
-	@State private var uses: Set<String> = []
 	@State private var error: String?
 	@State private var saving = false
 	@State private var picking = false
 	@State private var showingTools = false
+	@State private var showingConnections = false
 	@FocusState private var naming: Bool
 
 	private var project: Project? { app.projects.first { $0.id == projectId } }
@@ -68,6 +66,7 @@ struct ProjectEditorSheet: View {
 			}
 		}
 		.sheet(isPresented: $showingTools) { if let projectId { SheetStack { ToolsSheet(projectId: projectId) } } }
+		.sheet(isPresented: $showingConnections) { if let projectId { SheetStack { ConnectionsSheet(projectId: projectId) } } }
 		.sheet(isPresented: $picking) { SheetStack { RepoPicker(search: RepoSearch(app: app), pick: choose) } }
 		.onAppear {
 			if let project {
@@ -80,8 +79,6 @@ struct ProjectEditorSheet: View {
 				machine = project.machine
 				mac = project.mac == true
 			}
-			offered = app.offered(for: project)
-			uses = Set(project?.suggested.map(\.name) ?? [])
 			// Leave room for the settings below the name when editing on iPhone.
 			naming = project == nil || !Th.phone
 		}
@@ -154,18 +151,7 @@ struct ProjectEditorSheet: View {
 				SheetNote(text: projectId != nil ? "Changes apply to new sessions only." : "New sessions start on \(branch)\(accountCheckout ? " using your GitHub account" : "").")
 			}
 		}
-		if !offered.isEmpty {
-			Section {
-				ForEach(offered) { service in
-					Toggle(service.title, isOn: Binding { uses.contains(service.name) } set: { on in if on { uses.insert(service.name) } else { uses.remove(service.name) } })
-						.accessibilityIdentifier("uses-\(service.name)")
-				}
-			} header: {
-				Text("Connections")
-			} footer: {
-				SheetNote(text: "Everyone in the project is asked to connect their own account to these.")
-			}
-		}
+		if let project { connections(of: project) }
 	}
 
 	private var pictured: Bool {
@@ -229,6 +215,21 @@ struct ProjectEditorSheet: View {
 		}
 	}
 
+	// Connections has its own sheet, which saves as it goes, so the form only says what it holds.
+	private func connections(of project: Project) -> some View {
+		Section {
+			LabeledContent("Connections") {
+				HStack(spacing: 8) {
+					let names = project.services.joined(separator: ", ")
+					Text(names.isEmpty ? "None yet" : names).lineLimit(1).truncationMode(.tail).help(names)
+					Button("Show…") { showingConnections = true }
+						.fixedSize()
+						.accessibilityLabel("Show connections").accessibilityIdentifier("project-connections")
+				}
+			}
+		}
+	}
+
 	private func tools(of project: Project) -> some View {
 		Section {
 			LabeledContent("Tools") {
@@ -270,7 +271,6 @@ struct ProjectEditorSheet: View {
 		var data: [String: Any] = [
 			"name": name, "repo": repo, "accountCheckout": accountCheckout, "branch": branch.trimmingCharacters(in: .whitespacesAndNewlines),
 			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine, "mac": mac,
-			"suggested": offered.filter { uses.contains($0.name) }.map(\.json),
 		]
 		data["emblem"] = chosen
 		data["image"] = icon.field

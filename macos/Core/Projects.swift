@@ -181,13 +181,6 @@ extension AppModel {
 	func declare(_ servers: [Server], in project: Project) async throws {
 		try await suggest(project.suggested + servers.map { Suggestion(title: $0.shownTitle, url: $0.url, name: $0.name) }, in: project)
 	}
-
-	// What a project's settings offer: its own services, the built-in ones, and those of the person's other projects.
-	func offered(for project: Project?) -> [Suggestion] {
-		let builtin = servers.filter { $0.builtin?.ready == true && $0.name != "github" }.map { Suggestion(title: $0.shownTitle, url: $0.url, name: $0.name) }
-		var seen: Set<String> = []
-		return ((project?.suggested ?? []) + builtin + projects.filter { !$0.archived }.flatMap(\.suggested)).filter { seen.insert($0.name).inserted }
-	}
 }
 
 // Choosing a GitHub repository for a project, as the page's picker does (public/projects.js): the person's own
