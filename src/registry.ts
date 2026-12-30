@@ -171,6 +171,10 @@ export class Registry extends DurableObject<Env> {
 		for (const [name, type] of [["title", "TEXT"], ["out", "TEXT"], ["waits", "TEXT"], ["trace", "TEXT"], ["until", "INTEGER"], ["wake", "INTEGER"]]) {
 			if (!runColumns.includes(name)) this.sql.exec(`ALTER TABLE runs ADD COLUMN ${name} ${type}`);
 		}
+		// An earlier version, live for minutes before it was taken back, made this table with other columns. Its rows can't
+		// start a workflow. Until the table is replaced every use of the alarm fails, so set the alarm again below.
+		const outdated = this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('schedule_events')").toArray().some(column => column.name === "text");
+		if (outdated) this.sql.exec("DROP TABLE schedule_events");
 		// What happened on GitHub that a workflow waits for (triggers.ts). `taken` is 1 once it has its run, and the row
 		// stays a day so that a delivery GitHub repeats doesn't start another.
 		this.sql.exec("CREATE TABLE IF NOT EXISTS schedule_events (delivery TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, at INTEGER NOT NULL, event TEXT NOT NULL, taken INTEGER NOT NULL DEFAULT 0)");
@@ -226,6 +230,7 @@ export class Registry extends DurableObject<Env> {
 			for (const [key] of ctx.storage.kv.list({ prefix: "left:" })) ctx.storage.kv.put("github:" + key.slice(5), "before");
 			ctx.storage.kv.put("githubChoices", true);
 		}
+		if (outdated) ctx.waitUntil(this.arm());
 	}
 
 	// ---- The account ----
