@@ -265,7 +265,8 @@ tiny workflows propose FILE.json          Ask the user to start a new one
 tiny workflows propose ID FILE.json       Ask to change it. Send only changed fields
 tiny workflows propose ID --delete        Ask to delete it and its runs
 tiny workflows choose 'A bug'             In a run: how the current step goes on
-tiny workflows result 'Opened PR #143'    In a run: what came of it, in a few words
+tiny workflows result 'Opened PR #143'    In a run, or the Slack thread it started: what came
+                                          of it, in a few words
 
 A workflow is for work with several steps that should go the same way every time.
 Use a schedule for a single message at a set time. You write the steps and the user

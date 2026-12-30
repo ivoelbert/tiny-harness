@@ -18,7 +18,7 @@ If a channel has several projects, name one or choose from Tiny’s private menu
 
 ## News from a workflow
 
-A [workflow](../README.md#workflows) can post to the project’s channels as Tiny, and have Tiny start on the message right away. For example: “when a new error appears, post it in #team and investigate it in the thread”. The answer arrives in the thread, and the session works like one you start by mentioning Tiny. It belongs to the workflow’s owner and runs on their plan and connections.
+A [workflow](../README.md#workflows) can post to the project’s channels as Tiny, and have Tiny start on the message right away. For example: “when a new error appears, post it in #team and investigate it in the thread”. The answer arrives in the thread, and the session works like one you start by mentioning Tiny. Tiny also says in a few words on the workflow’s card what came of it, such as “Fixed in #143”, and again when later work in the thread changes that. It belongs to the workflow’s owner and runs on their plan and connections.
 
 Only the commands you approve on the workflow’s card can post. An agent can’t post to a channel by itself.
 

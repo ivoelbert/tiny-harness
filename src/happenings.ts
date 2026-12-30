@@ -194,7 +194,9 @@ export function misfit({ where = {} }: HappeningRule, payload: unknown, headers?
 // On one line, so that it can't pass for more than a title.
 export function titleOf({ title }: HappeningRule, payload: unknown, headers?: Headers): string {
 	const [found] = title ? readAt(title, payload, headers) : [];
-	return ["string", "number"].includes(typeof found) ? String(found).replace(/[\s\p{Cc}]+/gu, " ").trim().slice(0, 80) : "";
+	const text = ["string", "number"].includes(typeof found) ? String(found).replace(/[\s\p{Cc}]+/gu, " ").trim() : "";
+	// A long one ends with a whole word.
+	return text.length > 80 ? `${text.slice(0, 80).replace(/(?<=.{40}) \S*$/, "")}…` : text;
 }
 
 // The payload as steps get it, in JSON that a command can hold in a variable. A long one keeps its shape and loses the

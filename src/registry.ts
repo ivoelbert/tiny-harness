@@ -1229,6 +1229,11 @@ export class Registry extends DurableObject<Env> {
 		await this.arm(over);
 	}
 
+	// What came of a run whose Slack thread found out after it ended.
+	runResult(session: string, out: string) {
+		this.sql.exec("UPDATE runs SET out = ? WHERE session_id = ?", out, session);
+	}
+
 	// Whoever asked for the work has something to read. Nobody did when a session's agent set a thread to work: the
 	// thread reports to that session. If it is no longer waiting, the last thread to end is news in the session itself.
 	private answered(id: string, parent: string | null | undefined, { asked = [], at = Date.now() }: Outcome) {
