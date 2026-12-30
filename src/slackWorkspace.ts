@@ -37,6 +37,10 @@ const show = (c: Channel) => ({ id: c.id, name: c.name, private: !!c.is_private 
 const plain = (text: string) => ({ type: "plain_text", text, emoji: true });
 const WORKING = "is looking into it…";
 const STATUS_REFRESH = 60_000; // Slack drops a status after two minutes.
+// A session wakes its thread when a turn ends. This check is for a wake that got lost, and keeps the status showing.
+// Threads share its times, so many at work don't add up to many alarms, which Cloudflare warns about.
+const CHECK = 30_000;
+const nextCheck = () => Math.ceil(Date.now() / CHECK + 0.5) * CHECK;
 const INTERRUPTED_START = "I lost contact while starting this request. Check your sessions before trying again.";
 const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
@@ -357,6 +361,11 @@ export class Slack extends DurableObject<Env> {
 		return { channel, ts };
 	}
 
+	// The thread's session ended a turn, so an answer may be ready or a waiting message can start.
+	async wake(thread: string) {
+		if (this.sql.exec("UPDATE inbox SET retry = 0 WHERE thread = ? AND state NOT IN ('done','pick')", thread).rowsWritten) await this.ctx.storage.setAlarm(Date.now());
+	}
+
 	// News of a release. The same ID edits its message.
 	async release(channel: string, { id, text }: Release) {
 		const current = this.installation();
@@ -430,6 +439,8 @@ export class Slack extends DurableObject<Env> {
 					done();
 				};
 				if (!await registry.projectSession(project, session)) return await answer("This session is no longer available.");
+				// Set before asking, so a wake that comes meanwhile still counts.
+				this.sql.exec("UPDATE inbox SET retry = ? WHERE id = ?", nextCheck(), id);
 				const target = this.env.SESSION.getByName(session);
 				// Older in-flight deliveries stored the turn directly, before sessions recorded Slack events.
 				const result = turn ? await target.reply(turn) : await target.slackResult(id);
@@ -520,7 +531,7 @@ export class Slack extends DurableObject<Env> {
 			if (request.reply && !session) return handOver(request);
 			if (session?.running) {
 				// Wait behind a private turn without ever mistaking its answer for a Slack reply.
-				this.sql.exec("UPDATE inbox SET retry = ? WHERE id = ?", Date.now() + 5000, id);
+				this.sql.exec("UPDATE inbox SET retry = ? WHERE id = ?", nextCheck(), id);
 				await setStatus("is finishing the previous request…");
 				return;
 			}
@@ -559,7 +570,7 @@ export class Slack extends DurableObject<Env> {
 			const link = `${origin}/s/${session.id}`;
 			const progress = shown ? undefined : await post(`I’m looking into it. <${link}|Follow along ↗>`);
 			if (!active()) return;
-			this.sql.exec("UPDATE inbox SET state = 'sent', data = ? WHERE id = ?", JSON.stringify({ project: project.id, session: session.id, progress, asked: request.ts, shown } satisfies Delivery), id);
+			this.sql.exec("UPDATE inbox SET state = 'sent', retry = ?, data = ? WHERE id = ?", nextCheck(), JSON.stringify({ project: project.id, session: session.id, progress, asked: request.ts, shown } satisfies Delivery), id);
 			const result = await this.env.SESSION.getByName(session.id).send({ text: request.text, by, slack: { team: current.id, thread, event: id, history, member: sender, news: !!request.news }, ...choice }, session.id);
 			if (!active()) return;
 			if (!result.accepted || !result.turn) {
@@ -629,8 +640,8 @@ export class Slack extends DurableObject<Env> {
 			// Leave an inbox intact for the next alarm if its account's access cannot be checked.
 			if (unknown) return;
 		}
-		const [next] = this.sql.exec<{ due: number }>(`SELECT min(CASE state WHEN 'done' THEN created + ? WHEN 'pick' THEN created + 600000 WHEN 'sent' THEN max(retry, ?) ELSE max(retry, ?) END) AS due
-			FROM inbox WHERE state IN ('done','pick') OR rowid IN (${HEADS})`, DAY, Date.now() + 5000, Date.now()).toArray();
+		const [next] = this.sql.exec<{ due: number }>(`SELECT min(CASE state WHEN 'done' THEN created + ? WHEN 'pick' THEN created + 600000 ELSE max(retry, ?) END) AS due
+			FROM inbox WHERE state IN ('done','pick') OR rowid IN (${HEADS})`, DAY, Date.now()).toArray();
 		if (next?.due) await this.ctx.storage.setAlarm(next.due);
 	}
 }
