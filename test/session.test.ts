@@ -1785,17 +1785,16 @@ test("Slack questions use the project's branch and stop when the project is arch
 	assert.match(posts.at(-1).text, /isn’t available/);
 });
 
-test("Slack questions use only the selected project's GitHub and MCP connections", async t => {
+test("Slack questions use the person's GitHub and only the selected project's MCP connections", async t => {
 	const { env, user, one, link, tick, mention, registry, sessions, machine } = await slackFixture(t);
 	const project = {
-		// Connected in this project before GitHub became the account's.
-		signedInTo: name => name === "github",
-		mcpList: () => ["github", "tracker"].map(name => ({ name, builtin: null, oauth: { signedIn: true } })),
-		mcpOpen: name => name === "github" ? { url: catalogEntry(name).url, signedIn: true, tools: null } : { url: "https://tracker.example/mcp", headers: {}, tools: ["search"] },
-		oauthToken: () => "fixture-project",
+		mcpList: () => ["tracker"].map(name => ({ name, builtin: null, oauth: { signedIn: true } })),
+		mcpOpen: () => ({ url: "https://tracker.example/mcp", headers: {}, tools: ["search"] }),
 	};
 	env.REGISTRY.getByName = name => name === `${user}:${one.id}` ? project : registry;
-	registry.ctx.storage.kv.put("github:" + one.id, "before");
+	t.mock.method(registry, "oauthToken", () => "fixture-project");
+	const open = registry.mcpOpen.bind(registry);
+	t.mock.method(registry, "mcpOpen", name => name === "github" ? { url: catalogEntry(name).url, signedIn: true, tools: null } : open(name));
 	await registry.mcpPut("personal", "Personal", { url: "https://example.org/mcp", headers: {}, tools: null });
 	await link(one);
 	const runs = async m => (await (await m.github.fetch(new Request("https://api.github.com/repos/acme/site/actions/runs"))).json()).privateRuns;
@@ -3970,7 +3969,7 @@ test("peer messages survive retries, never join running work and track the exact
 	assert.equal((await read(caller, `sessions/${peer}?receipt=${a.receipt}`)).reply, "Shipped #34");
 	assert.equal((await send("What shipped?")).state, "done");
 	assert.equal(machine(peer).cli.launches.length, 3);
-	get(peer).setConnections({ on: ["github"] });
+	get(peer).setConnections({ on: ["tracker"] });
 	assert.match((await send("Push it")).error, /connections/);
 });
 
@@ -5922,7 +5921,7 @@ test("connection cards expose status only, require a matching connection and res
 	get(id).setConnections({ on: ["other"] });
 	const replies = await Promise.all([answer(), answer()]);
 	assert.deepEqual(replies.map(r => r.status).sort(), [200, 409]);
-	assert.deepEqual(get(id).connections(), { on: ["other", "tracker"] });
+	assert.deepEqual(get(id).connections(), { on: ["other", "github", "tracker"] });
 	assert.equal(get(id).reply().turn, 2);
 	assert.equal(get(id).reply().state, "running");
 	assert.equal(events(id).filter(e => e.type === "harness.connection_answer").length, 1);
@@ -6561,65 +6560,23 @@ test("only the deployment's owner lets a new person in by inviting them to a pro
 	assert.equal(directory.access(email), "denied");
 });
 
-test("GitHub is one connection per person, and projects from before keep exactly the access they had", async t => {
-	const { a, one, ana, project, connections, shared } = await team();
+test("GitHub is on in every session of a person who connected it, except a reader", async () => {
+	const { request, root, get, env, machine, registry, restart } = await personalRunner();
 	const { seal } = await import("../src/vault.ts");
-	const { githubToken } = await import("../src/checkout.ts");
-	const signIn = async (registry, token) => {
-		await registry.mcpPut("github", "GitHub", { url: catalogEntry("github").url, headers: {}, tools: null });
-		registry.sql.exec("UPDATE mcp_oauth SET sealed=? WHERE name='github'", await seal(shared.MCP_KEY, "oauth:github", JSON.stringify({ clients: {}, tokens: { issuer: "https://github.com", access_token: token } })));
-	};
-	const logins = { mine: 1, "mine-again": 1, work: 2 };
-	let online = true;
-	t.mock.method(globalThis, "fetch", async (url, init) => {
-		assert.equal(url, "https://api.github.com/user");
-		if (!online) throw new Error("offline");
-		return Response.json({ id: logins[init.headers.authorization.slice(7)] });
-	});
-	const make = async name => (await body(ana("projects", { name }))).id;
-	const never = project.id, same = await make("Same"), work = await make("Work"), alone = await make("Alone");
-	const scoped = id => shared.REGISTRY.getByName(`${a}:${id}`);
-	await signIn(scoped(same), "mine-again");
-	await signIn(scoped(work), "work");
-	// The upgrade runs once, for the projects there are.
-	const kv = one.registry.ctx.storage.kv;
-	kv.delete("githubChoices");
-	const upgraded = new Registry(one.registry.ctx, one.env);
-	for (const id of [never, same, work, alone]) assert.equal(kv.get("github:" + id), "before");
-	const github = async id => (await body(ana(`mcp?project=${id}`))).find(s => s.name === "github");
-	// Without an account connection, a project's own sign-in goes on working.
-	assert.equal(await githubToken(one.env, a, same), "mine-again");
-	assert.equal(await githubToken(one.env, a, never), undefined);
-	await signIn(one.registry, "mine");
-	// Connecting the account opens no project that had no access.
-	assert.equal(await githubToken(one.env, a, never), undefined);
-	assert.deepEqual([(await github(never)).account, (await github(never)).oauth.signedIn], ["connected", false]);
-	online = false;
-	assert.equal(await githubToken(one.env, a, same), "mine-again");
-	online = true;
-	assert.equal(await githubToken(one.env, a, same), "mine");
-	assert.equal(await scoped(same).signedInTo("github"), false);
-	// Another person on GitHub is never swapped for this one.
-	assert.equal(await githubToken(one.env, a, work), "work");
-	assert.equal((await github(work)).account, "separate");
-	// New projects use the account's, until switched off. The answer survives a restart and the account stays connected.
-	const fresh = await make("Fresh");
-	assert.equal(await githubToken(one.env, a, fresh), "mine");
-	const session = await body(ana("sessions", { projectId: fresh }));
-	assert.deepEqual(session.setup.connections, ["github"]);
-	assert.equal((await ana(`mcp/github?project=${fresh}`, { use: false }, "PUT")).status, 200);
-	new Registry(one.registry.ctx, one.env);
-	assert.equal(await githubToken(one.env, a, fresh), undefined);
-	assert.equal(await githubToken(one.env, a), "mine");
-	// Older apps say the same thing with their Disconnect button.
-	await ana(`mcp/github?project=${fresh}`, { use: true }, "PUT");
-	await ana(`mcp/github/signout?project=${fresh}`, {});
-	assert.equal((await github(fresh)).oauth.signedIn, false);
-	await ana(`mcp/github?project=${work}`, { use: true }, "PUT");
-	assert.equal(await githubToken(one.env, a, work), "mine");
-	assert.equal(await scoped(work).signedInTo("github"), false);
-	assert.deepEqual(upgraded.projects().length, 5);
-	assert.ok(connections.size);
+	const { id: projectId } = await (await request("projects", { name: "Truco" })).json();
+	await registry.mcpPut("github", "GitHub", { url: catalogEntry("github").url, headers: {}, tools: null });
+	registry.sql.exec("UPDATE mcp_oauth SET sealed=? WHERE name='github'", await seal(env.MCP_KEY, "oauth:github", JSON.stringify({ clients: {}, tokens: { issuer: "https://github.com", access_token: "mine" } })));
+	// A project and a session from when both could go without it.
+	registry.ctx.storage.kv.put("github:" + projectId, false);
+	new Registry(registry.ctx, env);
+	assert.deepEqual([...registry.ctx.storage.kv.list({ prefix: "github:" })], []);
+	const { id } = await (await request("sessions", { projectId, connections: [] })).json();
+	assert.deepEqual(get(id).mcpAccess().choice, { on: ["github"] });
+	assert.deepEqual(get(id).setConnections({ on: [] }), { on: ["github"] });
+	assert.deepEqual(get(root).setConnections({ off: ["github"] }), { off: [] });
+	const setup = get(id).ctx.storage.kv.get("setup");
+	get(id).ctx.storage.kv.put("setup", { ...setup, reader: root });
+	assert.deepEqual([get(id).connections(), get(id).mcpAccess().choice], [{ on: [] }, { on: [] }]);
 });
 
 test("a session is private until its owner shares it, then members read, write, stop and fork it on the owner's plan", async () => {

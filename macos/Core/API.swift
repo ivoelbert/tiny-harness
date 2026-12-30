@@ -371,9 +371,6 @@ struct Server: Decodable, Identifiable, Equatable {
 	struct Builtin: Decodable, Equatable { let title: String; var ready = true }
 	// `open` is set once the server has answered without any sign-in.
 	struct OAuth: Decodable, Equatable { var signedIn = false; var issuer: String?; var open: Bool? }
-	// Only on GitHub in a project, where being signed in says whether the project may use it. The person has one GitHub
-	// connection. A separate one is a sign-in from before that, as someone else on GitHub.
-	enum Account: String, Decodable { case connected, separate }
 	let name: String
 	let title: String?
 	var url = ""
@@ -382,7 +379,6 @@ struct Server: Decodable, Identifiable, Equatable {
 	var oauth = OAuth()
 	let builtin: Builtin?
 	let requiresOAuth: Bool
-	var account: Account?
 	var id: String { name }
 	var shownTitle: String { builtin?.title ?? title ?? name }
 	var usable: Bool { (builtin == nil && !requiresOAuth) || oauth.signedIn }
@@ -399,10 +395,9 @@ struct Server: Decodable, Identifiable, Equatable {
 		oauth = try c.decodeIfPresent(OAuth.self, forKey: .oauth) ?? OAuth()
 		requiresOAuth = try c.decodeIfPresent(Bool.self, forKey: .requiresOAuth) ?? false
 		builtin = try c.decodeIfPresent(Builtin.self, forKey: .builtin)
-		account = try c.decodeIfPresent(Account.self, forKey: .account)
 	}
 
-	private enum CodingKeys: String, CodingKey { case name, title, url, headerNames, tools, oauth, builtin, requiresOAuth, account }
+	private enum CodingKeys: String, CodingKey { case name, title, url, headerNames, tools, oauth, builtin, requiresOAuth }
 }
 
 struct APIError: LocalizedError {

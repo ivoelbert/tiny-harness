@@ -1095,7 +1095,7 @@ export class Session extends DurableObject<Env> {
 		const { card, answer } = result;
 		if (action === "use") {
 			const text = card.kind === "provider" ? "Automatic message: the user connected the AI provider you asked for. Continue with the current model."
-				: card.kind === "github" ? "Automatic message: the user enabled GitHub for this session. Continue."
+				: card.kind === "github" ? "Automatic message: the user connected GitHub. Continue."
 				: "Automatic message: the user enabled the MCP server you asked for in this session. Check tiny mcp list and continue.";
 			await this.continueCard(card.turn, text);
 		}
@@ -1108,10 +1108,12 @@ export class Session extends DurableObject<Env> {
 		return { scope: setup?.scope, choice: this.connections() };
 	}
 
-	// Projects opt into named connections. Standalone sessions keep their original opt-out behavior.
+	// Projects opt into named connections. Standalone sessions keep their original opt-out behavior. GitHub is always
+	// on, whatever a session started with, except in a reader.
 	connections(): Connections {
+		if (this.kv.get<Setup>("setup")?.reader) return { on: [] };
 		const on = this.kv.get<string[]>("mcp-on");
-		return on ? { on } : { off: this.kv.get<string[]>("mcp-off") ?? [] };
+		return on ? { on: [...new Set([...on, "github"])] } : { off: (this.kv.get<string[]>("mcp-off") ?? []).filter((name) => name !== "github") };
 	}
 
 	setConnections(choice: Connections): Connections {
@@ -1122,7 +1124,7 @@ export class Session extends DurableObject<Env> {
 			this.kv.put("mcp-off", choice.off);
 			this.kv.delete("mcp-on");
 		}
-		return choice;
+		return this.connections();
 	}
 
 	// Called by the MCP gateway for every tool call, so the log shows what was called even when the

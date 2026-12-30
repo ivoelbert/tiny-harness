@@ -94,13 +94,13 @@ export class GitHubEgress extends WorkerEntrypoint<Env, { session?: string; user
 		return fetch(`https://${host}${pathname}${search}`, { method: request.method, headers, body: request.body, redirect: "manual" });
 	}
 
-	// The rule of every connection: connected, and switched on for this session.
+	// GitHub is on in every session of a person who connected it, except one that only reads another conversation.
 	private async token(): Promise<string | undefined> {
 		const { session: sessionId, user } = this.ctx.props ?? {};
 		if (!sessionId || !user || !await canWork(this.env, user)) return;
-		const { scope, choice } = await this.env.SESSION.get(this.env.SESSION.idFromString(sessionId)).mcpAccess();
-		if ("on" in choice ? !choice.on.includes("github") : choice.off.includes("github")) return;
-		return githubToken(this.env, user, scope);
+		const { choice } = await this.env.SESSION.get(this.env.SESSION.idFromString(sessionId)).mcpAccess();
+		if ("on" in choice && !choice.on.includes("github")) return;
+		return githubToken(this.env, user);
 	}
 }
 

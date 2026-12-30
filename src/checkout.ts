@@ -1,7 +1,6 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { canWork } from "./signin.ts";
 import { appsOf, catalogEntry } from "./catalog.ts";
-import { connectionRegistry } from "./projects.ts";
 
 export const GIT_HOST = "git.internal";
 // gh takes a repository from a remote's fetch address if it reads as host/owner/repo, even on a host it doesn't know.
@@ -10,13 +9,10 @@ const GIT_ROOT = `http://${GIT_HOST}/github.com`;
 // Sessions and project snapshots from before that segment still read from here.
 const OLD_GIT_ROOT = `http://${GIT_HOST}`;
 
-// The token of the person's GitHub connection, when it is signed in and not limited to some tools. The repository
-// picker and checkout name no project; they do not grant the agent GitHub or use the person's sign-in to the page.
-// GitHubEgress names the session's, and gets a token only while that project may use GitHub.
-export async function githubToken(env: Env, user: string, project?: string) {
-	const source = project ? await env.REGISTRY.getByName(user).githubSource(user, project) : "account";
-	if (!source) return;
-	const registry = env.REGISTRY.getByName(source === "project" ? connectionRegistry(user, project) : user);
+// The token of the person's one GitHub connection, when it is signed in and not limited to some tools. Every project
+// uses it. The repository picker and checkout do too; they do not use the person's sign-in to the page.
+export async function githubToken(env: Env, user: string) {
+	const registry = env.REGISTRY.getByName(user);
 	const server = await registry.mcpOpen("github");
 	if (server?.signedIn && server.url === catalogEntry("github")?.url && server.tools === null) {
 		return registry.oauthToken("github", appsOf(env));

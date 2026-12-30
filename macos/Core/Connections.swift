@@ -25,8 +25,10 @@ final class MCP {
 			}
 		}
 
+		// GitHub is always on.
 		func allows(_ name: String) -> Bool {
-			switch self {
+			if name == "github" { return true }
+			return switch self {
 			case .on(let names): names.contains(name)
 			case .off(let names): !names.contains(name)
 			}
@@ -127,12 +129,6 @@ final class MCP {
 		guard name == "github" else { return }
 		let scopes: [String?] = [nil] + Array(byProject.keys)
 		for scope in scopes where scope != project { try? await load(scope) }
-	}
-
-	// Whether sessions in a project may use the person's GitHub.
-	func useGithub(_ use: Bool, in project: String) async throws {
-		try await app.api.call("PUT", "/mcp/github\(Self.query(project))", ["use": use])
-		try await load(project)
 	}
 
 	// A service without a sign-in to open, which needs this person's own token.

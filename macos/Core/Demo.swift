@@ -28,8 +28,6 @@ actor Demo: Transport {
 	private var projects: [[String: Any]]
 	private var servers: [[String: Any]]
 	private var projectServers: [String: [[String: Any]]] = [:]
-	// The projects whose sessions may not use the person's GitHub.
-	private var withoutGithub: Set<String> = []
 	private var secretVersions: [String: [String: String]] = [:]
 	// Each project's tools as its settings list them.
 	private var tools: [String: [[String: Any]]] = [:]
@@ -655,16 +653,12 @@ actor Demo: Transport {
 			let state = URLComponents(string: "?\(body["query"] as? String ?? "")")?.queryItems?.first { $0.name == "state" }?.value ?? ""
 			let name = String(state.split(separator: ".").first ?? "")
 			let found = try server(name, project)
-			if name == "github", let project { withoutGithub.remove(project) }
 			change(name, name == "github" ? nil : project) { $0["oauth"] = ["signedIn": true, "issuer": "https://\(name).example"] }
 			return ["server": name, "title": (found["builtin"] as? [String: Any])?["title"] ?? found["title"] ?? name]
 		case ("POST", "mcp", 3) where at(2) == "signout":
 			_ = try server(at(1)!, project)
 			change(at(1)!, project) { $0["oauth"] = ["signedIn": false] }
 			return [:] as [String: Any]
-		case ("PUT", "mcp", 2) where at(1) == "github" && project != nil:
-			if body["use"] as? Bool == true { withoutGithub.remove(project!) } else { withoutGithub.insert(project!) }
-			return body
 		case ("DELETE", "mcp", 2):
 			_ = try server(at(1)!, project)
 			if let project { projectServers[project] = list(project).filter { $0["name"] as? String != at(1) } } else { servers.removeAll { $0["name"] as? String == at(1) } }
@@ -1290,11 +1284,8 @@ actor Demo: Transport {
 	private func list(_ project: String?) -> [[String: Any]] {
 		guard let project else { return servers }
 		return own(project).map { server in
-			guard server["name"] as? String == "github", var mine = servers.first(where: { $0["name"] as? String == "github" }) else { return server }
-			// GitHub is the person's one connection, which a project may use or not.
-			if (mine["oauth"] as? [String: Any])?["signedIn"] as? Bool == true { mine["account"] = "connected" }
-			if withoutGithub.contains(project) { mine["oauth"] = ["signedIn": false] }
-			return mine
+			// GitHub is the person's one connection, on in every project.
+			server["name"] as? String == "github" ? servers.first { $0["name"] as? String == "github" } ?? server : server
 		}
 	}
 

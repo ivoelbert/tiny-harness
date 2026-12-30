@@ -201,7 +201,6 @@ test("what is left to connect follows the project, the person's GitHub and each 
 		.every(([, done]) => done), true);
 
 	assert.deepEqual(steps({ repo: "acme/open", suggested: [] }, {})[1], ["github", false, false], "a public repository only needs GitHub to push");
-	assert.deepEqual(steps({ repo: "acme/open", suggested: [] }, { servers: [server("github", { account: "separate" })] })[1], ["github", true, false], "a project that kept its own sign-in is connected");
 	assert.equal(steps({ suggested: [] }, {}).length, 1, "a project without a repository does not ask for GitHub");
 	assert.equal(steps(null, {}).length, 2, "before the first project, GitHub finds its repository");
 	assert.equal(steps(project, { account: github(false, false) }).some(([name]) => name === "github"), false, "a deployment without GitHub never asks for it");

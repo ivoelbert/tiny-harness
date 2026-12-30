@@ -162,9 +162,8 @@ export function readySteps(project, { planned, account, servers }) {
 	const steps = [{ name: "plan", done: planned, required: true }];
 	const github = account?.find((server) => server.name === "github");
 	if (github && (github.oauth.signedIn || github.builtin?.ready) && (!project || project.repo)) {
-		const separate = !project?.accountCheckout && servers?.find((server) => server.name === "github")?.account === "separate";
 		// A private repository can't be cloned without it.
-		steps.push({ name: "github", done: github.oauth.signedIn || separate, required: !!project?.accountCheckout });
+		steps.push({ name: "github", done: github.oauth.signedIn, required: !!project?.accountCheckout });
 	}
 	for (const { name, title, url } of project?.suggested ?? []) {
 		const server = servers?.find((item) => item.name === name);

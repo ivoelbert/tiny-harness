@@ -34,9 +34,9 @@ export const projectServers = (scope) => byProject.get(scope);
 export const serverHooks = { changed: () => {} };
 export const sessionServers = () => serversFor(state.current.setup?.scope);
 const usableServers = () => sessionServers().filter((server) => (!server.builtin && !server.requiresOAuth) || server.oauth.signedIn);
-export const enabledServers = (choice) => usableServers().filter(({ name }) => choice.on ? choice.on.includes(name) : !choice.off.includes(name));
+export const enabledServers = (choice) => usableServers().filter(({ name }) => name === "github" || (choice.on ? choice.on.includes(name) : !choice.off.includes(name)));
 
-// Standalone sessions opt out. Project sessions start with just the connections explicitly chosen.
+// Standalone sessions opt out. Project sessions start with just the connections explicitly chosen. GitHub is always on.
 export function renderSessionMcp() {
 	const { current } = state;
 	const usable = usableServers();
@@ -52,11 +52,17 @@ export function renderSessionMcp() {
 	button.classList.toggle("none", on.length === 0);
 	$("mcp-label").textContent =
 		on.length === 0 ? "Connections off" : on.length === usable.length ? (usable.length === 1 ? titleOf(usable[0]) : `${usable.length} connections`) : `${on.length} of ${usable.length} connections`;
+	$("mcp-menu").querySelector(".menu-hint").hidden = usable.every(({ name }) => name === "github");
 	button.title = on.length === 0 ? "The agent can use no connections in this session" : `The agent can use ${on.map(titleOf).join(", ")} in this session`;
 
 	$("mcp-options").replaceChildren(
 		...usable.map((server) => {
 			const enabled = on.includes(server);
+			if (server.name === "github") {
+				const item = el("div", "menu-item still");
+				item.append(markOf(server), el("span", "grow", titleOf(server)), el("small", "", "Always on"));
+				return item;
+			}
 			const item = el("button", `menu-item${enabled ? "" : " off"}`);
 			item.type = "button";
 			item.setAttribute("role", "switch");
@@ -212,34 +218,9 @@ const removeButton = (server) => mini("trash", `Remove ${titleOf(server)}`, asyn
 	}
 });
 
-// GitHub is the person's one connection. A project only says whether its sessions may use it.
-function githubRow(server) {
-	const scope = managing;
-	const { account } = server;
-	if (!account) return row(server, [small("Clone, push and open pull requests as you, in every project")], "", signButton(server, { in: "Connect", out: "Disconnect" }));
-	const use = async (button, on) => {
-		clearMessages();
-		button.disabled = true;
-		try {
-			await api("PUT", `/mcp/github${pathFor(scope)}`, { use: on });
-			await loadServers(scope);
-		} catch (error) {
-			button.disabled = false;
-			say($("mcp-error"), error.message, "alert");
-		}
-	};
-	if (account === "separate") return row(server, [small("Signed in just for this project", "server-sub wrap")], "Connected",
-		state.servers?.find((item) => item.name === "github")?.oauth.signedIn ? action("Use your account", (button) => use(button, true)) : action("Disconnect", (button) => use(button, false), "btn-ghost"));
-	const on = server.oauth.signedIn;
-	const toggle = el("button", "server-switch");
-	toggle.type = "button";
-	toggle.setAttribute("role", "switch");
-	toggle.setAttribute("aria-checked", String(on));
-	toggle.setAttribute("aria-label", "Let sessions in this project use GitHub as you");
-	toggle.append(el("span", "switch"));
-	toggle.onclick = () => use(toggle, !on);
-	return row(server, [small(on ? "New sessions here push and open pull requests as you" : "Sessions here can’t push or open pull requests", "server-sub wrap")], "", toggle);
-}
+// GitHub is the person's one connection, on in every project. Settings is where to disconnect it.
+const githubRow = (server) => row(server, [small("Push and open pull requests as you, in every project", "server-sub wrap")], server.oauth.signedIn ? "Connected" : "",
+	!server.oauth.signedIn && signButton(server, { in: "Connect", out: "Disconnect" }));
 
 function renderServers() {
 	const scope = managing, project = managed();
@@ -496,10 +477,10 @@ export function connectionCard(session, event) {
 	const foot = el("div", "proposal-foot");
 	foot.setAttribute("aria-live", "polite");
 	const provider = kind === "provider";
-	const scope = provider ? "Account" : projectName ?? "Account";
+	const scope = provider || kind === "github" ? "Account" : projectName ?? "Account";
 	const label = provider ? "AI provider" : kind === "github" ? "GitHub access" : "MCP server";
 	const description = provider ? "Use this plan across devices. This session keeps its current model."
-		: kind === "github" ? "Give this session access to gh and git push as you."
+		: kind === "github" ? "Let sessions push and open pull requests as you, in every project."
 		: "Allow this session to call this server’s tools.";
 	const use = el("button", "btn btn-primary", "Connect and continue");
 	const dismiss = el("button", "btn btn-ghost", "Dismiss");
@@ -533,9 +514,7 @@ async function respond(info, dismiss, confirmed = false) {
 				await loadServers(projectId);
 				if (state.current !== session || info.answered) return;
 				const server = serversFor(projectId).find(s => s.name === name);
-				if (server?.account === "connected" && !server.oauth.signedIn) {
-					await api("PUT", `/mcp/github${pathFor(projectId)}`, { use: true });
-				} else if (!server?.oauth.signedIn && !server?.headerNames.length) {
+				if (!server?.oauth.signedIn && !server?.headerNames.length) {
 					if (server?.builtin) {
 						await startOAuth(foot, name, projectId, undefined, info);
 					} else {

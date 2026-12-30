@@ -805,15 +805,26 @@ private struct ConnectionsMenu: View {
 			ScrollView {
 				VStack(spacing: 0) {
 					ForEach(mcp.usable(for: session)) { server in
-						// The name keeps one weight on and off, so nothing but the switch moves.
-						Toggle(isOn: Binding { on.contains(server.name) } set: { _ in mcp.toggle(server.name, for: session) }) {
+						if server.name == "github" {
 							HStack(spacing: 10) {
 								ServerMark(name: server.name, title: server.shownTitle)
-								Text(server.shownTitle).lineLimit(1).truncationMode(.tail)
+								Text(server.shownTitle)
+								Spacer(minLength: 8)
+								Text("Always on").font(.ui(11.5)).foregroundStyle(Th.ink3)
 							}
+							.padding(.horizontal, 10).frame(minHeight: Th.row)
+							.accessibilityElement(children: .combine)
+						} else {
+							// The name keeps one weight on and off, so nothing but the switch moves.
+							Toggle(isOn: Binding { on.contains(server.name) } set: { _ in mcp.toggle(server.name, for: session) }) {
+								HStack(spacing: 10) {
+									ServerMark(name: server.name, title: server.shownTitle)
+									Text(server.shownTitle).lineLimit(1).truncationMode(.tail)
+								}
+							}
+							.toggleStyle(.paper(row: true))
+							.accessibilityLabel(server.shownTitle)
 						}
-						.toggleStyle(.paper(row: true))
-						.accessibilityLabel(server.shownTitle)
 					}
 				}
 				// Room for a row's focus ring, which the scroll view would otherwise cut off at its edges.
@@ -822,10 +833,12 @@ private struct ConnectionsMenu: View {
 			.padding(-4)
 			.frame(maxHeight: 320)
 			.fixedSize(horizontal: false, vertical: true)
-			Text("Switch off connections when the agent reads content you don’t trust.")
-				.font(.ui(11.5)).lineSpacing(2).foregroundStyle(Th.ink3)
-				.fixedSize(horizontal: false, vertical: true)
-				.padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
+			if mcp.usable(for: session).contains(where: { $0.name != "github" }) {
+				Text("Switch off connections when the agent reads content you don’t trust.")
+					.font(.ui(11.5)).lineSpacing(2).foregroundStyle(Th.ink3)
+					.fixedSize(horizontal: false, vertical: true)
+					.padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
+			}
 			MenuRule()
 			Button(action: manage) {
 				HStack(spacing: 10) {

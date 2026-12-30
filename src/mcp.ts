@@ -29,9 +29,6 @@ export type McpServerInfo = {
 	// `open` is set once a server has answered without any sign-in.
 	oauth: { signedIn: boolean; issuer: string | null; open?: true };
 	requiresOAuth?: boolean;
-	// Only on GitHub in a project, where `oauth.signedIn` says whether this project may use it. "connected" is the
-	// account's one connection. "separate" is a sign-in from before that, as someone else on GitHub.
-	account?: "connected" | "separate" | null;
 	builtin: { title: string; ready: boolean } | null;
 };
 // What the gateway works with.
