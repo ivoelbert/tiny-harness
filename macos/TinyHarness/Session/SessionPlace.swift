@@ -48,8 +48,8 @@ struct SessionPlace: View {
 		.onPaper()
 		.paperBar()
 		.navigationTitle(page?.name ?? (session.id == nil ? "New Session" : Words.title(row?.title)))
-		// A thread is read under its session, and a session under its project.
-		.navigationSubtitle(page.map { $0.archived ? "Archived project" : "Project" } ?? parent.map { Words.title($0.title) } ?? project?.name ?? "")
+		// A thread is read under its session, a workflow's run under its workflow, and a session under its project.
+		.navigationSubtitle(page.map { $0.archived ? "Archived project" : "Project" } ?? parent.map { Words.title($0.title) } ?? app.workflows.byId(row?.scheduleId).map { $0.name == row?.title ? "Workflow run" : $0.name } ?? project?.name ?? "")
 		.previewBeside(session)
 		.toolbar {
 			if let preview = session.preview {
@@ -186,7 +186,7 @@ private struct OriginContext: View {
 					.buttonStyle(.paperLink).fixedSize()
 				}
 				if root.expires {
-					Text(root.run ? "Scheduled run · Deleted after 20 newer runs" : "Expires after 7 idle days").help(root.help)
+					Text(root.run ? "\(app.workflows.byId(root.scheduleId) == nil ? "Scheduled" : "Workflow") run · Deleted after 20 newer runs" : "Expires after 7 idle days").help(root.help)
 					Spacer(minLength: 0)
 					if root.owner == nil {
 						Button("Keep session") { Task { await app.keep(root.id) } }

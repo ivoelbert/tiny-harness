@@ -1,0 +1,20 @@
+{"type": "harness.started", "text": "pull request #143, “Fix the blank login page” by ana: https://github.com/acme/harness/pull/143"}
+{"type": "harness.user", "turn": 1, "text": "Checks out the change", "model": "opus", "effort": "high", "scheduled": true, "step": {"id": "s1", "kind": "run", "text": "Checks out the change", "who": "github", "label": "GitHub"}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Bash", "id": "046ae3f2-696e-410a-beb9-42e2e322add5", "input": {"command": "gh pr checkout \"$EVENT_NUMBER\""}}]}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "046ae3f2-696e-410a-beb9-42e2e322add5", "content": "Done", "is_error": false}]}}
+{"type": "harness.turn_end", "turn": 1, "exitCode": 0, "continuing": true}
+{"type": "harness.user", "turn": 2, "text": "At the same time", "model": "opus", "effort": "high", "scheduled": true, "step": {"id": "s2", "kind": "together", "text": "At the same time", "who": "together", "label": "Agents"}}
+{"type": "harness.thread", "thread": "t-audit", "name": "Web", "again": false}
+{"type": "harness.thread", "thread": "t-gone-mac", "name": "Mac", "again": false}
+{"type": "harness.thread", "thread": "t-gone-iphone", "name": "iPhone", "again": false}
+{"type": "harness.lanes", "lanes": [{"name": "Web", "thread": "t-audit", "ok": true, "text": "**Nothing is broken.** I signed in, signed out and signed in with GitHub."}, {"name": "Mac", "thread": "t-gone-mac", "ok": true, "text": "The sign-in window opens and closes as it should."}, {"name": "iPhone", "thread": "t-gone-iphone", "ok": true, "text": "The button is under the keyboard on an iPhone SE."}]}
+{"type": "harness.turn_end", "turn": 2, "exitCode": 0, "continuing": true}
+{"type": "harness.user", "turn": 3, "text": "Write one short comment with what the three found. Say so in one line if nothing is broken.", "model": "opus", "effort": "high", "scheduled": true, "step": {"id": "s6", "kind": "agent", "text": "Puts the three together", "who": "agent", "label": "Agent"}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "The web and the Mac are fine. On an iPhone SE the keyboard covers the sign-in button."}]}}
+{"type": "result", "duration_ms": 676, "num_turns": 2}
+{"type": "harness.turn_end", "turn": 3, "exitCode": 0, "continuing": true}
+{"type": "harness.user", "turn": 4, "text": "Comments on the pull request", "model": "opus", "effort": "high", "scheduled": true, "step": {"id": "s7", "kind": "run", "text": "Comments on the pull request", "who": "github", "label": "GitHub"}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Bash", "id": "bc677215-c7df-47ca-8ad0-9a5e41ffc902", "input": {"command": "gh pr comment \"$EVENT_NUMBER\" --body \"$REPLY\""}}]}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "bc677215-c7df-47ca-8ad0-9a5e41ffc902", "content": "Done", "is_error": false}]}}
+{"type": "harness.turn_end", "turn": 4, "exitCode": 0, "continuing": true}
+{"type": "harness.flow", "state": "done", "out": "1 problem on iPhone"}

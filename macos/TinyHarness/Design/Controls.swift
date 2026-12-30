@@ -188,6 +188,29 @@ extension EnvironmentValues {
 	@Entry var rowLit = false
 }
 
+// ---- A step of a workflow's map, which opens what it does ----
+
+// `ring` says where a run is, and is a hairline without one.
+struct StepStyle: ButtonStyle {
+	var ring: Color?
+
+	func makeBody(configuration: Configuration) -> some View {
+		ControlStyle { label, state in
+			label
+				.stepBox(state.down ? Th.fillStrong : state.lit ? Th.fill : Th.surface, ring: ring)
+				.focusShape(RoundedRectangle(cornerRadius: Th.card, style: .continuous))
+		}
+		.makeBody(configuration: configuration)
+	}
+}
+
+extension View {
+	func stepBox(_ fill: Color = Th.surface, ring: Color? = nil) -> some View {
+		background(fill, in: RoundedRectangle(cornerRadius: Th.card, style: .continuous))
+			.overlay(RoundedRectangle(cornerRadius: Th.card, style: .continuous).strokeBorder(ring ?? Th.line, lineWidth: ring == nil ? 1 : 2).allowsHitTesting(false))
+	}
+}
+
 // ---- A project's emblem or icon that opens its settings ----
 
 struct EmblemStyle: ButtonStyle {

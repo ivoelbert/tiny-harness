@@ -7,8 +7,8 @@ import Observation
 import UserNotifications
 
 // What the window's main column shows: the open session (or the new one being written), the calendar of schedules,
-// the directory of projects, the artifacts, or one of them. A project's page is the new session being written in it.
-enum Place: Hashable { case session, schedules, projects, artifacts, artifact(String) }
+// the workflows or one of them, the directory of projects, the artifacts, or one of them. A project's page is the new session being written in it.
+enum Place: Hashable { case session, schedules, workflows, workflow(String), projects, artifacts, artifact(String) }
 
 // The sheet over the window, one at a time.
 enum Sheet: Hashable, Identifiable {
@@ -88,6 +88,8 @@ final class AppModel {
 	@ObservationIgnored var mcp: MCP!
 	// Schedules: the account's schedules, the calendar's place, and what the person answered the agent (Schedules.swift).
 	@ObservationIgnored var schedules: Schedules!
+	// Workflows: the schedules that have steps, and what their runs did (Workflows.swift).
+	@ObservationIgnored var workflows: Workflows!
 	// Artifacts: the pages agents published, and the one that is open (Artifacts.swift).
 	@ObservationIgnored var artifacts: Artifacts!
 	@ObservationIgnored let icons: ProjectIcons
@@ -171,6 +173,7 @@ final class AppModel {
 
 	var project: Project? { projects.first { $0.id == current?.projectId } }
 	var showingSchedules: Bool { place == .schedules }
+	var showingWorkflows: Bool { if case .workflow = place { true } else { place == .workflows } }
 	// The session the window shows, which the Session menu acts on. Other places show none.
 	var shown: String? { place == .session ? current.id : nil }
 
@@ -189,6 +192,7 @@ final class AppModel {
 		current = blank(nil)
 		mcp = MCP(app: self)
 		schedules = Schedules(app: self)
+		workflows = Workflows(app: self)
 		artifacts = Artifacts(app: self)
 	}
 
@@ -312,8 +316,10 @@ final class AppModel {
 			async let servers = api.get("/mcp", as: [Server].self)
 			// A harness that has no schedules yet still signs in.
 			async let schedules = try? self.schedules.list(alone: true)
+			async let workflows = try? self.workflows.list(alone: true)
 			(self.me, self.sessions, self.projects, self.servers) = try await (me, sessions, projects, servers)
 			self.schedules.set(await schedules ?? [])
+			if let workflows = await workflows { self.workflows.set(workflows) }
 			later = defaults.dictionary(forKey: laterKey) as? [String: [String]] ?? [:]
 		} catch is SignedOut {
 			return
@@ -410,6 +416,7 @@ final class AppModel {
 		renaming = nil
 		mcp.reset()
 		schedules.reset()
+		workflows.reset()
 		artifacts.reset()
 		icons.reset()
 		place = .session
@@ -574,7 +581,7 @@ final class AppModel {
 
 	// ---- Places ----
 
-	// The directory of projects, or the artifacts.
+	// The directory of projects, the workflows, or the artifacts.
 	func show(_ place: Place, history: Bool = true) {
 		if place == .schedules { return showSchedules(schedules.filter, history: history) }
 		if place == .session { return open(current.id, projectId: current.projectId, history: history) }
@@ -595,6 +602,50 @@ final class AppModel {
 		back.removeAll { $0.place == .artifact(id) }
 		forward.removeAll { $0.place == .artifact(id) }
 		if place == .artifact(id) { show(.artifacts, history: false) }
+	}
+
+	// One workflow, with the way one of its runs went on the map.
+	func showWorkflow(_ id: String, run: Int? = nil) {
+		sheet = nil
+		workflows.open(id, run: run)
+		show(.workflow(id))
+	}
+
+	// A workflow was deleted, so nothing goes back to it.
+	func left(workflow id: String) {
+		back.removeAll { $0.place == .workflow(id) }
+		forward.removeAll { $0.place == .workflow(id) }
+		if place == .workflow(id) { show(.workflows, history: false) }
+	}
+
+	// A schedule opens in a sheet, and a workflow on its page.
+	func openSchedule(_ id: String) {
+		if schedules.byId(id)?.isWorkflow == true { showWorkflow(id) } else { sheet = .schedule(id) }
+	}
+
+	// The project a new workflow is most likely for: where the person was last.
+	private var recentProject: String? {
+		([current.projectId] + sessions.map(\.projectId)).compactMap { $0 }.first { id in projects.contains { $0.id == id && !$0.archived } }
+	}
+
+	// A new workflow starts with the person's words in a new session. What they already wrote there stays.
+	func draftWorkflow(_ text: String = "Make a workflow: ") {
+		fresh(recentProject, carry: false)
+		if !current.hasDraft { current.draft = text }
+	}
+
+	// Starts a session with these words, beside any draft the person has.
+	func begin(_ text: String, in projectId: String?, model: String, effort: String) {
+		let session = SessionModel(id: nil, projectId: projectId, model: model, effort: effort, app: self)
+		if let project = projects.first(where: { $0.id == projectId }), !project.repo.isEmpty { session.setup = (project.repo, project.branch) }
+		session.draft = text
+		moves += 1
+		remember()
+		place = .session
+		current.unfollow()
+		renaming = nil
+		current = session
+		Task { await session.send() }
 	}
 
 	var canGoBack: Bool { !back.isEmpty }
@@ -620,7 +671,7 @@ final class AppModel {
 			if id == nil, let project = stop.projectId, !projects.contains(where: { $0.id == project }) { return show(.projects, history: false) }
 			open(id, projectId: stop.projectId, history: false)
 		case .schedules: showSchedules(schedules.filter, history: false)
-		case .projects, .artifacts, .artifact: show(stop.place, history: false)
+		case .projects, .workflows, .workflow, .artifacts, .artifact: show(stop.place, history: false)
 		}
 	}
 
@@ -669,7 +720,8 @@ final class AppModel {
 		async let sessions = freshSessions()
 		// The agent may have proposed a schedule, or a run may have happened, while the app was away.
 		async let calendar: Void = showingSchedules ? schedules.refresh() : schedules.load()
-		let (newMe, newProjects, newServers, newSessions, _) = await (me, projects, servers, sessions, calendar)
+		async let flows: Void = workflows.load()
+		let (newMe, newProjects, newServers, newSessions, _, _) = await (me, projects, servers, sessions, calendar, flows)
 		if let newProjects, newProjects.map(\.id) != self.projects.map(\.id) || newProjects != self.projects { self.projects = newProjects }
 		if let newMe { self.me = newMe }
 		if let newServers, newServers != self.servers { self.servers = newServers }
@@ -697,7 +749,7 @@ final class AppModel {
 		row.running = running
 		sessions.insert(row, at: 0)
 		opened[row.id] = session
-		blanks[session.projectId ?? ""] = nil
+		if blanks[session.projectId ?? ""] === session { blanks[session.projectId ?? ""] = nil }
 		defaults.set(row.id, forKey: "open")
 	}
 
@@ -842,6 +894,7 @@ final class AppModel {
 				ticks += 1
 				guard let self, !Task.isCancelled else { return }
 				if self.schedules.due { await self.schedules.load() }
+				await self.workflows.tick()
 				if self.sessions.contains(where: { $0.running && ($0.id != self.current.id || $0.ephemeralUntil != nil) }) {
 					await self.refreshActivity()
 				}
@@ -1059,7 +1112,7 @@ final class AppModel {
 			} else if let mention = item.mention, mention.at > local.flatMap({ sessions[$0].mention?.at }) ?? 0 {
 				notify(item.id, title: item.title, body: "\(mention.by) mentioned you.")
 			} else if item.unread, item.mention == nil, !item.running, local.map({ !sessions[$0].unread }) ?? true {
-				notify(item.id, title: item.title, body: failedTurns.contains(item.id) ? "The turn failed." : "The agent finished.")
+				notify(item.id, title: item.title, body: failedTurns.contains(item.id) ? "The turn failed." : question(of: item) ?? "The agent finished.")
 			}
 			if let local, sessions[local].unread != fresh[index].unread || sessions[local].muted != item.muted || sessions[local].mention != fresh[index].mention {
 				sessions[local].unread = fresh[index].unread
@@ -1068,6 +1121,12 @@ final class AppModel {
 			}
 		}
 		return fresh
+	}
+
+	// What a workflow's run asks the person.
+	private func question(of row: SessionRow) -> String? {
+		guard let workflow = workflows.byId(row.scheduleId), let run = workflow.runs?.first(where: { $0.session == row.id }), workflows.asks(workflow, run) else { return nil }
+		return run.waits
 	}
 
 	func setUnread(_ id: String, _ unread: Bool) async {

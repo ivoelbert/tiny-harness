@@ -23,8 +23,8 @@ enum Launch {
 		return AppModel()
 	}
 
-	// Where the demo starts, so any state can be looked at without clicking to it: TH_DEMO_PLACE is schedules,
-	// projects, project, joined, artifacts, or artifact (TH_DEMO_ARTIFACT names which), and TH_DEMO_SHEET is plans, claude, gemini, codex, preferences, settings, connections, billing, invitations, project-connections,
+	// Where the demo starts, so any state can be looked at without clicking to it: TH_DEMO_PLACE is schedules, workflows,
+	// workflow (TH_DEMO_WORKFLOW is its number in Fixtures/workflows.json, and TH_DEMO_RUN=1 lights its last run), projects, project, joined, artifacts, or artifact (TH_DEMO_ARTIFACT names which), and TH_DEMO_SHEET is plans, claude, gemini, codex, preferences, settings, connections, billing, invitations, project-connections,
 	// channels, picker, people, join, shared-schedule, secrets, new-secret, tools, project, new-project, schedule, or new-schedule.
 	static func arrange(_ app: AppModel) {
 		#if DEBUG
@@ -33,6 +33,10 @@ enum Launch {
 		let project = app.projects.first?.id
 		switch env["TH_DEMO_PLACE"] {
 		case "schedules": app.showSchedules()
+		case "workflows": app.show(.workflows)
+		case "workflow":
+			let id = "00000000-0000-4000-9000-00000000000\(env["TH_DEMO_WORKFLOW"] ?? "1")"
+			app.showWorkflow(id, run: env["TH_DEMO_RUN"] == nil ? nil : app.workflows.byId(id)?.runs?.first?.id)
 		case "projects": app.show(.projects)
 		case "project": if let project { app.showProject(project) }
 		// A new session in the project "joined" adds, as someone sees it who has just joined.

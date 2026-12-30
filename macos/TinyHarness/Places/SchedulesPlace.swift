@@ -229,7 +229,7 @@ private struct EntryButton: View {
 		let state = entry.state
 		let name = Schedules.stateNames[state] ?? state
 		let count = entry.states.count > 1 ? "×\(entry.states.count)" : ""
-		Button { app.sheet = .schedule(entry.schedule) } label: {
+		Button { app.openSchedule(entry.schedule) } label: {
 			HStack(spacing: listed ? 10 : 6) {
 				RunMark(state: state)
 				if timed {
@@ -321,11 +321,11 @@ private struct ScheduleList: View {
 				PaperList(items: rows) { schedule in
 					if let settings = schedule.settings {
 						HStack(spacing: 4) {
-							Button { app.sheet = .schedule(schedule.id) } label: {
+							Button { app.openSchedule(schedule.id) } label: {
 								HStack(spacing: 16) {
 									VStack(alignment: .leading, spacing: 1) {
 										Text(settings.name).font(.ui(14, .medium)).lineLimit(1).truncationMode(.tail)
-										Text([settings.when, app.projectName(settings.projectId), schedule.owner?.name ?? (settings.shared == true ? "Shared" : nil)].compactMap { $0 }.joined(separator: " · "))
+										Text([settings.when, app.projectName(settings.projectId), schedule.isWorkflow ? "Workflow" : nil, schedule.owner?.name ?? (settings.shared == true ? "Shared" : nil)].compactMap { $0 }.joined(separator: " · "))
 											.font(.ui(11.5)).foregroundStyle(Th.ink3).lineLimit(1).truncationMode(.tail)
 									}
 									Spacer(minLength: 0)
@@ -339,9 +339,9 @@ private struct ScheduleList: View {
 							if schedule.owner != nil {
 								PersonMark(person: schedule.owner, size: 20).padding(.horizontal, 8)
 							} else if schedule.elapsed != true {
-								Toggle("Run \(settings.name) on its schedule", isOn: Binding { settings.on } set: { on in Task { await app.schedules.setOn(schedule.id, on) } })
+								Toggle(isOn: Binding { settings.on } set: { on in Task { await app.schedules.setOn(schedule.id, on) } }) { EmptyView() }
 									.toggleStyle(.paper)
-									.labelsHidden()
+									.accessibilityLabel("Run \(settings.name) on its schedule")
 							}
 						}
 					}
@@ -365,20 +365,29 @@ struct ProposalCard: View {
 	// Whose agent asks, when the conversation is a coworker's. The answer is theirs.
 	var host: Person?
 	@State private var whole = false
+	// The steps of a workflow whose details show.
+	@State private var open: Set<String> = []
 
 	var body: some View {
 		let flat = place == .calendar
 		let layout = flat ? AnyLayout(HStackLayout(alignment: .center, spacing: 20)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
 		layout {
 			VStack(alignment: .leading, spacing: 2) {
-				Text(info.remove ? "Deletion proposed" : info.change ? "Change proposed" : "Schedule proposed").font(.ui(11.5, .semibold)).foregroundStyle(Th.ink2)
+				Text(info.remove ? "Deletion proposed" : info.change ? "Change proposed" : "\(info.thing.sentence) proposed").font(.ui(11.5, .semibold)).foregroundStyle(Th.ink2)
 				Text(info.name).font(.ui(15, .semibold)).fixedSize(horizontal: false, vertical: true)
-				Text([info.when, info.meta(in: app)].filter { !$0.isEmpty }.joined(separator: " · "))
+				Text(facts.filter { !$0.isEmpty }.joined(separator: " · "))
 					.font(.ui(12.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
-				prompt
-					.padding(.leading, 12).padding(.vertical, 2)
-					.overlay(alignment: .leading) { Th.line.frame(width: 2) }
-					.padding(.top, 8)
+				if let steps = info.steps {
+					if !info.remove {
+						WorkflowMap(steps: steps, starts: info.starts, marks: info.marks, open: $open).padding(.top, 12)
+						MapDetails(steps: steps, open: $open).padding(.leading, -8).padding(.top, 8)
+					}
+				} else {
+					prompt
+						.padding(.leading, 12).padding(.vertical, 2)
+						.overlay(alignment: .leading) { Th.line.frame(width: 2) }
+						.padding(.top, 8)
+				}
 			}
 			.frame(maxWidth: .infinity, alignment: .leading)
 			VStack(alignment: .leading, spacing: 10) {
@@ -388,7 +397,7 @@ struct ProposalCard: View {
 						Text(app.schedules.shares(info) ? "Shared with \(team.name)" : "Private").lineLimit(1)
 					}
 					.toggleStyle(.paper).padding(.leading, -8)
-					.help(app.schedules.shares(info) ? "Members can see this schedule and open its runs" : "Only you can see this schedule and its runs")
+					.help(app.schedules.shares(info) ? "Members can see this \(info.thing) and open its runs" : "Only you can see this \(info.thing) and its runs")
 					.accessibilityIdentifier("share-\(info.proposal)")
 				}
 				foot.frame(minHeight: 34)
@@ -398,6 +407,13 @@ struct ProposalCard: View {
 		.card()
 		.accessibilityElement(children: .contain)
 		.accessibilityIdentifier("proposal-\(info.proposal)")
+	}
+
+	// A workflow's map says when it starts, so its line says what is new and whose plan it uses.
+	private var facts: [String] {
+		guard info.steps != nil, !info.remove else { return [info.when, info.meta(in: app)] }
+		let count = info.marks.count
+		return [info.change && count > 0 ? "\(count == 1 ? "1 step is" : "\(count) steps are") new or different" : "", "Runs as \(host?.name ?? "you") with \(info.meta(in: app))"]
 	}
 
 	// The project whose people the schedule could be shared with.
@@ -436,7 +452,7 @@ struct ProposalCard: View {
 				Text("\(host?.name ?? "") can answer this").font(.ui(12.5)).foregroundStyle(Th.ink3)
 			case .waiting:
 				// The one red action of the calendar: it waits for an answer.
-				Button(info.remove ? "Delete schedule…" : info.change ? "Apply change" : "Start schedule") { Task { await schedules.answer(info, start: true) } }
+				Button(info.remove ? "Delete \(info.thing)…" : info.change ? "Apply change" : "Start \(info.thing)") { Task { await schedules.answer(info, start: true) } }
 					.buttonStyle(.paper(info.remove ? .danger : .act))
 				Button("Dismiss") { Task { await schedules.answer(info, start: false) } }
 					.buttonStyle(.paper(.quiet))
@@ -449,10 +465,10 @@ struct ProposalCard: View {
 				}
 				if opens {
 					Spacer(minLength: 8)
-					Button { app.sheet = .schedule(info.schedule) } label: {
+					Button { app.openSchedule(info.schedule) } label: {
 						HStack(spacing: 6) {
-							Icon(name: "calendar", size: 16)
-							Text("Open schedule")
+							Icon(name: info.steps == nil ? "calendar" : "workflow", size: 16)
+							Text("Open \(info.thing)")
 						}
 					}
 					.buttonStyle(.chip)

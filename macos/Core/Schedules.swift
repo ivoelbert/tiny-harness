@@ -20,6 +20,11 @@ struct ProposalInfo: Equatable {
 	let projectId: String?
 	// Whether the agent asked for it to be shared with its project.
 	let shared: Bool
+	// A workflow's steps, what starts it, and which steps are new or different (Workflows.swift).
+	var steps: [FlowStep]?
+	var starts: Starts?
+	var marks: [String: String] = [:]
+	var thing: String { steps == nil ? "schedule" : "workflow" }
 	@MainActor func meta(in app: AppModel) -> String { app.meta(model, effort) }
 }
 
@@ -29,7 +34,7 @@ extension Schedule {
 		let proposed = proposal.settings
 		return ProposalInfo(schedule: id, proposal: proposal.id, change: settings != nil, remove: proposal.remove == true, name: proposed.name,
 			when: proposed.when, prompt: proposed.prompt, model: proposed.model, effort: proposed.effort,
-			projectId: proposed.projectId, shared: proposed.shared == true)
+			projectId: proposed.projectId, shared: proposed.shared == true, steps: proposed.steps, starts: proposed.starts, marks: proposal.marks ?? [:])
 	}
 }
 
@@ -122,8 +127,9 @@ final class Schedules {
 		var states: [String] = []
 		var state: String { Schedules.states.first { states.contains($0) } ?? "done" }
 	}
-	nonisolated static let states = ["running", "failed", "stopped", "planned", "done", "skipped"]
-	nonisolated static let stateNames = ["running": "Running", "failed": "Failed", "stopped": "Stopped", "planned": "Planned", "done": "Done", "skipped": "Skipped"]
+	// A workflow's run can wait for the person, or be paused until a time.
+	nonisolated static let states = ["waiting", "running", "paused", "failed", "stopped", "planned", "done", "skipped"]
+	nonisolated static let stateNames = ["waiting": "Waits for you", "paused": "Waiting", "running": "Running", "failed": "Failed", "stopped": "Stopped", "planned": "Planned", "done": "Done", "skipped": "Skipped"]
 
 	var all: [Schedule] = []
 	// The month on show. `wanted` runs ahead of it while a month not seen yet loads, so that month is drawn whole.
@@ -136,9 +142,9 @@ final class Schedules {
 	var earlier = false
 	var jump: Jump?
 	// What the person answered each proposal. A proposal that just arrived in a conversation is `fresh`: it waits,
-	// though the list of schedules has not heard of it yet.
+	// though the list of schedules, or of workflows when its value is true, has not heard of it yet.
 	var answers: [String: Bool] = [:]
-	var fresh: Set<String> = []
+	private(set) var fresh: [String: Bool] = [:]
 	// Whether the person wants a proposed schedule shared, once they said so on its card.
 	private var sharing: [String: Bool] = [:]
 	// The runs of the schedule whose dialog is open, the newest first; nil while they load.
@@ -168,7 +174,7 @@ final class Schedules {
 		all = []
 		data = [:]
 		answers = [:]
-		fresh = []
+		fresh = [:]
 		sharing = [:]
 		runs = nil
 		filter = .all
@@ -176,7 +182,8 @@ final class Schedules {
 		wanted = month
 	}
 
-	func byId(_ id: String) -> Schedule? { all.first { $0.id == id } }
+	// A workflow without a time is only in the list of workflows.
+	func byId(_ id: String) -> Schedule? { all.first { $0.id == id } ?? app.workflows.byId(id) }
 
 	func shows(_ settings: ScheduleSettings) -> Bool {
 		switch filter {
@@ -188,8 +195,9 @@ final class Schedules {
 
 	// The schedules of the project on show, and those of them the agent proposed that still wait for an answer.
 	var mine: [Schedule] { all.filter { ($0.settings ?? $0.proposal?.settings).map(shows) ?? false } }
-	var waiting: [Schedule] { mine.filter { $0.info.map { status(of: $0) == .waiting } ?? false } }
-	var waitingCount: Int { all.filter { $0.proposal != nil && $0.owner == nil }.count }
+	// A workflow waits in Workflows.
+	var waiting: [Schedule] { mine.filter { !$0.isWorkflow && $0.info.map { status(of: $0) == .waiting } ?? false } }
+	var waitingCount: Int { all.filter { $0.proposal != nil && $0.owner == nil && !$0.isWorkflow }.count }
 
 	func next(_ schedule: Schedule) -> String {
 		if schedule.elapsed == true { return "Ended" }
@@ -217,8 +225,12 @@ final class Schedules {
 		// The calendar can learn that a run was due before the session list does.
 		if due { app.refreshSessionsSoon() }
 		if schedules != all { all = schedules }
-		// The list now knows every proposal, so it decides which ones still wait.
-		if !fresh.isEmpty { fresh = [] }
+		known(workflows: false)
+	}
+
+	// The list now knows every proposal, so it decides which ones still wait.
+	func known(workflows: Bool) {
+		if fresh.values.contains(workflows) { fresh = fresh.filter { $0.value != workflows } }
 	}
 
 	// The person's own schedules and those shared with them (AppModel.listSessions).
@@ -236,9 +248,10 @@ final class Schedules {
 	// Puts one schedule the Worker answered with into the list, or takes it out when it is gone. The month on show
 	// keeps what it shows until the Worker says what changed, so nothing blinks; the other months are read again.
 	func put(_ id: String, _ schedule: Schedule?) {
+		if (schedule ?? byId(id))?.isWorkflow == true { app.workflows.put(id, schedule) }
 		if let index = all.firstIndex(where: { $0.id == id }) {
 			if let schedule { all[index] = schedule } else { all.remove(at: index) }
-		} else if let schedule {
+		} else if let schedule, !schedule.isWorkflow || schedule.settings?.repeat.at != nil {
 			all.append(schedule)
 		}
 		data = data.filter { $0.key == month }
@@ -344,33 +357,39 @@ final class Schedules {
 			entry.states.append(state)
 			days[day, default: [:]][id] = entry
 		}
-		for run in span.runs { add(run.schedule, run.at, run.state) }
+		for run in span.runs { add(run.schedule, run.at, run.waits == nil ? run.state : byId(run.schedule).map { app.workflows.asks($0, run) } == true ? "waiting" : "paused") }
 		for (id, times) in span.planned { for at in times { add(id, at, "planned") } }
 		return days.mapValues { $0.values.sorted { ($0.at, $0.name) < ($1.at, $1.name) } }
 	}
 
-	var running: Bool { data[month]?.runs.contains { $0.state == "running" } ?? false }
+	var running: Bool { data[month]?.runs.contains { $0.state == "running" && $0.waits == nil } ?? false }
 
 	// ---- What the agent proposed ----
 
 	func status(of info: ProposalInfo) -> Status {
 		if let started = answers[info.proposal] { return started ? .started : .dismissed }
-		if fresh.contains(info.proposal) || byId(info.schedule)?.proposal?.id == info.proposal { return .waiting }
+		if fresh[info.proposal] != nil || byId(info.schedule)?.proposal?.id == info.proposal { return .waiting }
 		return .gone
 	}
 
 	// A proposal in a conversation's log. `live` is set for one that arrived while the person watched.
-	func proposed(_ proposal: String, live: Bool) {
+	func proposed(_ info: ProposalInfo, live: Bool) {
 		guard live else { return }
-		fresh.insert(proposal)
-		Task { await load() }
+		fresh[info.proposal] = info.steps != nil
+		Task { await loadAll() }
+	}
+
+	private func loadAll() async {
+		async let workflows: Void = app.workflows.load()
+		await load()
+		await workflows
 	}
 
 	// The conversation's log says what the person answered, on this Mac or elsewhere.
 	func settle(_ proposal: String, started: Bool, live: Bool) {
 		guard answers[proposal] != started else { return }
 		answers[proposal] = started
-		if live { Task { await load() } }
+		if live { Task { await loadAll() } }
 	}
 
 	// A schedule is private unless the agent was asked to share it. The card says which, and one click changes it.
@@ -394,7 +413,7 @@ final class Schedules {
 		} catch {
 			answers[info.proposal] = nil
 			app.report(error)
-			await load()
+			await loadAll()
 		}
 	}
 
@@ -407,13 +426,20 @@ final class Schedules {
 		return saved
 	}
 
+	// A workflow with a time is in both lists.
+	private func edit(_ id: String, _ change: (inout Schedule) -> Void) {
+		if let index = all.firstIndex(where: { $0.id == id }) { change(&all[index]) }
+		app.workflows.edit(id, change)
+	}
+
 	// Switches a schedule on or off. The switch moves at once, and moves back if the Worker refuses.
 	func setOn(_ id: String, _ on: Bool) async {
-		guard let index = all.firstIndex(where: { $0.id == id }), var settings = all[index].settings else { return }
-		let before = all[index]
+		guard let before = byId(id), var settings = before.settings else { return }
 		settings.on = on
-		all[index].settings = settings
-		if !on { all[index].next = nil }
+		edit(id) {
+			$0.settings = settings
+			if !on { $0.next = nil }
+		}
 		do { _ = try await save(id, settings.json) } catch is SignedOut {} catch {
 			put(id, before)
 			app.report(error)
@@ -422,9 +448,8 @@ final class Schedules {
 
 	// Shows a schedule and its later runs to the project's people, or keeps them private.
 	func setShared(_ id: String, _ shared: Bool) async {
-		guard let index = all.firstIndex(where: { $0.id == id }), all[index].settings != nil else { return }
-		let before = all[index]
-		all[index].settings?.shared = shared
+		guard let before = byId(id), before.settings != nil else { return }
+		edit(id) { $0.settings?.shared = shared }
 		do {
 			put(id, try JSONDecoder().decode(Schedule.self, from: try await app.api.call("PATCH", "/schedules/\(id)", ["shared": shared])))
 		} catch is SignedOut {} catch {
@@ -441,10 +466,11 @@ final class Schedules {
 	}
 
 	private func confirmsDeletion(_ id: String) async -> Bool {
-		await Platform.confirm(Question(
-			title: "Delete “\(byId(id)?.settings?.name ?? "this schedule")”?",
+		let thing = byId(id)?.isWorkflow == true ? "workflow" : "schedule"
+		return await Platform.confirm(Question(
+			title: "Delete “\(byId(id)?.settings?.name ?? "this \(thing)")”?",
 			message: "It stops running, and its runs are deleted with their sessions. Sessions you wrote in are kept. This cannot be undone.",
-			confirm: "Delete Schedule"
+			confirm: "Delete \(thing.capitalized)"
 		))
 	}
 
@@ -454,6 +480,7 @@ final class Schedules {
 		if app.sheet == .schedule(id) { app.sheet = nil }
 		let runs = Set(app.sessions.filter { $0.run && $0.scheduleId == id }.map(\.id))
 		app.forget(Set(app.sessions.filter { runs.contains($0.parentId ?? $0.id) }.map(\.id)))
+		app.left(workflow: id)
 		put(id, nil)
 	}
 

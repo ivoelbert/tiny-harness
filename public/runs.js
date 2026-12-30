@@ -55,6 +55,8 @@ export function questionCard(session, { request, paths }) {
 		field.maxLength = 4000;
 		field.setAttribute("aria-label", field.placeholder);
 		go.type = back.type = "button";
+		go.disabled = true;
+		field.addEventListener("input", () => { go.disabled = !field.value.trim(); });
 		go.addEventListener("click", () => send(label, field.value.trim()));
 		back.addEventListener("click", () => card.replaceChildren(row));
 		foot.append(go, back);

@@ -207,7 +207,7 @@ final class SharingTests: XCTestCase {
 		app.open("s-max")
 		await TestApp.wait("history") { app.current.ready }
 		XCTAssertTrue(app.current.items.contains { $0.kind == .proposal })
-		XCTAssertFalse(app.schedules.fresh.contains("pr-shuffle"))
+		XCTAssertNil(app.schedules.fresh["pr-shuffle"])
 		let event: [String: Any] = ["type": "harness.connection", "request": "c1", "kind": "mcp", "name": "posthog", "title": "PostHog", "projectId": "p-harness", "projectName": "harness"]
 		app.current.apply(event)
 		let card = try XCTUnwrap(app.current.items.last?.connection)

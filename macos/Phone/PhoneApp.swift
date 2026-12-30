@@ -106,7 +106,7 @@ final class Shell {
 		case .session:
 			if app.place != .session || app.current !== top.session { app.open(top.session?.id, projectId: top.session?.projectId, history: false) }
 		case .schedules: app.showSchedules(app.schedules.filter, history: false)
-		case .projects, .artifacts, .artifact: app.show(top.place, history: false)
+		case .projects, .workflows, .workflow, .artifacts, .artifact: app.show(top.place, history: false)
 		}
 	}
 
@@ -121,7 +121,8 @@ final class Shell {
 				// The page of a project that was archived or left.
 				return session.projectId.map { project in app.projects.contains { $0.id == project && !$0.archived } } ?? true
 			case .artifact(let id): return !app.artifacts.deleted.contains(id)
-			case .schedules, .projects, .artifacts: return true
+			case .workflow(let id): return app.workflows.all == nil || app.workflows.byId(id) != nil
+			case .schedules, .workflows, .projects, .artifacts: return true
 			}
 		}
 		guard kept.count != path.count else { return }
@@ -186,6 +187,8 @@ private struct Screens: View {
 						switch screen.place {
 						case .session: if let session = screen.session { SessionPlace(session: session) }
 						case .schedules: SchedulesPlace()
+						case .workflows: WorkflowsPlace()
+						case .workflow(let id): WorkflowPlace(id: id)
 						case .projects: ProjectsPlace()
 						case .artifacts: ArtifactsPlace()
 						case .artifact(let id): ArtifactPlace(id: id)
@@ -200,6 +203,7 @@ private struct Screens: View {
 		.onChange(of: app.sessions.map(\.id)) { shell.prune(app) }
 		.onChange(of: app.projects.filter { !$0.archived }.map(\.id)) { shell.prune(app) }
 		.onChange(of: app.artifacts.deleted) { shell.prune(app) }
+		.onChange(of: app.workflows.all?.map(\.id)) { shell.prune(app) }
 		// Rename, from any session's menu, asks for the name in the iPhone's own alert.
 		.onChange(of: app.renaming) {
 			guard let id = app.renaming else { return }

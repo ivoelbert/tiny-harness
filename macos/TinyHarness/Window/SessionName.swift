@@ -46,14 +46,17 @@ struct MuteMark: View {
 	}
 }
 
-// What started a session when the person did not: a calendar for a schedule, and Slack's own mark. It is grey, since
+// What started a session when the person did not: a calendar for a schedule, a path for a workflow, and Slack's own mark. It is grey, since
 // where a session came from asks nothing of anyone.
 struct OriginMark: View {
+	@Environment(AppModel.self) private var app
 	let row: SessionRow
 
 	var body: some View {
 		switch row.origin {
-		case .schedule: Image(systemName: "calendar").font(.caption).foregroundStyle(.secondary).frame(width: 14).accessibilityLabel("Scheduled run")
+		case .schedule:
+			let workflow = app.workflows.byId(row.scheduleId) != nil
+			Image(systemName: workflow ? Workflows.symbol : "calendar").font(.caption).foregroundStyle(.secondary).frame(width: 14).accessibilityLabel(workflow ? "Workflow run" : "Scheduled run")
 		case .slack: Image("slack").renderingMode(.template).resizable().scaledToFit().frame(width: 11, height: 11).frame(width: 14).foregroundStyle(.secondary).accessibilityLabel("Slack")
 		case nil: EmptyView()
 		}
@@ -189,7 +192,7 @@ extension SessionRow {
 	// Its whole name, whose it is, where it came from, and when it goes by itself.
 	@MainActor var help: String {
 		let goes = deleteAt != nil ? nil : run ? "Deleted after 20 newer runs" : ephemeralUntil.map { "Expires \(Times.when($0)) without further activity" }
-		let from = origin.map { $0 == .slack ? "Slack" : "Scheduled run, \(Times.when(createdAt))" }
+		let from = origin.map { $0 == .slack ? "Slack" : "Run of \(Times.when(createdAt))" }
 		let detail = [owner.map { "\($0.name)’s session" }, muted ? "Muted" : nil, from, owner == nil ? goes : nil].compactMap { $0 }.joined(separator: " · ")
 		return detail.isEmpty ? Words.title(title) : "\(Words.title(title))\n\(detail)"
 	}

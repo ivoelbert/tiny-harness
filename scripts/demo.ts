@@ -20,6 +20,7 @@ const { default: worker, Accounts, Artifact, Registry, SchedulesEgress, Session,
 const { START_BRIDGE, webName } = await import("../src/webPreview.ts");
 const { TINY } = await import("../src/tiny.ts");
 const { parseSchedule } = await import("../src/schedules.ts");
+const { written } = await import("../src/workflows.ts");
 const { seal } = await import("../src/vault.ts");
 const root = join(import.meta.dirname, "..");
 const saved = (name: string) => readFileSync(join(root, "macos/Fixtures", name));
@@ -159,7 +160,7 @@ const BUGS = { name: "Answer bug reports", start: { event: "issue_labeled", labe
 		{ when: "It doesn’t", steps: [{ ask: "Should I close it?", paths: [
 			{ when: "Close it", steps: [{ run: "Closes it with what was tried", command: 'gh issue close "$EVENT_NUMBER" --comment "$REPLY"' }] },
 			{ when: "Leave it open", then: "end" }] }] }] }] };
-const ASKS = { steps: fixture("workflows.json")[0].steps.map((step: any) => step.paths ? { ...step, paths: step.paths.map((path: any) => path.when !== "An idea" ? path : { ...path, steps: [
+const ASKS = { steps: written(fixture("workflows.json")[0].settings.steps).map((step: any) => step.paths ? { ...step, paths: step.paths.map((path: any) => path.when !== "An idea" ? path : { ...path, steps: [
 	{ ask: "Is it worth doing?", paths: [{ when: "Yes", steps: path.steps }, { when: "No", steps: [{ run: "Closes it kindly", command: 'gh issue close "$EVENT_NUMBER" --comment "$REPLY"' }] }] }] }) } : step) };
 const quoted = (value: object) => `'${JSON.stringify(value).replaceAll("'", `'\\''`)}'`;
 const proposes = (text: string) => /^Change the workflow/.test(text) ? `tiny workflows propose 00000000-0000-4000-9000-000000000001 ${quoted(ASKS)}`
@@ -293,16 +294,16 @@ for (const { id, settings, proposal } of fixture("schedules.json")) {
 	sql.exec("INSERT INTO schedules (id, proposal, created_at) VALUES (?, ?, ?)", id, proposal && JSON.stringify({ ...proposal, at: Date.now(), session: "s-nightly" }), Date.now());
 	if (settings) await registry.scheduleSave(ada.id, id, settings);
 }
-for (const { id, start, steps, runs, ...rest } of fixture("workflows.json")) {
-	const settings = parseSchedule({ ...rest, repeat: start, steps, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, model: "opus", effort: "high" });
+for (const { id, settings: { prompt: _, when: __, starts: ___, steps, ...rest }, runs } of fixture("workflows.json")) {
+	const settings = parseSchedule({ ...rest, steps: written(steps), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, model: "opus", effort: "high" });
 	if ("error" in settings) throw new Error(settings.error);
 	sql.exec("INSERT INTO schedules (id, created_at) VALUES (?, ?)", id, Date.now());
 	const saved = await registry.scheduleSave(ada.id, id, settings, { origin: "http://localhost", approved: true });
 	if ("error" in saved) throw new Error(saved.error);
 	registry.ctx.storage.kv.put(`steps:${id}`, 0);
-	for (const { ago, title, out, state = "done", reason, ways = {}, done, at: now } of runs) {
+	for (const { ago, title, out, state = "done", reason, ways = {}, done, at: now, part } of runs) {
 		const at = Date.now() - ago * 60_000;
-		sql.exec("INSERT INTO runs (schedule_id, at, state, reason, started_at, ended_at, title, out, trace) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", id, at, state, reason ?? null, at, at + 240_000, title ?? null, out ?? null, JSON.stringify({ done: Object.fromEntries(done.map((step: string) => [step, 1])), ways, now }));
+		sql.exec("INSERT INTO runs (schedule_id, at, state, reason, started_at, ended_at, title, out, trace) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", id, at, state, reason ?? null, at, at + 240_000, title ?? null, out ?? null, JSON.stringify({ done: Object.fromEntries(done.map((step: string) => [step, 1])), ways, now, part }));
 	}
 }
 const artifacts = fixture("artifacts.json");
