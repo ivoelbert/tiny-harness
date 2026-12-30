@@ -1367,7 +1367,7 @@ test("Slack teammates can request work only in the session linked when they repl
 });
 
 test("only an approved command of a workflow posts to Slack as Tiny, only in its project's channels, and its thread is the owner's", async t => {
-	const { one, two, user, link, tick, sessions, machine, finish, posts, registry } = await slackFixture(t);
+	const { one, two, user, get, link, tick, sessions, machine, finish, posts, registry } = await slackFixture(t);
 	await link(one);
 	const post = (id, channel = "#bugs", task?) => machine(id).mcp.fetch(new Request("http://mcp.internal/-/post", { method: "POST", body: JSON.stringify({ channel, text: "**New error** <!here>", task }) }));
 	const run = async project => {
@@ -1387,6 +1387,12 @@ test("only an approved command of a workflow posts to Slack as Tiny, only in its
 	const work = sessions().find(s => s.slackThread);
 	assert.equal(work.projectId, one.id);
 	assert.match(machine(work.id).cli.launches[0], /A workflow the owner approved.*New error.*Find the cause$/s);
+	const said = async () => (await registry.workflows())[0].runs[0].out;
+	Object.assign(machine(id), { log: "Done\n", status: "0" });
+	await get(id).alarm();
+	assert.equal(await said(), "Tiny answers in #bugs");
+	assert.ok("message" in await get(work.id).nameResult(user, "Fixed in #143"));
+	assert.equal(await said(), "Fixed in #143");
 	await finish(work.id, result("Found it"));
 	await tick();
 	assert.match(posts.at(-1).markdown_text, /^Found it/);

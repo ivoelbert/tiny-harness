@@ -18,7 +18,7 @@ import { INSTALL_TINY } from "./tiny";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR, within } from "./process";
 import { builderKey, builderName, MACHINES, type Project, type Setup } from "./projects";
 import { namedIn, peopleIn } from "../public/mentions.js";
-import { chatPrompt, crowdPrompt, MAC_PROMPT, MAC_REQUEST_PROMPT, memberPrompt, mentionPrompt, previewPrompt, readerPrompt, SLACK_ASIDE, slackPrompt } from "./prompt";
+import { chatPrompt, crowdPrompt, RESULT_PROMPT, MAC_PROMPT, MAC_REQUEST_PROMPT, memberPrompt, mentionPrompt, previewPrompt, readerPrompt, SLACK_ASIDE, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
 import { accessOf, canWork, sameText } from "./signin";
 import { savedDisk, type SavedDisk } from "./snapshots";
@@ -36,7 +36,7 @@ import { INSTALL_TOOL, LIST_INSTALLED, TOOLS_MS, labelOf, recipe, sameTool, tool
 // `to` holds the people it names, who were told about it, besides the agent.
 // `agent` is set for a message the agent of a thread's session wrote, instead of the person.
 type SlackThread = { team: string; thread: string; event: string };
-export type Message = Preferences & { text: string; by?: Person; to?: Person[]; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromParent?: boolean; fromJob?: boolean; receipt?: string; context?: string; step?: Step; slack?: SlackThread & { history: string; member?: string; news?: boolean } };
+export type Message = Preferences & { text: string; by?: Person; to?: Person[]; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromParent?: boolean; fromJob?: boolean; receipt?: string; context?: string; step?: Step; slack?: SlackThread & { history: string; member?: string; news?: boolean; run?: string } };
 // What people write to each other in a session. The agent does not run for it. `id` is the client's own.
 export type Chat = { id: string; text: string; by?: Person; to: Person[]; previews?: string[] };
 type Delivery = { accepted: true; turn?: number; joined?: true; failed?: true; duplicate?: true } | { accepted: false; reason: string; code?: string };
@@ -464,6 +464,7 @@ export class Session extends DurableObject<Env> {
 		if (message.slack) {
 			const { team, thread, event } = message.slack;
 			this.kv.put("slack", { team, thread, event, turn: n });
+			if (message.slack.run) this.kv.put("runOf", message.slack.run);
 			message.context = slackPrompt(message.slack.history, thread, message.slack.member, message.slack.news);
 		} else if (message.agent && slack?.turn === n - 1) {
 			// Follow a wake or thread note through to the answer, but never cross a private message.
@@ -496,6 +497,7 @@ export class Session extends DurableObject<Env> {
 			const notes: Record<string, string> = {
 				mac: access?.enabled ? MAC_PROMPT : access?.admin ? MAC_REQUEST_PROMPT : "",
 				preview: watched ? previewPrompt({ web: !!webDomain(this.env) && !setup?.reader, mac: !!access?.enabled }) : "",
+				result: this.kv.get("runOf") ? RESULT_PROMPT : "",
 				people: crowd.length ? crowdPrompt(crowd.map(person => person.handle)) : "",
 			};
 			// The conversation keeps what it was told, so a later turn gets only what is new or different.
@@ -778,14 +780,25 @@ export class Session extends DurableObject<Env> {
 	}
 
 	async nameResult(user: string, text: string): Promise<{ message: string } | { error: string }> {
-		const flow = this.kv.get<Flow>("flow"), out = text.trim().replace(/\s+/g, " ");
-		if (user !== this.owner() || !this.turn || flow?.state !== "running") return { error: "Only a step of a workflow that is running has a result." };
+		const flow = this.kv.get<Flow>("flow"), run = this.kv.get<string>("runOf"), out = text.trim().replace(/\s+/g, " ");
+		if (user !== this.owner() || !this.turn || (flow?.state !== "running" && !run)) return { error: "Only a step of a workflow that is running has a result." };
 		if (!out || out.length > 60 || /\p{Cc}/u.test(out)) return { error: "Say the result in 1 to 60 characters, such as 'Opened PR #143'." };
 		if (scrubOutput(out, await this.commandSecrets(user, this.turn)) !== out) return { error: "Keep secret values out of the result." };
-		Object.assign(flow, { out });
-		flow.vars.RESULT = out;
-		this.kv.put("flow", flow);
+		if (flow) this.saveResult(user, out);
+		else {
+			// The run's session keeps it too, so that a late report from there doesn't put the old words back.
+			await this.env.SESSION.getByName(run!).saveResult(user, out);
+			await this.env.REGISTRY.getByName(user).runResult(run!, out);
+		}
 		return { message: "Saved. The user reads it in the list of runs." };
+	}
+
+	// Also for the Slack thread a run started, which finds out later than the run ends.
+	saveResult(user: string, out: string) {
+		const flow = this.kv.get<Flow>("flow");
+		if (!flow || user !== this.owner()) return;
+		flow.out = flow.vars.RESULT = out;
+		this.kv.put("flow", flow);
 	}
 
 	// ---- What the person does with a run ----
@@ -1554,8 +1567,12 @@ export class Session extends DurableObject<Env> {
 		const registry = this.env.REGISTRY.getByName(user);
 		if (!scope || !await registry.projectSession(scope, turn.id)) return { error: "This workflow has no active project." };
 		for (const team of await registry.slackTeams()) {
-			const posted = await this.env.SLACK.getByName(team).post(user, scope, channel, text, task);
-			if (posted) return posted;
+			const posted = await this.env.SLACK.getByName(team).post(user, scope, channel, text, turn.id, task);
+			if (!posted) continue;
+			// Until the thread knows what came of it, the run says where to look.
+			const flow = this.kv.get<Flow>("flow");
+			if (task && flow && !flow.vars.RESULT) this.kv.put("flow", { ...flow, out: `Tiny answers in ${channel}`.slice(0, 60) });
+			return posted;
 		}
 		return { error: `${channel} isn’t connected to this project. An admin can turn it on under Channels in the project.` };
 	}

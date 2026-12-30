@@ -24,7 +24,7 @@ type Link = { project: string; channel: string; name: string; locked: number };
 type SlackMessage = { ts: string; thread_ts?: string; text?: string; user: string; bot_id?: string; files?: { name?: string; permalink?: string }[]; username?: string; attachments?: { title?: string; text?: string; fallback?: string }[]; reply_count?: number };
 type Event = SlackMessage & { type: string; subtype?: string; channel: string; channel_type?: string; inviter?: string };
 // `news` is what a workflow posted to start the thread, when it asks for work there.
-type Request = { channel: string; root: string; ts: string; text: string; news?: string; invite?: boolean; choice?: string; connect?: boolean; reply?: { member: string; session: string; user?: string } };
+type Request = { channel: string; root: string; ts: string; text: string; news?: string; run?: string; invite?: boolean; choice?: string; connect?: boolean; reply?: { member: string; session: string; user?: string } };
 type Pin = { user: string; project: string; session?: string };
 // Work shows as Tiny's status in the thread, last set at `shown`. Where Slack refused one, `progress` is a message to edit.
 // `asked` is the request's own message, and `posting` means its answer may already be in the thread.
@@ -340,9 +340,10 @@ export class Slack extends DurableObject<Env> {
 	}
 
 	// A workflow's message, and what Tiny should do about it in the thread. The session's object checks that an approved
-	// step asks. The work is queued like the owner's own mention, so the thread is theirs. Answers nothing if `project`
+	// step asks. The work is queued like the owner's own mention, so the thread is theirs, and says what came of it on `run`,
+	// the session that posts. Answers nothing if `project`
 	// has no such channel here.
-	async post(user: string, project: string, name: string, text: string, task?: string) {
+	async post(user: string, project: string, name: string, text: string, run: string, task?: string) {
 		const current = this.installation();
 		const find = () => this.account(user) && this.sql.exec<Link>("SELECT * FROM links WHERE project = ? AND (channel = ? OR name = ?)", project, name, name.replace(/^#/, "")).toArray()[0];
 		const link = find();
@@ -354,7 +355,7 @@ export class Slack extends DurableObject<Env> {
 		if (task && find()) {
 			// The Worker has just checked that this account has access.
 			this.sql.exec("UPDATE members SET suspended = 0 WHERE user = ?", user);
-			const request: Request = { channel, root: ts, ts, text: task, news: text, choice: project };
+			const request: Request = { channel, root: ts, ts, text: task, news: text, run, choice: project };
 			this.sql.exec("INSERT INTO inbox (id, user, thread, data, state, created) VALUES (?, ?, ?, ?, 'ready', ?)", `post:${channel}:${ts}`, user, `${channel}:${ts}`, JSON.stringify(request), Date.now());
 			await this.ctx.storage.setAlarm(Date.now());
 		}
@@ -571,7 +572,7 @@ export class Slack extends DurableObject<Env> {
 			const progress = shown ? undefined : await post(`I’m looking into it. <${link}|Follow along ↗>`);
 			if (!active()) return;
 			this.sql.exec("UPDATE inbox SET state = 'sent', retry = ?, data = ? WHERE id = ?", nextCheck(), JSON.stringify({ project: project.id, session: session.id, progress, asked: request.ts, shown } satisfies Delivery), id);
-			const result = await this.env.SESSION.getByName(session.id).send({ text: request.text, by, slack: { team: current.id, thread, event: id, history, member: sender, news: !!request.news }, ...choice }, session.id);
+			const result = await this.env.SESSION.getByName(session.id).send({ text: request.text, by, slack: { team: current.id, thread, event: id, history, member: sender, news: !!request.news, run: request.run }, ...choice }, session.id);
 			if (!active()) return;
 			if (!result.accepted || !result.turn) {
 				await complete(progress, `I couldn’t start this request. [Check the session](${link}) and try again.`);
