@@ -32,17 +32,12 @@ This section is for changes to stored data or settings. There it wins over "Look
 
 tiny-harness has to be a delightful tool. Hold everything a person sees here, the page in `public/` and every word the harness shows them, to the standard of the best software you have used: simple, professional, and immaculate in its use of color, space, density, and motion. Polish is the product here. A change that works but looks or feels rough is not finished.
 
-## What we care about
+Read `docs/design.md` before you change anything people see. What it comes down to:
 
-Function first, and Bauhaus in the details. The page looks at home beside the Mac and iPhone apps: a white or near-black ground, the system's type, rounded corners, hairlines, and soft shadows only under what floats. Jost sets only a few large words. What is ours is the three primaries as three shapes that each mean one thing. The blue circle is the person, the yellow triangle is the agent at work, and the red square acts, stops, or fails. Everything else is black on white, or white on near-black at night. A primary that does not carry its meaning is noise, so decide what a new thing means before you give it a color. It should be slim, charming, and a little playful, and still a dense professional tool. Read `docs/design.md` before you change anything people see: it records the system, its signature moments, and the rules for extending it. Every color, size, shadow, and easing comes from the tokens at the top of `public/style.css`, so the page reads as one hand in light and dark alike.
-
-Space and density. Be generous where people read and tight where they scan. Fold repeated things into one line that opens on demand, the way a run of MCP calls becomes one row. Leave out what everyone already knows, such as keyboard hints, and any label, border, or ornament that does not help someone understand what happened.
-
-Stillness. Once something is on the page, it stays where it is until the person moves it. Nothing pops in piece by piece, jumps, flickers, or plays its entrance twice. Build what is coming out of sight and show it whole. When one thing replaces another, it takes exactly the same space. What the person just did shows at once, without waiting for the server.
-
-Motion. Motion explains a change and then gets out of the way: short, soft, and on the curves the stylesheet already defines. Only new things animate. A loading state appears only when the wait is long enough to notice.
-
-The details. Text that turns into a field keeps its exact place. Focus rings are whole, never clipped. Truncation is deliberate. Empty, loading, failed, long, and narrow states get the same care as the common one. When you notice something slightly off, that is exactly what this project exists to fix.
+- The three primaries each mean one thing: the blue circle is the person, the yellow triangle is the agent at work, and the red square acts, stops, or fails. Everything else is black, white, and the greys between.
+- Every color, size, shadow, and easing comes from the tokens at the top of `public/style.css`.
+- Once something is on the page, it stays where it is until the person moves it. Nothing pops in, jumps, or flickers.
+- Empty, loading, failed, long, and narrow states get the same care as the common one.
 
 Look at the state you changed. Check the other theme only for color changes and a narrow width only for layout changes.
 
@@ -66,13 +61,4 @@ The Mac and iPhone apps share views in `macos/`. See `macos/AGENTS.md` for the n
 
 # Inspecting sessions
 
-A link to a session, `https://tiny-harness.ivo-elbert1.workers.dev/s/<id>`, is enough to find out what happened in it. For one of the user's own sessions, start with `tiny sessions history <id>`, which has the messages without tool logs. For tool logs, machine state or another account's session, use the operator API with the key in `$TINY_HARNESS_OPERATOR_KEY`, sent as `Authorization: Bearer`:
-
-- `GET /ops/sessions`: every account's sessions, the most recently used first.
-- `GET /ops/sessions/<id>`: its account, title, turn, machine, saved snapshot, and the problems its Durable Object hit since it last started.
-- `GET /ops/sessions/<id>/events?after=<seq>&limit=<n>`: its stored log, exactly what the page replays, up to 1000 events per request.
-- `POST /ops/sessions/<id>/shell` with `{"command", "timeoutMs"}`: runs a command as root in `/workspace` of its machine. Private CLI homes and logins are separate from this workspace. A stopped machine starts from its snapshot, and is stopped again unsaved after 10 minutes unless a turn runs, so reading changes nothing. Change files there only when the user asks you to.
-
-The README lists [every operator route](README.md#operator-api), including those that change access or delete accounts. Use those only when the user asks.
-
-The Worker's logs are in Workers Observability. Query them from Cloudflare.
+A link to a session ends in `/s/<id>`. For one of the user's own, `tiny sessions history <id>` has the messages. For tool logs, machine state or another account's session, read `docs/inspecting-sessions.md`. The Worker's logs are in Workers Observability on Cloudflare.
