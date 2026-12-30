@@ -11,7 +11,9 @@ struct MainWindow: View {
 		@Bindable var app = app
 		NavigationSplitView(columnVisibility: $columns) {
 			Sidebar()
-				.navigationSplitViewColumnWidth(min: 220, ideal: 264, max: 400)
+				// Twice this fits in the narrowest window (RootView), because the split view counts the sidebar twice in
+				// the least width it asks for. Where that is more than there is, the window's sides are cut off.
+				.navigationSplitViewColumnWidth(min: 220, ideal: 264, max: 360)
 		} detail: {
 			Group {
 				switch app.place {
@@ -24,6 +26,8 @@ struct MainWindow: View {
 				case .artifact(let id): ArtifactPlace(id: id).id(id)
 				}
 			}
+			// A place takes the room there is. Its own least width would push the sidebar out of the window.
+			.frame(minWidth: 0, maxWidth: .infinity)
 			.toolbar {
 				ToolbarItemGroup(placement: .navigation) {
 					Button { app.goBack() } label: { Label("Back", systemImage: "chevron.left") }

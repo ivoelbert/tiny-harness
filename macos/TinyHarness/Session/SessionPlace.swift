@@ -99,17 +99,10 @@ struct SessionPlace: View {
 }
 
 private extension View {
-	// The Mac's inspector, which the person can make wider. An iPhone shows the preview as a sheet instead.
+	// An iPhone shows the preview as a sheet instead.
 	@ViewBuilder func previewBeside(_ session: SessionModel) -> some View {
 		#if os(macOS)
-		inspector(isPresented: Binding { session.previewBeside != nil } set: { if !$0, session.previewBeside != nil { session.previewClosed = true } }) {
-			if let preview = session.previewBeside {
-				// It opens again as narrow as it may be, so that is the width it should have.
-				let width: CGFloat = preview.kind == .phone ? 360 : 460
-				PreviewView(session: session).id(preview.id)
-					.inspectorColumnWidth(min: width, ideal: width, max: 1100)
-			}
-		}
+		PreviewBeside(session: session) { self }
 		#else
 		self
 		#endif

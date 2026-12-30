@@ -32,6 +32,7 @@ Each of these cost a debugging session. They were checked on macOS 26.3.
 - `.accessibilityIdentifier` on a stack replaces the identifiers of the views inside it. Set identifiers on the control itself.
 - A `Settings` scene centers its title as for a row of tabs and ignores `.windowToolbarStyle`. `SidebarWindow` in `TinyHarnessApp.swift` gives it the frame of a window with a sidebar. The toolbar's background draws a line under the name whatever `.scrollEdgeEffectStyle` says, so a page shows it only once it has scrolled. `dismiss()` in a page of that window closes the window.
 - `.listRowBackground(.clear)` does nothing in a grouped `Form`. Put what should have no box in a section's footer or a `.safeAreaBar`.
+- `.inspector` inside a `NavigationSplitView` can end the app while an edge is dragged: the two split views keep changing each other's least width until AppKit throws. Setting least and greatest widths only makes it rarer. `PreviewBeside` shares the width itself.
 - Bars above and below a list are `.safeAreaBar`, not `.safeAreaInset`, or rows show through them.
 
 When SwiftUI cannot do what the Mac does, wrap the AppKit control (`NSSearchField`, `NSTextView`) in an `NSViewRepresentable`. Do not rebuild the control from shapes and gestures.
