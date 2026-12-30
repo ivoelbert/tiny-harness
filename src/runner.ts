@@ -631,19 +631,20 @@ export class WorkspaceEgress extends WorkerEntrypoint<Env, { runner: string; pro
 }
 
 export async function workspaceTool(request: Request, session: DurableObjectStub<Session>, user: string, key: string) {
-	const { method, id, params } = await request.json<{ method: string; id?: number | string; params?: { name?: string; arguments?: { command?: unknown } } }>();
+	const { method, id, params } = await request.json<{ method: string; id?: number | string; params?: { name?: string; arguments?: { command?: unknown; description?: unknown } } }>();
 	if (id === undefined) return new Response(null, { status: 202 });
 	const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
 	if (method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tiny", version: "1" } });
 	if (method === "ping") return reply({});
 	if (method === "tools/list") return reply({ tools: [{ name: "bash", description: "Run Bash in the remote /workspace. Use tiny job for work longer than 110 seconds. Run tiny --help for workspace commands.",
-		inputSchema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } }] });
+		inputSchema: { type: "object", properties: { command: { type: "string" },
+			description: { type: "string", description: "What this command does, in 3 to 8 plain words the user sees while it runs, such as: Checking a match on the live site" } }, required: ["command", "description"] } }] });
 	if (method === "tools/call" && params?.name === "bash") {
-		const command = params.arguments?.command;
+		const { command, description } = params.arguments ?? {};
 		if (typeof command !== "string" || !command || command.includes("\0") || new TextEncoder().encode(command).length > 100_000) {
 			return reply({ isError: true, content: [{ type: "text", text: "Send a command up to 100,000 bytes." }] });
 		}
-		const result = await session.workspaceShell(user, key, command);
+		const result = await session.workspaceShell(user, key, command, typeof description === "string" ? description.trim().slice(0, 200) : undefined);
 		return reply(result ?? { isError: true, content: [{ type: "text", text: "This turn has ended." }] });
 	}
 	return Response.json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });

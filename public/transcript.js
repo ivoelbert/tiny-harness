@@ -64,7 +64,10 @@ export function setRunning(running, label = "Working", live = true) {
 	const { current } = state;
 	current.running = running;
 	if (running) current.startedAt ||= Date.now();
-	else current.startedAt = 0;
+	else {
+		current.startedAt = 0;
+		endSteps();
+	}
 	if (!current.ready || !live) return;
 	paintRunning(label);
 	hooks.runningChanged();
@@ -84,6 +87,7 @@ export function paintRunning(label = "Working") {
 	const tick = () => {
 		if (current.resultAt && Date.now() - current.resultAt >= 1000) setStatus("Finishing background work");
 		$("status-time").textContent = current.startedAt > 0 ? duration(Date.now() - current.startedAt) : "";
+		for (const tool of current.pending.values()) updateActivity(tool.parentElement);
 	};
 	tick();
 	timer = setInterval(tick, 1000);
@@ -103,6 +107,7 @@ export const toBottom = () => {
 // Keeps the newest output in view unless the reader has scrolled up. Only output that arrives while the reader
 // watches animates in; history drawn off the page does not.
 function append(parent, ...nodes) {
+	if (parent === state.current.log) endSteps();
 	if (!state.current.ready) return parent.append(...nodes);
 	const pinned = nearBottom();
 	if (parent === state.current.log) for (const node of nodes) node.classList.add("enter");
@@ -221,18 +226,24 @@ export function setLive(kind, text) {
 	if (kind === "text") renderReply(live, text);
 	else live.replaceChildren();
 	if (kind && state.current.running) setStatus({ text: "Writing", thinking: "Thinking", tool_use: "Writing a command" }[kind] ?? "Working");
+	if (kind === "text" && text) endSteps();
 	if (kind === "text" && nearBottom(200)) toBottom();
 }
 
 const textOf = (content) => (typeof content === "string" ? content : (content ?? []).map((block) => block.text ?? `[${block.type}]`).join("\n"));
 
+// A command that runs this long says for how long.
+const SLOW = 10_000;
+
 // Keep the disclosure in place as new steps arrive. A reply or note starts a new run.
 function stepsCard() {
 	const last = state.current.log.lastElementChild;
-	if (last?.classList.contains("activity")) return last.lastElementChild;
+	if (last?.classList.contains("activity")) return (state.current.steps = last.lastElementChild);
 	const details = el("details", "activity");
 	const summary = el("summary");
-	summary.append(el("span", "cut"), icon("chevron-right", "icon-sm"));
+	const words = el("span", "activity-text");
+	words.append(el("span", "cut"), el("span", "activity-time"));
+	summary.append(words, icon("chevron-right", "icon-sm"));
 	// Opening a long list at the bottom should reveal its first step, not scroll past it.
 	summary.addEventListener("click", () => {
 		if (!details.open) following = false;
@@ -241,13 +252,25 @@ function stepsCard() {
 	steps.activity = { commands: 0, calls: 0, servers: new Map(), reads: true, threads: new Set() };
 	details.append(summary, steps);
 	append(state.current.log, details);
+	state.current.steps = steps;
 	return steps;
 }
 
+// The agent moved on from its run of steps, so their line says only what they came to.
+function endSteps() {
+	const card = state.current.steps;
+	state.current.steps = null;
+	if (card) updateActivity(card);
+}
+
+// While the agent works on a run of steps, its line counts them and names the last command. It keeps that name until
+// the next command starts, so it doesn't flicker between two.
 function updateActivity(card) {
-	const { commands, calls, servers, reads, threads } = card.activity;
+	const { current } = state;
+	const { commands, calls, servers, reads, threads, latest } = card.activity;
 	const summary = card.previousElementSibling;
-	const active = [...state.current.pending.values()].findLast((tool) => tool.parentElement === card && tool.classList.contains("running"));
+	const active = [...current.pending.values()].findLast((tool) => tool.parentElement === card && tool.classList.contains("running"));
+	const working = !!active || (current.running && current.steps === card);
 	const parts = [];
 	if (commands) parts.push(plural(commands, "command"));
 	if (calls) {
@@ -255,8 +278,17 @@ function updateActivity(card) {
 		parts.push(plural(calls, word));
 	}
 	if (threads.size) parts.push(plural(threads.size, "thread"));
-	summary.classList.toggle("running", !!active);
-	summary.querySelector(".cut").textContent = active ? active.activityLabel : parts.join(" · ");
+	const name = working && (active ?? latest)?.activityLabel;
+	if (name) parts.push(name);
+	const took = active ? Date.now() - active.since : 0;
+	summary.classList.toggle("running", working);
+	setText(summary.querySelector(".cut"), parts.join(" · "));
+	setText(summary.querySelector(".activity-time"), took >= SLOW ? ` · ${duration(took)}` : "");
+}
+
+// Setting the same text again would drop the reader's selection.
+function setText(node, text) {
+	if (node.textContent !== text) node.textContent = text;
 }
 
 // Either event can arrive first. Keep just the ID once the stream confirms the optimistic message.
@@ -442,7 +474,7 @@ function showAssistantBlock(block, at, streamed) {
 		append(current.log, details);
 	} else if (block.type === "tool_use") {
 		const command = block.input?.command;
-		const description = block.input?.description;
+		const description = typeof block.input?.description === "string" ? block.input.description.trim() : "";
 		const firstLine = (command ?? block.name).split("\n")[0];
 		const tool = stepRow(icon("terminal"), description ? description + (block.input.run_in_background ? " (background)" : "") : firstLine, description ? firstLine : undefined);
 		if (!description) tool.querySelector(".tool-title").classList.add("mono");
@@ -452,11 +484,14 @@ function showAssistantBlock(block, at, streamed) {
 		const code = el("pre", "cmd");
 		colorCode(code, command ?? `${block.name} ${JSON.stringify(block.input)}`, command ? "sh" : "");
 		tool.querySelector(".tool-body > div").append(code);
-		tool.activityLabel = description || "Running a command";
+		tool.activityLabel = description;
+		// A command the reader watches start is timed by their own clock, which may differ from the server's.
+		tool.since = current.ready || !Number.isFinite(at) ? Date.now() : at;
 		current.pending.set(block.id, tool);
 		const card = stepsCard();
 		append(card, tool);
 		card.activity.commands++;
+		card.activity.latest = tool;
 		updateActivity(card);
 		if (current.running) setStatus("Working");
 	}
@@ -753,6 +788,7 @@ export function show(event, live) {
 		case "harness.waiting":
 			current.resultAt = undefined;
 			current.waiting = event.job ? "a background job" : "threads";
+			endSteps();
 			setRunning(true, undefined, live);
 			break;
 		case "harness.mcp":

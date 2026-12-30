@@ -56,8 +56,8 @@ function transcript(event: Record<string, unknown>): Record<string, unknown> {
 	}
 }
 
-export function shellCall(id: string, command: string) {
-	return { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", id, input: { command } }] } };
+export function shellCall(id: string, command: string, description?: string) {
+	return { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", id, input: { command, ...(description && { description }) } }] } };
 }
 
 export function shellResult(id: string, content: string, failed: boolean) {

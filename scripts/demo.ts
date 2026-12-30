@@ -199,7 +199,7 @@ class Agent {
 		const id = `toolu_${crypto.randomUUID()}`, start = Date.now();
 		emit({ type: "system", subtype: "init", session_id: crypto.randomUUID() });
 		const command = /^tiny ((?:web|workflows) .+|sleep)$/s.exec(text)?.[1];
-		say("assistant", { type: "tool_use", id, name: "Bash", input: command ? { command: text } : { command: "ls -la", description: "List the workspace" } });
+		say("assistant", { type: "tool_use", id, name: "Bash", input: command ? { command: text } : { command: "ls -la", description: "Listing the workspace" } });
 		await wait(350);
 		const printed = command && await tiny(command);
 		while (text.includes("slow") && !run.stopped) await wait(100);
