@@ -224,12 +224,8 @@ export class Registry extends DurableObject<Env> {
 				created_at INTEGER NOT NULL
 			)`,
 		);
-		// GitHub was once connected in each project by itself. Projects from then keep exactly the access they had.
-		if (!ctx.storage.kv.get("githubChoices")) {
-			for (const { id } of this.sql.exec<{ id: string }>("SELECT id FROM projects").toArray()) ctx.storage.kv.put("github:" + id, "before");
-			for (const [key] of ctx.storage.kv.list({ prefix: "left:" })) ctx.storage.kv.put("github:" + key.slice(5), "before");
-			ctx.storage.kv.put("githubChoices", true);
-		}
+		// Projects once chose whether to use GitHub. Now they all do.
+		for (const [key] of ctx.storage.kv.list({ prefix: "github:" })) ctx.storage.kv.delete(key);
 		if (outdated) ctx.waitUntil(this.arm());
 	}
 
@@ -1969,16 +1965,16 @@ export class Registry extends DurableObject<Env> {
 	// ---- MCP servers ----
 
 	// Everything below is one registry's own servers. A project's are in a registry of their own, except GitHub, which
-	// is the person's one connection, so ask the account's registry what a project has.
+	// is the person's one connection and on in every project.
 	async connectionsIn(user: string, scope: string | undefined, apps: OAuthApps): Promise<McpServerInfo[]> {
-		if (!scope) return this.mcpList(apps);
-		const [theirs, source] = await Promise.all([this.env.REGISTRY.getByName(connectionRegistry(user, scope)).mcpList(apps), this.githubSource(user, scope)]);
-		const connected = await this.signedInTo("github");
-		return Promise.all(theirs.map(async (server) => {
-			if (server.name !== "github" || source === "project") return server.name === "github" ? { ...server, account: "separate" as const } : server;
-			const mine = (await this.mcpList(apps)).find(({ name }) => name === "github")!;
-			return { ...mine, account: connected ? "connected" as const : null, oauth: source ? mine.oauth : { signedIn: false, issuer: null } };
-		}));
+		const mine = await this.mcpList(apps);
+		if (!scope) return mine;
+		const registry = this.env.REGISTRY.getByName(connectionRegistry(user, scope));
+		const theirs = await registry.mcpList(apps);
+		const github = mine.find(({ name }) => name === "github")!;
+		// A sign-in from when each project had its own is no longer used.
+		if (github.oauth.signedIn && theirs.some(({ name, oauth }) => name === "github" && oauth.signedIn)) await registry.mcpRemove("github");
+		return theirs.map((server) => server.name === "github" ? github : server);
 	}
 
 	// The servers a session can use: the user's own, and the built-in ones the user connected.
@@ -1988,49 +1984,6 @@ export class Registry extends DurableObject<Env> {
 
 	async signedInTo(name: string): Promise<boolean> {
 		return Boolean((await this.oauthLoad(name, {}))?.record.tokens);
-	}
-
-	// ---- GitHub, the person's one connection ----
-
-	// Where a project's GitHub access comes from, or undefined when it has none. A project says yes unless the person
-	// switched GitHub off there. "before" and "separate" are projects with a sign-in of their own.
-	async githubSource(user: string, project: string): Promise<"account" | "project" | undefined> {
-		const kv = this.ctx.storage.kv, key = "github:" + project;
-		const choice = kv.get<boolean | "before" | "separate">(key) ?? true;
-		if (typeof choice === "boolean") return choice && await this.signedInTo("github") ? "account" : undefined;
-		const old = this.env.REGISTRY.getByName(connectionRegistry(user, project));
-		const settle = async (use: boolean | "separate") => {
-			// The person may have answered for themselves in the meantime.
-			if (kv.get(key) !== choice) return false;
-			kv.put(key, use);
-			if (use === true) await old.mcpRemove("github");
-			return true;
-		};
-		if (!await old.signedInTo("github")) return await settle(false) ? undefined : this.githubSource(user, project);
-		if (choice === "before" && await this.signedInTo("github")) {
-			const [mine, theirs] = await Promise.all([this.githubLogin(), old.githubLogin()]);
-			// Without both answers the project keeps working as it did, and is asked again next time.
-			if (mine && theirs && !await settle(mine === theirs ? true : "separate")) return this.githubSource(user, project);
-			if (mine && mine === theirs) return "account";
-		}
-		return "project";
-	}
-
-	// Who this registry's GitHub connection signs in as.
-	async githubLogin(): Promise<number | undefined> {
-		const token = await this.oauthToken("github", {});
-		const response = token && await fetch("https://api.github.com/user", {
-			headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "tiny-harness" }, redirect: "manual", signal: AbortSignal.timeout(5000),
-		}).catch(() => undefined);
-		const id = response && response.ok && (await response.json<{ id?: unknown }>().catch(() => null))?.id;
-		return typeof id === "number" ? id : undefined;
-	}
-
-	// Whether sessions in a project may use GitHub. Either answer retires a sign-in the project had of its own.
-	async useGithub(user: string, project: string, use: boolean): Promise<void> {
-		const before = typeof this.ctx.storage.kv.get("github:" + project) === "string";
-		this.ctx.storage.kv.put("github:" + project, use);
-		if (before) await this.env.REGISTRY.getByName(connectionRegistry(user, project)).mcpRemove("github");
 	}
 
 	// The built-in servers, whether or not anyone connected them, then the user's own servers by name.

@@ -99,17 +99,6 @@ final class ReadyTests: XCTestCase {
 		XCTAssertEqual(app.servers.first { $0.name == "github" }?.oauth.signedIn, true)
 	}
 
-	func testAProjectCanGoWithoutThePersonsGithub() async throws {
-		let app = await TestApp.make()
-		try await app.mcp.load("p-harness")
-		let github = { app.mcp.byProject["p-harness"]?.first { $0.name == "github" } }
-		XCTAssertEqual(github()?.oauth.signedIn, true)
-		try await app.mcp.useGithub(false, in: "p-harness")
-		XCTAssertEqual(github()?.oauth.signedIn, false)
-		XCTAssertEqual(github()?.account, .connected)
-		XCTAssertEqual(app.servers.first { $0.name == "github" }?.oauth.signedIn, true)
-	}
-
 	func testOnlyWhatIsSafeToShareIsNamedForEveryone() async throws {
 		let app = await TestApp.make()
 		let project = try XCTUnwrap(app.projects.first { $0.id == "p-harness" })

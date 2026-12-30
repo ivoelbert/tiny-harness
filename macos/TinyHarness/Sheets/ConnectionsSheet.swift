@@ -57,7 +57,7 @@ struct ConnectionsSheet: View {
 			if let error { Section { SheetError(text: error) } }
 			if let project, github != nil || !declared.isEmpty {
 				Section("This Project Uses") {
-					if let github { githubRow(github, in: project) }
+					if let github { githubRow(github) }
 					ForEach(declared) { declaredRow($0, in: project) }
 				}
 			}
@@ -147,41 +147,21 @@ struct ConnectionsSheet: View {
 		.accessibilityIdentifier("server-\(server.name)")
 	}
 
-	// GitHub is the person's one connection. A project only says whether its sessions may use it.
-	private func githubRow(_ server: Server, in project: Project) -> some View {
+	// GitHub is the person's one connection, on in every project. Settings is where to disconnect it.
+	private func githubRow(_ server: Server) -> some View {
 		HStack(spacing: 12) {
 			ServerMark(name: server.name, title: server.shownTitle, size: 32)
 			VStack(alignment: .leading, spacing: 2) {
 				Text(server.shownTitle).fontWeight(.medium)
-				Text(server.account == .separate ? "Signed in just for this project"
-					: server.account == nil ? "Clone, push and open pull requests as you, in every project"
-					: server.oauth.signedIn ? "New sessions here push and open pull requests as you" : "Sessions here can’t push or open pull requests")
+				Text("Push and open pull requests as you, in every project")
 					.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 			}
 			Spacer(minLength: 8)
-			switch server.account {
-			case nil: actions(server)
-			case .separate:
-				let mine = app.servers.first { $0.name == "github" }?.oauth.signedIn == true
-				Button(mine ? "Use Your Account" : "Disconnect") { use(mine, in: project) }.disabled(busy != nil)
-			case .connected:
-				Toggle("Let sessions in this project use GitHub as you", isOn: Binding { server.oauth.signedIn } set: { use($0, in: project) })
-					.labelsHidden().toggleStyle(.switch).disabled(busy != nil)
-					.accessibilityIdentifier("project-github")
-			}
+			if server.oauth.signedIn { connectedLabel } else { actions(server) }
 		}
 		.padding(.vertical, 2)
 		.accessibilityElement(children: .contain)
 		.accessibilityIdentifier("server-github")
-	}
-
-	private func use(_ on: Bool, in project: Project) {
-		error = nil
-		busy = "github"
-		Task {
-			do { try await app.mcp.useGithub(on, in: project.id) } catch { failed(error) }
-			busy = nil
-		}
 	}
 
 	// A service everyone in the project is asked for, which each person connects with their own account.

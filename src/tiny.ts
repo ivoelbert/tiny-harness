@@ -302,8 +302,9 @@ tiny connect request provider codex
 tiny connect request github
 tiny connect request mcp NAME
 
-Providers belong to the account. GitHub (gh and push) and MCP use this
-session's original scope. Use a lowercase server key even for a new server.
+Providers and GitHub (gh and push) belong to the account, and GitHub is on in
+every session. MCP uses this session's original scope. Use a lowercase server
+key even for a new server.
 Configured means a custom MCP endpoint exists, not that OAuth succeeded.
 Explain why access is needed in chat. Request one card at a time and end
 the turn. Approval continues the conversation. Never ask for credentials.""",

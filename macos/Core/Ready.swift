@@ -29,8 +29,7 @@ extension AppModel {
 		if let github = servers.first(where: { $0.name == "github" }), github.oauth.signedIn || github.builtin?.ready == true, project?.repo.isEmpty != true {
 			// A private repository can't be cloned without the person's own connection.
 			let needed = project?.accountCheckout == true
-			let separate = !needed && known?.first { $0.name == "github" }?.account == .separate
-			steps.append(ReadyStep(kind: .github, done: github.oauth.signedIn || separate, required: needed))
+			steps.append(ReadyStep(kind: .github, done: github.oauth.signedIn, required: needed))
 		}
 		for service in project?.suggested ?? [] {
 			let server = known?.first { $0.name == service.name }

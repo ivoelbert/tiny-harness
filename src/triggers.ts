@@ -37,7 +37,7 @@ export const hooked = (hook: Hook | undefined, rule: GitHubRule) => hook?.repo =
 export async function addHook(env: Env, user: string, project: string | null, schedule: string, rule: GitHubRule, origin: string): Promise<Hook | { error: string }> {
 	const { repo } = rule, event = EVENTS[rule.event];
 	try {
-		const token = await githubToken(env, user, project ?? undefined);
+		const token = await githubToken(env, user);
 		if (!token) return { error: `Connect GitHub${project ? ", and leave it on in this project," : ""} to start runs from what happens there.` };
 		const url = `${origin}/hooks/${await signedLink(env.MCP_KEY, PURPOSE, user, schedule)}`;
 		const added = await github(token, `repos/${repo}/hooks`, "POST", { name: "web", active: true, events: [event], config: { url, content_type: "json", secret: await hookSecret(env, schedule) } });
@@ -59,7 +59,7 @@ export async function addHook(env: Env, user: string, project: string | null, sc
 // A webhook that stays behind does no harm: its deliveries name a schedule that is gone.
 export async function removeHook(env: Env, user: string, project: string | null, hook: Hook): Promise<void> {
 	try {
-		const token = await githubToken(env, user, project ?? undefined);
+		const token = await githubToken(env, user);
 		const removed = token && await github(token, `repos/${hook.repo}/hooks/${hook.id}`, "DELETE");
 		if (!removed || (!removed.ok && removed.status !== 404)) throw new Error(removed ? `GitHub answered ${removed.status}.` : "GitHub is not connected.");
 	} catch (error) {
@@ -115,7 +115,7 @@ export function happened(rule: GitHubRule, name: string, payload: Payload): (Hap
 // The last time it happened, for a run the person starts to try the workflow.
 export async function lastTime(env: Env, user: string, project: string | null, rule: GitHubRule): Promise<Happened | { error: string }> {
 	try {
-		const token = await githubToken(env, user, project ?? undefined);
+		const token = await githubToken(env, user);
 		if (!token) return { error: "Connect GitHub to try this workflow." };
 		const { repo } = rule;
 		const read = async <T>(path: string) => {
@@ -167,7 +167,7 @@ export async function githubWebhook(request: Request, env: Env, link: string): P
 	const found = happened(waiting.rule, name, payload);
 	if (!found) return say("Not what this workflow waits for.");
 	if (found.by !== undefined) {
-		const token = await githubToken(env, user, waiting.project ?? undefined);
+		const token = await githubToken(env, user);
 		const allowed = token && await canWrite(token, payload.repository!.full_name, found.by);
 		if (allowed === false) return say("Only people who can write to the repository start runs.");
 		if (!allowed) return say("Couldn’t check who did this. Redeliver it to try again.", 503);

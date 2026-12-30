@@ -675,13 +675,7 @@ export default {
 		// MCP servers. GET lists the built-in servers and the user's own. A credential goes in with PUT and no route returns it.
 		if (collection === "mcp" && !action) {
 			if (!id && method === "GET") return json(await account.connectionsIn(user, scope ?? undefined, appsOf(env)));
-			// Whether sessions in this project may use the account's GitHub.
-			if (github && scope && (method === "PUT" || method === "DELETE")) {
-				const { use } = method === "PUT" ? await request.json<{ use?: unknown }>().catch(() => null) ?? {} : { use: false };
-				if (typeof use !== "boolean") return json({ error: "Choose whether this project uses GitHub." }, 400);
-				await account.useGithub(user, scope, use);
-				return json({ use });
-			}
+			if (github && method === "PUT") return json({ error: "GitHub is on in every project." }, 400);
 			// The path holds the name the user gave the server, such as GlideOS; it is stored under a key derived from it.
 			if (id && method === "PUT") {
 				let title: string;
@@ -712,8 +706,7 @@ export default {
 				return json(started, "url" in started ? 200 : 400);
 			}
 			if (action === "signout") {
-				if (github && scope) await account.useGithub(user, scope, false);
-				else await registry.oauthSignOut(id);
+				await (github ? account : registry).oauthSignOut(id);
 				return json({ signedOut: id });
 			}
 		}
@@ -722,8 +715,6 @@ export default {
 			const answer = typeof query === "string" ? query.slice(0, 8192) : "";
 			const mine = github && serverOfState(new URLSearchParams(answer).get("state") ?? "") === "github";
 			const finished = await (mine ? account : registry).oauthFinish(answer, appsOf(env));
-			// Connected from a project, so its sessions may use it.
-			if (mine && scope && "server" in finished) await account.useGithub(user, scope, true);
 			return json(finished, "server" in finished ? 200 : 400);
 		}
 		if (collection === "projects" && id && action === "secrets" && !extra) {

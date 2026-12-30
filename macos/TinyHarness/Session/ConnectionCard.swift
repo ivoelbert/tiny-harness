@@ -10,7 +10,7 @@ struct ConnectionCard: View {
 	private var heading: String {
 		switch card.kind {
 		case .provider: "AI provider · Account"
-		case .github: "GitHub access · \(card.projectName ?? "Account")"
+		case .github: "GitHub access · Account"
 		case .mcp: "MCP server · \(card.projectName ?? "Account")"
 		}
 	}
@@ -18,7 +18,7 @@ struct ConnectionCard: View {
 	private var detail: String {
 		switch card.kind {
 		case .provider: "Use this plan across devices. This session keeps its current model."
-		case .github: "Give this session access to gh and git push as you."
+		case .github: "Let sessions push and open pull requests as you, in every project."
 		case .mcp: "Allow this session to call this server’s tools."
 		}
 	}
@@ -85,9 +85,7 @@ struct ConnectionCard: View {
 						try await app.mcp.load(card.projectId)
 						guard session.canAnswer(card) else { return }
 						let server = app.mcp.servers(for: card.projectId).first { $0.name == card.name }
-						if let project = card.projectId, server?.account == .connected, server?.oauth.signedIn != true {
-							try await app.mcp.useGithub(true, in: project)
-						} else if server?.oauth.signedIn != true && server?.headerNames.isEmpty != false {
+						if server?.oauth.signedIn != true && server?.headerNames.isEmpty != false {
 							guard server?.builtin != nil else { showing = true; return }
 							try await app.mcp.signIn(card.name, project: card.projectId)
 						}
