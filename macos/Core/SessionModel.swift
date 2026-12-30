@@ -40,6 +40,7 @@ struct Step: Identifiable, Equatable {
 	let id: Int
 	var kind: Kind
 	var title: String
+	// What was called or which threads, beside the title. A command has none: it shows in the open step.
 	var detail: String?
 	var mono = false
 	var command = ""
@@ -693,7 +694,6 @@ final class SessionModel {
 			let firstLine = String((command ?? name).split(separator: "\n", omittingEmptySubsequences: false).first ?? "")
 			let inputJSON = (try? JSONSerialization.data(withJSONObject: input)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
 			var step = Step(id: newID(), kind: .command, title: description.map { $0 + (input["run_in_background"] as? Bool == true ? " (background)" : "") } ?? firstLine)
-			step.detail = description == nil ? nil : firstLine
 			step.mono = description == nil
 			step.command = command ?? "\(name) \(inputJSON)"
 			step.running = running

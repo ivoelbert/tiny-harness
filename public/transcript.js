@@ -476,7 +476,7 @@ function showAssistantBlock(block, at, streamed) {
 		const command = block.input?.command;
 		const description = typeof block.input?.description === "string" ? block.input.description.trim() : "";
 		const firstLine = (command ?? block.name).split("\n")[0];
-		const tool = stepRow(icon("terminal"), description ? description + (block.input.run_in_background ? " (background)" : "") : firstLine, description ? firstLine : undefined);
+		const tool = stepRow(icon("terminal"), description ? description + (block.input.run_in_background ? " (background)" : "") : firstLine);
 		if (!description) tool.querySelector(".tool-title").classList.add("mono");
 		tool.dataset.started = String(at);
 		if (current.running) tool.classList.add("running");
@@ -497,7 +497,7 @@ function showAssistantBlock(block, at, streamed) {
 	}
 }
 
-// One row of a steps card: a mark, a title, an optional dim detail, facts on the right, and a body it opens to.
+// One row of a steps card: a mark, a title, an optional dim detail (what was called, or which threads), facts on the right, and a body it opens to.
 function stepRow(mark, title, detail, className = "") {
 	const row = el("div", `tool ${className}`.trim());
 	const head = el("button", "tool-head");
