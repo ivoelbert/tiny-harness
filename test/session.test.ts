@@ -4624,6 +4624,8 @@ test("a replacement Neon runner ignores lost turns and disconnect stops all live
 	await get(b).send({ ...neon, text: "new" }, b);
 	assert.equal((await call(launches[0][1])).status, 404);
 	await get(a).alarm();
+	get(a).turn.missingSince -= 10_000;
+	await get(a).alarm();
 	assert.match(events(a).find(e => e.type === "harness.turn_end").error, /runner stopped/);
 	await get(a).send({ ...neon, text: "retry" }, a);
 	assert.deepEqual(runner.launches, ["lost", "new", "retry"]);

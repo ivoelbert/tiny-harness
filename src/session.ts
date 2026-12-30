@@ -82,6 +82,8 @@ type Turn = {
 	id: string; n: number; offset: number; stopping: boolean; agent?: boolean; archive?: boolean; canReport?: boolean;
 	attachmentBytes?: number; watch?: Watch; waiting?: number; failed?: boolean; retrySave?: true;
 	runnerKey?: string; conversation?: string; runnerDone?: { error?: string; forkable?: boolean };
+	// When the private runner first said it doesn't have this turn.
+	missingSince?: number;
 	secrets?: { scope: string; versions: SecretInfo[] };
 	// Only the commands the agent runs in this turn hold it. It says that a web preview is the agent's doing.
 	commandKey?: string;
@@ -105,6 +107,8 @@ const withNames = (secrets: Record<string, string>) => ({ ...secrets, ...(Object
 const previewInfo = ({ preview, kind, name }: PreviewInfo): PreviewInfo => ({ preview, kind, name });
 
 const TURN_TICK_MS = 15_000;
+// Less than a tick, so that the next one decides.
+const MISSING_MS = 10_000;
 // A workflow's command is stopped after half an hour, and any of its steps after an hour.
 const COMMAND_SECONDS = 1800;
 const STEP_LIMIT_MS = 60 * 60_000;
@@ -2455,6 +2459,13 @@ export class Session extends DurableObject<Env> {
 		if (turn.runnerKey) {
 			if (!turn.runnerDone) {
 				const state = await this.runner().status(turn.runnerKey, turn.stopping);
+				// While a deploy replaces the runner's object, it can say this about a turn that is still at work. Believe it
+				// only when a later check says the same. Someone who stops the turn needn't wait for that.
+				if (state.missing && !turn.stopping) {
+					turn.missingSince ??= Date.now();
+					this.kv.put("turn", turn);
+					if (Date.now() - turn.missingSince < MISSING_MS) return this.problem("private runner", "It doesn't have this turn. Checking again.");
+				} else delete turn.missingSince;
 				if (state.size > turn.offset || !state.running) await this.read(turn, READ_REST);
 				if (state.running) return;
 				// The runner can already be serving another session when this workspace retries a save.
