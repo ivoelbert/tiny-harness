@@ -39,7 +39,7 @@ Tiny posts every release to #topic-tiny once it is live: where it went, the PR a
 - **There is no secret.** GitHub signs a token that says which workflow is asking, and [`releases.ts`](../src/releases.ts) accepts only `slack.yml` on `main`. The channel is set there, and Tiny must be in it.
 - **A release can break the Worker that posts.** The news then waits for the rollback, which usually takes seconds. If the site is still down 10 minutes after the release ended, the **Slack** run fails, and GitHub emails whoever merged. Don't use Slack's scheduled messages as an alarm for this: Slack posted them even after we cancelled them.
 
-It reports releases, not errors people run into later. Those are in Workers Observability.
+It reports releases, not errors people run into later. Cloudflare groups those under [Issues](https://developers.cloudflare.com/workers/observability/issues/) and emails the owner once for each new one, without going through the Worker, so the email still comes when the Worker is what broke. Mark harmless ones as ignored there. The email is set up in the Cloudflare account, as the automation “Email a new error” and the notification “New error in tiny-harness”.
 
 ## Keep it fast
 

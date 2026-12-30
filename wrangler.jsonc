@@ -4,7 +4,8 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2026-12-01",
 	"ai": { "binding": "AI" },
-	"observability": { "enabled": true },
+	// `issues` groups errors in Cloudflare, which emails the owner about each new one (docs/releases.md).
+	"observability": { "enabled": true, "issues": { "enabled": true } },
 	// MCP_KEY: 64 hex characters (`openssl rand -hex 32`) that encrypt connection records and the sign-in cookie.
 	// People sign in with Google or GitHub, once `npm run sign-in <provider>` has stored the deployment's app.
 	// The account directory stores the owner and all individual invitations.
