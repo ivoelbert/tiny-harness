@@ -100,7 +100,7 @@ Schedules are read on a calendar, and the calendar is black on white. It uses th
 
 A workflow is drawn as a map, for someone who wasn't there when it was written. The agent writes it and the person reads it, so there is nothing to configure.
 
-- **Every step says who and what**: a mark, a quiet word for who does it, and a few words that say what happens, such as "Posts it". The agent is the yellow triangle, the person is the blue circle, and a service has its own mark. How it is done opens on a click, and so does what the first one listens to.
+- **Every step says who and what**: a mark, a quiet word for who does it, and a few words that say what happens, such as "Posts it". The agent is the yellow triangle, the person is the blue circle, and a service has its own mark. The service is the one the step acts on, not one it only looks something up in. A step opens nothing: nobody reads a command to approve it, so the words have to say all it does.
 - **It reads from top to bottom.** Ways it can go stand side by side and join again. Where a column would be too narrow they stand under each other, set in from a line. A way that ends or goes back says so. What repeats is in a frame.
 - **A run lights its way**: ink where it passed, faded where it didn't, with an edge in blue where it waits for the person and in red where it failed. A run from before the steps changed is not drawn on the new ones.
 - **A run itself is one line**, whatever its map looks like: a head for each step and what came of it below. Between steps there is no time, count or Fork.

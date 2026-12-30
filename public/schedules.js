@@ -6,7 +6,7 @@ import { api, loadSchedules as fetchSchedules } from "./api.js";
 import { state, isTeam, canShareWith, originOf, workOf, startingModel, effortsFor, chosenEffort, modelText, planFor, connected } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, duration, fillModels } from "./ui.js";
 import { openPlan } from "./plans.js";
-import { asksAt, detailsButton, drawMap } from "./map.js";
+import { asksAt, drawMap } from "./map.js";
 
 // What the rest of the page does for schedules; app.js sets it.
 export const scheduleHooks = { loaded: () => {}, changed: () => {}, openSession: () => {}, refreshSessions: () => {}, openWorkflow: () => {}, loadWorkflows: async () => {}, workflowsChanged: () => {}, workflowSaved: () => {} };
@@ -194,7 +194,7 @@ export function proposalCard(info) {
 		el("p", "proposal-kind", info.remove ? "Deletion proposed" : info.change ? "Change proposed" : info.steps ? "Workflow proposed" : "Schedule proposed"),
 		el("p", "proposal-name", info.name),
 		el("p", "proposal-when", [map ? changes : info.when, map ? `Runs as you with ${modelText(info)}` : modelText(info)].filter(Boolean).join(" · ")),
-		...(map ? [map, detailsButton(map)] : info.steps ? [] : [prompt]),
+		...(map ? [map] : info.steps ? [] : [prompt]),
 		el("div", "proposal-foot"),
 	);
 	paintCard(card);

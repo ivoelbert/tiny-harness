@@ -154,7 +154,7 @@ A run uses the selected model's plan. The calendar shows a skipped run and the r
 
 A workflow is work with several steps that should go the same way every time. Say what should happen and when, in any session of the project: "when someone opens an issue, work out what it is, fix it if it's a bug, and close it if we already have it". The agent writes the steps and shows them on a card as a map. Nothing runs until you choose **Start workflow**. To change one, open it and tell the agent what should be different: the card then marks the steps that are new.
 
-A step is one of these. **Show details** opens what each agent is told and what each command runs.
+A step is one of these. The map says what each one does. To see what an agent is told or what a command runs, ask the agent.
 
 - **An agent** does something that needs judgement. All agent steps of a run share one conversation.
 - **A command** does what is always the same, such as posting a comment or running the tests, without an agent.

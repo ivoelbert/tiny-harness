@@ -295,8 +295,6 @@ struct WorkflowPlace: View {
 	@Environment(AppModel.self) private var app
 	let id: String
 	@State private var width: CGFloat = 852
-	// The steps whose details show.
-	@State private var open: Set<String> = []
 
 	var body: some View {
 		let workflow = app.workflows.byId(id)
@@ -387,8 +385,8 @@ struct WorkflowPlace: View {
 			if let info = workflow.info, app.schedules.status(of: info) == .waiting { ProposalCard(info: info, place: .list, host: workflow.owner).padding(.bottom, 22) }
 			if let settings = workflow.settings, let steps = settings.steps {
 				let run = app.workflows.shownRun(of: workflow)
-				MapHead(workflow: workflow, steps: steps, run: run, open: $open).padding(.bottom, 14).id("map")
-				WorkflowMap(steps: steps, starts: settings.starts, counts: workflow.counts ?? [:], run: run.flatMap { app.workflows.fits(workflow, $0) ? $0 : nil }, open: $open)
+				MapHead(workflow: workflow, run: run).padding(.bottom, 14).id("map")
+				WorkflowMap(steps: steps, starts: settings.starts, counts: workflow.counts ?? [:], run: run.flatMap { app.workflows.fits(workflow, $0) ? $0 : nil })
 				if workflow.owner == nil { AskField(id: id).padding(.top, 26) }
 			}
 		}
@@ -400,9 +398,7 @@ struct WorkflowPlace: View {
 private struct MapHead: View {
 	@Environment(AppModel.self) private var app
 	let workflow: Schedule
-	let steps: [FlowStep]
 	let run: Run?
-	@Binding var open: Set<String>
 
 	var body: some View {
 		HStack(spacing: 6) {
@@ -422,7 +418,6 @@ private struct MapHead: View {
 				Text(total == 0 ? "It hasn’t run in the last 30 days." : "\(Words.plural(total, "run")) in the last 30 days.\(workflow.counts?.isEmpty == false ? " The numbers say how many went each way." : "")")
 					.fixedSize(horizontal: false, vertical: true)
 				Spacer(minLength: 0)
-				MapDetails(steps: steps, open: $open).fixedSize()
 			}
 		}
 		.font(.ui(13)).foregroundStyle(Th.ink2)

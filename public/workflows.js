@@ -4,7 +4,7 @@
 import { api, loadWorkflows as fetchWorkflows } from "./api.js";
 import { state, listed, isTeam, planFor, connected, modelText } from "./state.js";
 import { $, el, icon, toast, anchorPopover } from "./ui.js";
-import { asksAt, detailsButton, drawMap, lightMap, whoMark } from "./map.js";
+import { asksAt, drawMap, lightMap, whoMark } from "./map.js";
 import { clock, confirmDelete, dayKey, dayText, infoOf, personMark, proposalCard, putSchedule, scheduleHooks, setOn, setShared, statusOf, whenText, workflowsKnown } from "./schedules.js";
 import { openPlan } from "./plans.js";
 import { workflowStory } from "./story.js";
@@ -467,7 +467,7 @@ function pickHead(workflow, run) {
 	if (!run) {
 		const { total, counts } = workflow;
 		text.append(!total ? "It hasn’t run in the last 30 days." : `${total === 1 ? "1 run" : `${total} runs`} in the last 30 days.${Object.keys(counts).length ? " The numbers say how many went each way." : ""}`);
-		return [text, detailsButton(page.map)];
+		return [text];
 	}
 	text.append(el("strong", "", run.title ?? whenText(run.at)), el("span", "", run.waits && asksAt(workflow.settings.steps, run) ? run.waits : outOf(workflow, run)), ...(fits(workflow, run) ? [] : [el("span", "", "The steps were different then.")]));
 	const close = el("button", "icon-btn"), open = el("button", "btn btn-ghost", run.waits && asksAt(workflow.settings.steps, run) ? "Answer" : "Open run");

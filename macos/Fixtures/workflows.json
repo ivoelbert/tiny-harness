@@ -364,8 +364,7 @@
 			"when": "when a payment fails",
 			"starts": {
 				"who": "stripe",
-				"text": "When a payment fails",
-				"detail": "Webhook from Stripe\nChecked by the signature in stripe-signature\nOnly when type is \"payment_intent.payment_failed\""
+				"text": "When a payment fails"
 			},
 			"steps": [
 				{

@@ -16,7 +16,7 @@
 
 // With its extension, so that Node can load this file in the tests.
 import { PUBLIC_PLANS, modelChoices, preferences, type Plans, type Preferences } from "./providers.ts";
-import { isHappening, listensTo, parseHappening, type HappeningRule } from "./happenings.ts";
+import { isHappening, parseHappening, type HappeningRule } from "./happenings.ts";
 import { parseSteps, type Step, type Trace } from "./workflows.ts";
 
 export const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
@@ -171,10 +171,9 @@ export function describe(repeat: Repeat): string {
 }
 
 // What starts a workflow, as the first step on its map: "Every Tuesday at 16:00".
-// `detail` says what it listens to, for whoever wants to know before they approve it.
-export function starts(repeat: Repeat): { who: string; text: string; detail?: string } {
+export function starts(repeat: Repeat): { who: string; text: string } {
 	const text = describe(repeat).replace(" · ", " at ").replace("every hour at :", "every hour, at minute ");
-	if (happening(repeat)) return { who: repeat.event === "mcp" ? repeat.server : repeat.from.toLowerCase().replace(/[^a-z0-9]+/g, "-"), text: text[0].toUpperCase() + text.slice(1), detail: listensTo(repeat) };
+	if (happening(repeat)) return { who: repeat.event === "mcp" ? repeat.server : repeat.from.toLowerCase().replace(/[^a-z0-9]+/g, "-"), text: text[0].toUpperCase() + text.slice(1) };
 	return { who: "event" in repeat ? "github" : timed(repeat) ? "calendar" : "you", text: text[0].toUpperCase() + text.slice(1) };
 }
 

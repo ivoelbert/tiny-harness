@@ -20,7 +20,7 @@ import { subscribe, subscribed, toldOf, unsubscribe, type Kind, type Listening, 
 import { addHook, hooked, lastTime, removeHook, type Happened, type Hook } from "./triggers";
 import { MAX_TOOLS, sameTool, type Tool } from "./tools";
 import { seal, unseal } from "./vault";
-import { changed, outline, type FlowState, type Trace } from "./workflows";
+import { changed, named, outline, type FlowState, type Trace } from "./workflows";
 
 // `scheduleId` names the schedule that started a session. `run` is true until the person writes in it, keeps it or
 // archives it: until then it goes when its schedule does, and only the schedule's newest runs are kept.
@@ -104,7 +104,7 @@ const KEEP_RECORDS_MS = 365 * DAY_MS;
 const CALENDAR_MS = 62 * DAY_MS;
 
 // An app from before workflows shows the steps where a schedule's prompt goes.
-const shown = (settings: ScheduleSettings): Shown => ({ ...settings, when: describe(settings.repeat), ...(settings.steps && { prompt: outline(settings.steps), starts: starts(settings.repeat) }) });
+const shown = (settings: ScheduleSettings): Shown => ({ ...settings, when: describe(settings.repeat), ...(settings.steps && { steps: named(settings.steps), prompt: outline(settings.steps), starts: starts(settings.repeat) }) });
 
 const info = (row: Row): SessionInfo => ({
 	id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at, projectId: row.project_id, running: Boolean(row.running),
