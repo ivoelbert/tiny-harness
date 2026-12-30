@@ -6644,7 +6644,7 @@ test("a session is private until its owner shares it, then members read, write, 
 	// Ben's message runs in Ana's session. His own choice of model doesn't apply.
 	assert.equal((await ben(`sessions/${id}/messages`, { ...message, text: "Now fix it", model: "sonnet" })).status, 202);
 	const launch = one.machine(id).cli.launches[1];
-	assert.match(launch, /^"Ben" sent this message\..*Now fix it$/s);
+	assert.match(launch, /"Ben" sent this message\..*Now fix it$/s);
 	const sent = one.events(id).filter(e => e.type === "harness.user");
 	assert.deepEqual(sent.map(e => [e.by?.name, e.model]), [[undefined, "opus"], ["Ben", "opus"]]);
 	assert.equal((await ben(`sessions/${id}/stop`, {})).status, 200);

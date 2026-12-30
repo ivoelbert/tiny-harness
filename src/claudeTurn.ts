@@ -149,7 +149,7 @@ export type ClaudeContext = { cpu: number; memory: number; previous?: string };
 
 export function claudeCommand(session: string | undefined, dir: string, { model, effort }: Preferences, shell: string, machine: ClaudeContext, origin?: "schedule" | "thread", instructions?: string) {
 	const capacity = `\nThe remote workspace has ${machine.cpu} vCPU and ${machine.memory} GiB RAM. Limit test workers and parallel builds to fit, even if the host reports more cores.\n`;
-	const prompt = SYSTEM_PROMPT + capacity + originPrompt(origin) + "\nUse mcp__tiny__bash for Bash. Each call starts in the remote /workspace and has 110 seconds.\n" + projectPrompt(instructions);
+	const prompt = SYSTEM_PROMPT + capacity + originPrompt(origin) + "\nUse mcp__tiny__bash for Bash. Each call starts in the remote /workspace and has 110 seconds. Claude Code's own directory, /agent, is not the project.\n" + projectPrompt(instructions);
 	return [
 		"node", "--input-type=module", "-e", CLAUDE_TURN, `${dir}/input`,
 		"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
