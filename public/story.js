@@ -40,7 +40,8 @@ function layout(width) {
 		lines: { start: `M${x} 56V152`, agent: `M${x} 152V248`, on: `M${x} 248V378`, back: `M${x} 248H40C6 248 6 152 40 152H${x}` } };
 }
 
-export function workflowStory(create) {
+// `maker` is where the person says what theirs should do.
+export function workflowStory(maker) {
 	const box = el("div", "story intro"), stage = el("div", "story-stage"), svg = document.createElementNS(SVG, "svg"), light = el("i", "story-light"), says = el("p", "story-says"), again = el("button", "chip", "Play again");
 	stage.setAttribute("role", "group");
 	stage.setAttribute("aria-label", "An example of a workflow");
@@ -148,11 +149,8 @@ export function workflowStory(create) {
 	});
 	again.addEventListener("click", () => void play(false));
 
-	const head = el("header", "story-head"), words = el("div"), make = el("button", "btn btn-primary", "New workflow");
-	make.type = "button";
-	make.addEventListener("click", create);
-	words.append(el("h2", "", "work that runs itself"), el("p", "", "A workflow is a job your agent does the same way every time. This one publishes release notes."));
-	head.append(words, make);
+	const head = el("header", "story-head");
+	head.append(el("h2", "", "work that runs itself"), el("p", "", "A workflow is a job your agent does the same way every time. This one publishes release notes."));
 	const facts = el("div", "story-facts");
 	for (const [id, title, text] of FACTS) {
 		const fact = el("div", `story-fact ${id}`), mark = el("span", "story-mark");
@@ -160,7 +158,8 @@ export function workflowStory(create) {
 		fact.append(mark, el("strong", "", title), el("p", "", text));
 		facts.append(fact);
 	}
-	box.append(head, stage, facts);
+	maker.hidden = false;
+	box.append(head, stage, maker, facts);
 	void play(true);
 	return box;
 }

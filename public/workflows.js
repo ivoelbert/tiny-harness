@@ -10,7 +10,7 @@ import { openPlan } from "./plans.js";
 import { workflowStory } from "./story.js";
 
 // What the rest of the page does for workflows; app.js sets it.
-export const workflowHooks = { list: () => {}, open: () => {}, title: () => {}, openSession: () => {}, fresh: () => {}, ask: async () => {} };
+export const workflowHooks = { list: () => {}, open: () => {}, title: () => {}, openSession: () => {}, recent: () => null, begin: () => false, ask: async () => false };
 
 export const workflowsPath = "/workflows";
 export const workflowPath = (id) => `/workflows/${id}`;
@@ -162,7 +162,16 @@ function renderList() {
 	const list = $("workflow-list");
 	// Someone who has none sees what one is.
 	$("workflows").classList.toggle("none", workflows?.length === 0);
-	if (workflows?.length === 0) return list.replaceChildren(workflowStory(create));
+	paintMaker();
+	if (workflows?.length === 0) {
+		// It plays on while something else on the page changes.
+		if (!list.querySelector(".story")) list.replaceChildren(workflowStory(maker));
+		return;
+	}
+	if (maker.parentElement !== $("workflow-maker")) {
+		$("workflow-maker").append(maker);
+		maker.hidden = true;
+	}
 	if (!workflows) return list.replaceChildren(el("p", "sessions-empty pending", "Loading workflows…"));
 	const wait = needs(), ready = workflows.filter(({ settings }) => settings);
 	const lately = workflows.flatMap((workflow) => workflow.runs.filter((run) => run.state !== "skipped").map((run) => ({ workflow, run }))).sort((a, b) => b.run.at - a.run.at).slice(0, 12);
@@ -181,8 +190,93 @@ function renderList() {
 	);
 }
 
-const create = () => workflowHooks.fresh("Make a workflow: ");
-$("new-workflow").addEventListener("click", create);
+// ---- A new one ----
+
+// The person says what should happen, and the agent draws it in a session of its own. Someone without a workflow has
+// this under the example, and otherwise New workflow opens it over the list.
+const maker = el("form", "flow-make");
+const words = el("textarea"), into = el("button", "chip"), shut = el("button", "icon-btn"), go = el("button", "act");
+const projects = el("div", "menu flow-projects"), choices = el("div");
+// The project they chose here, or undefined while it is the one they were in last.
+let chosen;
+const target = () => (chosen === undefined || (chosen && !projectOf(chosen)) ? workflowHooks.recent() : chosen);
+{
+	words.rows = 2;
+	words.maxLength = 4000;
+	words.placeholder = "What should happen, and when?";
+	words.setAttribute("aria-label", words.placeholder);
+	into.type = shut.type = "button";
+	into.setAttribute("aria-haspopup", "menu");
+	projects.popover = "auto";
+	choices.setAttribute("role", "radiogroup");
+	choices.setAttribute("aria-label", "Project");
+	projects.append(el("p", "menu-label", "Where it works"), choices);
+	into.popoverTargetElement = projects;
+	shut.append(icon("x"));
+	shut.setAttribute("aria-label", "Close");
+	go.append(icon("arrow-up"));
+	go.setAttribute("aria-label", "Send");
+	go.disabled = true;
+	const row = el("div", "composer-row");
+	row.append(into, el("span", "grow"), shut, go);
+	maker.append(words, row, projects);
+	maker.hidden = true;
+}
+$("workflow-maker").append(maker);
+anchorPopover(projects, into);
+projects.addEventListener("beforetoggle", (event) => {
+	if (event.newState !== "open") return;
+	const options = [...state.projects.filter((project) => !project.archived).map((project) => [project.id, project.name]), [null, "No project"]];
+	choices.replaceChildren(...options.map(([id, name]) => {
+		const item = el("button", "menu-item");
+		item.type = "button";
+		item.setAttribute("role", "radio");
+		item.setAttribute("aria-checked", String(id === target()));
+		item.append(el("span", "cut grow", name), el("span", "option-check"));
+		item.addEventListener("click", () => {
+			chosen = id;
+			projects.hidePopover();
+			paintMaker();
+			words.focus();
+		});
+		return item;
+	}));
+});
+function paintMaker() {
+	const name = projectOf(target())?.name ?? "No project";
+	into.replaceChildren(icon("folder"), el("span", "cut", name), icon("chevron-down", "icon-sm"));
+	into.setAttribute("aria-label", `Project: ${name}`);
+	into.hidden = !state.projects.some((project) => !project.archived);
+	shut.hidden = state.workflows?.length === 0;
+}
+function shutMaker() {
+	if (state.workflows?.length === 0) return;
+	maker.hidden = true;
+	$("new-workflow").focus();
+}
+$("new-workflow").addEventListener("click", () => {
+	maker.hidden = false;
+	paintMaker();
+	words.focus();
+});
+shut.addEventListener("click", shutMaker);
+words.addEventListener("input", () => { go.disabled = !words.value.trim(); });
+words.addEventListener("keydown", (event) => {
+	if (event.isComposing) return;
+	if (event.key === "Escape") shutMaker();
+	if (event.key !== "Enter" || event.shiftKey) return;
+	event.preventDefault();
+	maker.requestSubmit();
+});
+maker.addEventListener("submit", (event) => {
+	event.preventDefault();
+	const text = words.value.trim();
+	if (!text || !workflowHooks.begin(target(), `Make a workflow: ${text}`)) return;
+	words.value = "";
+	go.disabled = true;
+	maker.hidden = state.workflows?.length !== 0;
+	chosen = undefined;
+});
 
 // ---- One workflow ----
 
@@ -358,8 +452,7 @@ function askField() {
 		if (!text || !workflow?.settings || send.disabled) return;
 		send.disabled = true;
 		try {
-			await workflowHooks.ask(workflow.settings, `Change the workflow “${workflow.settings.name}”: ${text}`);
-			field.value = "";
+			if (await workflowHooks.ask(workflow.settings, `Change the workflow “${workflow.settings.name}”: ${text}`)) field.value = "";
 		} catch (error) {
 			toast(error.message, "alert");
 		}

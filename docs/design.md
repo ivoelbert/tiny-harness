@@ -106,6 +106,7 @@ A workflow is drawn as a map, for someone who wasn't there when it was written. 
 - **A run itself is one line**, whatever its map looks like: a head for each step and what came of it below. Between steps there is no time, count or Fork.
 - **Needs you comes first** in the list: a question, a proposal, or a last run that failed and nobody opened yet. The sidebar counts the same.
 - **Someone without a workflow sees one that plays** (`story.js`, `WorkflowStory`), and no list of suggestions. It starts by itself, the agent's shape changes while it works, and then it waits: the ways on its track are the buttons, so the person finds out what a workflow is by answering one. It says it is only an example. It plays once and rests, and with motion reduced it goes from stop to stop without moving.
+- **A new one starts with one question**, "What should happen, and when?", in a box on the page itself, beside the project it works in. It stands under the example, and over the list when New workflow asks for it. Sending it opens the session where the agent draws the map, and an unsent draft in that project stays as it was.
 - **Start workflow is the card's red action**, like Start schedule. New and different steps carry a small label when a change is proposed.
 
 ## Artifacts

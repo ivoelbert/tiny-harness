@@ -64,6 +64,41 @@ final class WorkflowTests: XCTestCase {
 		XCTAssertEqual(app.place, .workflow(info.schedule))
 	}
 
+	func testDescribingANewWorkflowSendsItAndKeepsTheDraftInItsProject() async throws {
+		let app = await TestApp.make()
+		app.fresh("p-harness", carry: false)
+		app.current.draft = "Half a thought"
+		app.show(.workflows)
+		let workflows = app.workflows!
+		XCTAssertEqual(workflows.target, "p-harness")
+		await workflows.make()
+		XCTAssertEqual(app.place, .workflows, "Nothing was written.")
+
+		workflows.describe()
+		workflows.target = nil
+		XCTAssertNil(workflows.target, "No project is a choice too.")
+		workflows.target = "p-harness"
+		workflows.idea = " every Friday, write the release notes "
+		await workflows.make()
+		await TestApp.wait("the session") { app.shown != nil }
+		XCTAssertEqual(app.current.items.first?.text, "Make a workflow: every Friday, write the release notes")
+		XCTAssertEqual(app.current.projectId, "p-harness")
+		XCTAssertEqual(workflows.idea, "")
+		XCTAssertFalse(workflows.describing)
+		app.fresh("p-harness", carry: false)
+		XCTAssertEqual(app.current.draft, "Half a thought")
+	}
+
+	func testANewWorkflowWaitsForAPlan() async throws {
+		let app = await TestApp.make(["no-claude"])
+		app.show(.workflows)
+		app.workflows.idea = "every Friday, write the release notes"
+		await app.workflows.make()
+		XCTAssertEqual(app.place, .workflows)
+		XCTAssertNotNil(app.sheet)
+		XCTAssertEqual(app.workflows.idea, "every Friday, write the release notes")
+	}
+
 	func testChangingAWorkflowKeepsTheDraftInItsProject() async throws {
 		let app = await TestApp.make()
 		app.fresh("p-harness", carry: false)

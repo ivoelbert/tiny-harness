@@ -5,14 +5,16 @@ import SwiftUI
 
 struct WorkflowsPlace: View {
 	@Environment(AppModel.self) private var app
-	@Environment(Shell.self) private var shell
 
 	var body: some View {
 		let workflows = app.workflows!
-		ScrollView {
+		ScrollViewReader { page in ScrollView {
 			VStack(alignment: .leading, spacing: 0) {
 				if let all = workflows.all {
-					if all.isEmpty { WorkflowStory { create() } } else { lists(workflows) }
+					if all.isEmpty { WorkflowStory { WorkflowMaker(closes: false).id("maker") } } else {
+						if workflows.describing { WorkflowMaker(closes: true).id("maker").padding(.bottom, 30) }
+						lists(workflows)
+					}
 				} else if let failed = workflows.failed {
 					Problem(text: failed).padding(.bottom, 12)
 					Button("Try again") { Task { await workflows.load() } }.buttonStyle(.paper(.plain))
@@ -21,23 +23,20 @@ struct WorkflowsPlace: View {
 			.frame(maxWidth: 844, alignment: .leading)
 			.padding(.horizontal, Th.gutter).padding(.top, Th.phone ? 12 : 20).padding(.bottom, 48)
 			.frame(maxWidth: .infinity)
-		}
+			// What opens the box also brings it into view.
+			.onChange(of: workflows.wanted) { withAnimation(Th.ease(0.25)) { page.scrollTo("maker", anchor: workflows.all?.isEmpty == true ? .bottom : .center) } }
+		} }
 		.onPaper()
 		.paperBar()
 		.navigationTitle("Workflows")
 		.toolbar {
 			ToolbarItem(placement: .primaryAction) {
-				Button { create() } label: { Label("New Workflow", systemImage: "plus") }
-					.help("Ask the agent for a new workflow")
+				Button { workflows.describe() } label: { Label("New Workflow", systemImage: "plus") }
+					.help("Describe a new workflow")
 					.accessibilityIdentifier("new-workflow")
 			}
 		}
 		.task { await workflows.load() }
-	}
-
-	private func create() {
-		app.draftWorkflow()
-		shell.writing += 1
 	}
 
 	@ViewBuilder private func lists(_ workflows: Workflows) -> some View {
@@ -57,6 +56,118 @@ struct WorkflowsPlace: View {
 				ForEach(runs) { LateRow(workflow: $0.workflow, run: $0.run) }
 			}
 		}
+	}
+}
+
+// Where the person says what a new workflow should do. The agent draws it in a session of its own.
+private struct WorkflowMaker: View {
+	@Environment(AppModel.self) private var app
+	// Over the list it can be put away. Someone without a workflow always has it.
+	let closes: Bool
+	@FocusState private var writing: Bool
+	@State private var choosing = false
+
+	var body: some View {
+		@Bindable var workflows = app.workflows!
+		let projects = app.projects.filter { !$0.archived }, project = projects.first { $0.id == workflows.target }
+		let empty = workflows.idea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+		VStack(alignment: .leading, spacing: 8) {
+			TextField("What should happen, and when?", text: $workflows.idea, prompt: Text("What should happen, and when?").foregroundStyle(Th.ink3), axis: .vertical)
+				.textFieldStyle(.plain).font(.text()).lineLimit(2 ... 10)
+				.focused($writing)
+				.onSubmit { Task { await workflows.make() } }
+				.padding(.trailing, 9)
+				.accessibilityIdentifier("describe-workflow")
+			HStack(spacing: 4) {
+				if !projects.isEmpty {
+					Button { choosing.toggle() } label: {
+						HStack(spacing: 6) {
+							Icon(name: "folder")
+							Text(project?.name ?? "No project").lineLimit(1)
+							Icon(name: "chevron-down", size: 14).foregroundStyle(Th.ink3)
+						}
+					}
+					.buttonStyle(.chip(active: choosing))
+					.accessibilityLabel("Project: \(project?.name ?? "none")")
+					.accessibilityIdentifier("workflow-project")
+					.popover(isPresented: $choosing, attachmentAnchor: .chipStart, arrowEdge: .chipMenu) {
+						ProjectChoices(projects: projects, chosen: project?.id) { workflows.target = $0; choosing = false; write() }.paperMenu()
+					}
+				}
+				Spacer(minLength: 0)
+				if closes {
+					Button { workflows.describing = false } label: { Icon(name: "x") }
+						.buttonStyle(.mark(size: Th.row)).help("Close (Esc)").accessibilityLabel("Close")
+				}
+				Button { Task { await workflows.make() } } label: { Icon(name: "arrow-up", size: 16, weight: 2.4) }
+					.buttonStyle(ActStyle(stop: false))
+					.disabled(empty || workflows.beginning)
+					.help("Send (Return)").accessibilityLabel("Send")
+					.accessibilityIdentifier("make-workflow")
+			}
+			.padding(.leading, -8)
+		}
+		.padding(.top, 14).padding(.trailing, 9).padding(.bottom, 9).padding(.leading, 18)
+		.card(corner: Th.composerCorner, line: writing ? Th.blueMark.opacity(0.55) : Th.fillStrong)
+		.background {
+			RoundedRectangle(cornerRadius: Th.composerCorner, style: .continuous).fill(Th.surface)
+				.shadow(color: .black.opacity(0.07), radius: 14, y: 5).shadow(color: .black.opacity(0.04), radius: 2, y: 1)
+		}
+		.animation(Th.ease(0.2), value: writing)
+		.onKeyPress(.escape) {
+			guard closes else { return .ignored }
+			workflows.describing = false
+			return .handled
+		}
+		.onAppear { if closes { write() } }
+		.onChange(of: workflows.wanted) { write() }
+	}
+
+	// A moment later, when the field is there to take the keyboard.
+	private func write() {
+		DispatchQueue.main.async {
+			writing = true
+			#if os(macOS)
+			// A Mac selects all of a field that gets the keyboard, and the next letter would replace the words.
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+				guard writing, let editor = NSApp.keyWindow?.firstResponder as? NSTextView else { return }
+				editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+			}
+			#endif
+		}
+	}
+}
+
+private struct ProjectChoices: View {
+	let projects: [Project]
+	let chosen: String?
+	let choose: (String?) -> Void
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 0) {
+			MenuLabel(text: "Where it works")
+			// Only a long list scrolls, since that would cut the ring around the row with the keyboard.
+			if projects.count < 8 { rows } else { ScrollView { rows.padding(3) }.frame(height: Th.row * 8.5) }
+		}
+	}
+
+	private var rows: some View {
+		VStack(spacing: 0) {
+			ForEach(projects) { row($0.name, $0.id) }
+			row("No project", nil)
+		}
+	}
+
+	private func row(_ name: String, _ id: String?) -> some View {
+		Button { choose(id) } label: {
+			HStack(spacing: 6) {
+				Text(name).font(.ui(13)).lineLimit(1)
+				Spacer(minLength: 0)
+				ChosenMark().opacity(id == chosen ? 1 : 0)
+			}
+		}
+		.buttonStyle(.menuRow)
+		.accessibilityAddTraits(id == chosen ? .isSelected : [])
 	}
 }
 
