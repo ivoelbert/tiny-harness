@@ -517,8 +517,10 @@ struct WhoMark: View {
 	}
 }
 
-// How a run went, as a small square: an outline until it happens, solid once it did, red when it failed or was
-// stopped, and a dash when it was skipped. A blue dot waits for the person, and a grey outline for a time. A run going now is the agent's changing shape, on every mark's one clock.
+// How a run went: a clock until it happens, a check once it did, a cross in the red square when it failed, the stop sign
+// when it was stopped, two chevrons when it was skipped, and two bars while it waits for a time. A blue dot waits for the
+// person. A run going now is the agent's changing shape, on every mark's one clock. The page draws the same signs
+// (i-run-* in public/index.html).
 struct RunMark: View {
 	let state: String
 
@@ -527,15 +529,32 @@ struct RunMark: View {
 			switch state {
 			case "running": Morph(size: 10)
 			case "waiting": Circle().fill(Th.blueMark).frame(width: 9, height: 9)
-			case "paused": Rectangle().strokeBorder(Th.ink3, lineWidth: 1.5).frame(width: 8, height: 8)
-			case "planned": Rectangle().strokeBorder(Th.ink, lineWidth: 1.5).frame(width: 8, height: 8)
-			case "failed", "stopped": Rectangle().fill(Th.red).frame(width: 8, height: 8)
-			case "skipped": Rectangle().fill(Th.ink3).frame(width: 8, height: 2)
-			default: Rectangle().fill(Th.ink).frame(width: 8, height: 8)
+			case "paused": sign(Th.ink2) { $0.addLines([CGPoint(x: 4, y: 2.2), CGPoint(x: 4, y: 9.8)]); $0.addLines([CGPoint(x: 8, y: 2.2), CGPoint(x: 8, y: 9.8)]) }
+			case "planned":
+				sign(Th.ink3, width: 1.2) {
+					$0.addEllipse(in: CGRect(x: 1.1, y: 1.1, width: 9.8, height: 9.8))
+					$0.addLines([CGPoint(x: 6, y: 3.3), CGPoint(x: 6, y: 6.2), CGPoint(x: 7.9, y: 7.3)])
+				}
+			case "failed":
+				sign(Th.white) { $0.addLines([CGPoint(x: 3.4, y: 3.4), CGPoint(x: 8.6, y: 8.6)]); $0.addLines([CGPoint(x: 8.6, y: 3.4), CGPoint(x: 3.4, y: 8.6)]) }
+					.background(Th.red)
+			case "stopped":
+				Rectangle().strokeBorder(Th.red, lineWidth: 1.5)
+					.overlay { Rectangle().fill(Th.red).frame(width: 4, height: 4) }
+			case "skipped":
+				sign(Th.ink3) {
+					$0.addLines([CGPoint(x: 1.8, y: 2.8), CGPoint(x: 5, y: 6), CGPoint(x: 1.8, y: 9.2)])
+					$0.addLines([CGPoint(x: 6.4, y: 2.8), CGPoint(x: 9.6, y: 6), CGPoint(x: 6.4, y: 9.2)])
+				}
+			default: sign(Th.ink2) { $0.addLines([CGPoint(x: 1.8, y: 6.4), CGPoint(x: 4.7, y: 9.3), CGPoint(x: 10.2, y: 3.2)]) }
 			}
 		}
-		.frame(width: 10, height: 10)
+		.frame(width: 12, height: 12)
 		.accessibilityHidden(true)
+	}
+
+	private func sign(_ color: Color, width: CGFloat = 1.5, _ draw: (inout Path) -> Void) -> some View {
+		Path(draw).stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .square)).frame(width: 12, height: 12)
 	}
 }
 

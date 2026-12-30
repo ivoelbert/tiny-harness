@@ -126,6 +126,11 @@ final class Schedules {
 		var at: Double
 		var states: [String] = []
 		var state: String { Schedules.states.first { states.contains($0) } ?? "done" }
+		// One failure among three runs reads "1 of 3", because "×3" beside a red cross would say that all of them failed.
+		var count: String {
+			let same = states.count { $0 == state }
+			return states.count < 2 ? "" : same < states.count ? "\(same) of \(states.count)" : "×\(states.count)"
+		}
 	}
 	// A workflow's run can wait for the person, or be paused until a time.
 	nonisolated static let states = ["waiting", "running", "paused", "failed", "stopped", "planned", "done", "skipped"]

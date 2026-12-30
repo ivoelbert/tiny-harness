@@ -35,6 +35,9 @@ export function icon(name, className = "") {
 	return svg;
 }
 
+// How a run went: a sign for each state, the agent's changing shape while it goes, and a blue dot when it waits for the person.
+export const runMark = (state) => (state === "running" ? el("span", "morph small") : state === "waiting" ? el("span", "dot") : icon(`run-${state}`, `run-mark ${state}`));
+
 // A rebuilt session row joins the same document clock as the title and status, even mid-cycle.
 document.addEventListener("animationstart", (event) => {
 	if (!/^(morph|tip)/.test(event.animationName)) return;

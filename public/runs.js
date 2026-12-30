@@ -2,7 +2,7 @@
 // a question has its answers, and a run that stopped has a way to go on.
 import { api } from "./api.js";
 import { state } from "./state.js";
-import { el, icon, toast } from "./ui.js";
+import { el, icon, runMark, toast } from "./ui.js";
 import { whoMark } from "./map.js";
 import { whenText } from "./schedules.js";
 
@@ -27,7 +27,7 @@ export function laneRows({ lanes }, openThread) {
 		row.type = "button";
 		// The first line says enough here.
 		const said = (text ?? "").split("\n").find((line) => line.trim())?.replace(/[*_`#]+/g, "").trim();
-		row.append(ok ? whoMark("agent") : el("span", "run-mark failed"), el("strong", "cut", name), el("span", "cut", said || (ok ? "Done" : "Didn’t finish")), icon("chevron-right", "icon-sm"));
+		row.append(ok ? whoMark("agent") : runMark("failed"), el("strong", "cut", name), el("span", "cut", said || (ok ? "Done" : "Didn’t finish")), icon("chevron-right", "icon-sm"));
 		row.addEventListener("click", () => openThread(thread));
 		rows.append(row);
 	}
