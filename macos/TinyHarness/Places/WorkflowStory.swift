@@ -74,6 +74,9 @@ private struct StoryStage: View {
 	@State private var composed = false
 	@State private var playing: Task<Void, Never>?
 
+	// Only for the marks and the buttons. The light changes lines as the phase changes, and would spring back along the
+	// new one before it sets off.
+	private var bounce: Animation? { still ? nil : Th.spring(0.4) }
 	private var panel: Color { scheme == .dark ? Th.surface : Th.side }
 	private var rest: Color { Th.ink.mix(with: panel, by: 0.82) }
 	private var height: CGFloat { wide ? 336 : 482 }
@@ -130,7 +133,6 @@ private struct StoryStage: View {
 
 				HStack(spacing: 8) {
 					Text(says).font(.ui(13.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
-						.animation(nil, value: phase)
 						.accessibilityAddTraits(.updatesFrequently)
 					if !wide { Spacer(minLength: 0) }
 					if phase == .end { Button("Play again") { play(again: true) }.buttonStyle(.chip).fixedSize().accessibilityIdentifier("story-again") }
@@ -143,7 +145,6 @@ private struct StoryStage: View {
 		.frame(height: height)
 		.background(panel)
 		.clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-		.animation(still ? nil : Th.spring(0.4), value: phase)
 		.accessibilityElement(children: .contain)
 		.accessibilityLabel("An example of a workflow")
 		.geometryGroup()
@@ -180,7 +181,7 @@ private struct StoryStage: View {
 
 	private func stop(_ at: CGPoint, _ who: String, _ text: String, from: CGSize, _ delay: Double, @ViewBuilder mark: () -> some View) -> some View {
 		ZStack(alignment: .topLeading) {
-			mark().position(at).accessibilityHidden(true)
+			mark().animation(bounce, value: phase).position(at).accessibilityHidden(true)
 			VStack(alignment: wide ? .center : .leading, spacing: 1) {
 				Text(who).font(.ui(12)).foregroundStyle(Th.ink3)
 				Text(text).font(.ui(14.5, .semibold)).multilineTextAlignment(wide ? .center : .leading).fixedSize(horizontal: false, vertical: true)
@@ -205,6 +206,7 @@ private struct StoryStage: View {
 		Button(text) { answer(line) }
 			.buttonStyle(WayStyle(panel: panel, rest: rest, taken: taken.contains(line)))
 			.disabled(phase != .ask)
+			.animation(bounce, value: phase)
 			.animation(still ? nil : Th.ease(0.5).delay(0.35)) { $0.opacity(composed ? 1 : 0) }
 			.accessibilityIdentifier(line == .on ? "story-yes" : "story-no")
 	}
