@@ -12,7 +12,7 @@ struct WorkflowsPlace: View {
 		ScrollView {
 			VStack(alignment: .leading, spacing: 0) {
 				if let all = workflows.all {
-					if all.isEmpty { examples } else { lists(workflows) }
+					if all.isEmpty { WorkflowStory { create() } } else { lists(workflows) }
 				} else if let failed = workflows.failed {
 					Problem(text: failed).padding(.bottom, 12)
 					Button("Try again") { Task { await workflows.load() } }.buttonStyle(.paper(.plain))
@@ -27,7 +27,7 @@ struct WorkflowsPlace: View {
 		.navigationTitle("Workflows")
 		.toolbar {
 			ToolbarItem(placement: .primaryAction) {
-				Button { write("Make a workflow: ") } label: { Label("New Workflow", systemImage: "plus") }
+				Button { create() } label: { Label("New Workflow", systemImage: "plus") }
 					.help("Ask the agent for a new workflow")
 					.accessibilityIdentifier("new-workflow")
 			}
@@ -35,26 +35,9 @@ struct WorkflowsPlace: View {
 		.task { await workflows.load() }
 	}
 
-	private func write(_ text: String) {
-		app.draftWorkflow(text)
+	private func create() {
+		app.draftWorkflow()
 		shell.writing += 1
-	}
-
-	private var examples: some View {
-		VStack(alignment: .leading, spacing: 8) {
-			Text("Work that always goes the same way. Say what should happen and when, and the agent draws it for you to approve. For example:")
-				.font(.ui(13)).lineSpacing(3).foregroundStyle(Th.ink2)
-				.frame(maxWidth: 520, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-				.padding(.bottom, 10)
-			ForEach(Workflows.examples, id: \.self) { text in
-				Button { write(text) } label: {
-					Text(text).font(.ui(14)).lineSpacing(3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-						.frame(maxWidth: .infinity, alignment: .leading)
-						.padding(.horizontal, 16).padding(.vertical, 13)
-				}
-				.buttonStyle(StepStyle())
-			}
-		}
 	}
 
 	@ViewBuilder private func lists(_ workflows: Workflows) -> some View {

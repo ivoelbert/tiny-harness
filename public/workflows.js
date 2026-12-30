@@ -7,6 +7,7 @@ import { $, el, icon, toast, anchorPopover } from "./ui.js";
 import { asksAt, detailsButton, drawMap, lightMap, whoMark } from "./map.js";
 import { clock, confirmDelete, dayKey, dayText, infoOf, personMark, proposalCard, putSchedule, scheduleHooks, setOn, setShared, statusOf, whenText, workflowsKnown } from "./schedules.js";
 import { openPlan } from "./plans.js";
+import { workflowStory } from "./story.js";
 
 // What the rest of the page does for workflows; app.js sets it.
 export const workflowHooks = { list: () => {}, open: () => {}, title: () => {}, openSession: () => {}, fresh: () => {}, ask: async () => {} };
@@ -145,12 +146,6 @@ function lateRow({ workflow, run }) {
 
 // ---- The tab ----
 
-const EXAMPLES = [
-	"When someone opens an issue, work out what it is. Fix it if it’s a bug, keep it if it’s an idea, and close it if we already have it.",
-	"Every Tuesday at 16:00, write a short changelog of the week, ask me if it’s good, then post it in Slack.",
-	"When a release fails on main, find out why and open a pull request with the fix.",
-];
-
 let drawn = "";
 export function openWorkflows() {
 	drawn = "";
@@ -165,8 +160,10 @@ function renderList() {
 	if (next === drawn) return;
 	drawn = next;
 	const list = $("workflow-list");
+	// Someone who has none sees what one is.
+	$("workflows").classList.toggle("none", workflows?.length === 0);
+	if (workflows?.length === 0) return list.replaceChildren(workflowStory(create));
 	if (!workflows) return list.replaceChildren(el("p", "sessions-empty pending", "Loading workflows…"));
-	if (!workflows.length) return list.replaceChildren(...welcome());
 	const wait = needs(), ready = workflows.filter(({ settings }) => settings);
 	const lately = workflows.flatMap((workflow) => workflow.runs.filter((run) => run.state !== "skipped").map((run) => ({ workflow, run }))).sort((a, b) => b.run.at - a.run.at).slice(0, 12);
 	const days = new Map();
@@ -184,17 +181,8 @@ function renderList() {
 	);
 }
 
-function welcome() {
-	const box = el("div", "examples");
-	for (const text of EXAMPLES) {
-		const button = el("button", "", text);
-		button.type = "button";
-		button.addEventListener("click", () => workflowHooks.fresh(text));
-		box.append(button);
-	}
-	return [el("p", "sheet-lede", "Work that always goes the same way. Say what should happen and when, and the agent draws it for you to approve. For example:"), box];
-}
-$("new-workflow").addEventListener("click", () => workflowHooks.fresh("Make a workflow: "));
+const create = () => workflowHooks.fresh("Make a workflow: ");
+$("new-workflow").addEventListener("click", create);
 
 // ---- One workflow ----
 

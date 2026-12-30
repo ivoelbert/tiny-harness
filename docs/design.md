@@ -105,6 +105,7 @@ A workflow is drawn as a map, for someone who wasn't there when it was written. 
 - **A run lights its way**: ink where it passed, faded where it didn't, with an edge in blue where it waits for the person and in red where it failed. A run from before the steps changed is not drawn on the new ones.
 - **A run itself is one line**, whatever its map looks like: a head for each step and what came of it below. Between steps there is no time, count or Fork.
 - **Needs you comes first** in the list: a question, a proposal, or a last run that failed and nobody opened yet. The sidebar counts the same.
+- **Someone without a workflow sees one that plays** (`story.js`, `WorkflowStory`), and no list of suggestions. It starts by itself, the agent's shape changes while it works, and then it waits: the ways on its track are the buttons, so the person finds out what a workflow is by answering one. It says it is only an example. It plays once and rests, and with motion reduced it goes from stop to stop without moving.
 - **Start workflow is the card's red action**, like Start schedule. New and different steps carry a small label when a change is proposed.
 
 ## Artifacts
@@ -181,7 +182,7 @@ Every session is listed in its project, in the order they started, whoever start
 
 ## Motion
 
-Motion explains a change and stops. Use the curves in the tokens (`--ease`, `--ease-out`, `--spring`). Only new things animate: the person's message slides in from the right, new output rises, the welcome composes once. History drawn while a session loads appears whole, without entrances. The morphing shape and the blinking cursor are the only motion that loops, and only while a turn runs. Everything respects `prefers-reduced-motion`.
+Motion explains a change and stops. Use the curves in the tokens (`--ease`, `--ease-out`, `--spring`). Only new things animate: the person's message slides in from the right, new output rises, the welcome composes once. History drawn while a session loads appears whole, without entrances. The morphing shape and the blinking cursor are the only motion that loops, and only while a turn runs. The example workflow plays once, and again when the person asks. Everything respects `prefers-reduced-motion`.
 
 ## The rest of the polish
 
@@ -195,7 +196,7 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
   - `transcript.js` draws a session's events, with `markdown.js` for replies, `message.js` for what people sent, and `code.js` for the colors in code.
   - `mentions.js` decides who a message goes to, and `macos/Core/Mentions.swift` is its twin. Change them together.
   - `schedules.js` draws the calendar, a schedule and its runs, and the card of a proposed schedule.
-  - `workflows.js` draws the list of workflows and one workflow's page, `map.js` the map, and `runs.js` the steps and questions in a run's conversation.
+  - `workflows.js` draws the list of workflows and one workflow’s page, `story.js` the example someone without one sees, `map.js` the map, and `runs.js` the steps and questions in a run's conversation.
   - `connections.js` holds MCP servers, and those a project uses.
   - `emblem.js` draws a project's emblem, and `macos/Core/Emblem.swift` is its twin.
   - `icon.js` makes and draws the icon someone uploads, and `macos/Core/ProjectIcon.swift` is its twin.

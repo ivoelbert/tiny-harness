@@ -120,6 +120,8 @@ code, pre, kbd { font-family: var(--mono); }
 	display: inline-block; width: 14px; height: 14px; flex: none; color: var(--yellow); background: currentColor;
 	clip-path: var(--triangle);
 	animation: morph 2.4s var(--ease) infinite;
+}
+.morph, .story-stage {
 	--triangle: polygon(50% 6.7%, 60.6% 25%, 66.7% 35.5%, 71.1% 43.3%, 75% 50%, 78.9% 56.7%, 83.3% 64.4%, 89.4% 75%, 100% 93.3%, 78.9% 93.3%, 66.7% 93.3%, 57.7% 93.3%, 50% 93.3%, 42.3% 93.3%, 33.3% 93.3%, 21.1% 93.3%, 0% 93.3%, 10.6% 75%, 16.7% 64.4%, 21.1% 56.7%, 25% 50%, 28.9% 43.3%, 33.3% 35.5%, 39.4% 25%);
 	--square: polygon(50% 0%, 63.4% -0%, 78.9% 0%, 100% 0%, 100% 21.1%, 100% 36.6%, 100% 50%, 100% 63.4%, 100% 78.9%, 100% 100%, 78.9% 100%, 63.4% 100%, 50% 100%, 36.6% 100%, 21.1% 100%, 0% 100%, 0% 78.9%, -0% 63.4%, 0% 50%, 0% 36.6%, 0% 21.1%, 0% 0%, 21.1% 0%, 36.6% 0%);
 	--circle: polygon(50% 0%, 62.9% 1.7%, 75% 6.7%, 85.4% 14.6%, 93.3% 25%, 98.3% 37.1%, 100% 50%, 98.3% 62.9%, 93.3% 75%, 85.4% 85.4%, 75% 93.3%, 62.9% 98.3%, 50% 100%, 37.1% 98.3%, 25% 93.3%, 14.6% 85.4%, 6.7% 75%, 1.7% 62.9%, 0% 50%, 1.7% 37.1%, 6.7% 25%, 14.6% 14.6%, 25% 6.7%, 37.1% 1.7%);
@@ -1493,9 +1495,61 @@ select {
 .late-text > span { flex: 0 1 auto; font-weight: 500; }
 .late-text small { flex: 1 1 0; font-size: 13px; color: var(--ink-2); }
 .late-flow { flex: none; max-width: 180px; font-size: 12px; color: var(--ink-3); }
-.examples { display: grid; gap: 8px; margin-top: 18px; }
-.examples button { padding: 13px 16px; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line); font-size: 14px; line-height: 20px; text-align: left; transition: background-color 0.12s; }
-.examples button:hover { background: var(--fill); }
+
+/* Someone without a workflow sees one that plays (story.js). The light goes along the track, and the ways it can go
+   are the buttons. */
+#workflows.none .library-head { display: none; }
+.story-head { display: flex; align-items: flex-end; gap: 24px; margin: 12px 0 26px; }
+.story-head > div { flex: 1; min-width: 0; }
+.story-head h2 { margin: 0 0 12px; font: 700 46px/1 var(--display); letter-spacing: -0.04em; text-wrap: balance; }
+.story-head p { max-width: 54ch; margin: 0; font-size: 15px; line-height: 22px; color: var(--ink-2); text-wrap: pretty; }
+.story-head .btn { flex: none; }
+.story-stage { --panel: light-dark(var(--side), var(--surface)); position: relative; overflow: hidden; border-radius: 20px; background: var(--panel); }
+.story-stage > svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: color-mix(in srgb, var(--ink) 18%, var(--panel)); stroke-width: 4; }
+.story-stage .lit { stroke: var(--ink); }
+.story-light { position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 4px var(--panel); }
+.story-stop { position: absolute; width: 0; height: 0; }
+.story-stop .story-mark { position: absolute; display: grid; place-items: center; translate: -50% -50%; transition: scale 0.4s var(--spring), background-color 0.3s, color 0.3s, box-shadow 0.3s; }
+.story-stop.start .story-mark, .story-stop.end .story-mark { width: 84px; height: 84px; border-radius: 20px; background: var(--ink); color: var(--bg); }
+.story-stop.end .story-mark { background: var(--bg); color: var(--ink); box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ink) 18%, var(--panel)); }
+.story-stop .icon { width: 36px; height: 36px; stroke-width: 1.6; }
+.story-stop.agent .story-mark { width: 108px; height: 108px; background: currentColor; color: var(--yellow); clip-path: var(--triangle); }
+.story-stop.you .story-mark { width: 96px; height: 96px; border-radius: 50%; background: var(--blue-mark); }
+[data-phase="start"] .start .story-mark, [data-phase="ask"] .you .story-mark, [data-phase="end"] .end .story-mark { scale: 1.08; }
+[data-phase="agent"] .agent .story-mark { animation: morph 2.4s var(--ease) infinite; }
+[data-phase="end"] .end .story-mark { background: var(--ink); color: var(--bg); box-shadow: none; }
+.story-text { position: absolute; top: 72px; display: grid; gap: 1px; width: 190px; translate: -50% 0; text-align: center; }
+.story-text small { font-size: 12px; color: var(--ink-3); }
+.story-text b { font-size: 14.5px; line-height: 19px; font-weight: 600; text-wrap: balance; }
+.story-way { position: absolute; translate: -50% -50%; height: 32px; padding: 0 14px; border-radius: 16px; background: var(--panel); box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ink) 18%, var(--panel)); color: var(--ink-3); font-size: 13px; font-weight: 600; white-space: nowrap; transition: background-color 0.2s, color 0.2s, box-shadow 0.2s, scale 0.4s var(--spring); }
+.story-way:not(:disabled) { background: var(--bg); box-shadow: inset 0 0 0 2px var(--blue-mark), var(--shadow-composer); color: var(--ink); scale: 1.06; }
+.story-way:not(:disabled):hover { background: var(--fill); }
+.story-way:not(:disabled):active { background: var(--fill-strong); }
+.story-way.taken:disabled { background: var(--ink); box-shadow: none; color: var(--bg); }
+.story-foot { position: absolute; inset: auto 20px 14px; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; font-size: 13.5px; color: var(--ink-2); }
+.story-foot p { margin: 0; }
+.story-foot .chip { flex: none; color: var(--ink); }
+.story-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; margin-top: 30px; }
+.story-fact { display: grid; align-content: start; grid-template-columns: 16px minmax(0, 1fr); align-items: center; gap: 4px 10px; font-size: 13.5px; line-height: 20px; }
+.story-fact .story-mark { width: 13px; height: 13px; background: var(--ink); }
+.story-fact.agent .story-mark { width: 15px; background: var(--yellow); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.story-fact.you .story-mark { border-radius: 50%; background: var(--blue-mark); }
+.story-fact strong { font-size: 14px; font-weight: 600; }
+.story-fact p { grid-column: 2; margin: 0; color: var(--ink-2); text-wrap: pretty; }
+/* Down instead of across. */
+.story-stage.tall :is(.start, .end) .story-mark { width: 52px; height: 52px; border-radius: 14px; }
+.story-stage.tall .icon { width: 24px; height: 24px; }
+.story-stage.tall .agent .story-mark { width: 62px; height: 62px; }
+.story-stage.tall .you .story-mark { width: 58px; height: 58px; }
+.story-stage.tall .story-text { left: 52px; top: 0; width: max-content; max-width: 220px; translate: 0 -50%; text-align: left; }
+.story-stage.tall .story-way { left: 24px; top: 293px; height: 40px; border-radius: 20px; translate: 0 0; }
+.story-stage.tall .story-way:nth-of-type(1) { left: 118px; }
+.story-stage.tall .story-foot { justify-content: space-between; min-height: 44px; }
+.story.intro .story-stop { animation: compose 0.7s var(--ease-out) both; --from: translateX(-24px); }
+.story.intro .story-stop.agent { --from: translateY(-24px); animation-delay: 0.07s; }
+.story.intro .story-stop.you { --from: translateY(24px); animation-delay: 0.14s; }
+.story.intro .story-stop.end { --from: translateX(24px); animation-delay: 0.21s; }
+.story.intro > .story-stage > :is(svg, .story-light, .story-way, .story-foot) { animation: fade 0.5s 0.35s var(--ease) both; }
 
 /* One workflow: its map, the runs beside it, and a line to change it with. */
 #workflow-page { display: grid; grid-template: "head head" auto "map runs" 1fr / minmax(0, 1fr) 272px; column-gap: 40px; max-width: 1200px; margin: 0 auto; padding: 22px 28px 56px; }
@@ -1564,6 +1618,9 @@ select {
 	.need { flex-wrap: wrap; }
 	.need > div { flex-basis: 70%; }
 	.need .btn { margin-left: 23px; }
+	.story-head { display: grid; gap: 18px; justify-items: start; margin-top: 4px; }
+	.story-head h2 { font-size: 34px; }
+	.story-facts { grid-template-columns: minmax(0, 1fr); gap: 20px; }
 }
 
 /* ---- Artifacts ---- */
@@ -1748,5 +1805,5 @@ select {
 
 @media (prefers-reduced-motion: reduce) {
 	*, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
-	.morph, .session[aria-current] .morph, .tip { animation: none; }
+	.morph, .session[aria-current] .morph, .tip, .story-stop.agent .story-mark { animation: none !important; }
 }
