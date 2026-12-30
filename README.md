@@ -40,6 +40,8 @@ The fork starts its own project machine when you send a message. Unread messages
 
 New sessions default to **2 vCPUs and 8 GiB of memory** (Standard 3). Choose a different **Machine size** in project settings for new sessions and their threads. Larger machines cost more.
 
+**Tell agents what they should know about a project in its Instructions**, in project settings on the web, Mac and iPhone. Use them for what doesn’t belong in the repository, such as who to ask, which environment to test against or how you like pull requests. Every new session, scheduled run, workflow and Slack thread in the project gets them, with Claude, Codex and Gemini alike. They rank with the repository’s `AGENTS.md`, and your messages win over both. A change applies to new sessions, and a session’s settings show the ones it started with. Everyone in the project can read them, so keep credentials in **Secrets**.
+
 **To install a tool in every new session, ask the agent**, for example “This project needs Bun”. [How project tools work](#project-tools).
 
 Ask Claude, Codex or Gemini to build an app in Xcode or open it in Simulator. If the deployment owner has configured cloud Macs, the agent can ask for project access in the conversation. Choose **Enable and continue** on the Mac access card, or turn on **Allow a cloud Mac** in project settings ahead of time. A **Mac** button appears when the agent starts the Mac. Open its desktop from the web, Mac or iPhone. **Stop Mac** deletes it immediately. Closing the desktop leaves it available for five idle minutes. [Setup and limits](docs/mac.md).
@@ -65,7 +67,7 @@ Until they answer, the invitation stays in **People**, where you can copy its li
 | Start sessions and schedules, share them, and use the project’s secrets and Slack channels | Yes | Yes |
 | Connect their own plan, GitHub, Slack and services, and choose their own default model | Yes | Yes |
 | Share a temporary secret with one of their own sessions | Yes | Yes |
-| Change the project’s name, repository, branch, connections, machine size and cloud Mac access | No | Yes |
+| Change the project’s name, instructions, repository, branch, connections, machine size and cloud Mac access | No | Yes |
 | Add and remove project tools | No | Yes |
 | Add, replace or delete project secrets, and choose Slack channels | No | Yes |
 | Invite and remove people, and change roles | No | Yes |

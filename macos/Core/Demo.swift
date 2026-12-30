@@ -1212,6 +1212,7 @@ actor Demo: Transport {
 			"defaultModel": body["defaultModel"] ?? index.flatMap { projects[$0]["defaultModel"] } ?? NSNull(),
 		]
 		saved["mac"] = body["mac"]
+		saved["instructions"] = body["instructions"] ?? index.flatMap { projects[$0]["instructions"] }
 		saved["emblem"] = body["emblem"] ?? index.flatMap { projects[$0]["emblem"] }
 		for key in ["owner", "members", "invites", "suggested", "tools"] { saved[key] = index.flatMap { projects[$0][key] } }
 		saved["icon"] = index.flatMap { projects[$0]["icon"] }

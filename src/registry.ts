@@ -458,11 +458,11 @@ export class Registry extends DurableObject<Env> {
 		if (this.ctx.storage.kv.get("erased")) return [];
 		return this.sql.exec<{ settings: string }>("SELECT settings FROM projects ORDER BY rowid").toArray().map((row) => {
 			// Only projects that already opted into GitHub keep authenticated checkout on upgrade.
-			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, mac, emblem, icon, tools, suggested, members, owner } = JSON.parse(row.settings);
+			const { id, name, repo, branch, archived, connections, accountCheckout = connections?.includes("github") ?? false, defaultModel, machine, mac, instructions, emblem, icon, tools, suggested, members, owner } = JSON.parse(row.settings);
 			const offered = (suggested as Suggestion[] | undefined)?.filter(declarable);
 			// Everyone in a project could configure it before there were roles, so members from then are admins.
 			const people = (members as (Omit<Member, "role"> & { role?: Role })[] | undefined)?.map(member => ({ ...member, role: member.role ?? "admin" }));
-			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, mac, ...(emblem && { emblem }), ...(icon && { icon }), ...(tools?.length && { tools }), ...(offered?.length && { suggested: offered }), ...(people?.length && { members: people }), ...(owner && { owner }) };
+			return { id, name, repo, branch, archived, accountCheckout, defaultModel, machine, mac, ...(instructions && { instructions }), ...(emblem && { emblem }), ...(icon && { icon }), ...(tools?.length && { tools }), ...(offered?.length && { suggested: offered }), ...(people?.length && { members: people }), ...(owner && { owner }) };
 		});
 	}
 
@@ -482,7 +482,7 @@ export class Registry extends DurableObject<Env> {
 		if (previous && (previous.repo !== settings.repo || previous.accountCheckout !== settings.accountCheckout)) {
 			this.ctx.storage.kv.put("builder:" + builderKey(previous), true);
 		}
-		const project = { defaultModel: previous?.defaultModel, machine: previous?.machine, mac: previous?.mac, emblem: previous?.emblem, icon: previous?.icon, suggested: previous?.suggested, ...settings,
+		const project = { defaultModel: previous?.defaultModel, machine: previous?.machine, mac: previous?.mac, instructions: previous?.instructions, emblem: previous?.emblem, icon: previous?.icon, suggested: previous?.suggested, ...settings,
 			members: previous?.members, tools: previous?.tools, vault: id ? this.projectVault(id) : undefined, id: id ?? crypto.randomUUID() };
 		if (image) {
 			project.icon = crypto.randomUUID().slice(0, 8);

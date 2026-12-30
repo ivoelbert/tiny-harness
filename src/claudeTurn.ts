@@ -1,4 +1,4 @@
-import { originPrompt, SYSTEM_PROMPT } from "./prompt.ts";
+import { originPrompt, projectPrompt, SYSTEM_PROMPT } from "./prompt.ts";
 import { CLAUDE_TITLE_MODEL, claudeModel, type Preferences } from "./providers.ts";
 import { TITLE_PROMPT } from "./title.ts";
 
@@ -145,11 +145,11 @@ export function claudeInput(text: string, images?: string[], uuid?: string) {
 	return JSON.stringify({ type: "user", uuid, message: { role: "user", content: images ? blocks : text } }) + "\n";
 }
 
-export type ClaudeContext = { cpu: number; memory: number; instructions?: string; previous?: string };
+export type ClaudeContext = { cpu: number; memory: number; previous?: string };
 
-export function claudeCommand(session: string | undefined, dir: string, { model, effort }: Preferences, shell: string, machine: ClaudeContext, origin?: "schedule" | "thread") {
+export function claudeCommand(session: string | undefined, dir: string, { model, effort }: Preferences, shell: string, machine: ClaudeContext, origin?: "schedule" | "thread", instructions?: string) {
 	const capacity = `\nThe remote workspace has ${machine.cpu} vCPU and ${machine.memory} GiB RAM. Limit test workers and parallel builds to fit, even if the host reports more cores.\n`;
-	const prompt = SYSTEM_PROMPT + capacity + originPrompt(origin) + "\nUse mcp__tiny__bash for Bash. Each call starts in the remote /workspace and has 110 seconds.";
+	const prompt = SYSTEM_PROMPT + capacity + originPrompt(origin) + "\nUse mcp__tiny__bash for Bash. Each call starts in the remote /workspace and has 110 seconds.\n" + projectPrompt(instructions);
 	return [
 		"node", "--input-type=module", "-e", CLAUDE_TURN, `${dir}/input`,
 		"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -157,7 +157,7 @@ export function claudeCommand(session: string | undefined, dir: string, { model,
 		"--allowedTools", "mcp__tiny__bash",
 		// Claude Code drops an HTTP tool call after 60 seconds by default. Let the 110-second shell limit end it instead.
 		"--mcp-config", JSON.stringify({ mcpServers: { tiny: { type: "http", url: shell, timeout: 130_000 } } }),
-		"--system-prompt", machine.instructions ? `${prompt}\n# Project instructions\n\n${machine.instructions}` : prompt,
+		"--system-prompt", prompt,
 		"--model", claudeModel(model), "--effort", effort, ...(session ? ["--resume", session] : []),
 	];
 }

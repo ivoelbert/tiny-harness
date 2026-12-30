@@ -109,6 +109,12 @@ Another session's agent started this session to work on one part of a larger tas
 - A thread cannot start threads. Do the work here.
 `;
 
+// What the project's admins wrote for every session in it. It is part of the system prompt, so it outlasts a long
+// conversation's compaction.
+export function projectPrompt(instructions?: string) {
+	return instructions ? `\n# Project instructions\n\nThe people who run this project wrote these for every session in it. Follow them as you follow the repository's AGENTS.md. The user's messages win over them.\n\n${instructions}\n` : "";
+}
+
 export function originPrompt(origin?: "schedule" | "thread") {
 	return origin === "schedule" ? SCHEDULED_RUN : origin === "thread" ? THREAD : "";
 }

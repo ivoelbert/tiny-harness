@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { connectionRegistry, parseProject, parseSession, startingPoint, validBranch } from "../src/projects.ts";
 
 test("a project needs only a name and grants no connections by default", () => {
-	assert.deepEqual(parseProject({ name: "  rueda ", model: "opus", instructions: "old", favorite: true, connections: ["github"] }), {
+	assert.deepEqual(parseProject({ name: "  rueda ", model: "opus", favorite: true, connections: ["github"] }), {
 		name: "rueda", repo: "", branch: "main", accountCheckout: false, archived: false,
 	});
 	for (const bad of [null, {}, { name: " " }, { name: "NO PROJECT" }, { name: "a".repeat(65) }, { name: "g3", accountCheckout: "false" }]) {

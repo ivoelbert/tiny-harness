@@ -11,10 +11,11 @@ export const MACHINES = {
 	"standard-4": { cpu: 4, memory: 12 },
 };
 export type Project = { id: string; name: string; archived: boolean; repo: string; branch: string; accountCheckout: boolean; defaultModel?: Preferences["model"] | null; machine?: keyof typeof MACHINES; mac?: boolean;
-	emblem?: string; icon?: string; tools?: Tool[]; suggested?: Suggestion[]; members?: Member[]; owner?: Person & { email?: string } };
+	instructions?: string; emblem?: string; icon?: string; tools?: Tool[]; suggested?: Suggestion[]; members?: Member[]; owner?: Person & { email?: string } };
 // What a client saves. `image` is a new icon as base64, or null to go back to the emblem. `icon` only names the version
 // that is stored, so lists stay small and the picture can be cached for good.
 export type ProjectSettings = Omit<Project, "id"> & { image?: string | null };
+export const MAX_INSTRUCTIONS = 8000;
 export const ICON_SIDE = 256;
 const MAX_ICON = 300_000;
 // The clients draw every icon to one size (public/icon.js). A PNG says its size up front, so nobody's device has to
@@ -69,7 +70,7 @@ export function parseSuggestions(input: unknown): Suggestion[] | undefined {
 }
 
 export function parseProject(input: unknown, plans: Plans = PUBLIC_PLANS): ProjectSettings | { error: string } {
-	const { name, repo = "", branch = "main", archived = false, accountCheckout = false, defaultModel, machine, mac, emblem, image, suggested } = (input ?? {}) as Partial<ProjectSettings>;
+	const { name, repo = "", branch = "main", archived = false, accountCheckout = false, defaultModel, machine, mac, instructions, emblem, image, suggested } = (input ?? {}) as Partial<ProjectSettings>;
 	const title = typeof name === "string" ? name.trim() : "";
 	if (!title || title.length > 64 || /\p{Cc}/u.test(title) || title.toLowerCase() === "no project") return { error: "Choose a project name of 1 to 64 characters other than “No project”." };
 	if (typeof repo !== "string" || (repo && (!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[\w.-]{1,100}$/.test(repo) || /\/\.{1,2}$/.test(repo)))) return { error: "Use a GitHub repository like owner/repo." };
@@ -77,12 +78,14 @@ export function parseProject(input: unknown, plans: Plans = PUBLIC_PLANS): Proje
 	if (typeof archived !== "boolean" || typeof accountCheckout !== "boolean" || (mac !== undefined && typeof mac !== "boolean")) return { error: "Check the project settings and try again." };
 	if (defaultModel != null && !planFor(defaultModel, plans)) return { error: "Choose an available default model." };
 	if (machine !== undefined && (typeof machine !== "string" || !Object.hasOwn(MACHINES, machine))) return { error: "Choose a machine size." };
+	const guide = typeof instructions === "string" ? instructions.replace(/\r\n?/g, "\n").trim() : undefined;
+	if (instructions !== undefined && (guide === undefined || guide.length > MAX_INSTRUCTIONS || guide.includes("\0"))) return { error: `Use up to ${MAX_INSTRUCTIONS.toLocaleString("en")} characters for the instructions.` };
 	// Four shapes, each one of ten (public/emblem.js). Without one, the clients draw the emblem the id gives.
 	if (emblem !== undefined && (typeof emblem !== "string" || !/^[0-9]{4}$/.test(emblem))) return { error: "Choose one of the emblems." };
 	if (image != null && !validIcon(image)) return { error: "Couldn’t read that icon. Try another image." };
 	const connections = suggested === undefined ? undefined : parseSuggestions(suggested);
 	if (suggested !== undefined && !connections) return { error: "Choose connections with an HTTPS address that contains no sign-in, query or fragment, and a name no built-in service has." };
-	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout, ...(defaultModel !== undefined && { defaultModel }), ...(machine && { machine }), ...(mac !== undefined && { mac }), ...(emblem && { emblem }), ...(image !== undefined && { image }), ...(connections && { suggested: connections }) };
+	return { name: title, repo, branch, archived, accountCheckout: !!repo && accountCheckout, ...(defaultModel !== undefined && { defaultModel }), ...(machine && { machine }), ...(mac !== undefined && { mac }), ...(guide !== undefined && { instructions: guide }), ...(emblem && { emblem }), ...(image !== undefined && { image }), ...(connections && { suggested: connections }) };
 }
 
 export function parseSession(input: unknown, plans: Plans = PUBLIC_PLANS): NewSession | undefined {
@@ -113,6 +116,7 @@ export function startingPoint(project: Project, options: NewSession): Setup {
 		branch: options.branch ?? project.branch,
 		accountCheckout: project.accountCheckout,
 		...(project.machine && { machine: project.machine }),
+		...(project.instructions && { instructions: project.instructions }),
 		connections: [...new Set(options.connections)],
 	};
 }

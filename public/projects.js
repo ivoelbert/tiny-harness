@@ -271,6 +271,7 @@ const form = $("project-form");
 const fields = form.elements;
 const defaultMachine = fields.machine.value;
 const projectSettings = () => ({
+	instructions: fields.instructions.value,
 	defaultModel: fields.defaultModel.value || null,
 	machine: fields.machine.value,
 	mac: state.me.mac ? fields.mac.ariaChecked === "true" : undefined,
@@ -355,6 +356,7 @@ function edit(project, name = project?.name ?? "", settings = project) {
 	refreshProjectModels(settings?.defaultModel ?? "");
 	$("project-uses").hidden = !project;
 	showServices();
+	fields.instructions.value = settings?.instructions ?? "";
 	fields.machine.value = settings?.machine ?? defaultMachine;
 	fields.mac.ariaChecked = String(!!settings?.mac);
 	$("project-tools").hidden = !project;
@@ -413,7 +415,7 @@ async function saveProject(project, data) {
 		if (!state.me.mac) delete data.mac;
 		const saved = await api(project ? "PUT" : "POST", project ? `/projects/${project.id}` : "/projects", data);
 		const modelChanged = project?.defaultModel !== saved.defaultModel;
-		if (project) Object.assign(project, { defaultModel: undefined, machine: undefined, mac: undefined, emblem: undefined, icon: undefined, tools: undefined, suggested: undefined }, saved);
+		if (project) Object.assign(project, { defaultModel: undefined, machine: undefined, mac: undefined, instructions: undefined, emblem: undefined, icon: undefined, tools: undefined, suggested: undefined }, saved);
 		else state.projects.push(saved);
 		projectHooks.updated(project ?? saved, modelChanged);
 		if (dialog.open && editing === project) {

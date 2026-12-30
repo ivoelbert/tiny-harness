@@ -4,7 +4,7 @@ import { turnOutput } from "./events";
 import { CODEX_DEVICE, CODEX_SOCKET, CODEX_SERVER, CODEX_TURN, START_CODEX, START_DEVICE } from "./privateCodex";
 import { PRIVATE_FORK } from "./privateFork";
 import { GEMINI_TITLE, LOGIN, NEON_TURN, PASTE } from "./privateGemini";
-import { CODEX_PROMPT, NEON_PROMPT, originPrompt } from "./prompt";
+import { CODEX_PROMPT, NEON_PROMPT, originPrompt, projectPrompt } from "./prompt";
 import { enabled, planFor, type Preferences, type Provider } from "./providers";
 import { DETACH, FOLLOW, READ_REST, STATUS, STEER, STOP, TURNS_DIR } from "./process";
 import type { Origin, Session } from "./session";
@@ -357,7 +357,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	}
 
 	// Serialize changes to the shared home, not the lifetime of the detached CLI processes.
-	launch(run: Run, { model, effort }: Preferences, text: string, origin?: Origin, images?: string[], context?: ClaudeContext) {
+	launch(run: Run, { model, effort }: Preferences, text: string, origin?: Origin, images?: string[], context?: ClaudeContext, instructions?: string) {
 		return this.exclusive(async () => {
 			if (planFor(model)?.id !== this.provider || !await this.eligible(run.user) || this.info()?.state !== "connected") return this.reconnect;
 			try {
@@ -374,7 +374,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			const dir = DIR(run.key);
 			if (this.provider === "claude") {
 				if (!context) throw new Error("Missing workspace details.");
-				const command = claudeCommand(conversation, dir, { model, effort }, `http://${HOST}/${run.key}`, context, origin);
+				const command = claudeCommand(conversation, dir, { model, effort }, `http://${HOST}/${run.key}`, context, origin, instructions);
 				const input = !conversation && context.previous ? context.previous + text : text;
 				const launched = await this.run(DETACH, [dir, ...command], claudeInput(input, images), 120_000);
 				if (launched.exitCode) throw new Error("Claude Code did not start.");
@@ -382,7 +382,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			}
 			const command = codex ? [CODEX_TURN, CODEX_SOCKET, model] : [NEON_TURN, "/opt/neon-turn.mjs", dir];
 			const args = [dir, "node", "--input-type=module", "-e", ...command, effort, `http://${HOST}/${run.key}`, conversation ?? ""];
-			const prompt = (codex ? CODEX_PROMPT : NEON_PROMPT) + originPrompt(origin);
+			const prompt = (codex ? CODEX_PROMPT : NEON_PROMPT) + originPrompt(origin) + projectPrompt(instructions);
 			const launched = await this.run(DETACH, args, JSON.stringify({ dir, prompt, text, images }), 120_000);
 			if (launched.exitCode) throw new Error("The agent did not start.");
 		});

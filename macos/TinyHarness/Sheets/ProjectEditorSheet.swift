@@ -25,6 +25,7 @@ struct ProjectEditorSheet: View {
 	@State private var defaultModel: String?
 	@State private var machine = Project.defaultMachine
 	@State private var mac = false
+	@State private var instructions = ""
 	@State private var error: String?
 	@State private var saving = false
 	@State private var picking = false
@@ -78,6 +79,7 @@ struct ProjectEditorSheet: View {
 				defaultModel = project.defaultModel
 				machine = project.machine
 				mac = project.mac == true
+				instructions = project.instructions
 			}
 			// Leave room for the settings below the name when editing on iPhone.
 			naming = project == nil || !Th.phone
@@ -152,6 +154,23 @@ struct ProjectEditorSheet: View {
 			}
 		}
 		if let project { connections(of: project) }
+		Section {
+			TextEditor(text: $instructions)
+				.font(.body)
+				.frame(height: 96)
+				.scrollContentBackground(.hidden)
+				.overlay(alignment: .topLeading) {
+					if instructions.isEmpty {
+						Text("What should every agent know about this project?").foregroundStyle(.tertiary).padding(.leading, 5).padding(.top, Th.phone ? 8 : 0).allowsHitTesting(false)
+					}
+				}
+				.accessibilityLabel("Instructions")
+				.accessibilityIdentifier("project-instructions")
+		} header: {
+			Text("Instructions")
+		} footer: {
+			SheetNote(text: "Agents read this in every new session. Everyone in the project can see it, so keep secrets out.")
+		}
 	}
 
 	private var pictured: Bool {
@@ -270,7 +289,7 @@ struct ProjectEditorSheet: View {
 		let chosen = emblem == project?.shownEmblem ? project?.emblem : emblem
 		var data: [String: Any] = [
 			"name": name, "repo": repo, "accountCheckout": accountCheckout, "branch": branch.trimmingCharacters(in: .whitespacesAndNewlines),
-			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine, "mac": mac,
+			"defaultModel": defaultModel.map { $0 as Any } ?? NSNull(), "machine": machine, "mac": mac, "instructions": instructions,
 		]
 		data["emblem"] = chosen
 		data["image"] = icon.field
