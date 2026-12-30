@@ -188,6 +188,21 @@ extension EnvironmentValues {
 	@Entry var rowLit = false
 }
 
+// ---- Something on a card that opens it, and keeps its look ----
+
+struct StillStyle: ButtonStyle {
+	func makeBody(configuration: Configuration) -> some View {
+		ControlStyle { label, state in
+			label.opacity(state.down ? 0.6 : 1).focusShape(RoundedRectangle(cornerRadius: Th.control, style: .continuous))
+		}
+		.makeBody(configuration: configuration)
+	}
+}
+
+extension ButtonStyle where Self == StillStyle {
+	static var still: StillStyle { StillStyle() }
+}
+
 // ---- A step of a workflow's map ----
 
 // `ring` says where a run is, and is a hairline without one.

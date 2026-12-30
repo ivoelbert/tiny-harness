@@ -491,12 +491,15 @@ struct ServerMark: View {
 // Who does a step of a workflow (whoMark in public/map.js): the agent's triangle, the person's circle, or the sign of
 // what a command reaches.
 struct WhoMark: View {
+	// What a sign stands on: a quiet square, a lighter one on the black box a map starts with, ink where a track starts,
+	// or nothing inside a pill.
+	enum Ground { case quiet, onInk, ink, none }
 	let who: String
 	var size: CGFloat = 28
-	// On the black box a workflow starts with.
-	var onInk = false
+	var ground = Ground.quiet
 
 	private static let signs = ["calendar": "calendar", "wait": "clock", "command": "terminal", "each": "retry"]
+	private static let logos: Set<String> = ["github", "slack", "cloudflare", "linear", "notion", "sentry", "figma", "stripe", "posthog", "vercel"]
 
 	var body: some View {
 		Group {
@@ -504,16 +507,26 @@ struct WhoMark: View {
 			case "agent", "together": Triangle().fill(Th.yellow).frame(width: size * 0.82, height: size * 0.71)
 			case "you": Circle().fill(Th.blueMark).frame(width: size * 0.75, height: size * 0.75)
 			default:
+				let sign = ground == .none ? size * 0.92 : size * 0.54
 				Group {
-					if ServerMark.logos.contains(who) { Image(who).renderingMode(.template).resizable().scaledToFit().frame(width: size * 0.54, height: size * 0.54) }
-					else { Icon(name: Self.signs[who] ?? "plug", size: size * 0.57) }
+					if Self.logos.contains(who) { Image(who).renderingMode(.template).resizable().scaledToFit().frame(width: sign, height: sign) }
+					else { Icon(name: Self.signs[who] ?? "plug", size: ground == .none ? sign : size * 0.57) }
 				}
 				.frame(width: size, height: size)
-				.background(onInk ? Th.bg.opacity(0.18) : Th.fill, in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+				.background(fill, in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
 			}
 		}
 		.frame(width: size, height: size)
 		.accessibilityHidden(true)
+	}
+
+	private var fill: Color {
+		switch ground {
+		case .quiet: Th.fill
+		case .onInk: Th.bg.opacity(0.18)
+		case .ink: Th.ink
+		case .none: .clear
+		}
 	}
 }
 

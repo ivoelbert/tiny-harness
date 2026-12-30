@@ -79,6 +79,32 @@ struct FlowLight: Equatable {
 	func wentOn(_ step: String) -> Bool { joined.contains(step) }
 }
 
+// How one run lights the track on its workflow's card, which has only the steps at the top level.
+struct TrackLight {
+	enum Look { case plain, on, off, ahead }
+	let trace: Trace
+	let at: FlowLight.State
+	// It goes no further, so what it did not reach is faded.
+	let over: Bool
+
+	init?(_ run: Run?) {
+		guard let run, let trace = run.trace else { return nil }
+		self.trace = trace
+		at = run.state == "failed" || run.state == "stopped" ? .failed : run.waits != nil ? .waiting : .now
+		over = trace.now == nil || at == .failed
+	}
+
+	func inside(_ step: FlowStep) -> Bool { [step].every.contains { $0.id == trace.now } }
+	func reached(_ steps: [FlowStep]) -> Bool { steps.every.contains { $0.id == trace.now || trace.done[$0.id] != nil } }
+	// The step the run is at. One inside a way is shown on that way.
+	func here(_ steps: [FlowStep]) -> FlowStep? { steps.first { $0.paths == nil ? inside($0) : $0.id == trace.now } }
+	func taken(_ step: FlowStep) -> [Bool] {
+		if let lanes = step.lanes { return lanes.map { _ in reached([step]) } }
+		return (step.paths ?? []).indices.map { way in trace.ways[step.id].map { way < $0.count && $0[way] > 0 } ?? false }
+	}
+	func look(_ reached: Bool) -> Look { reached ? .on : over ? .off : .ahead }
+}
+
 @MainActor @Observable
 final class Workflows {
 	// What waits for the person: a workflow the agent proposed, one that can't hear what it waits for, a question a run
@@ -91,29 +117,25 @@ final class Workflows {
 		var id: String { "\(workflow.id) \(run?.id ?? 0)\(trouble == nil ? "" : " trouble")" }
 		var failed: Bool { trouble != nil || run?.state == "failed" }
 
+		// Its card has the name, so these don't say it again.
 		@MainActor var title: String {
-			let name = workflow.name
-			if trouble != nil { return "\(name) can’t hear what it waits for" }
-			if let run { return failed ? "\(name) stopped halfway" : run.waits ?? "" }
-			return workflow.proposal?.remove == true ? "Delete “\(name)”?" : workflow.settings != nil ? "Change “\(name)”?" : "Start “\(name)”?"
+			if trouble != nil { return "Can’t hear what it waits for" }
+			if let run { return failed ? run.title ?? "Stopped halfway" : run.waits ?? "" }
+			return workflow.proposal?.remove == true ? "Delete it?" : workflow.settings != nil ? "Change it?" : "Start it?"
 		}
-		@MainActor var detail: String {
+		@MainActor var detail: String? {
 			if let trouble { return trouble }
-			if let run { return failed ? run.reason ?? "A step failed" : "\(workflow.name) · asked \(Times.when(run.at))" }
+			if let run { return failed ? run.reason ?? "A step failed" : run.title }
 			return workflow.proposal?.remove == true ? "The agent asks to delete it" : workflow.settings != nil ? "The agent wrote new steps" : "The agent wrote the steps"
 		}
-		var action: String { trouble != nil ? "Look at it" : run != nil ? failed ? "See why" : "Answer" : workflow.proposal?.remove == true ? "Look at it" : "Look at them" }
+		var action: String { trouble != nil ? "Look at it" : run != nil ? failed ? "See why" : "Read and answer" : workflow.proposal?.remove == true ? "Look at it" : "Look at them" }
 	}
-	// A run of any workflow, for the list of what they did lately.
-	struct Late: Identifiable { let workflow: Schedule; let run: Run; var id: Int { run.id } }
 
 	// The system's picture of a way with a start and an end, for the sidebar and the marks of its runs.
 	nonisolated static let symbol = "point.topleft.down.to.point.bottomright.curvepath"
 
-	// The new one the person is describing: their words, whether the list shows the box for them, and how often New
-	// Workflow asked for the keyboard in it.
+	// The new one the person is describing: their words, and how often New Workflow asked for the keyboard in its box.
 	var idea = ""
-	var describing = false
 	private(set) var wanted = 0
 	// The project they chose for it, with nil for none, once they did.
 	private var chosen: String??
@@ -129,6 +151,7 @@ final class Workflows {
 	private var before: [String: [Run]] = [:]
 	private var whole: Set<String> = []
 	private(set) var starting: Set<String> = []
+	private var order: [String] = []
 
 	@ObservationIgnored private unowned let app: AppModel
 	@ObservationIgnored private var listing = 0
@@ -145,7 +168,6 @@ final class Workflows {
 		before = [:]
 		whole = []
 		idea = ""
-		describing = false
 		chosen = nil
 	}
 
@@ -227,9 +249,11 @@ final class Workflows {
 		}
 	}
 
-	var needs: [Need] {
+	var needs: [Need] { needs(of: all ?? []) }
+
+	func needs(of workflows: [Schedule]) -> [Need] {
 		var needs: [Need] = []
-		for workflow in all ?? [] where workflow.owner == nil {
+		for workflow in workflows where workflow.owner == nil {
 			if let info = workflow.info, app.schedules.status(of: info) == .waiting { needs.append(Need(workflow: workflow, run: nil, at: workflow.proposal?.at ?? 0)) }
 			if let trouble = workflow.trouble, workflow.settings?.on == true { needs.append(Need(workflow: workflow, run: nil, at: Date().timeIntervalSince1970 * 1000, trouble: trouble)) }
 			for (index, run) in (workflow.runs ?? []).enumerated() {
@@ -244,13 +268,18 @@ final class Workflows {
 		return needs.sorted { $0.at > $1.at }
 	}
 
-	var ready: [Schedule] { (all ?? []).filter { $0.settings != nil } }
+	// The workflows as their cards stand. What needs the person is first when they come here, and no card moves while they
+	// look: a new one goes to the end.
+	var cards: [Schedule] {
+		(all ?? []).enumerated().sorted { a, b in
+			let one = order.firstIndex(of: a.element.id) ?? order.count, other = order.firstIndex(of: b.element.id) ?? order.count
+			return one == other ? a.offset < b.offset : one < other
+		}.map(\.element)
+	}
 
-	// The newest runs of them all, by the day they started.
-	var lately: [(day: Date, runs: [Late])] {
-		let newest = (all ?? []).flatMap { workflow in (workflow.runs ?? []).filter { $0.state != "skipped" }.map { Late(workflow: workflow, run: $0) } }
-			.sorted { $0.run.at > $1.run.at }.prefix(12)
-		return Dictionary(grouping: newest) { Times.dayStart(Times.date($0.run.at)) }.sorted { $0.key > $1.key }.map { (day: $0.key, runs: $0.value) }
+	func arrange() {
+		let ids = (all ?? []).map(\.id), urgent = Set(needs.map(\.workflow.id))
+		order = ids.filter(urgent.contains) + ids.filter { !urgent.contains($0) }
 	}
 
 	// ---- One workflow ----
@@ -315,7 +344,6 @@ final class Workflows {
 	// ---- A new one ----
 
 	func describe() {
-		describing = true
 		wanted += 1
 	}
 
@@ -339,7 +367,6 @@ final class Workflows {
 		guard app.me?[plan]?.state == "connected" else { app.sheet = .plan(plan); return }
 		guard await app.hasRepository(for: SessionModel(id: nil, projectId: project, model: model, effort: app.effort, app: app)) else { return }
 		idea = ""
-		describing = false
 		chosen = nil
 		app.begin("Make a workflow: \(words)", in: project, model: model, effort: app.effort)
 	}
