@@ -97,14 +97,27 @@ final class ProseTextView: NSTextView {
 
 	func used(in width: CGFloat) -> CGSize {
 		guard let container = textContainer, let layout = layoutManager else { return .zero }
+		measuring = true
 		if container.size.width != width { container.size = CGSize(width: width, height: .greatestFiniteMagnitude) }
+		measuring = false
 		layout.ensureLayout(for: container)
 		return layout.size(of: container)
+	}
+
+	// AppKit answers a new size of the container with the view's own frame, set again. While the text is only being
+	// measured, following that would put the old width back, and a message stayed on a line too long for its column.
+	private var measuring = false
+
+	// Measuring leaves the container at the width it was last asked about, which need not be the one on show.
+	override func viewWillDraw() {
+		if let container = textContainer, frame.width > 0, container.size.width != frame.width { container.size.width = frame.width }
+		super.viewWillDraw()
 	}
 
 	// The text container follows the width SwiftUI settles on.
 	override func setFrameSize(_ newSize: NSSize) {
 		super.setFrameSize(newSize)
+		if measuring { return }
 		if let container = textContainer, container.size.width != newSize.width, newSize.width > 0 {
 			container.size = CGSize(width: newSize.width, height: .greatestFiniteMagnitude)
 			// While a column beside the text slides open, SwiftUI can settle on the height of a width before the last
