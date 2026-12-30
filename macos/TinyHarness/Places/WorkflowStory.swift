@@ -9,7 +9,7 @@ struct WorkflowStory<Maker: View>: View {
 	@State private var wide = !Th.phone
 
 	private var facts: [(String, String, String)] { [
-		("start", "Something starts it", "A day and time, something that happens on GitHub, or you."),
+		("start", "Something starts it", "Something that happens on GitHub, a day and time, or you."),
 		("agent", "The agent writes the steps", "Say what you want in your own words. You see the steps before anything runs."),
 		("you", "You make the calls", "It stops and asks when a decision is yours, and shows which way every run went."),
 	] }
@@ -18,7 +18,7 @@ struct WorkflowStory<Maker: View>: View {
 		VStack(alignment: .leading, spacing: 0) {
 			Headline(text: "work that runs itself", size: Th.phone ? 34 : 46, tracking: -0.04)
 				.padding(.top, Th.phone ? 4 : 12).padding(.bottom, 12)
-			Text("A workflow is a job your agent does the same way every time. This one publishes release notes.")
+			Text("A workflow is a job your agent does the same way every time. This one fixes bugs.")
 				.font(.ui(15)).lineSpacing(3).foregroundStyle(Th.ink2)
 				.frame(maxWidth: 440, alignment: .leading).fixedSize(horizontal: false, vertical: true)
 				.padding(.bottom, Th.phone ? 20 : 26)
@@ -80,12 +80,12 @@ private struct StoryStage: View {
 
 	private var says: String {
 		switch phase {
-		case .start: "It’s Friday, so it starts by itself."
+		case .start: "Someone reports a bug, so it starts by itself."
 		case .agent: "The agent does its part."
 		case .ask: "Now it waits for you. Pick one, it’s only an example."
-		case .back: "Back it goes, to write them again."
+		case .back: "Back it goes, for another try."
 		case .on: "You said yes, so it goes on by itself."
-		case .end: "Done. Next Friday it all happens again."
+		case .end: "Done. The next bug starts it all again."
 		}
 	}
 
@@ -104,25 +104,25 @@ private struct StoryStage: View {
 				.animation(still ? nil : Th.ease(0.5).delay(0.35)) { $0.opacity(composed ? 1 : 0) }
 				.accessibilityHidden(true)
 
-				stop(stops[0], "Starts", "Every Friday", from: CGSize(width: -24, height: 0), 0) {
-					tile("calendar", dark: true).scaleEffect(phase == .start ? 1.08 : 1)
+				stop(stops[0], "Starts", "Someone reports a bug", from: CGSize(width: -24, height: 0), 0) {
+					tile(dark: true).scaleEffect(phase == .start ? 1.08 : 1)
 				}
-				stop(stops[1], "Agent", "Writes the release notes", from: CGSize(width: 0, height: -24), 0.07) {
+				stop(stops[1], "Agent", "Fixes it and opens a PR", from: CGSize(width: 0, height: -24), 0.07) {
 					WorkingShape(stage: shape).frame(width: wide ? 108 : 62, height: wide ? 108 : 62)
 				}
 				stop(stops[2], "You", "Good to go?", from: CGSize(width: 0, height: 24), 0.14) {
 					Circle().fill(Th.blueMark).frame(width: wide ? 96 : 58, height: wide ? 96 : 58).scaleEffect(phase == .ask ? 1.08 : 1)
 				}
-				stop(stops[3], "GitHub", "Publishes them", from: CGSize(width: 24, height: 0), 0.21) {
-					tile("github", dark: phase == .end).scaleEffect(phase == .end ? 1.08 : 1)
+				stop(stops[3], "GitHub", "Merges it", from: CGSize(width: 24, height: 0), 0.21) {
+					tile(dark: phase == .end).scaleEffect(phase == .end ? 1.08 : 1)
 				}
 
 				if wide {
 					way("Change it", .back).position(x: (stops[1].x + stops[2].x) / 2, y: 43)
-					way("Publish", .on).position(x: (stops[2].x + stops[3].x) / 2 + 2, y: stops[2].y)
+					way("Merge", .on).position(x: (stops[2].x + stops[3].x) / 2 + 2, y: stops[2].y)
 				} else {
 					HStack(spacing: 14) {
-						way("Publish", .on)
+						way("Merge", .on)
 						way("Change it", .back)
 					}
 					.padding(.leading, 20).padding(.top, 292)
@@ -192,12 +192,9 @@ private struct StoryStage: View {
 		.animation(still ? nil : Th.easeOut(0.7).delay(delay)) { $0.opacity(composed ? 1 : 0).offset(composed || still ? .zero : from) }
 	}
 
-	private func tile(_ sign: String, dark: Bool) -> some View {
+	private func tile(dark: Bool) -> some View {
 		let size: CGFloat = wide ? 84 : 52, corner = RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-		return Group {
-			if sign == "github" { Image(sign).renderingMode(.template).resizable().scaledToFit().frame(width: size * 0.42, height: size * 0.42) }
-			else { Icon(name: sign, size: size * 0.43, weight: 1.6) }
-		}
+		return Image("github").renderingMode(.template).resizable().scaledToFit().frame(width: size * 0.42, height: size * 0.42)
 		.foregroundStyle(dark ? Th.bg : Th.ink)
 		.frame(width: size, height: size)
 		.background(dark ? Th.ink : Th.bg, in: corner)
