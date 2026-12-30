@@ -73,6 +73,13 @@ struct Home: View {
 						.accessibilityLabel(waiting == 1 ? "1 proposed schedule waits for you" : "\(waiting) proposed schedules wait for you")
 				}
 			}
+			// The count is of proposals, questions, and runs that stopped.
+			let needs = app.workflows.needs.count
+			GoRow { app.show(.workflows) } title: {
+				Label { Text("Workflows") } icon: { Image(systemName: Workflows.symbol).foregroundStyle(.tint) }
+			} detail: {
+				if needs > 0 { Text("\(needs)").foregroundStyle(.secondary).accessibilityLabel(needs == 1 ? "1 needs you" : "\(needs) need you") }
+			}
 			GoRow { app.show(.artifacts) } title: {
 				Label { Text("Artifacts") } icon: { Image(systemName: "macwindow").foregroundStyle(.tint) }
 			}

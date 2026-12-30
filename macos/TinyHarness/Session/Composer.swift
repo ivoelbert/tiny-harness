@@ -840,7 +840,7 @@ private struct ConnectionsMenu: View {
 
 // ---- Send and Stop ----
 
-private struct ActStyle: ButtonStyle {
+struct ActStyle: ButtonStyle {
 	let stop: Bool
 
 	func makeBody(configuration: Configuration) -> some View {

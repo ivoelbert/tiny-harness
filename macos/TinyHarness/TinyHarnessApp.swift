@@ -76,6 +76,9 @@ struct TinyHarnessApp: App {
 				Button("Schedules") { app.showSchedules() }
 					.keyboardShortcut("s", modifiers: [.command, .shift])
 					.disabled(!signedIn)
+				Button("Workflows") { app.show(.workflows) }
+					.keyboardShortcut("w", modifiers: [.command, .shift])
+					.disabled(!signedIn)
 				Button("Artifacts") { app.show(.artifacts) }
 					.keyboardShortcut("a", modifiers: [.command, .shift])
 					.disabled(!signedIn)

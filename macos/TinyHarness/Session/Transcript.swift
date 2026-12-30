@@ -48,10 +48,12 @@ struct TranscriptView: View {
 		case .reply: lines * Th.textLine + 16
 		case .user: lines * Th.messageLine + 70
 		case .steps, .thought: 44
-		case .proposal, .secret, .connection, .macRequest: 200
+		case .proposal: item.proposal?.steps.map { CGFloat($0.every.count) * 90 + 200 } ?? 200
+		case .secret, .connection, .macRequest: 200
 		case .tool: 280
 		case .artifact: 320
 		case .preview: 72
+		case .flow: 56
 		default: 40
 		}
 	}
@@ -377,6 +379,8 @@ private struct ItemView: View, Equatable {
 			}
 		case .preview:
 			if let info = item.preview { PreviewCard(info: info, session: session).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session) }
+		case .flow:
+			if let part = item.flow { FlowView(part: part, first: first, session: session).enter(item, session) }
 		case .artifact:
 			if let info = item.artifact { ArtifactCard(info: info).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session) }
 		case .end, .stopped:

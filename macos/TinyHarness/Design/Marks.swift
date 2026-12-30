@@ -62,6 +62,12 @@ struct Icon: View {
 		case "info": ring(12, 12, 8.5); line((12, 11), (12, 16)); dot(12, 8)
 		case "logout": line((10, 20), (4.5, 20), (4.5, 4), (10, 4)); line((15, 16), (19, 12), (15, 8)); line((19, 12), (9.5, 12))
 		case "calendar": stroke.addRect(CGRect(x: 3.5 * s, y: 5.5 * s, width: 17 * s, height: 15 * s)); line((3.5, 10.5), (20.5, 10.5)); line((8, 3), (8, 8)); line((16, 3), (16, 8))
+		case "clock": ring(12, 12, 8.5); line((12, 7), (12, 12.5), (15.5, 14.5))
+		case "workflow":
+			stroke.addRect(CGRect(x: 3.5 * s, y: 3.5 * s, width: 7 * s, height: 7 * s)); line((7, 10.5), (7, 17), (13, 17)); ring(17, 17, 3.7)
+		case "restore":
+			line((9, 5), (4, 10), (9, 15)); line((4, 10), (14, 10))
+			stroke.addArc(center: p(14, 15), radius: 5 * s, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false); stroke.addLine(to: p(11, 20))
 		case "hash": line((4, 9), (21, 9)); line((3, 15), (20, 15)); line((10, 4), (7, 20)); line((17, 4), (14, 20))
 		case "play": line((8, 5.5), (8, 18.5), (18.5, 12)); stroke.closeSubpath()
 		case "pencil":
@@ -482,8 +488,37 @@ struct ServerMark: View {
 	}
 }
 
+// Who does a step of a workflow (whoMark in public/map.js): the agent's triangle, the person's circle, or the sign of
+// what a command reaches.
+struct WhoMark: View {
+	let who: String
+	var size: CGFloat = 28
+	// On the black box a workflow starts with.
+	var onInk = false
+
+	private static let signs = ["calendar": "calendar", "wait": "clock", "command": "terminal", "each": "retry"]
+
+	var body: some View {
+		Group {
+			switch who {
+			case "agent", "together": Triangle().fill(Th.yellow).frame(width: size * 0.82, height: size * 0.71)
+			case "you": Circle().fill(Th.blueMark).frame(width: size * 0.75, height: size * 0.75)
+			default:
+				Group {
+					if ServerMark.logos.contains(who) { Image(who).renderingMode(.template).resizable().scaledToFit().frame(width: size * 0.54, height: size * 0.54) }
+					else { Icon(name: Self.signs[who] ?? "plug", size: size * 0.57) }
+				}
+				.frame(width: size, height: size)
+				.background(onInk ? Th.bg.opacity(0.18) : Th.fill, in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+			}
+		}
+		.frame(width: size, height: size)
+		.accessibilityHidden(true)
+	}
+}
+
 // How a run went, as a small square: an outline until it happens, solid once it did, red when it failed or was
-// stopped, and a dash when it was skipped. A run going now is the agent's changing shape, on every mark's one clock.
+// stopped, and a dash when it was skipped. A blue dot waits for the person, and a grey outline for a time. A run going now is the agent's changing shape, on every mark's one clock.
 struct RunMark: View {
 	let state: String
 
@@ -491,6 +526,8 @@ struct RunMark: View {
 		Group {
 			switch state {
 			case "running": Morph(size: 10)
+			case "waiting": Circle().fill(Th.blueMark).frame(width: 9, height: 9)
+			case "paused": Rectangle().strokeBorder(Th.ink3, lineWidth: 1.5).frame(width: 8, height: 8)
 			case "planned": Rectangle().strokeBorder(Th.ink, lineWidth: 1.5).frame(width: 8, height: 8)
 			case "failed", "stopped": Rectangle().fill(Th.red).frame(width: 8, height: 8)
 			case "skipped": Rectangle().fill(Th.ink3).frame(width: 8, height: 2)

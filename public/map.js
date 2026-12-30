@@ -165,7 +165,7 @@ export function lightMap(map, run) {
 	for (const cell of cells) {
 		const id = lanes.get(cell.dataset.n) ?? cell.dataset.n;
 		if (id === trace.now) cell.classList.add(lanes.has(cell.dataset.n) && stateAt(run) === "failed" ? "now" : stateAt(run));
-		else if (trace.done[id]) cell.classList.add("done");
+		else if (trace.done[id] || (cell.matches(".each-cell") && cell.querySelector(`[data-n="${trace.now}"]`))) cell.classList.add("done");
 		else if (over && !cell.matches(".each-cell")) cell.classList.add("off");
 	}
 	for (const box of map.querySelectorAll(".split")) {

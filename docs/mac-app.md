@@ -24,7 +24,7 @@ The app's accent color is the person's blue, so the system's own selection, swit
 
 ## What we draw
 
-Each place in the window's main column is paper (`.onPaper()`): the session with its transcript and composer, the welcome, the projects directory, a project's page (which is a new session in it), and the calendar. It was once cream paper with black rules, and beside the system's white sidebar it read as two apps in one window. What is on it now follows the system, and Bauhaus is in the details:
+Each place in the window's main column is paper (`.onPaper()`): the session with its transcript and composer, the welcome, the projects directory, a project's page (which is a new session in it), the calendar, and the workflows with their maps. It was once cream paper with black rules, and beside the system's white sidebar it read as two apps in one window. What is on it now follows the system, and Bauhaus is in the details:
 
 - **The ground is the window's white**, or its near-black at night. Cards and controls have the system's rounded corners and a hairline (`.card()`, `.framed()`), never a black edge.
 - **The type is the system's.** Jost sets only the few large words that are ours: the welcome, a project's name, the month.
@@ -69,7 +69,7 @@ The composer's placeholder stands on the line the typed text takes: both center 
 A person can do everything without the pointer. These hold in every state:
 
 - ⌘N starts a new session with the keyboard in the composer. Return sends, and Shift-Return starts a new line. ⌘. stops a turn.
-- ⌘K finds. ⌘[ and ⌘] go back and forward. ⇧⌘P shows projects, ⇧⌘S shows schedules, and ⇧⌘A shows artifacts.
+- ⌘K finds. ⌘[ and ⌘] go back and forward. ⇧⌘P shows projects, ⇧⌘S shows schedules, ⇧⌘W shows workflows, and ⇧⌘A shows artifacts.
 - In the sidebar, the arrows walk the sessions and open each one passed, and Return goes on to write in the one selected.
 - A sheet that has a field opens with the keyboard in it. Return confirms, and Esc closes.
 
@@ -116,7 +116,7 @@ The iPhone app draws the line in the same place, with the same files: every plac
 
 | Part | What it is | What follows from that |
 |---|---|---|
-| The list of sessions | The first screen, the system's grouped `List` | It is the Mac's sidebar, with New Session in the bar: Projects, Schedules and Artifacts, then each project's sessions, runs and Slack threads included, with their threads folded under them, then Archived, collapsed. Find is the system's search field. Pulling down refreshes, a long press offers a session's actions, and a swipe offers Archive or, in Archived, Restore and Delete. |
+| The list of sessions | The first screen, the system's grouped `List` | It is the Mac's sidebar, with New Session in the bar: Projects, Schedules, Workflows and Artifacts, then each project's sessions, runs and Slack threads included, with their threads folded under them, then Archived, collapsed. Find is the system's search field. Pulling down refreshes, a long press offers a session's actions, and a swipe offers Archive or, in Archived, Restore and Delete. |
 | Places | Screens pushed on a `NavigationStack` | A session, the calendar, the projects, and one project, whose page is a new session in it. The bar's back button and the swipe from the edge are the system's. The bar's title is the name of what the screen shows, and the subtitle is where that is. |
 | Sheets | The system's sheet over a grouped `Form` | The bar holds Cancel and the confirming button, and a third button such as Delete is in the bar at the foot. The heading opens the form, where a long name wraps whole. |
 | Alerts | The system's alert | Every question and every failure, as on the Mac. Renaming a session asks for the name in one. |

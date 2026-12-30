@@ -6,7 +6,7 @@ import SwiftUI
 enum SideItem: Hashable {
 	// The session being written, which has no row of its own until its first message is sent.
 	case newSession
-	case projects, schedules, artifacts
+	case projects, schedules, workflows, artifacts
 	case project(String)
 	case session(String)
 }
@@ -31,6 +31,7 @@ struct Sidebar: View {
 			// A project's page is a new session in it, and is found under Projects.
 			case .session: app.current.id.map(SideItem.session) ?? app.projectShown.map { query.isEmpty ? .projects : .project($0.id) } ?? .newSession
 			case .schedules: .schedules
+			case .workflows, .workflow: .workflows
 			case .artifacts, .artifact: .artifacts
 			case .projects: .projects
 			}
@@ -46,6 +47,7 @@ struct Sidebar: View {
 				releaseAfterClick()
 				app.fresh(app.projectHere, carry: false)
 			case .schedules: if app.place != .schedules { app.showSchedules() }
+			case .workflows: if app.place != .workflows { app.show(.workflows) }
 			case .artifacts: if app.place != .artifacts { app.show(.artifacts) }
 			case .projects: if app.place != .projects { app.show(.projects) }
 			case .project(let id): app.showProject(id)
@@ -132,6 +134,15 @@ struct Sidebar: View {
 				.badge(waiting)
 				.help(waiting == 0 ? "Schedules" : waiting == 1 ? "1 proposed schedule waits for you" : "\(waiting) proposed schedules wait for you")
 				.tag(SideItem.schedules)
+			// The count is of proposals, questions, and runs that stopped. A page of one leads back as a project's does.
+			let needs = app.workflows.needs.count
+			Label("Workflows", systemImage: Workflows.symbol)
+				.frame(maxWidth: .infinity, alignment: .leading)
+				.contentShape(Rectangle().inset(by: -8))
+				.simultaneousGesture(TapGesture().onEnded { app.show(.workflows) }, isEnabled: app.showingWorkflows && app.place != .workflows)
+				.badge(needs)
+				.help(needs == 0 ? "Workflows" : needs == 1 ? "1 needs you" : "\(needs) need you")
+				.tag(SideItem.workflows)
 			Label("Artifacts", systemImage: "macwindow").tag(SideItem.artifacts)
 		}
 		if let invitations = app.me?.invitations, !invitations.isEmpty {

@@ -17,6 +17,8 @@ struct MainWindow: View {
 				switch app.place {
 				case .session: SessionPlace(session: app.current).id(ObjectIdentifier(app.current))
 				case .schedules: SchedulesPlace()
+				case .workflows: WorkflowsPlace()
+				case .workflow(let id): WorkflowPlace(id: id).id(id)
 				case .projects: ProjectsPlace()
 				case .artifacts: ArtifactsPlace()
 				case .artifact(let id): ArtifactPlace(id: id).id(id)

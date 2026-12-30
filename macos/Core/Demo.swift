@@ -38,6 +38,8 @@ actor Demo: Transport {
 	// The demo's one Slack workspace, with its channel IDs by project. Nil until Tiny is installed.
 	private var slack: [String: Set<String>]?
 	private var schedules: [[String: Any]]
+	// The runs of each workflow, the newest first.
+	private var flowRuns: [String: [[String: Any]]] = [:]
 	// Each artifact with its number of versions. Its page and picture are files (Fixtures/artifacts).
 	private var artifacts: [[String: Any]]
 	private var gathered: Bool
@@ -162,8 +164,22 @@ actor Demo: Transport {
 		channels = read("channels.json") as? [[String: Any]] ?? []
 		if !empty && !state.contains("slack-empty") && !state.contains("slack-disabled") { slack = ["p-harness": ["C2", "C4"]] }
 		// A schedule keeps its times where the person is, so the calendar reads the same on any machine.
-		schedules = (empty ? [] : read("schedules.json") as? [[String: Any]] ?? []).map { schedule in
+		let flows = empty ? [] : read("workflows.json") as? [[String: Any]] ?? []
+		for (index, flow) in flows.enumerated() {
+			flowRuns[flow["id"] as! String] = (flow["runs"] as? [[String: Any]] ?? []).enumerated().map { number, run in
+				let at = now - (run["ago"] as? Double ?? 0) * 60_000
+				var trace: [String: Any] = ["done": Dictionary((run["done"] as? [String] ?? []).map { ($0, 1) }) { $1 }, "ways": run["ways"] ?? [String: Any]()]
+				trace["now"] = run["at"]
+				trace["part"] = run["part"]
+				var row: [String: Any] = ["id": -100 * (index + 1) - number, "schedule": flow["id"]!, "at": at, "state": run["state"] ?? "done", "startedAt": at, "endedAt": at + 240_000, "trace": trace]
+				for key in ["title", "out", "reason"] { row[key] = run[key] }
+				return row
+			}
+		}
+		let saved = empty ? [] : read("schedules.json") as? [[String: Any]] ?? []
+		schedules = (saved + flows).map { schedule in
 			var schedule = schedule
+			schedule["runs"] = nil
 			for key in ["settings", "proposal"] {
 				guard var holder = schedule[key] as? [String: Any] else { continue }
 				if key == "settings" { holder["timezone"] = TimeZone.current.identifier } else if var settings = holder["settings"] as? [String: Any] {
@@ -192,6 +208,107 @@ actor Demo: Transport {
 		artifacts = empty ? [] : read("artifacts.json") as? [[String: Any]] ?? []
 		repos = read("repositories.json") as? [[String: Any]] ?? []
 		gathered = empty || !state.contains("team")
+	}
+
+	// Sessions that workflows made: a run that waits for an answer, one with agents side by side, one that stopped
+	// halfway, and a conversation that proposes a workflow.
+	private func flowSessions(_ now: Double) {
+		let id = { (number: Int) in "00000000-0000-4000-9000-00000000000\(number)" }
+		func add(_ session: String, _ title: String, _ flow: Int?) {
+			var row: [String: Any] = ["id": session, "title": title, "projectId": "p-harness", "createdAt": now - 60_000, "updatedAt": now - 60_000, "model": "opus", "effort": "high"]
+			if let flow { row["scheduleId"] = id(flow); row["run"] = true; row["unread"] = true }
+			sessions.insert(row, at: 0)
+		}
+		func run(_ flow: Int, _ session: String, _ change: [String: Any]) {
+			let row: [String: Any] = ["id": -flow, "schedule": id(flow), "at": now - 60_000, "startedAt": now - 60_000, "session": session]
+			flowRuns[id(flow), default: []].insert(row.merging(change) { $1 }, at: 0)
+		}
+		add("s-propose", "Make a workflow that answers bug reports", nil)
+		add("s-checks", "Fix the blank login page", 2)
+		run(2, "s-checks", ["state": "done", "title": "Fix the blank login page", "out": "1 problem on iPhone", "endedAt": now, "trace": ["done": ["s1": 1, "s2": 1, "s6": 1, "s7": 1], "ways": [String: Any]()]])
+		add("s-stuck", "Update dependencies", 3)
+		run(3, "s-stuck", ["state": "failed", "reason": "The command failed with exit code 1.", "endedAt": now, "trace": ["done": [String: Any](), "ways": [String: Any](), "now": "s1"]])
+		logs["s-stuck"] = [
+			["type": "harness.user", "turn": 1, "text": "Lists what is out of date", "scheduled": true, "step": ["id": "s1", "kind": "run", "text": "Lists what is out of date", "who": "command", "label": "Command"]],
+			["type": "assistant", "message": ["content": [["type": "tool_use", "id": "list", "name": "Bash", "input": ["command": "npm outdated --parseable"]]]]],
+			["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "list", "content": "npm error code ENOTFOUND", "is_error": true]]]],
+			["type": "harness.turn_end", "turn": 1, "exitCode": 1, "error": "The command failed with exit code 1."],
+			["type": "harness.flow", "state": "failed", "reason": "The command failed with exit code 1.", "step": "s1"],
+		].enumerated().map { ($0.offset + 1, $0.element) }
+		add("s-flow", "Changelog", 4)
+		run(4, "s-flow", ["state": "running", "waits": "Should this go out?", "trace": ["done": ["s1": 1, "write": 1], "ways": [String: Any](), "now": "s3"]])
+		if let card = log("s-propose").first(where: { $0.event["type"] as? String == "harness.schedule" })?.event {
+			var settings = card.filter { ["name", "when", "prompt", "model", "effort", "projectId", "steps", "starts"].contains($0.key) }
+			settings.merge(["repeat": ["event": "issue_labeled", "label": "bug", "repo": "acme/harness"], "timezone": "UTC", "on": true]) { $1 }
+			schedules.append(["id": card["schedule"]!, "settings": NSNull(), "proposal": ["id": card["proposal"]!, "at": now - 60_000, "settings": settings]])
+		}
+	}
+
+	private static func isWorkflow(_ schedule: [String: Any]) -> Bool { settings(schedule)?["steps"] != nil }
+	private static func isTimed(_ schedule: [String: Any]) -> Bool { !isWorkflow(schedule) || (settings(schedule)?["repeat"] as? [String: Any])?["at"] != nil }
+	private static func settings(_ schedule: [String: Any]) -> [String: Any]? { schedule["settings"] as? [String: Any] ?? (schedule["proposal"] as? [String: Any])?["settings"] as? [String: Any] }
+
+	private func workflow(_ schedule: [String: Any]) -> [String: Any] {
+		let runs = flowRuns[schedule["id"] as! String] ?? []
+		var counts: [String: [Int]] = [:]
+		for run in runs {
+			for (step, ways) in (run["trace"] as? [String: Any])?["ways"] as? [String: [Int]] ?? [:] { counts[step] = zip(counts[step] ?? ways.map { _ in 0 }, ways).map(+) }
+		}
+		return listed(schedule).merging(["runs": runs, "since": 0, "total": runs.count, "counts": counts]) { $1 }
+	}
+
+	// The person's answer to a run's question, or Try This Step Again. The rest of the run takes no time.
+	private func goOn(_ id: String, _ body: [String: Any]) throws -> [String: Any] {
+		guard let flow = sessions[try session(id)]["scheduleId"] as? String, let index = flowRuns[flow]?.firstIndex(where: { $0["session"] as? String == id }), var run = flowRuns[flow]?[index],
+			let trace = run["trace"] as? [String: Any], var done = trace["done"] as? [String: Int], var ways = trace["ways"] as? [String: [Int]] else { throw Refusal(message: "This question is no longer waiting.", status: 409) }
+		func step(_ step: [String: Any], _ output: String) {
+			emit(id, ["type": "harness.user", "text": step["text"] ?? "", "scheduled": true, "step": step])
+			emit(id, ["type": "assistant", "message": ["content": [["type": "tool_use", "id": self.id("step"), "name": "Bash", "input": ["command": output]]]]])
+			emit(id, ["type": "harness.turn_end", "exitCode": 0, "continuing": true])
+			done[step["id"] as! String, default: 0] += 1
+		}
+		if body["resume"] as? Bool == true {
+			emit(id, ["type": "harness.flow", "state": "running"])
+			step(["id": "s1", "kind": "run", "text": "Lists what is out of date", "who": "command", "label": "Command"], "npm outdated --parseable")
+		} else {
+			guard run["waits"] != nil, let ask = log(id).last(where: { $0.event["type"] as? String == "harness.ask" })?.event, ask["request"] as? String == body["request"] as? String,
+				let paths = ask["paths"] as? [[String: Any]], let way = paths.firstIndex(where: { $0["label"] as? String == body["pick"] as? String }) else { throw Refusal(message: "This question is no longer waiting.", status: 409) }
+			emit(id, body.merging(["type": "harness.ask_answer", "by": ["id": Self.me, "name": "Ada Morgan"]]) { $1 })
+			emit(id, ["type": "harness.path", "step": "s3", "label": paths[way]["label"]!])
+			done["s3", default: 0] += 1
+			ways["s3"] = paths.indices.map { ways["s3"]?[$0] ?? 0 }
+			ways["s3"]?[way] += 1
+			if paths[way]["note"] as? Bool == true {
+				step(["id": "write", "kind": "agent", "text": "Writes a short changelog", "who": "agent", "label": "Agent"], "cat notes.md")
+				emit(id, ask.merging(["request": self.id("ask")]) { $1 })
+				run["trace"] = ["done": done, "ways": ways, "now": "s3"] as [String: Any]
+				flowRuns[flow]?[index] = run
+				return ["answered": true]
+			}
+			if way == 0 { step(["id": "s4", "kind": "run", "text": "Posts it in the team channel", "who": "slack", "label": "Slack"], "tiny mcp call slack send_message") }
+			run["out"] = paths[way]["label"]
+		}
+		run["waits"] = nil
+		run["reason"] = nil
+		run["state"] = "done"
+		run["endedAt"] = now()
+		run["trace"] = ["done": done, "ways": ways] as [String: Any]
+		flowRuns[flow]?[index] = run
+		var end: [String: Any] = ["type": "harness.flow", "state": "done"]
+		end["out"] = run["out"]
+		emit(id, end)
+		return ["answered": true]
+	}
+
+	// Run Now makes a session that waits for an answer when the workflow asks for one, and is done at once otherwise.
+	private func start(_ schedule: [String: Any]) {
+		let id = self.id("run"), flow = schedule["id"] as! String, asks = flow.hasSuffix("4")
+		sessions.insert(["id": id, "title": Self.settings(schedule)?["name"] ?? "", "projectId": "p-harness", "createdAt": now(), "updatedAt": now(), "model": "opus", "effort": "high", "scheduleId": flow, "run": true], at: 0)
+		logs[id] = asks ? log("s-flow") : [(1, ["type": "harness.flow", "state": "done"])]
+		var run: [String: Any] = ["id": counter, "schedule": flow, "at": now(), "startedAt": now(), "session": id, "state": asks ? "running" : "done"]
+		if asks { run["waits"] = "Should this go out?" }
+		run["trace"] = ["done": asks ? ["s1": 1, "write": 1] : [String: Int](), "ways": [String: [Int]](), "now": asks ? "s3" : NSNull()] as [String: Any]
+		flowRuns[flow, default: []].insert(run, at: 0)
 	}
 
 	// Max is in the person's harness project, and Jin's Website has the person in it. Both share something.
@@ -280,6 +397,7 @@ actor Demo: Transport {
 		// Give views time to show a flash in the interactive demo. Model tests need no fake latency.
 		if paced { try? await Task.sleep(for: .milliseconds(30)) }
 		if !gathered { gather() }
+		if state.remove("flows") != nil { flowSessions(now()) }
 		do {
 			if let file = try artifactFile(request) ?? iconFile(request) { return (file, 200) }
 			let value = try answer(request)
@@ -637,7 +755,9 @@ actor Demo: Transport {
 			}
 			for key in ["title", "shared", "public"] where body[key] != nil { artifacts[index][key] = body[key] }
 			return shownArtifact(artifacts[index])
-		case ("GET", "schedules", 1): return schedules.filter { Self.mine($0) == (query["shared"] != "1") }.map(listed)
+		case ("GET", "schedules", 1): return schedules.filter { Self.isTimed($0) && Self.mine($0) == (query["shared"] != "1") }.map(listed)
+		case ("GET", "workflows", 1): return schedules.filter { Self.isWorkflow($0) && Self.mine($0) == (query["shared"] != "1") }.map(workflow)
+		case ("POST", "sessions", 3) where at(2) == "workflow": return try goOn(at(1)!, body)
 		case ("PATCH", "schedules", 2):
 			guard let index = schedules.firstIndex(where: { $0["id"] as? String == at(1) && Self.mine($0) }), var settings = schedules[index]["settings"] as? [String: Any] else { throw none }
 			settings["shared"] = body["shared"]
@@ -653,7 +773,9 @@ actor Demo: Transport {
 			guard let schedule = schedules.first(where: { $0["id"] as? String == at(1) }) else { throw none }
 			let before = Double(query["before"] ?? "") ?? now()
 			return Array(runs(of: schedule, from: before - 120 * 86_400_000, to: before).reversed().prefix(30))
-		case ("POST", "schedules", 3) where at(2) == "run": return [:] as [String: Any]
+		case ("POST", "schedules", 3) where at(2) == "run":
+			if let schedule = schedules.first(where: { $0["id"] as? String == at(1) }), Self.isWorkflow(schedule) { start(schedule) }
+			return [:] as [String: Any]
 		case ("POST", "schedules", 3) where at(2) == "start" || at(2) == "dismiss":
 			guard let index = schedules.firstIndex(where: { $0["id"] as? String == at(1) }), let proposal = schedules[index]["proposal"] as? [String: Any],
 			      proposal["id"] as? String == body["proposal"] as? String else { throw Refusal(message: "That proposal is no longer waiting.") }
@@ -1242,6 +1364,7 @@ actor Demo: Transport {
 	// was skipped, so every state shows somewhere.
 	private func runs(of schedule: [String: Any], from: Double, to: Double) -> [[String: Any]] {
 		guard let settings = schedule["settings"] as? [String: Any], let id = schedule["id"] as? String else { return [] }
+		if Self.isWorkflow(schedule) { return (flowRuns[id] ?? []).filter { ($0["at"] as! Double) >= from && ($0["at"] as! Double) < to } }
 		let kept = sessions.first { $0["scheduleId"] as? String == id }?["id"]
 		let times = due(settings, from: from, to: min(to, now()))
 		return times.enumerated().map { index, at in
@@ -1261,7 +1384,7 @@ actor Demo: Transport {
 	private func calendar(shared: Bool, from: Double, to: Double) -> [String: Any] {
 		var planned: [String: [Double]] = [:]
 		var all: [[String: Any]] = []
-		for schedule in schedules where Self.mine(schedule) != shared {
+		for schedule in schedules where Self.mine(schedule) != shared && Self.isTimed(schedule) {
 			guard let settings = schedule["settings"] as? [String: Any], let id = schedule["id"] as? String else { continue }
 			all += runs(of: schedule, from: from, to: to)
 			if settings["on"] as? Bool == true { planned[id] = due(settings, from: max(from, now()), to: to) }
@@ -1297,6 +1420,7 @@ actor Demo: Transport {
 		if (settings["name"] as? String ?? "").isEmpty { throw Refusal(message: "Give the schedule a name.") }
 		settings["when"] = Self.words(settings["repeat"] as? [String: Any] ?? [:])
 		if let index = schedules.firstIndex(where: { $0["id"] as? String == id }) {
+			for key in ["steps", "starts", "when"] where Self.isWorkflow(schedules[index]) { settings[key] = Self.settings(schedules[index])?[key] }
 			schedules[index]["settings"] = settings
 			return listed(schedules[index])
 		}

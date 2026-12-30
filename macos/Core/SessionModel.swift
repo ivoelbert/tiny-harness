@@ -56,7 +56,7 @@ struct Step: Identifiable, Equatable {
 
 // Items and what they hold are Equatable so the transcript can tell which rows changed and draw only those.
 struct Item: Identifiable, Equatable {
-	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal, secret, macRequest, connection, tool, artifact, preview }
+	enum Kind { case user, reply, thought, steps, note, divider, problem, end, stopped, proposal, secret, macRequest, connection, tool, artifact, preview, flow }
 	let id: Int
 	var kind: Kind
 	var files: [ReplyFile] = []
@@ -77,6 +77,8 @@ struct Item: Identifiable, Equatable {
 	var tool: ToolProposal?
 	var artifact: ArtifactInfo?
 	var preview: PreviewInfo?
+	// What a workflow's run adds between its steps (Workflows.swift).
+	var flow: FlowPart?
 	// Set when it went to people and not to the agent. `asked` is the line under it once the agent was asked too, which
 	// `canAsk` offers on the person's own while nobody has said anything since.
 	struct Chat: Equatable { var asked: String; var canAsk: Bool }
@@ -378,8 +380,11 @@ final class SessionModel {
 		case "harness.followup":
 			if let id = event["followupId"] as? String { _ = showMessage(event, followupId: id) }
 		case "harness.user":
-			// Count workspace setup from Send. A follow-up the last turn missed gets its own clock when it starts.
-			let confirmed = showMessage(event, followupId: event["followupId"] as? String)
+			// Count workspace setup from Send. A follow-up the last turn missed gets its own clock when it starts. A
+			// workflow's step says who does it, and an agent asked again about the same step says nothing.
+			let step = FlowPart.head(event)
+			let confirmed = step == nil && showMessage(event, followupId: event["followupId"] as? String)
+			if let step, event["agent"] as? Bool != true { add(step) }
 			if !confirmed {
 				startedAt = at.map { Date(timeIntervalSince1970: $0 / 1000) } ?? (ready ? Date() : nil)
 			}
@@ -447,10 +452,11 @@ final class SessionModel {
 				schedule: schedule, proposal: proposal, change: event["change"] as? Bool ?? false, remove: event["remove"] as? Bool ?? false,
 				name: event["name"] as? String ?? "", when: event["when"] as? String ?? "", prompt: event["prompt"] as? String ?? "",
 				model: event["model"] as? String, effort: event["effort"] as? String,
-				projectId: event["projectId"] as? String, shared: event["shared"] as? Bool ?? false
+				projectId: event["projectId"] as? String, shared: event["shared"] as? Bool ?? false,
+				steps: Self.decode(event["steps"]), starts: Self.decode(event["starts"]), marks: event["marks"] as? [String: String] ?? [:]
 			)
 			items.append(item)
-			if host == nil { app?.schedules.proposed(proposal, live: ready) }
+			if host == nil, let info = item.proposal { app?.schedules.proposed(info, live: ready) }
 		case "harness.schedule_answer":
 			if let proposal = event["proposal"] as? String { app?.schedules.settle(proposal, started: event["started"] as? Bool ?? false, live: ready) }
 		case "harness.secret":
@@ -506,6 +512,41 @@ final class SessionModel {
 			if !replay, preview?.id == event["preview"] as? String { preview = nil }
 		case "harness.tool_answer":
 			settleTool(event, live: ready && !replay)
+		case "harness.started":
+			if let text = event["text"] as? String { items.append(make(.note, text: "Started by \(text)")) }
+		case "harness.path":
+			// The answer to a question is already there.
+			if case .question = items.last?.flow { break }
+			if let label = event["label"] as? String { add(.way(label)) }
+		case "harness.ask":
+			if let head = FlowPart.head(event) { add(head) }
+			if let question = FlowQuestion(event) { add(.question(question)) }
+			rest(replay: replay)
+		case "harness.ask_answer":
+			guard let request = event["request"] as? String else { break }
+			let by = event["by"] as? [String: Any]
+			edit(request) {
+				$0.pick = event["pick"] as? String
+				$0.note = event["note"] as? String
+				$0.by = by?["id"] as? String == app?.me?.id ? nil : by?["name"] as? String
+			}
+		case "harness.wait":
+			if let head = FlowPart.head(event) { add(head) }
+			if let until = event["until"] as? Double { add(.wait(until)) }
+			rest(replay: replay)
+		case "harness.lanes":
+			add(.lanes((event["lanes"] as? [[String: Any]] ?? []).compactMap(FlowLane.init)))
+		case "harness.flow":
+			items.removeAll { $0.flow == .again }
+			let state = event["state"] as? String, reason = event["reason"] as? String
+			if state == "running" { break }
+			if state == "done" { items.append(make(.end, text: ["Done", event["out"] as? String].compactMap { $0 }.joined(separator: " · "))) }
+			else {
+				// The turn's end already said why, unless the harness itself ended the run.
+				if let reason, items.last?.text != reason { items.append(make(.problem, text: reason)) }
+				add(.again)
+			}
+			rest(replay: replay, stopped: state == "stopped", failed: state == "failed")
 		case "harness.notice":
 			items.append(make(.note, text: event["message"] as? String ?? ""))
 		case "harness.turn_end":
@@ -534,7 +575,8 @@ final class SessionModel {
 					}
 					end.to = told.filter { $0.id != app?.me?.id }
 				}
-				items.append(end)
+				// A workflow's command ends without a word of its own.
+				if !continuing || summary != nil { items.append(end) }
 			}
 			summary = nil
 			// A turn can fail because the plan connection ended.
@@ -560,6 +602,53 @@ final class SessionModel {
 		default:
 			break
 		}
+	}
+
+	// ---- A workflow's run ----
+
+	private func add(_ part: FlowPart) {
+		var item = make(.flow)
+		item.flow = part
+		items.append(item)
+	}
+
+	// The run waits or is over, though its last turn said that more would follow.
+	private func rest(replay: Bool, stopped: Bool = false, failed: Bool = false) {
+		let watched = ready && running
+		setRunning(false, replay: replay)
+		if watched, let id { app?.turnEnded(id, stopped: stopped, failed: failed) }
+	}
+
+	private func question(_ request: String) -> Int? {
+		items.lastIndex { if case .question(let question) = $0.flow { question.request == request } else { false } }
+	}
+
+	func edit(_ request: String, _ change: (inout FlowQuestion) -> Void) {
+		guard let index = question(request), case .question(var question) = items[index].flow else { return }
+		change(&question)
+		items[index].flow = .question(question)
+	}
+
+	// The person's answer to a question of the run, with what should be different when that way asks for it.
+	func answer(_ asked: FlowQuestion, _ pick: String, note: String = "") async {
+		guard let id, let app, !asked.busy else { return }
+		edit(asked.request) { $0.busy = true }
+		var body: [String: Any] = ["request": asked.request, "pick": pick]
+		if !note.isEmpty { body["note"] = note }
+		do { try await app.api.call("POST", "/sessions/\(id)/workflow", body) } catch is SignedOut {} catch { app.report(error) }
+		edit(asked.request) { $0.busy = false }
+		await app.workflows.load()
+	}
+
+	// Does the step that failed again, and goes on from there.
+	func tryAgain() async {
+		guard let id, let app else { return }
+		do { try await app.api.call("POST", "/sessions/\(id)/workflow", ["resume": true]) } catch is SignedOut {} catch { app.report(error) }
+		await app.workflows.load()
+	}
+
+	private static func decode<Value: Decodable>(_ json: Any?) -> Value? {
+		json.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .fragmentsAllowed) }.flatMap { try? JSONDecoder().decode(Value.self, from: $0) }
 	}
 
 	// History replays the start and end of every turn. The list keeps what it says until the stream has caught up, and

@@ -229,9 +229,19 @@ struct Repeat: Decodable, Equatable {
 	var hours: Int?
 	var monthDay: Int?
 	var date: String?
-	var at: String
+	var at: String?
+	// What starts a workflow that keeps no time: something on GitHub, or only the person.
+	var event: String?
+	var repo: String?
+	var workflow: String?
+	var branch: String?
+	var label: String?
+	var manual: Bool?
 
 	var json: [String: Any] {
+		if manual == true { return ["manual": true] }
+		if let event { return [("event", event), ("repo", repo), ("workflow", workflow), ("branch", branch), ("label", label)].reduce(into: [:]) { $0[$1.0] = $1.1 } }
+		let at = at ?? ""
 		if let date { return ["date": date, "at": at] }
 		if let hours { return ["hours": hours, "at": at] }
 		if let monthDay { return ["monthDay": monthDay, "at": at] }
@@ -251,6 +261,9 @@ struct ScheduleSettings: Decodable, Equatable {
 	var when: String
 	// Whether the project's people see it and can open its later runs.
 	var shared: Bool?
+	// A workflow has steps, and says what starts it (Workflows.swift). Only the agent's proposals change them.
+	var steps: [FlowStep]?
+	var starts: Starts?
 
 	var json: [String: Any] {
 		["projectId": projectId.map { $0 as Any } ?? NSNull(), "name": name, "prompt": prompt, "repeat": `repeat`.json, "timezone": timezone, "on": on, "model": model, "effort": effort, "shared": shared == true]
@@ -260,7 +273,8 @@ struct ScheduleSettings: Decodable, Equatable {
 // until the person starts it, and a change the agent proposed waits in `proposal` beside the settings it would replace. With
 // `remove` the agent asks to delete the schedule.
 struct Schedule: Decodable, Identifiable, Equatable {
-	struct Proposal: Decodable, Equatable { let id: String; let settings: ScheduleSettings; var remove: Bool? }
+	// `marks` names a workflow's steps that are new or different.
+	struct Proposal: Decodable, Equatable { let id: String; var at: Double?; let settings: ScheduleSettings; var remove: Bool?; var marks: [String: String]? }
 	let id: String
 	var settings: ScheduleSettings?
 	var proposal: Proposal?
@@ -268,9 +282,17 @@ struct Schedule: Decodable, Identifiable, Equatable {
 	var elapsed: Bool?
 	// Whose it is, when a coworker shared it. Only they change it.
 	var owner: Person?
+	// What GET /api/workflows adds: its newest runs, when its steps last changed, and in the last 30 days how many runs
+	// it had and how many took each way of each step.
+	var runs: [Run]?
+	var since: Double?
+	var total: Int?
+	var counts: [String: [Int]]?
+	var isWorkflow: Bool { (settings ?? proposal?.settings)?.steps != nil }
 }
 // One run: "running", "done", "failed", "stopped", or "skipped", which is a run the harness did not start. `session`
-// is nil once the run's session is gone.
+// is nil once the run's session is gone. A workflow's run also says what it was for, what came of it, the way it went,
+// and in `waits` what it waits for while it is "running".
 struct Run: Decodable, Identifiable, Equatable {
 	let id: Int
 	let schedule: String
@@ -280,6 +302,10 @@ struct Run: Decodable, Identifiable, Equatable {
 	let reason: String?
 	let startedAt: Double?
 	let endedAt: Double?
+	var title: String?
+	var out: String?
+	var waits: String?
+	var trace: Trace?
 }
 // A span of the calendar: the runs that happened in it, and the times of the runs to come, by schedule.
 struct CalendarData: Decodable, Equatable { var runs: [Run]; var planned: [String: [Double]] }
