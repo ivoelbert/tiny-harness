@@ -1366,6 +1366,37 @@ test("Slack teammates can request work only in the session linked when they repl
 	assert.equal(machine(replacement.id).cli.launches.length, 1);
 });
 
+test("only an approved command of a workflow posts to Slack as Tiny, only in its project's channels, and its thread is the owner's", async t => {
+	const { one, two, user, link, tick, sessions, machine, finish, posts, registry } = await slackFixture(t);
+	await link(one);
+	const post = (id, channel = "#bugs", task?) => machine(id).mcp.fetch(new Request("http://mcp.internal/-/post", { method: "POST", body: JSON.stringify({ channel, text: "**New error** <!here>", task }) }));
+	const run = async project => {
+		const settings = { name: "News", timezone: "UTC", model: "opus", effort: "high", projectId: project.id, prompt: "", on: true, repeat: { manual: true }, steps: parseSteps([{ agent: "Reads it", prompt: "Read it." }, { run: "Posts it", command: "tiny slack post" }]) };
+		const { id } = await registry.scheduleSave(user, null, settings, { approved: true });
+		return (await registry.scheduleRun(id)).session;
+	};
+	const id = await run(one);
+	assert.equal((await post(id)).status, 409, "an agent can't post");
+	await finish(id, result("Read"));
+	assert.equal((await post(id, "#other")).status, 409);
+	assert.equal(posts.length, 0);
+	assert.equal((await post(id, "#bugs", "Find the cause")).status, 200);
+	assert.deepEqual([posts[0].channel, posts[0].markdown_text, posts[0].thread_ts], ["C1", "**New error** &lt;!here&gt;", undefined]);
+
+	await tick();
+	const work = sessions().find(s => s.slackThread);
+	assert.equal(work.projectId, one.id);
+	assert.match(machine(work.id).cli.launches[0], /A workflow the owner approved.*New error.*Find the cause$/s);
+	await finish(work.id, result("Found it"));
+	await tick();
+	assert.match(posts.at(-1).markdown_text, /^Found it/);
+	assert.equal(posts.at(-1).thread_ts, "1.123");
+
+	const other = await run(two);
+	await finish(other, result("Read"));
+	assert.equal((await post(other)).status, 409, "another project's channel");
+});
+
 test("Slack coworkers share a project's channels, and a thread stays one session owned by whoever started it", async t => {
 	const { one, two, user, send, link, tick, mention, sessions, machine, finish, posts, ctx, coworker, registry } = await slackFixture(t);
 	const mate = await coworker();

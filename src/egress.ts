@@ -141,6 +141,18 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 			if (!await session.slackAction(user, report)) return reply(409, { error: "This action is unavailable for this turn or the Slack thread is no longer linked." });
 			return reply(200, { message: report ? "Posted to the original Slack thread." : "Session kept in the project." });
 		}
+		if (request.method === "POST" && url.pathname === "/-/post") {
+			const { channel, text, task } = await request.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+			const fits = (value: unknown): value is string => typeof value === "string" && !!value.trim() && value.length <= 3600;
+			if (typeof channel !== "string" || !channel || !fits(text) || (task !== undefined && !fits(task))) return reply(400, { error: "Send a channel and 1–3600 characters of Markdown, for the message and for what to do." });
+			try {
+				const posted = await session.slackPost(user, channel, text.trim(), task?.trim());
+				return reply("error" in posted ? 409 : 200, posted);
+			} catch (error) {
+				console.error("Slack post failed", String(error));
+				return reply(502, { error: "Slack didn’t confirm the message. Look in the channel before posting it again." });
+			}
+		}
 		// Checks a chart and draws its page, which `tiny chart` takes a picture of. Nothing is stored or published.
 		if (request.method === "POST" && url.pathname === "/-/chart") {
 			const parsed = parseChart(await request.json().catch(() => null));

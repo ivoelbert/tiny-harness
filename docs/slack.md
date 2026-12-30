@@ -16,6 +16,12 @@ The session’s owner can choose **Keep session** at any time to keep an investi
 
 If a channel has several projects, name one or choose from Tiny’s private menu. The choice sticks to the thread. In a DM with Tiny, you can choose any active project. Start a different thread to change projects.
 
+## News from a workflow
+
+A [workflow](../README.md#workflows) can post to the project’s channels as Tiny, and have Tiny start on the message right away. For example: “when a new error appears, post it in #team and investigate it in the thread”. The answer arrives in the thread, and the session works like one you start by mentioning Tiny. It belongs to the workflow’s owner and runs on their plan and connections.
+
+Only the commands you approve on the workflow’s card can post. An agent can’t post to a channel by itself.
+
 ## Charts
 
 Ask for a chart in a thread and Tiny’s answer shows it as a picture. **Explore this chart** opens a page where anyone can hover, zoom and hide series. Pasting that page’s address elsewhere shows the picture as a preview where the app allows it.

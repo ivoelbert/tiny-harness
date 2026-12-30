@@ -36,7 +36,7 @@ import { INSTALL_TOOL, LIST_INSTALLED, TOOLS_MS, labelOf, recipe, sameTool, tool
 // `to` holds the people it names, who were told about it, besides the agent.
 // `agent` is set for a message the agent of a thread's session wrote, instead of the person.
 type SlackThread = { team: string; thread: string; event: string };
-export type Message = Preferences & { text: string; by?: Person; to?: Person[]; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromParent?: boolean; fromJob?: boolean; receipt?: string; context?: string; step?: Step; slack?: SlackThread & { history: string; member?: string } };
+export type Message = Preferences & { text: string; by?: Person; to?: Person[]; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromParent?: boolean; fromJob?: boolean; receipt?: string; context?: string; step?: Step; slack?: SlackThread & { history: string; member?: string; news?: boolean } };
 // What people write to each other in a session. The agent does not run for it. `id` is the client's own.
 export type Chat = { id: string; text: string; by?: Person; to: Person[]; previews?: string[] };
 type Delivery = { accepted: true; turn?: number; joined?: true; failed?: true; duplicate?: true } | { accepted: false; reason: string; code?: string };
@@ -460,7 +460,7 @@ export class Session extends DurableObject<Env> {
 		if (message.slack) {
 			const { team, thread, event } = message.slack;
 			this.kv.put("slack", { team, thread, event, turn: n });
-			message.context = slackPrompt(message.slack.history, thread, message.slack.member);
+			message.context = slackPrompt(message.slack.history, thread, message.slack.member, message.slack.news);
 		} else if (message.agent && slack?.turn === n - 1) {
 			// Follow a wake or thread note through to the answer, but never cross a private message.
 			this.kv.put("slack", { ...slack, turn: n });
@@ -1540,6 +1540,20 @@ export class Session extends DurableObject<Env> {
 		turn.canReport = false;
 		this.kv.put("turn", turn);
 		return this.env.SLACK.getByName(link.team).report(user, link.thread, turn.id, report, link.turn === turn.n);
+	}
+
+	// Posts as Tiny to one of the project's channels. Only a workflow's command can, since the person approved it. An
+	// agent can't, whatever it was told or has read.
+	async slackPost(user: string, channel: string, text: string, task?: string): Promise<{ channel: string; ts: string } | { error: string }> {
+		const turn = this.turn, { scope } = this.mcpAccess();
+		if (!turn?.command || turn.stopping || this.owner() !== user) return { error: "Only a command step of a workflow can post to a channel." };
+		const registry = this.env.REGISTRY.getByName(user);
+		if (!scope || !await registry.projectSession(scope, turn.id)) return { error: "This workflow has no active project." };
+		for (const team of await registry.slackTeams()) {
+			const posted = await this.env.SLACK.getByName(team).post(user, scope, channel, text, task);
+			if (posted) return posted;
+		}
+		return { error: `${channel} isn’t connected to this project. An admin can turn it on under Channels in the project.` };
 	}
 
 	// Only while answering Slack: in the app, people outside a private channel can direct the session.
