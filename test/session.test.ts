@@ -5995,6 +5995,18 @@ test("a fresh registry offers the built-in servers and a migrated MCP server kee
 	assert.deepEqual(await new Registry(ctx, env).usableIn("", undefined, {}), ["slack"]);
 });
 
+test("an upgrade replaces the event table of the version that was taken back, and sets the alarm again", async () => {
+	const { registry, env, root } = family(), { ctx } = registry;
+	ctx.storage.sql.exec("DROP TABLE schedule_events");
+	ctx.storage.sql.exec("CREATE TABLE schedule_events (delivery TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, taken INTEGER NOT NULL DEFAULT 0)");
+	// The archive is saved, and then setting the alarm for its deletion fails.
+	await assert.rejects(registry.archive(root, true), /no such column/);
+	assert.equal(ctx.storage.alarm, undefined);
+	const upgraded = new Registry(ctx, env);
+	assert.equal(ctx.storage.alarm, upgraded.list()[0].deleteAt);
+	assert.equal((await upgraded.archive(root, false)).deleteAt, null);
+});
+
 // Slack's own answers: a 401 that names its metadata, and metadata that offers no way for a client to register itself.
 function slackProvider(t) {
 	const calls = [];
