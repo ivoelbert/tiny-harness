@@ -1829,9 +1829,15 @@ test("Slack investigation, private follow-up and work use one live session and o
 	assert.deepEqual((await (await read()).json()).messages, [{ ts: "0.9", author: "Alerts", text: "Release failed" }]);
 	assert.deepEqual(posts, []);
 	const secret = { ...message("Something private in the app"), model: session.model, effort: session.effort };
-	assert.match((await get(session.id).send(secret, session.id)).reason, /answering in Slack/);
-	await finish(session.id, result("PR #123 changed it."));
-	assert.deepEqual(m.cli.followups, []);
+	assert.equal((await get(session.id).send({ ...secret, followupId: crypto.randomUUID() }, session.id)).joined, true);
+	await tick();
+	const [{ uuid, message: { content } }] = m.cli.followups;
+	assert.match(String(content), /not Slack, while you work on the Slack request[^]*Something private in the app$/);
+	assert.equal((await slackAction(m, "report", "Merged")).status, 200);
+	assert.equal((await slackAction(m, "report", "Again")).status, 409);
+	assert.equal(posts.shift().markdown_text, "Merged");
+	// Claude can answer the private message after the Slack request, in the same turn.
+	await finish(session.id, result("PR #123 changed it.") + JSON.stringify({ type: "tiny.delivered", id: uuid }) + "\n" + result("A private answer"));
 	await get(session.id).send(secret, session.id);
 	assert.match(m.cli.launches[1], /sent in tiny-harness, not Slack/);
 	assert.equal((await read()).status, 409);

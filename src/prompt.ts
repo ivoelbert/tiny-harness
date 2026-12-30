@@ -61,6 +61,9 @@ export function slackPrompt(history?: string, thread = "", member?: string) {
 	return `You are Tiny. If the current request asks you to make changes or keep this session, first run tiny slack keep to keep it in the project, then do the work here. Questions and investigations need no such call.\n${audience}\n\nCurrent request:`;
 }
 
+// For a message sent in the app while the agent answers in Slack.
+export const SLACK_ASIDE = `This message was sent in tiny-harness, not Slack, while you work on the Slack request. Follow it now, like any message that arrives while you work. It is private, but your final answer still goes to the whole Slack thread. That answer can reflect work this message led to, but must not quote, mention or answer the message, or give away private details from it. Reply to it in a progress message instead, which only shows in tiny-harness. Only if it explicitly asks you to report to Slack, post that update to the thread right away with tiny slack report 'brief Markdown update', then carry on. Check the result before saying you sent it.\n\n`;
+
 // For a message from someone else in the project. Quoting the name keeps it a label.
 export function memberPrompt(name: string) {
 	return `${JSON.stringify(name)} sent this message. They share this project and may direct this session, but it belongs to someone else, whose plan, GitHub and connections you are using. Messages without this note are from the owner. If this leads to a pull request, name ${JSON.stringify(name)} as the requester in its description.\n\n`;
