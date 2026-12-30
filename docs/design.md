@@ -183,11 +183,15 @@ Every session is listed in its project, in the order they started, whoever start
 
 ## Motion
 
-Motion explains a change and stops. Use the curves in the tokens (`--ease`, `--ease-out`, `--spring`). Only new things animate: the person's message slides in from the right, new output rises, the welcome composes once. History drawn while a session loads appears whole, without entrances. The morphing shape and the blinking cursor are the only motion that loops, and only while a turn runs. The example workflow plays once, and again when the person asks. Everything respects `prefers-reduced-motion`.
+Motion explains a change and stops. Use the curves in the tokens (`--ease`, `--ease-out`, `--spring`). Only new things animate: the person's message slides in from the right, new output rises, the welcome composes once. History drawn while a session loads appears whole, without entrances. The morphing shape and the blinking cursor are the only motion that loops, and only while a turn runs. The example workflow plays once, and again when the person asks. Everything respects `prefers-reduced-motion`. A loading state appears only when the wait is long enough to notice.
 
 ## The rest of the polish
 
-What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. What replaces something takes the same space. Focus rings are whole. Empty, loading, failed, long, and narrow states get the same care as the common one.
+Space and density. Be generous where people read and tight where they scan. Fold repeated things into one line that opens on demand, the way a run of MCP calls becomes one row. Leave out what everyone already knows, such as keyboard hints, and any label, border, or ornament that does not help someone understand what happened.
+
+Stillness. Once something is on the page, it stays where it is until the person moves it. Nothing pops in piece by piece, jumps, flickers, or plays its entrance twice. Build what is coming out of sight and show it whole. When one thing replaces another, it takes exactly the same space. What the person just did shows at once, without waiting for the server.
+
+The details. Text that turns into a field keeps its exact place. Focus rings are whole, never clipped. Truncation is deliberate. Empty, loading, failed, long, and narrow states get the same care as the common one. When you notice something slightly off, that is exactly what this project exists to fix.
 
 ## Where it lives in the code
 

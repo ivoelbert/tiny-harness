@@ -580,7 +580,7 @@ When a push to `main` changes the Mac app or its build, `.github/workflows/mac.y
 
 Run `macos/package.sh` on a Mac with Xcode to build the disk image yourself. The app talks to the address in its `server` default, `defaults write dev.tinyharness.mac server https://<your harness>`, which is this repository's deployment unless you set it.
 
-Debug builds run on a demo that stands in for the Worker, with no sign-in and no network: `TH_DEMO=<path to macos/Fixtures>`. `macos/AGENTS.md` lists what the demo can show and how to look at the app. Run `macos/check.sh` on a Mac to test the logic shared by both apps without launching either one.
+Debug builds run on a demo that stands in for the Worker, with no sign-in and no network: `TH_DEMO=<path to macos/Fixtures>`. `macos/AGENTS.md` says how to look at the app, and `docs/mac-demo.md` lists what the demo can show. Run `macos/check.sh` on a Mac to test the logic shared by both apps without launching either one.
 
 ## iPhone app
 
