@@ -23,11 +23,12 @@ import { planFor, type Preferences, type Provider } from "./providers";
 import { accessOf, canWork, sameText } from "./signin";
 import { savedDisk, type SavedDisk } from "./snapshots";
 import { checkRunning, checkSpending, spendingRefusal } from "./spending";
-import type { Outcome } from "./registry";
+import type { FlowReport, Outcome, ScheduleInfo } from "./registry";
 import { privateHome } from "./runner";
 import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal, type StoredSecret } from "./secrets";
 import { accessTo, type Person } from "./sharing";
 import { replyOf, type ThreadReply } from "./threads";
+import { advance, current, MAX_ITEMS, MAX_RUN_STEPS, newFlow, part, stepPrompt, trace, variables, type Flow, type Lane, type Step } from "./workflows";
 import { INSTALL_TOOL, LIST_INSTALLED, TOOLS_MS, labelOf, recipe, sameTool, toolsPrompt, type Tool, type ToolCard, type ToolProposal, type ToolState } from "./tools";
 
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
@@ -35,7 +36,7 @@ import { INSTALL_TOOL, LIST_INSTALLED, TOOLS_MS, labelOf, recipe, sameTool, tool
 // `to` holds the people it names, who were told about it, besides the agent.
 // `agent` is set for a message the agent of a thread's session wrote, instead of the person.
 type SlackThread = { team: string; thread: string; event: string };
-export type Message = Preferences & { text: string; by?: Person; to?: Person[]; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromParent?: boolean; fromJob?: boolean; receipt?: string; context?: string; slack?: SlackThread & { history: string; member?: string } };
+export type Message = Preferences & { text: string; by?: Person; to?: Person[]; images?: { data: string; preview: string }[]; branch?: string; timezone?: string; agent?: boolean; cardTurn?: number; followupId?: string; fromThread?: string; fromParent?: boolean; fromJob?: boolean; receipt?: string; context?: string; step?: Step; slack?: SlackThread & { history: string; member?: string } };
 // What people write to each other in a session. The agent does not run for it. `id` is the client's own.
 export type Chat = { id: string; text: string; by?: Person; to: Person[]; previews?: string[] };
 type Delivery = { accepted: true; turn?: number; joined?: true; failed?: true; duplicate?: true } | { accepted: false; reason: string; code?: string };
@@ -43,7 +44,7 @@ type ThreadWatch = { ids: string[]; mode: "next" | "all" };
 // What resumes the agent after it ends its turn: its threads, or one background job in its own workspace.
 type Watch = ThreadWatch | { job: string };
 const jobOf = (watch?: Watch) => watch && "job" in watch ? watch.job : undefined;
-type Report = { id: string; running: boolean; outcome?: Outcome };
+type Report = { id: string; running: boolean; outcome?: Outcome; flow?: FlowReport };
 export type Connections = { on: string[] } | { off: string[] };
 // What starts a session without the person writing its first message: a schedule's run, or a session's thread.
 export type Origin = "schedule" | "thread";
@@ -87,6 +88,9 @@ type Turn = {
 	// How much of the log each follow-up told the agent, for what people wrote to each other meanwhile. It counts for
 	// later turns once the agent has read that follow-up.
 	told?: Record<string, number>;
+	// A command of a workflow, which runs without an agent, or the agents it set to work at the same time.
+	command?: { id: string; output: string; exit?: number };
+	lanes?: (Lane & { thread: string })[];
 };
 
 type Client = { controller: ReadableStreamDefaultController<Uint8Array>; cursor: number; caughtUp: boolean; stalledTicks: number; guest?: { user: string; session: string } };
@@ -101,6 +105,11 @@ const withNames = (secrets: Record<string, string>) => ({ ...secrets, ...(Object
 const previewInfo = ({ preview, kind, name }: PreviewInfo): PreviewInfo => ({ preview, kind, name });
 
 const TURN_TICK_MS = 15_000;
+// A workflow's command is stopped after half an hour, and any of its steps after an hour.
+const COMMAND_SECONDS = 1800;
+const STEP_LIMIT_MS = 60 * 60_000;
+// What later steps get of a command's output, and what its record shows.
+const MAX_OUTPUT = 32_000;
 // A container with no turn running is saved and stopped after this long.
 const IDLE_STOP_MS = 10 * 60_000;
 // Cloudflare's own stop for a container this object stopped looking after. Longer than both timers above.
@@ -252,24 +261,28 @@ export class Session extends DurableObject<Env> {
 			const reason = await checkSpending(this.env);
 			if (reason) return { accepted: false, reason };
 			const n = (this.kv.get<number>("turns") ?? 0) + 1;
-			const setup = this.kv.get<Setup>("setup");
-			// If the first machine stopped before its first snapshot, the replacement needs a checkout too.
-			if ((setup?.repo || setup?.scope) && (n === 1 || (!this.container.running && !this.snapshotId()))) {
-				if (n === 1 && message.branch) {
-					setup.branch = message.branch;
-					this.kv.put("setup", setup);
-				}
-				try {
-					await this.checkout(user, setup);
-				} catch (error) {
-					if (this.container.running) await this.container.destroy();
-					if (spendingRefusal(error)) return { accepted: false, reason: error.message };
-					this.problem("checkout", error);
-					return { accepted: false, code: "checkout", reason: setup.repo ? `Couldn’t start the workspace for ${setup.repo} on ${setup.branch}. Try again.` : "Couldn’t start the workspace. Try again." };
-				}
-			}
-			return this.start(message, id, n);
+			return await this.prepare(user, n, message.branch) ?? this.start(message, id, n);
 		});
+	}
+
+	// Puts the project on a new machine, and answers why it couldn't.
+	private async prepare(user: string, n: number, branch?: string): Promise<Extract<Delivery, { accepted: false }> | undefined> {
+		const setup = this.kv.get<Setup>("setup");
+		// If the first machine stopped before its first snapshot, the replacement needs a checkout too.
+		if ((setup?.repo || setup?.scope) && (n === 1 || (!this.container.running && !this.snapshotId()))) {
+			if (n === 1 && branch) {
+				setup.branch = branch;
+				this.kv.put("setup", setup);
+			}
+			try {
+				await this.checkout(user, setup);
+			} catch (error) {
+				if (this.container.running) await this.container.destroy();
+				if (spendingRefusal(error)) return { accepted: false, reason: error.message };
+				this.problem("checkout", error);
+				return { accepted: false, code: "checkout", reason: setup.repo ? `Couldn’t start the workspace for ${setup.repo} on ${setup.branch}. Try again.` : "Couldn’t start the workspace. Try again." };
+			}
+		}
 	}
 
 	// Starts no turn and no workspace, and leaves a running turn alone. The agent reads it with its next message.
@@ -401,7 +414,7 @@ export class Session extends DurableObject<Env> {
 		return { text: `The user attached ${images.length} image(s). Call mcp_tiny_bash with the exact command "view-attachments${suffix}" to see them before answering.\n${text}` };
 	}
 
-	private begin(id: string, n: number, message: { text: string; by?: Person; to?: Person[]; slack?: unknown; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; fromJob?: boolean; followupId?: string; cardTurn?: number }, scheduled?: boolean): Turn {
+	private begin(id: string, n: number, message: { text: string; by?: Person; to?: Person[]; slack?: unknown; images?: Message["images"]; model: string; effort: string; agent?: boolean; fromThread?: string; fromJob?: boolean; followupId?: string; cardTurn?: number; step?: Step }, scheduled?: boolean): Turn {
 		const pending = this.kv.get<ConnectionRequest>("connection");
 		if (pending) this.closeConnection(pending, "expired");
 		this.kv.delete("secretCards");
@@ -415,7 +428,7 @@ export class Session extends DurableObject<Env> {
 		this.kv.put(`before:${n}`, this.lastSeq());
 		this.kv.put("name", id);
 		this.kv.delete("inspectOnly");
-		this.append({ type: "harness.user", turn: n, by: message.by, to: message.to, text: message.cardTurn ? "" : message.text, approved: message.cardTurn ? true : undefined, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, agent: message.agent, fromThread: message.fromThread, fromJob: message.fromJob, followupId: message.followupId });
+		this.append({ type: "harness.user", turn: n, by: message.by, to: message.to, text: message.cardTurn ? "" : message.text, approved: message.cardTurn ? true : undefined, previews: message.images?.map(image => image.preview), model: message.model, effort: message.effort, scheduled: scheduled || undefined, step: message.step && this.stepShown(message.step), agent: message.agent, fromThread: message.fromThread, fromJob: message.fromJob, followupId: message.followupId });
 		return turn;
 	}
 
@@ -423,7 +436,7 @@ export class Session extends DurableObject<Env> {
 	// is ambiguous: inspect that exact turn on the next tick, never run the prompt a second time.
 	private async start(message: Message, id: string, n: number): Promise<Delivery> {
 		const setup = this.kv.get<Setup>("setup");
-		const scheduled = n === 1 && this.kv.get<boolean>("scheduled") === true;
+		const scheduled = (n === 1 || !!message.step) && this.kv.get<boolean>("scheduled") === true;
 		const origin: Origin | undefined = scheduled ? "schedule" : this.kv.get<boolean>("thread") ? "thread" : undefined;
 		const turn = this.begin(id, n, message, scheduled);
 		if (message.receipt) this.kv.put(`receipt:${message.receipt}`, n);
@@ -443,7 +456,7 @@ export class Session extends DurableObject<Env> {
 			this.kv.put("turn", turn);
 		}
 		this.kv.put<Preferences>("preferences", { model: message.model, effort: message.effort });
-		this.kv.put<Report>("report", { id, running: true });
+		this.kv.put<Report>("report", { id, running: true, flow: this.flowReport() });
 		await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
 		await this.reportRunning();
 		try {
@@ -456,16 +469,7 @@ export class Session extends DurableObject<Env> {
 			if (turn.stopping) return { accepted: true, turn: n };
 			// Only pin metadata. The CLI, checkout, supervisor and saved turn never get values.
 			const personal = origin !== "thread" && !message.agent && !message.slack && !slack;
-			if (setup?.scope && !setup.reader && personal) {
-				const access = await this.env.REGISTRY.getByName(this.owner()!).secretAccess(setup.scope, id, undefined, this.owner()!);
-				if (access.secrets) {
-					// Pin a single version per name. A temporary value shadows the project value until sleep.
-					const versions = new Map(access.secrets.map(s => [s.name, s]));
-					for (const { name, version } of this.temporarySecrets()?.records ?? []) versions.set(name, { name, version });
-					turn.secrets = { scope: setup.scope, versions: [...versions.values()] };
-					this.kv.put("turn", turn);
-				}
-			}
+			if (personal) await this.pinSecrets(turn);
 			let stdin = message.context ? `${message.context}\n${message.text}` : message.text;
 			const [access, crowd] = await Promise.all([this.macAccess(), message.agent || message.slack ? [] : this.crowd()]);
 			if (crowd.length) stdin = crowdPrompt(crowd.map(person => person.handle)) + stdin;
@@ -501,6 +505,312 @@ export class Session extends DurableObject<Env> {
 			this.problem("launch", error);
 		}
 		return { accepted: true, turn: n };
+	}
+
+	// Only pin metadata. The CLI, checkout, supervisor and saved turn never get values.
+	private async pinSecrets(turn: Turn) {
+		const setup = this.kv.get<Setup>("setup");
+		if (!setup?.scope || setup.reader) return;
+		const access = await this.env.REGISTRY.getByName(this.owner()!).secretAccess(setup.scope, turn.id, undefined, this.owner()!);
+		if (!access.secrets) return;
+		// Pin a single version per name. A temporary value shadows the project value until sleep.
+		const versions = new Map(access.secrets.map(s => [s.name, s]));
+		for (const { name, version } of this.temporarySecrets()?.records ?? []) versions.set(name, { name, version });
+		turn.secrets = { scope: setup.scope, versions: [...versions.values()] };
+		this.kv.put("turn", turn);
+	}
+
+	// ---- A workflow's run ----
+	// Its state is kept here and moves only when a turn ends, the person answers, or a wait is over. Every step that
+	// does something is a turn, so stopping, secrets, saved machines and restarts work as they do for a conversation.
+
+	async startFlow({ name, steps, event }: { name: string; steps: Step[]; event?: { text: string; vars: Record<string, string> } }, choice: Preferences, id: string): Promise<Delivery> {
+		return this.exclusive(async () => {
+			const user = this.owner();
+			if (!user || !await canWork(this.env, user)) return { accepted: false, reason: "This session is unavailable." };
+			if (this.kv.get("flow")) return { accepted: true, duplicate: true };
+			const reason = await checkSpending(this.env);
+			if (reason) return { accepted: false, reason };
+			const refused = await this.prepare(user, 1);
+			if (refused) return refused;
+			this.kv.put<Preferences>("preferences", choice);
+			this.kv.put("name", id);
+			this.kv.put("flow", newFlow(name, steps, event));
+			if (event) this.append({ type: "harness.started", text: event.text });
+			await this.runStep(id);
+			return { accepted: true };
+		});
+	}
+
+	private stepShown({ id, kind, text, who, label }: Step) {
+		const flow = this.kv.get<Flow>("flow");
+		return { id, kind, text, who, label, ...(flow && { part: part(flow) }) };
+	}
+
+	private flowReport(): FlowReport | undefined {
+		const flow = this.kv.get<Flow>("flow");
+		return flow && { state: flow.state, trace: trace(flow), out: flow.out, reason: flow.reason, wake: flow.wake, waits: flow.state === "waiting" ? current(flow)?.text : undefined, limit: flow.state === "running" ? Date.now() + STEP_LIMIT_MS : undefined };
+	}
+
+	// Starts the current step. Call it inside exclusive(), with no turn running.
+	private async runStep(id: string): Promise<void> {
+		const flow = this.kv.get<Flow>("flow")!, step = current(flow), n = (this.kv.get<number>("turns") ?? 0) + 1;
+		if (!step) return this.endFlow("done");
+		if (flow.count >= MAX_RUN_STEPS) return this.endFlow("failed", `It stopped after ${MAX_RUN_STEPS} steps.`);
+		const choice = this.kv.get<Preferences>("preferences")!;
+		switch (step.kind) {
+			case "agent": {
+				const first = !flow.done[step.id] && !this.sql.exec(`SELECT 1 FROM events WHERE json LIKE '{"type":"harness.user",%' AND json_extract(json, '$.step.kind') = 'agent' LIMIT 1`).toArray().length;
+				const context = stepPrompt(flow, step, first);
+				flow.news = [];
+				this.kv.put("flow", flow);
+				await this.start({ ...choice, text: step.prompt, context, step }, id, n);
+				return;
+			}
+			case "run": return this.runCommand(step, id, n);
+			case "together": return this.runLanes(step, id, n);
+			case "each": {
+				const items = (flow.vars.OUTPUT ?? "").split("\n").map(line => line.trim()).filter(Boolean);
+				if (items.length > MAX_ITEMS) this.append({ type: "harness.notice", message: `There are ${items.length} items. A run does the first ${MAX_ITEMS}.` });
+				advance(flow, undefined, items.slice(0, MAX_ITEMS));
+				this.kv.put("flow", flow);
+				return this.runStep(id);
+			}
+			case "ask":
+				flow.ask = crypto.randomUUID();
+				flow.state = "waiting";
+				this.append({ type: "harness.ask", request: flow.ask, step: this.stepShown(step), paths: step.paths.map(({ label, back }) => ({ label, ...(back && { note: true }) })) });
+				break;
+			case "wait":
+				flow.wake = Date.now() + step.hours * 3_600_000;
+				flow.state = "waiting";
+				this.append({ type: "harness.wait", step: this.stepShown(step), until: flow.wake });
+		}
+		this.kv.put("flow", flow);
+		await this.restFlow(id, step.kind === "ask");
+	}
+
+	// The run waits or is over. `news` says that the person has something to read or answer.
+	private async restFlow(id: string, news: boolean) {
+		const flow = this.kv.get<Flow>("flow")!, asked = news ? this.kv.get<string[]>("asked") ?? [""] : [];
+		if (news) this.kv.delete("asked");
+		this.kv.put("idleSince", Date.now());
+		this.kv.put<Report>("report", { id, running: false, outcome: { ok: flow.state !== "failed", stopped: flow.state === "stopped", asked, at: Date.now() }, flow: this.flowReport() });
+		await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
+		await this.reportRunning();
+	}
+
+	private async endFlow(state: "done" | "failed" | "stopped", reason?: string) {
+		const flow = this.kv.get<Flow>("flow")!;
+		Object.assign(flow, { state, reason });
+		this.kv.put("flow", flow);
+		this.append({ type: "harness.flow", state, out: flow.out, reason, step: current(flow)?.text });
+		await this.restFlow(this.kv.get<string>("name")!, true);
+	}
+
+	private async runCommand(step: Step & { kind: "run" }, id: string, n: number) {
+		const turn = this.begin(id, n, { ...this.kv.get<Preferences>("preferences")!, text: step.text, step }, true);
+		delete turn.runnerKey; // It runs in this machine, with no agent.
+		turn.command = { id: crypto.randomUUID(), output: "" };
+		this.kv.put("turn", turn);
+		this.append(shellCall(turn.command.id, step.command));
+		this.kv.put<Report>("report", { id, running: true, flow: this.flowReport() });
+		await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
+		await this.reportRunning();
+		try {
+			await this.ensureContainer();
+			await this.pinSecrets(turn);
+			if (turn.stopping) return;
+			const secrets = await this.commandSecrets(this.owner()!, turn);
+			// The output keeps its last line when that has no end, and says what went wrong in its place.
+			await this.launch(turn, "", ["timeout", "-k", "5", String(COMMAND_SECONDS), "bash", "-c", `exec 2>&1\ntrap echo EXIT\ncd /workspace\n${step.command}`],
+				{ ...variables(this.kv.get<Flow>("flow")!), ...withNames(secrets), TINY_INTERNAL_TURN: turn.commandKey! });
+			this.follow();
+		} catch (error) {
+			this.problem("command", error);
+			// An exec that failed may still have started it. The next tick finds out from its files.
+			if (!this.container.running) await this.finish(turn, null, "The machine stopped before this step.", true);
+		}
+	}
+
+	private async commandOutput(turn: Turn, lines: Line[]) {
+		const secrets = await this.commandSecrets(this.owner()!, turn);
+		for (const line of lines) {
+			if (this.turn !== turn || line.end <= turn.offset) continue;
+			turn.command!.output = `${turn.command!.output}${scrubOutput(line.text, secrets)}\n`.slice(-MAX_OUTPUT);
+			turn.offset = line.end;
+		}
+		this.kv.put("turn", turn);
+	}
+
+	// Each agent gets a machine and a conversation of its own, as a thread. The run goes on when all of them are done.
+	private async runLanes(step: Step & { kind: "together" }, id: string, n: number) {
+		const flow = this.kv.get<Flow>("flow")!, choice = this.kv.get<Preferences>("preferences")!, user = this.owner()!;
+		const turn = this.begin(id, n, { ...choice, text: step.text, step }, true);
+		delete turn.runnerKey;
+		turn.lanes = [];
+		turn.waiting = Date.now();
+		turn.watch = { ids: [], mode: "all" };
+		this.kv.put("turn", turn);
+		this.kv.put<Report>("report", { id, running: true, flow: this.flowReport() });
+		await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
+		await this.reportRunning();
+		const registry = this.env.REGISTRY.getByName(user);
+		const context = (lane: Lane) => `${stepPrompt({ ...flow, news: flow.vars.REPLY ? [...flow.news, `- An earlier step said: ${flow.vars.REPLY}`] : flow.news }, lane, true, true)}\n${lane.prompt}`;
+		const started = await Promise.all(step.lanes.map(async lane => ({ lane, result: await registry.threadStart(user, id, { ...choice, name: lane.name, prompt: context(lane) }, this.kv.get<Setup>("setup"), this.connections()).catch(error => ({ error: String(error) })) })));
+		for (const { lane, result } of started) {
+			if ("error" in result) continue;
+			turn.lanes.push({ ...lane, thread: result.thread.id });
+			this.append({ type: "harness.thread", thread: result.thread.id, name: lane.name, again: false });
+		}
+		turn.watch = { ids: turn.lanes.map(({ thread }) => thread), mode: "all" };
+		this.kv.put("turn", turn);
+		const refused = started.find(({ result }) => "error" in result);
+		if (refused) {
+			for (const { thread } of turn.lanes) this.ctx.waitUntil(this.env.SESSION.getByName(thread).stop().catch(error => this.problem("stopping a thread", error)));
+			await this.finish(turn, 1, `${refused.lane.name} didn’t start. ${"error" in refused.result ? refused.result.error : ""}`);
+		}
+	}
+
+	// What the agents of a step found, once all have ended.
+	private async readLanes(turn: Turn): Promise<{ error?: string }> {
+		const answers = await Promise.all(turn.lanes!.map(async lane => ({ lane, answer: await this.env.SESSION.getByName(lane.thread).reply() })));
+		const lost = answers.find(({ answer }) => answer.state !== "done");
+		this.append({ type: "harness.lanes", lanes: answers.map(({ lane, answer }) => ({ name: lane.name, thread: lane.thread, ok: answer.state === "done", text: (answer.reply ?? answer.error ?? "").slice(0, 2000) })) });
+		if (lost) return { error: `${lost.lane.name} ${lost.answer.state === "stopped" ? "was stopped" : `failed${lost.answer.error ? `: ${lost.answer.error.slice(0, 300)}` : ""}`}.` };
+		const flow = this.kv.get<Flow>("flow")!;
+		flow.vars.REPLY = answers.map(({ lane, answer }) => `${lane.name}:\n${answer.reply}`).join("\n\n").slice(0, MAX_OUTPUT);
+		flow.news.push(`- Agents working at the same time answered:\n${flow.vars.REPLY}`);
+		this.kv.put("flow", flow);
+		return {};
+	}
+
+	// A turn has ended with nothing left to say in it. Moves a running workflow on, and answers whether it did.
+	// An agent that chose no path is asked once more.
+	private async stepEnded(turn: Turn, ok: boolean, error?: string): Promise<boolean> {
+		const flow = this.kv.get<Flow>("flow"), step = flow && current(flow);
+		if (flow?.state !== "running" || !step) return false;
+		if (!ok) {
+			await this.endFlow(turn.stopping ? "stopped" : "failed", turn.stopping ? undefined : error?.slice(0, 500));
+			return true;
+		}
+		let path: number | undefined;
+		if (step.kind === "agent") {
+			path = flow.choice;
+			if (step.paths && path === undefined) {
+				if (flow.nudged) {
+					await this.endFlow("failed", "The agent didn’t choose how to go on.");
+					return true;
+				}
+				flow.nudged = true;
+				this.kv.put("flow", flow);
+				await this.start({ ...this.kv.get<Preferences>("preferences")!, agent: true, step, text: "Choose how the workflow goes on.", context: `${stepPrompt(flow, step, false)}\nYou already did it. Now run tiny workflows choose, and nothing else.` }, turn.id, turn.n + 1);
+				return true;
+			}
+			const { reply } = this.reply(turn.n);
+			if (reply) flow.vars.REPLY = reply.slice(0, MAX_OUTPUT);
+		} else if (step.kind === "run") {
+			// A message the person sent meanwhile was answered in a turn after the command's.
+			const { output, exit } = this.kv.get<{ output: string; exit: number }>("commandDone")!;
+			flow.vars.OUTPUT = output.trim();
+			flow.news.push(`- ${step.text}${step.paths ? ` (${step.paths[exit === 0 ? 0 : 1].label})` : ""}. The command printed: ${output.trim().slice(-4000) || "nothing"}`);
+			if (step.paths) path = exit === 0 ? 0 : 1;
+		}
+		await this.nextStep(flow, turn.id, path);
+		return true;
+	}
+
+	private async nextStep(flow: Flow, id: string, path?: number) {
+		const step = current(flow)!;
+		if (path !== undefined && "paths" in step && step.paths) {
+			const { label } = step.paths[path];
+			this.append({ type: "harness.path", step: step.id, label });
+			// The last choice says how it went, unless a step says it better.
+			if (step.kind !== "run" && !flow.vars.RESULT) flow.out = label;
+		}
+		advance(flow, path);
+		flow.state = "running";
+		delete flow.wake;
+		delete flow.ask;
+		this.kv.put("flow", flow);
+		await this.runStep(id);
+	}
+
+	// ---- What a step says about itself, through tiny workflows ----
+
+	chooseStep(user: string, label: string): { message: string } | { error: string } {
+		const flow = this.kv.get<Flow>("flow"), step = flow && current(flow);
+		if (user !== this.owner() || !this.turn || this.turn.stopping || flow?.state !== "running" || step?.kind !== "agent" || !step.paths) return { error: "This step has nothing to choose." };
+		const path = step.paths.findIndex(path => path.label.toLowerCase() === label.trim().toLowerCase());
+		if (path < 0) return { error: `Choose exactly one of: ${step.paths.map(path => JSON.stringify(path.label)).join(", ")}.` };
+		flow.choice = path;
+		this.kv.put("flow", flow);
+		return { message: `Chosen: ${step.paths[path].label}. Finish this step and end your turn.` };
+	}
+
+	async nameResult(user: string, text: string): Promise<{ message: string } | { error: string }> {
+		const flow = this.kv.get<Flow>("flow"), out = text.trim().replace(/\s+/g, " ");
+		if (user !== this.owner() || !this.turn || flow?.state !== "running") return { error: "Only a step of a workflow that is running has a result." };
+		if (!out || out.length > 60 || /\p{Cc}/u.test(out)) return { error: "Say the result in 1 to 60 characters, such as 'Opened PR #143'." };
+		if (scrubOutput(out, await this.commandSecrets(user, this.turn)) !== out) return { error: "Keep secret values out of the result." };
+		Object.assign(flow, { out });
+		flow.vars.RESULT = out;
+		this.kv.put("flow", flow);
+		return { message: "Saved. The user reads it in the list of runs." };
+	}
+
+	// ---- What the person does with a run ----
+
+	async answerFlow(request: string, pick: string, note?: string, by?: Person) {
+		return this.exclusive(async () => {
+			const flow = this.kv.get<Flow>("flow"), step = flow && current(flow), id = this.kv.get<string>("name"), user = this.owner();
+			if (!flow || !id || !user || step?.kind !== "ask" || flow.state !== "waiting" || flow.ask !== request) return { error: "This question was already answered." };
+			const path = step.paths.findIndex(({ label }) => label === pick);
+			if (path < 0) return { error: "Choose one of the answers." };
+			if (this.turn) return { error: "The agent is answering you. Choose once it’s done." };
+			const reason = await checkSpending(this.env);
+			if (reason) return { error: reason };
+			this.append({ type: "harness.ask_answer", request, pick, note, by });
+			Object.assign(flow.vars, { ANSWER: pick, NOTE: note ?? "" });
+			flow.news.push(`- The user was asked “${step.text}” and chose “${pick}”.${note ? ` They wrote: ${note}` : ""}`);
+			this.noteAsker({ by });
+			await this.nextStep(flow, id, path);
+			return { answered: true };
+		});
+	}
+
+	// Does the step that failed or was stopped again, on the machine as it was last saved, and goes on from there.
+	async continueFlow() {
+		return this.exclusive(async () => {
+			const flow = this.kv.get<Flow>("flow"), id = this.kv.get<string>("name"), user = this.owner();
+			if (!flow || !id || !user || !["failed", "stopped"].includes(flow.state) || !current(flow)) return { error: "This run can’t continue." };
+			if (this.turn) return { error: "The agent is working. Continue once it’s done." };
+			const reason = await checkSpending(this.env);
+			if (reason) return { error: reason };
+			const refused = await this.prepare(user, (this.kv.get<number>("turns") ?? 0) + 1);
+			if (refused) return { error: refused.reason };
+			flow.state = "running";
+			flow.count = 0;
+			delete flow.reason;
+			delete flow.nudged;
+			this.kv.put("flow", flow);
+			this.append({ type: "harness.flow", state: "running" });
+			await this.runStep(id);
+			return { continued: true };
+		});
+	}
+
+	// The registry's clock says that a wait is over.
+	async flowWake() {
+		await this.exclusive(async () => {
+			const flow = this.kv.get<Flow>("flow"), id = this.kv.get<string>("name");
+			if (!flow || !id || flow.state !== "waiting" || current(flow)?.kind !== "wait" || !flow.wake || flow.wake > Date.now() + 1000) return;
+			// The person is talking to the agent. Look again in a minute.
+			if (this.turn) throw new Error("A turn is running.");
+			const reason = await checkSpending(this.env);
+			if (reason) return this.endFlow("failed", reason);
+			await this.nextStep(flow, id);
+		});
 	}
 
 	// A legacy workspace (or a new login after disconnect) has no trusted native
@@ -653,7 +963,7 @@ export class Session extends DurableObject<Env> {
 		for (const { seq, at, json } of rows) {
 			const event = JSON.parse(json);
 			// A fork owns neither the source's name nor its actionable proposals. Older logs also hold a queue.
-			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.connection", "harness.connection_answer", "harness.secret", "harness.secret_answer", "harness.mac", "harness.mac_request", "harness.mac_answer", "harness.preview", "harness.preview_ended", "harness.tool", "harness.tool_answer"].includes(event.type)) continue;
+			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.ask", "harness.ask_answer", "harness.wait", "harness.flow", "harness.connection", "harness.connection_answer", "harness.secret", "harness.secret_answer", "harness.mac", "harness.mac_request", "harness.mac_answer", "harness.preview", "harness.preview_ended", "harness.tool", "harness.tool_answer"].includes(event.type)) continue;
 			if (event.type === "harness.turn_end") delete event.continuing;
 			if (guest) {
 				// Only the source can restore the state behind an earlier reply.
@@ -998,7 +1308,7 @@ export class Session extends DurableObject<Env> {
 
 	// Called by the schedules gateway when the agent proposes a schedule, a change to one or its deletion, so the
 	// conversation shows a card where the person accepts or dismisses it.
-	async recordSchedule(proposal: Preferences & { schedule: string; proposal: string; change: boolean; remove?: true; name: string; when: string; prompt: string; shared: boolean; projectId: string | null }): Promise<void> {
+	async recordSchedule(proposal: Preferences & Partial<Pick<NonNullable<ScheduleInfo["proposal"]>["settings"], "steps" | "starts">> & { marks?: Record<string, string>; schedule: string; proposal: string; change: boolean; remove?: true; name: string; when: string; prompt: string; shared: boolean; projectId: string | null }): Promise<void> {
 		this.append({ type: "harness.schedule", ...proposal });
 	}
 
@@ -1995,7 +2305,7 @@ export class Session extends DurableObject<Env> {
 		const report = this.kv.get<Report>("report");
 		if (!user || !report) return;
 		try {
-			await this.env.REGISTRY.getByName(user).setRunning(report.id, report.running, report.outcome);
+			await this.env.REGISTRY.getByName(user).setRunning(report.id, report.running, report.outcome, report.flow);
 			this.kv.delete("report");
 		} catch (error) {
 			this.problem("session list", error);
@@ -2096,6 +2406,7 @@ export class Session extends DurableObject<Env> {
 	// waits for a file, so recheck the cursor after that await. Commit the event and offset together.
 	private async ingest(turn: Turn, lines: Line[]) {
 		if (lines.length === 0 || this.turn !== turn || turn.waiting) return;
+		if (turn.command) return this.commandOutput(turn, lines);
 		const provider = this.provider();
 		for (const line of lines) {
 			if (line.end <= turn.offset) continue;
@@ -2169,10 +2480,24 @@ export class Session extends DurableObject<Env> {
 		}
 		await this.read(turn, READ_REST);
 		const exitCode = /^\d+$/.test(status) ? Number(status) : null;
+		if (turn.command) return this.commandEnded(turn, exitCode);
 		const error = exitCode === null ? "The process disappeared without an exit code. Check its work before retrying."
 			: exitCode === 137 ? "The process was killed. Check memory use and reduce parallel work."
 			: exitCode === 0 ? undefined : (await this.run(`tail -c 2000 "$1/err.log"`, [dir])).text.trim() || undefined;
 		await this.finish(turn, turn.failed && exitCode === 0 ? 1 : exitCode, error);
+	}
+
+	private async commandEnded(turn: Turn, exitCode: number | null) {
+		const { id, output } = turn.command!, flow = this.kv.get<Flow>("flow"), step = flow && current(flow);
+		if (turn.command!.exit === undefined) this.append(shellResult(id, output.trim(), exitCode !== 0));
+		turn.command!.exit = exitCode ?? -1;
+		this.kv.put("turn", turn);
+		this.kv.put("commandDone", { output, exit: exitCode });
+		// A command with paths can fail, and the run goes on with what the person wanted for that.
+		const expected = step?.kind === "run" && step.paths && exitCode !== null && ![124, 137, 143].includes(exitCode);
+		const last = output.trim().split("\n").at(-1)?.slice(0, 300);
+		await this.finish(turn, expected ? 0 : exitCode, expected ? undefined : exitCode === null ? "The command disappeared without an exit code. Check its work before continuing."
+			: exitCode === 124 || exitCode === 137 ? "The command took over half an hour or ran out of memory." : exitCode ? last || `The command failed (${exitCode}).` : undefined);
 	}
 
 	private async finish(turn: Turn, exitCode: number | null, error?: string, lost?: true): Promise<void> {
@@ -2193,11 +2518,21 @@ export class Session extends DurableObject<Env> {
 				};
 			}
 		}
+		// What agents of a workflow's step were set to do ends here, without the agent of this conversation.
+		const lanes = turn.lanes && exitCode === 0 && !turn.stopping;
+		if (lanes && resume) {
+			resume = undefined;
+			delete turn.watch;
+			({ error } = await this.readLanes(turn));
+			if (error) exitCode = 1;
+		}
 		// A person's message goes first. A turn an agent's message starts gets no secrets, and can answer in Slack.
 		const order = "ORDER BY json_extract(message, '$.agent') IS NOT NULL, rowid";
-		const pending = () => this.sql.exec<{ id: string; message: string }>(`SELECT id, message FROM pending ${order} LIMIT 1`).toArray()[0];
+		const pending = () => lanes && turn.watch ? undefined : this.sql.exec<{ id: string; message: string }>(`SELECT id, message FROM pending ${order} LIMIT 1`).toArray()[0];
 		// Save the completed work before yielding the machine or starting another command on it.
-		const checkpoint = exitCode === 0 && !turn.stopping && !turn.waiting && (turn.watch || pending());
+		// So does a workflow after each agent, whose work the next steps build on.
+		const flowing = this.kv.get<Flow>("flow")?.state === "running";
+		const checkpoint = exitCode === 0 && !turn.stopping && !turn.waiting && (turn.watch || pending() || (flowing && turn.runnerKey));
 		if (checkpoint) {
 			try {
 				await this.snapshot();
@@ -2213,14 +2548,15 @@ export class Session extends DurableObject<Env> {
 			}
 		}
 		// A completion or thread wake can beat the next alarm. Never dequeue after removal.
-		if (!turn.stopping && (turn.watch || pending())) {
+		if (!turn.stopping && (turn.watch || pending() || flowing)) {
 			const access = await accessOf(this.env, this.owner()!);
 			// Ask again on the next tick.
 			if (access === undefined) return this.problem("checking access", "The registry did not answer.");
 			if (!access) turn.stopping = true;
 		}
+		if (turn.stopping) for (const { thread } of turn.lanes ?? []) await this.env.SESSION.getByName(thread).stop().catch(error => this.problem("stopping a thread", error));
 		if (turn.stopping && this.container.running) await this.run("if [ -x /usr/local/bin/tiny ]; then /usr/local/bin/tiny job stop --all; fi", []);
-		if (!turn.stopping && exitCode === 0 && (resume || pending())) {
+		if (!turn.stopping && exitCode === 0 && (resume || pending() || flowing)) {
 			const reason = await checkSpending(this.env);
 			if (reason) {
 				error = reason;
@@ -2265,7 +2601,8 @@ export class Session extends DurableObject<Env> {
 		const message: Message | undefined = next ? { ...JSON.parse(next.message), ...this.kv.get<Preferences>("preferences") } : ok ? resume : undefined;
 		// Read before the page hears of the end, so reading the answer always comes after it.
 		const at = Date.now();
-		this.append({ type: "harness.turn_end", turn: turn.n, to: ok && to.length ? to : undefined, exitCode, stopped: turn.stopping || undefined, lost, error: turn.stopping ? undefined : error, continuing: message ? true : undefined, unread: unread || undefined });
+		const goes = !message && ok && flowing;
+		this.append({ type: "harness.turn_end", turn: turn.n, to: ok && to.length ? to : undefined, exitCode, stopped: turn.stopping || undefined, lost, error: turn.stopping ? undefined : error, continuing: message || goes ? true : undefined, unread: unread || undefined });
 		if (ok && (checkpoint || turn.waiting)) this.recordFork(turn);
 		// Dequeue, end and admission have no intervening await. A replay can never consume the message twice.
 		if (message) {
@@ -2281,8 +2618,14 @@ export class Session extends DurableObject<Env> {
 		this.turn = undefined;
 		this.kv.delete("turn");
 		if (!this.owner()) return; // A disposable check has no registry entry or disk to save.
+		if (flowing) {
+			// The next step starts here, so nothing below may treat the session as idle.
+			await this.stepEnded(turn, ok, error);
+			if (!this.turn && !checkpoint && this.container.running && exitCode !== null) await this.snapshot().catch(cause => this.problem("saving the container", cause));
+			return;
+		}
 		this.kv.put("idleSince", Date.now());
-		this.kv.put<Report>("report", { id: turn.id, running: false, outcome: { ok, stopped: turn.stopping, archive: turn.archive, asked: this.kv.get<string[]>("asked"), at } });
+		this.kv.put<Report>("report", { id: turn.id, running: false, outcome: { ok, stopped: turn.stopping, archive: turn.archive, asked: this.kv.get<string[]>("asked"), at }, flow: this.flowReport() });
 		this.kv.delete("asked");
 		await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
 		await this.reportRunning();

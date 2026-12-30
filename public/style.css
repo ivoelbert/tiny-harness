@@ -1183,7 +1183,7 @@ img.emblem { outline: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
 #library { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; scrollbar-width: thin; scrollbar-color: var(--fill-strong) transparent; }
 .library-page { max-width: calc(var(--column) + var(--facts) + 48px + 56px); margin: 0 auto; padding: 28px 28px 64px; }
 .library-head { display: flex; align-items: center; gap: 16px; margin-bottom: 24px; }
-#library-title { flex: 1; min-width: 0; margin: 0; font: 700 40px/1.1 var(--display); letter-spacing: -0.035em; }
+:is(#library-title, #workflows-title) { flex: 1; min-width: 0; margin: 0; font: 700 40px/1.1 var(--display); letter-spacing: -0.035em; }
 #library-list > .group-label { margin: 32px 0 8px; font-size: 12px; }
 #library-list > .group-label:first-child { margin-top: 0; }
 .project-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
@@ -1295,7 +1295,7 @@ button:enabled:is(:hover, [aria-expanded="true"]) > img.emblem { outline-color: 
    is the red square. Schedules are told apart by name, never by color. */
 #calendar { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 /* One thing at a time has the main column and its bar: the session, or a place. */
-#app:not([data-view="schedules"]) #calendar, #app:not([data-view="projects"]) #library, #app:not([data-view="artifacts"]) :is(#artifacts, #artifacts-filter),
+#app:not([data-view="schedules"]) #calendar, #app:not([data-view="projects"]) #library, #app:not([data-view="workflows"]) #workflows, #app:not([data-view="workflow"]) :is(#workflow, #workflow-more), #app:not([data-view="artifacts"]) :is(#artifacts, #artifacts-filter),
 #app:not([data-view="artifact"]) :is(#artifact, #artifact-newer, #artifact-version, #artifact-share, #artifact-more),
 #app[data-view="session"] #place,
 #app:not([data-view="session"]) :is(#open-crumb, #live-mark, #choose-project, #open-mac, #share-button, #session-menu-button, #conversation) { display: none; }
@@ -1401,6 +1401,171 @@ select {
 	background-position: right 17px center, right 12px center;
 }
 
+/* ---- Workflows ---- */
+
+/* Who does a step (whoMark in map.js): the agent's triangle, the person's circle, or the sign of what it reaches. */
+.who { display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 8px; background: var(--fill); }
+.who .icon { width: 15px; height: 15px; }
+.who:is(.who-agent, .who-together, .who-you) { background: none; }
+.who .tri { width: 23px; height: 20px; background: var(--yellow); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.who .circle { width: 21px; height: 21px; border-radius: 50%; background: var(--blue-mark); }
+
+/* The map reads from top to bottom. Ways it can go stand side by side, and under each other where that is too narrow. */
+.map { --wire: color-mix(in srgb, var(--ink) 22%, var(--bg)); padding: 4px 0; }
+.map .cell, .map .split { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; }
+.map .wire { display: block; width: 2px; height: 22px; background: var(--wire); }
+.map .node { display: flex; align-items: flex-start; gap: 11px; width: min(100%, 316px); padding: 11px 14px 12px 11px; border-radius: var(--r-card); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); text-align: left; }
+.map button.node { transition: background-color 0.12s; }
+.map button.node:hover { background: var(--fill); }
+.node-text { display: grid; flex: 1; min-width: 0; gap: 1px; }
+.map .node small { display: flex; align-items: center; gap: 6px; font-size: 11.5px; line-height: 15px; color: var(--ink-3); }
+.map .node b { font-size: 13.5px; font-weight: 500; line-height: 19px; text-wrap: pretty; overflow-wrap: anywhere; }
+.node-how { display: none; margin-top: 8px; padding-top: 8px; border-top: var(--hair); font-size: 12.5px; line-height: 18px; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.node-how.mono { font-size: 11.5px; }
+.node.open .node-how { display: block; }
+.node-chev { align-self: center; margin-right: -4px; color: var(--ink-3); transition: transform 0.2s var(--ease); }
+.node.open .node-chev { transform: rotate(180deg); }
+.map .node.start { background: var(--ink); color: var(--bg); box-shadow: none; }
+.map .node.start small { color: inherit; opacity: 0.65; }
+.node.start .who:not(.who-you) { background: color-mix(in srgb, var(--bg) 18%, transparent); }
+.map .curves { display: block; width: 100%; height: 34px; overflow: visible; }
+.map .curves path { fill: none; stroke: var(--wire); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.split-note { padding: 4px 0 0; font-size: 12px; color: var(--ink-3); }
+.map .lanes { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); width: 100%; }
+.map .lane { display: flex; flex-direction: column; align-items: center; min-width: 0; padding: 0 7px; }
+.map .lane > :is(.cell, .split) { width: 100%; }
+.way { display: inline-flex; align-items: center; gap: 7px; min-height: 26px; padding: 3px 11px; border-radius: 13px; background: var(--fill); font-size: 12.5px; font-weight: 600; line-height: 17px; text-align: center; }
+.way-n { font-weight: 500; color: var(--ink-3); }
+.map .rest { flex: 1; height: auto; }
+.jump { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 14px; box-shadow: inset 0 0 0 1px var(--line); font-size: 12.5px; line-height: 17px; color: var(--ink-2); }
+.map .each { width: 100%; padding: 12px 10px 14px; border-radius: 16px; background: var(--side); box-shadow: inset 0 0 0 1px var(--line); }
+.each-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin: 0; padding: 0 6px; font-size: 13px; }
+.each-head b { font-weight: 600; }
+.each-head span { color: var(--ink-3); }
+.each-head .each-part { margin-left: auto; font-weight: 600; color: var(--ink); }
+.each > .cell:nth-child(2) > .wire { height: 8px; visibility: hidden; }
+
+/* The way one run went: dark where it passed, faded where it didn't. */
+.lit .way-n { display: none; }
+.lit :is(.done, .now, .failed, .waiting) > .wire, .lit .lane.done > .rest, .lit .lane.done.ends > .cell > .wire { background: var(--ink); }
+.lit .curves .done { stroke: var(--ink); }
+.lit .curves .off { opacity: 0.35; }
+.lit .lane.done > .way { background: var(--ink); color: var(--bg); }
+.lit .cell[data-n]:not(.done, .now, .failed, .waiting, .each-cell) > .node { opacity: 0.55; }
+.lit :is(.lane, .cell).off { opacity: 0.28; }
+.lit .off :is(.lane, .cell).off, .lit .off .cell > .node { opacity: 1; }
+.lit .now > .node { box-shadow: inset 0 0 0 2px var(--ink); }
+.lit .waiting > .node { box-shadow: inset 0 0 0 2px var(--blue-mark); }
+.lit .failed > .node { box-shadow: inset 0 0 0 2px var(--red); }
+
+/* Under each other, the ways are set in from a line that leads past them. */
+.map.narrow :is(.cell, .split), .map .lane .split, .map .lane .split .cell { justify-items: start; }
+.map.narrow .node { width: 100%; }
+.map.narrow :is(.cell, .split) > .wire, .map .lane .split > .wire { margin-left: 24px; }
+:is(.map.narrow, .map .lane .split) .curves { display: none; }
+:is(.map.narrow, .map .lane .split) .lanes { grid-template-columns: minmax(0, 1fr); gap: 14px; margin-top: 14px; padding-left: 24px; }
+.map .lane .lanes { padding-left: 0; }
+:is(.map.narrow, .map .lane .split) .lane { align-items: flex-start; padding: 0 0 0 16px; border-left: 2px solid var(--wire); }
+:is(.map.narrow.lit, .map.lit .lane .split) .lane.done { border-color: var(--ink); }
+:is(.map.narrow, .map .lane .split) .lane .cell > .wire { height: 10px; visibility: hidden; }
+:is(.map.narrow, .map .lane .split) .rest { display: none; }
+.map.narrow .split-note { margin: 12px 0 -4px; }
+.map-details { justify-self: start; }
+
+/* The tab. */
+#workflows, #workflow { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; }
+.flows { max-width: 900px; margin: 0 auto; padding: 28px 28px 64px; }
+#workflow-list > .group-label { margin: 30px 0 6px; font-size: 12px; }
+#workflow-list > .group-label:first-child { margin-top: 0; }
+.need { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; padding: 12px 12px 12px 16px; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line); background: var(--surface); }
+.need > div { display: grid; flex: 1; min-width: 0; gap: 1px; }
+.need strong { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.need small { font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; }
+.need .btn { flex: none; }
+:is(.need, .late, .run-line) :is(.run-mark, .dot) { width: 9px; height: 9px; margin: 0; flex: none; }
+.flows .sched-open { gap: 13px; min-height: 56px; }
+.late-day { margin: 10px 0 2px; padding-left: 8px; font-size: 13px; font-weight: 600; }
+.group-label + .late-day { margin-top: 0; }
+.late { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 5px 8px; border-radius: var(--r-control); font-size: 13.5px; text-align: left; }
+.late:hover { background: var(--fill); }
+.late .cal-time { width: 38px; font-size: 12px; }
+.late-text { display: flex; align-items: baseline; gap: 10px; flex: 1; min-width: 0; }
+.late-text > span { flex: 0 1 auto; font-weight: 500; }
+.late-text small { flex: 1 1 0; font-size: 13px; color: var(--ink-2); }
+.late-flow { flex: none; max-width: 180px; font-size: 12px; color: var(--ink-3); }
+.examples { display: grid; gap: 8px; margin-top: 18px; }
+.examples button { padding: 13px 16px; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line); font-size: 14px; line-height: 20px; text-align: left; transition: background-color 0.12s; }
+.examples button:hover { background: var(--fill); }
+
+/* One workflow: its map, the runs beside it, and a line to change it with. */
+#workflow-page { display: grid; grid-template: "head head" auto "map runs" 1fr / minmax(0, 1fr) 272px; column-gap: 40px; max-width: 1200px; margin: 0 auto; padding: 22px 28px 56px; }
+.flow-head { grid-area: head; display: flex; align-items: center; gap: 16px; margin-bottom: 22px; }
+.flow-head > div:first-child { flex: 1; min-width: 0; }
+.flow-head h2 { margin: 0 0 5px; font: 700 38px/1.05 var(--display); letter-spacing: -0.035em; overflow-wrap: anywhere; }
+.flow-head p { margin: 0; font-size: 13px; color: var(--ink-2); }
+.flow-on { display: flex; align-items: center; gap: 2px; min-height: 44px; font-size: 13px; color: var(--ink-2); }
+.flow-on .switch { margin-left: 8px; }
+.flow-map { grid-area: map; min-width: 0; }
+.flow-map > .proposal { margin-bottom: 22px; }
+.map-head { display: flex; align-items: center; gap: 4px; min-height: 44px; margin-bottom: 14px; padding: 4px 6px 4px 14px; border-radius: var(--r-control); background: var(--side); font-size: 13px; color: var(--ink-2); }
+.map-head p { display: flex; flex-wrap: wrap; column-gap: 10px; flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.map-head strong { font-weight: 600; color: var(--ink); }
+.map-head .chip { flex: none; }
+.flow-runs { grid-area: runs; min-width: 0; }
+.flow-runs .group-label { min-height: 30px; margin: 0 0 6px; padding: 0 10px; font-size: 12px; }
+.run-line { display: grid; gap: 1px; width: 100%; padding: 9px 10px; border-radius: var(--r-control); font-size: 13px; text-align: left; }
+.run-line:hover { background: var(--fill); }
+.run-line[aria-pressed="true"] { background: var(--fill-strong); }
+.run-line-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 500; }
+.run-line small { font-size: 12px; color: var(--ink-2); }
+.flow-ask { display: flex; align-items: flex-end; gap: 8px; margin-top: 26px; padding: 8px 8px 8px 16px; border-radius: var(--r-composer); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line), var(--shadow-composer); }
+#workflow-page .flow-ask textarea { flex: 1; min-width: 0; height: 32px; max-height: 160px; padding: 6px 0; border: 0; border-radius: 0; background: none; box-shadow: none; outline: none; resize: none; font-size: 14.5px; line-height: 20px; field-sizing: content; }
+.flow-ask button { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 50%; background: var(--blue); color: var(--white); }
+.flow-ask:has(textarea:placeholder-shown) button { background: var(--fill-strong); color: var(--ink-3); }
+
+/* A run's conversation: every step has a head that says who did it, with what came of it below. */
+.run-step { display: flex; align-items: center; gap: 12px; margin: 26px 0 10px; }
+.run-step:first-child { margin-top: 0; }
+.run-step h3 { flex: 1; min-width: 0; margin: 0; font: 600 14px/19px var(--sans); overflow-wrap: anywhere; }
+.run-step small { display: block; font-size: 11.5px; font-weight: 400; line-height: 15px; color: var(--ink-3); }
+.went { margin: 0 0 16px; }
+.decide { display: grid; gap: 10px; margin: 0 0 18px; }
+.decide > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#column .decide textarea { width: 100%; min-height: 72px; padding: 8px 12px; resize: vertical; }
+.decide p { margin: 0; font-size: 13.5px; color: var(--ink-2); overflow-wrap: anywhere; white-space: pre-wrap; }
+.note-by { font-size: 12.5px; color: var(--ink-3); }
+.flow-continue { margin: 0 0 18px; }
+.lane-rows { margin: 0 0 18px; border-block: var(--hair); font-size: 13px; }
+.lane-rows > button { display: grid; grid-template-columns: 20px 92px minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 8px 6px; text-align: left; }
+.lane-rows > button:hover { background: var(--fill); }
+.lane-rows > button + button { border-top: var(--hair); }
+.lane-rows .who { width: 20px; }
+.lane-rows .tri { width: 14px; height: 12.5px; }
+.lane-rows strong { font-weight: 500; }
+.lane-rows span { color: var(--ink-2); }
+.lane-rows .run-mark { width: 9px; height: 9px; justify-self: center; }
+.lane-rows .icon { color: var(--ink-3); }
+.proposal:has(.map) { grid-template-columns: minmax(0, 1fr); }
+.proposal .map { margin-top: 14px; }
+
+@media (max-width: 1000px) {
+	#workflow-page { grid-template: "head" auto "map" auto "runs" auto / minmax(0, 1fr); }
+	.flow-runs { margin-top: 28px; }
+}
+@media (max-width: 760px) {
+	.flows, #workflow-page { padding: 12px 16px 32px; }
+	.flow-head { flex-wrap: wrap; }
+	.flow-head > div:first-child { flex-basis: 100%; }
+	.flow-head h2 { font-size: 28px; }
+	.flow-on { flex: 1; }
+	.late { min-height: 50px; }
+	.late-text { display: grid; gap: 0; }
+	.late-flow { display: none; }
+	.need { flex-wrap: wrap; }
+	.need > div { flex-basis: 70%; }
+	.need .btn { margin-left: 23px; }
+}
+
 /* ---- Artifacts ---- */
 
 /* An artifact is known by its picture, which keeps its frame while it loads and when it can't. */
@@ -1498,7 +1663,7 @@ select {
 	#settings:not([data-shown="general"]) #settings-detail { animation: page-in 0.22s var(--ease-out); }
 	.library-page { padding: 12px 16px 32px; }
 	.library-head { margin-bottom: 18px; }
-	#library-title { font-size: 28px; line-height: 34px; }
+	:is(#library-title, #workflows-title) { font-size: 28px; line-height: 34px; }
 	.session-rows, #project-work .session-rows { --row: 44px; }
 	:is(.session-rows, #project-work .threads) .session { height: 44px; }
 	.project-card > .icon-btn { top: 16px; right: 8px; width: 40px; height: 40px; }

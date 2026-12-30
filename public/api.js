@@ -34,6 +34,7 @@ async function both(mine, shared, signal, optional) {
 }
 export const loadSessions = async (signal, optional) => (await both("/sessions?runs=1", "/sessions?shared=1", signal, optional))?.sort((a, b) => b.updatedAt - a.updatedAt);
 export const loadSchedules = (signal, optional) => both("/schedules", "/schedules?shared=1", signal, optional);
+export const loadWorkflows = () => both("/workflows", "/workflows?shared=1", undefined, true);
 export const loadArtifacts = async () => (await both("/artifacts", "/artifacts?shared=1"))?.sort((a, b) => b.updatedAt - a.updatedAt);
 
 // Finish the whole batch before allowing another attempt. Even an optional request can end

@@ -4,7 +4,7 @@
 import type { ProjectInvite } from "./accounts";
 import type { ArtifactInfo } from "./artifacts";
 import { manages, type Project } from "./projects.ts";
-import type { ScheduleInfo, SessionInfo } from "./registry";
+import type { ScheduleInfo, SessionInfo, WorkflowInfo } from "./registry";
 import type { RunInfo } from "./schedules";
 
 export type Person = { id: string; name: string };
@@ -81,6 +81,12 @@ export async function accessTo(env: Env, user: string, session: string): Promise
 export async function sharedSchedules(env: Env, user: string): Promise<(ScheduleInfo & { owner: Person })[]> {
 	const lists = await Promise.all((await circle(env, user)).map(async ({ owner, projects }) =>
 		(await env.REGISTRY.getByName(owner.id).schedulesIn(projects)).map(schedule => ({ ...schedule, owner }))));
+	return lists.flat();
+}
+
+export async function sharedWorkflows(env: Env, user: string): Promise<(WorkflowInfo & { owner: Person })[]> {
+	const lists = await Promise.all((await circle(env, user)).map(async ({ owner, projects }) =>
+		(await env.REGISTRY.getByName(owner.id).workflows(projects)).map(workflow => ({ ...workflow, owner }))));
 	return lists.flat();
 }
 

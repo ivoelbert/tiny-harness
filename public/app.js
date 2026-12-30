@@ -18,7 +18,8 @@ import { refreshToolCards } from "./tools.js";
 import { projectHooks, projectOf, showProjects, renderProjects, openPage, onPage, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
 import { peopleHooks } from "./people.js";
 import { artifactHooks, artifactPath, artifactsPath, closeArtifact, openArtifact, openArtifacts, openTitle } from "./artifacts.js";
-import { scheduleHooks, setSchedules, openCalendar, calendarPath, muteMark, originMark, workMark, personMark, originText, runTime, timezone, refreshScheduleModels } from "./schedules.js";
+import { workflowHooks, workflowOf, workflowPath, workflowTitle, workflowsPath, loadWorkflows, openWorkflow, openWorkflows, sessionsChanged } from "./workflows.js";
+import { scheduleHooks, setSchedules, openCalendar, calendarPath, muteMark, originMark, workMark, personMark, originText, runName, runTime, timezone, refreshScheduleModels } from "./schedules.js";
 import { setPreview, leavePreview } from "./live.js";
 import { runsMacApp } from "./mac-app.js";
 import { hooks, blankSession, show, mount, readingPosition, loader, pictureButton, showUserMessage, setRunning, paintRunning, setLive, setStatus, updateAct, stopTimer } from "./transcript.js";
@@ -137,7 +138,7 @@ function showSignIn(reason = "") {
 	document.title = "Sign in · tiny-harness";
 	const params = new URLSearchParams(location.search);
 	// Where to come back to: the session that was open, or the one a link named.
-	const next = /^\/(?:(?:[sp]|join)\/|projects(?:\/|$))/.test(location.pathname) ? location.pathname : /^\/(?:schedules|artifacts|a\/[^/]+)$/.test(location.pathname) ? location.pathname + location.search : params.get("next") ?? "/";
+	const next = /^\/(?:(?:[sp]|join)\/|projects(?:\/|$))/.test(location.pathname) ? location.pathname : /^\/(?:schedules|workflows(?:\/[^/]+)?|artifacts|a\/[^/]+)$/.test(location.pathname) ? location.pathname + location.search : params.get("next") ?? "/";
 	const openApp = $("signin-open-app");
 	openApp.hidden = !canOpenApp || !/^\/s\/[A-Za-z0-9_-]{1,128}$/.test(next);
 	if (!openApp.hidden) openApp.href = appLink(next);
@@ -242,6 +243,8 @@ async function start() {
 	const { schedules, ...account } = data;
 	Object.assign(state, account);
 	if (schedules) setSchedules(schedules);
+	// The name above a run is its workflow’s.
+	void loadWorkflows().then(renderProjectHeader).catch(() => {});
 	showMissingServices();
 	if (location.pathname === "/signin") history.replaceState(null, "", "/");
 	$("signin").hidden = true;
@@ -572,6 +575,8 @@ function openLocation() {
 	const filter = params.get("project") === "none" ? null : projectOf(params.get("project"))?.id;
 	if (location.pathname === "/schedules") return showCalendar(filter, false);
 	if (location.pathname === "/artifacts") return showArtifacts(filter, false);
+	const workflow = /^\/workflows(?:\/([\da-f-]{36}))?$/.exec(location.pathname);
+	if (workflow) return workflow[1] ? showWorkflow(workflow[1], null, false) : showWorkflows(false);
 	const artifact = /^\/a\/([\da-f-]{36})$/.exec(location.pathname)?.[1];
 	if (artifact) return showArtifact(artifact, Number(params.get("version")) || null, false);
 	const place = /^\/projects(?:\/([^/]*))?$/.exec(location.pathname);
@@ -636,6 +641,14 @@ function showCalendar(project, push = true) {
 	showPlace("schedules", "Schedules", calendarPath(project), push);
 	openCalendar(project);
 }
+function showWorkflows(push = true) {
+	showPlace("workflows", "Workflows", workflowsPath, push);
+	openWorkflows();
+}
+function showWorkflow(id, run, push = true) {
+	showPlace("workflow", workflowOf(id) ? workflowTitle(id) : "Workflow", workflowPath(id), push, { name: "Workflows", path: workflowsPath, go: () => showWorkflows() });
+	openWorkflow(id, run);
+}
 function showArtifacts(project, push = true) {
 	showPlace("artifacts", "Artifacts", artifactsPath(project), push);
 	openArtifacts(project);
@@ -650,14 +663,43 @@ projectHooks.show = (push = true) => {
 };
 onPlainClick($("place-parent"), () => goToParent());
 onPlainClick($("open-schedules"), () => showCalendar());
+onPlainClick($("open-workflows"), () => showWorkflows());
 onPlainClick($("open-artifacts"), () => showArtifacts());
+workflowHooks.list = () => showWorkflows();
+workflowHooks.open = (id, run) => showWorkflow(id, run ?? null);
+projectHooks.workflow = (workflow, session) => showWorkflow(workflow.id, workflow.runs.find((run) => run.session === session)?.id ?? null);
+workflowHooks.title = (title) => {
+	$("place-title").textContent = title;
+	document.title = `${title} · tiny-harness`;
+};
+// A new workflow starts with the person's words in a session, where they choose the project. What they already wrote
+// there stays.
+workflowHooks.fresh = (text) => {
+	const recent = [state.current.projectId, ...state.sessions.map((session) => session.projectId)].find((id) => id && !projectOf(id)?.archived);
+	openSession(null, { history: "push", projectId: recent ?? null });
+	if (hasDraft(state.current)) return;
+	state.current.draft.text = input.value = text;
+	input.dispatchEvent(new Event("input"));
+	input.focus();
+	input.setSelectionRange(text.length, text.length);
+};
+workflowHooks.ask = async ({ projectId, model, effort }, text) => {
+	const plan = planFor(model);
+	if (!plan) throw new Error("Its model is no longer available. Ask in a new session instead.");
+	if (!connected(plan)) return openPlan(plan.id);
+	const session = await api("POST", "/sessions", { projectId, model, effort });
+	const answer = await api("POST", `/sessions/${session.id}/messages`, { text, model, effort, timezone });
+	if (!answer.accepted) throw new Error(answer.reason);
+	state.sessions.unshift({ ...session, model, running: true });
+	openSession(session.id, { history: "push" });
+};
 artifactHooks.list = (project) => showArtifacts(project);
 artifactHooks.open = (id) => showArtifact(id, null);
 projectHooks.artifacts = (project) => showArtifacts(project.id);
 scheduleHooks.changed = renderProjects;
 projectHooks.schedules = (project) => showCalendar(project.id);
 // A run the calendar knows, or an artifact's session, may have started after the page last listed sessions.
-scheduleHooks.openSession = artifactHooks.openSession = async (id) => {
+workflowHooks.openSession = scheduleHooks.openSession = artifactHooks.openSession = async (id) => {
 	try {
 		if (!listed(id)) for (const row of await loadSessions()) if (!listed(row.id)) state.sessions.push(row);
 		if (!listed(id)) return toast("That session is gone.", "alert");
@@ -770,11 +812,12 @@ function renderSessions(byItself = false) {
 	if (renaming) return;
 	const { current, view } = state;
 	const open = view === "session" ? current.id : null;
-	for (const [id, here] of [["new", view === "session" && !current.id && !onPage()], ["projects", view === "projects" || (view === "session" && onPage())], ["open-schedules", view === "schedules"], ["open-artifacts", view.startsWith("artifact")]]) {
+	for (const [id, here] of [["new", view === "session" && !current.id && !onPage()], ["projects", view === "projects" || (view === "session" && onPage())], ["open-schedules", view === "schedules"], ["open-workflows", view.startsWith("workflow")], ["open-artifacts", view.startsWith("artifact")]]) {
 		if (here) $(id).setAttribute("aria-current", "page");
 		else $(id).removeAttribute("aria-current");
 	}
 	renderProjects();
+	sessionsChanged();
 	const selected = listed(open);
 	const openEntry = selected?.deleteAt ? selected : familyRoot(selected);
 	const listing = sessionListing(state.sessions, state.projects, open);
@@ -964,7 +1007,7 @@ function renderWorkspace(byItself) {
 	$("ephemeral-expiry").hidden = !expires;
 	$("keep-session").hidden = !expires || !!row.owner;
 	if (expires) {
-		$("ephemeral-expiry").textContent = root.run ? "Scheduled run · Deleted after 20 newer runs" : "Expires after 7 idle days";
+		$("ephemeral-expiry").textContent = root.run ? `${runName(root)} · Deleted after 20 newer runs` : "Expires after 7 idle days";
 		$("ephemeral-expiry").title = originText(root);
 		$("keep-session").disabled = !!root.filing;
 		$("keep-session").onclick = () => updateRetention(root, { keep: true });

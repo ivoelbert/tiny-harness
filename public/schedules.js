@@ -1,13 +1,15 @@
 // Schedules: the calendar of what ran and what will, the list of schedules under it, one schedule's sheet with its
 // runs, the form that makes or changes one, and the card that asks the person about a schedule the agent proposed.
-// The Worker works out when runs happen (src/schedules.ts), so the page only draws what it is told.
+// The Worker works out when runs happen (src/schedules.ts), so the page only draws what it is told. A workflow with a
+// time is a schedule here too. Those without one are only in workflows.js.
 import { api, loadSchedules as fetchSchedules } from "./api.js";
 import { state, isTeam, canShareWith, originOf, workOf, startingModel, effortsFor, chosenEffort, modelText, planFor, connected } from "./state.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, duration, fillModels } from "./ui.js";
 import { openPlan } from "./plans.js";
+import { asksAt, detailsButton, drawMap } from "./map.js";
 
 // What the rest of the page does for schedules; app.js sets it.
-export const scheduleHooks = { loaded: () => {}, changed: () => {}, openSession: () => {}, refreshSessions: () => {} };
+export const scheduleHooks = { loaded: () => {}, changed: () => {}, openSession: () => {}, refreshSessions: () => {}, openWorkflow: () => {}, loadWorkflows: async () => {}, workflowsChanged: () => {}, workflowSaved: () => {} };
 
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const DAY_NAMES = { sun: "Sunday", mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday" };
@@ -23,14 +25,15 @@ const elsewhere = (zone) => zone !== ZONE && wall(zone) !== wall(ZONE);
 
 // Dates and times are written as the Worker writes a schedule's "when": in English, on a 24-hour clock.
 const two = (n) => String(n).padStart(2, "0");
-const clock = (ms) => `${two(new Date(ms).getHours())}:${two(new Date(ms).getMinutes())}`;
-const dayText = (ms) => new Date(ms).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
-const whenText = (ms) => `${dayText(ms)}, ${clock(ms)}`;
-const dayKey = (date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+export const clock = (ms) => `${two(new Date(ms).getHours())}:${two(new Date(ms).getMinutes())}`;
+export const dayText = (ms) => new Date(ms).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
+export const whenText = (ms) => `${dayText(ms)}, ${clock(ms)}`;
+export const dayKey = (date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
 const addDays = (date, n) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + n);
 const monthOf = (date) => new Date(date.getFullYear(), date.getMonth(), 1);
 
-const byId = (id) => state.schedules?.find((schedule) => schedule.id === id);
+const byId = (id) => state.schedules?.find((schedule) => schedule.id === id) ?? state.workflows?.find((workflow) => workflow.id === id);
+const isWorkflow = (schedule) => !!(schedule?.settings ?? schedule?.proposal?.settings)?.steps;
 const projectName = (id) => (id ? state.projects.find((project) => project.id === id)?.name ?? "" : "");
 export const runDetail = (session) => [whenText(session.createdAt), projectName(session.projectId)].filter(Boolean).join(" · ");
 // Runs of one schedule share a name, so the list tells them apart by the time today and by the day before that.
@@ -53,13 +56,14 @@ export function muteMark({ muted }) {
 	mark.append(icon("mute"));
 	return mark;
 }
+export const runName = (session) => (state.workflows?.some(({ id }) => id === session.scheduleId) ? "Workflow run" : "Scheduled run");
 export function originMark(session) {
 	const origin = originOf(session);
 	if (!origin) return null;
 	const mark = el("span", "origin-mark");
 	mark.setAttribute("role", "img");
-	mark.setAttribute("aria-label", origin === "slack" ? "Slack" : "Scheduled run");
-	mark.append(icon(origin === "slack" ? "slack" : "calendar"));
+	mark.setAttribute("aria-label", origin === "slack" ? "Slack" : runName(session));
+	mark.append(icon(origin === "slack" ? "slack" : runName(session) === "Scheduled run" ? "calendar" : "workflow"));
 	return mark;
 }
 // Who can see a row, which ends it: a coworker's initial on theirs, and people on one's own that is shared.
@@ -83,7 +87,7 @@ export function originText(session) {
 	const origin = originOf(session);
 	if (!origin) return "";
 	const goes = session.deleteAt ? "" : session.run ? "Deleted after 20 newer runs" : session.ephemeralUntil ? `Expires ${whenText(session.ephemeralUntil)} without further activity` : "";
-	return [origin === "slack" ? "Slack" : `Scheduled run, ${whenText(session.createdAt)}`, goes].filter(Boolean).join(" · ");
+	return [origin === "slack" ? "Slack" : `${runName(session)}, ${whenText(session.createdAt)}`, goes].filter(Boolean).join(" · ");
 }
 // What runs next in a project, in one line, or nothing. The time comes first, so a long name never hides it.
 export function nextRun(project) {
@@ -118,65 +122,79 @@ export function setSchedules(schedules) {
 		if (visible() && !cal.data.has(+cal.month)) void refreshCalendar();
 	}
 	// The list now knows every proposal, so it decides which ones still wait.
-	fresh.clear();
+	for (const [proposal, workflow] of fresh) if (!workflow) fresh.delete(proposal);
 	changed();
+}
+// The same for workflows, whose list comes on its own.
+export function workflowsKnown() {
+	for (const [proposal, workflow] of fresh) if (workflow) fresh.delete(proposal);
+	paintCards();
 }
 
 // Puts one schedule the Worker answered with into the list, or takes it out when it is gone.
-function putSchedule(id, schedule) {
-	const index = state.schedules.findIndex((other) => other.id === id);
-	if (schedule && index >= 0) state.schedules[index] = schedule;
-	else if (schedule) state.schedules.push(schedule);
+export function putSchedule(id, schedule) {
+	const workflow = isWorkflow(schedule ?? byId(id)), index = state.schedules?.findIndex((other) => other.id === id) ?? -1;
+	const dated = schedule && "at" in (schedule.settings ?? schedule.proposal.settings).repeat;
+	if (dated && index >= 0) state.schedules[index] = schedule;
+	else if (dated) state.schedules?.push(schedule);
 	else if (index >= 0) state.schedules.splice(index, 1);
+	if (workflow) scheduleHooks.workflowSaved(id, schedule);
 	cal.data.clear();
 	changed();
 	if (visible()) void refreshCalendar();
 }
 
 function changed() {
-	const waiting = state.schedules?.filter((schedule) => schedule.proposal).length ?? 0;
+	const waiting = state.schedules?.filter((schedule) => schedule.proposal && !isWorkflow(schedule)).length ?? 0;
 	$("schedules-count").hidden = !waiting;
 	$("schedules-count").textContent = String(waiting);
 	$("schedules-count").title = waiting === 1 ? "1 proposed schedule waits for you" : `${waiting} proposed schedules wait for you`;
-	for (const shown of cards.values()) for (const card of shown) paintCard(card);
+	paintCards();
 	if (visible()) renderCalendar();
 	if ($("schedule").open) paintSchedule();
+	scheduleHooks.workflowsChanged();
 	scheduleHooks.changed();
+}
+
+function paintCards() {
+	for (const shown of cards.values()) for (const card of shown) paintCard(card);
 }
 
 // ---- A schedule the agent proposed ----
 
 // The cards in conversations, by proposal ID, and what the person answered. A proposal that just arrived is
-// `fresh`: it waits, though the list of schedules has not heard of it yet.
+// `fresh`: it waits, though the list of schedules, or of workflows when its value is true, has not heard of it yet.
 const cards = new Map();
 const answers = new Map();
 // Whether the person wants a proposed schedule shared, by proposal ID, so drawing its card again keeps the choice.
 const sharing = new Map();
-const fresh = new Set();
+const fresh = new Map();
 
 const sharedOf = (info) => sharing.get(info.proposal) ?? !!info.shared;
 
-function statusOf(info) {
+export function statusOf(info) {
 	if (answers.has(info.proposal)) return answers.get(info.proposal) ? "started" : "dismissed";
 	if (info.host) return "theirs";
-	if (!state.schedules) return "unknown";
+	if (!(info.steps ? state.workflows : state.schedules)) return "unknown";
 	if (fresh.has(info.proposal) || byId(info.schedule)?.proposal?.id === info.proposal) return "waiting";
 	return "gone";
 }
 
 // One card: what the agent asks for, the prompt each run would start with, and the person's answer. Its last
-// row is the buttons, then what they chose, in the same space.
-function proposalCard(info) {
+// row is the buttons, then what they chose, in the same space. A workflow shows its map in place of a prompt.
+export function proposalCard(info) {
 	const card = el("div", "proposal");
 	card.info = info;
 	// In the calendar the prompt shows its first two lines, and opens to the rest.
 	const prompt = el("p", "proposal-prompt", info.prompt);
 	prompt.addEventListener("click", () => prompt.classList.add("open"));
+	const map = info.steps && !info.remove && drawMap(info, { marks: info.marks });
+	const marks = Object.values(info.marks ?? {}), changes = info.change && !info.remove && marks.length ? `${marks.length === 1 ? "1 step is" : `${marks.length} steps are`} new or different` : "";
 	card.append(
-		el("p", "proposal-kind", info.remove ? "Deletion proposed" : info.change ? "Change proposed" : "Schedule proposed"),
+		el("p", "proposal-kind", info.remove ? "Deletion proposed" : info.change ? "Change proposed" : info.steps ? "Workflow proposed" : "Schedule proposed"),
 		el("p", "proposal-name", info.name),
-		el("p", "proposal-when", [info.when, modelText(info)].filter(Boolean).join(" · ")),
-		prompt,
+		el("p", "proposal-when", [map ? changes : info.when, map ? `Runs as you with ${modelText(info)}` : modelText(info)].filter(Boolean).join(" · ")),
+		...(map ? [map, detailsButton(map)] : info.steps ? [] : [prompt]),
 		el("div", "proposal-foot"),
 	);
 	paintCard(card);
@@ -185,16 +203,16 @@ function proposalCard(info) {
 
 function paintCard(card) {
 	const { info } = card;
-	const status = statusOf(info);
+	const status = statusOf(info), thing = info.steps ? "workflow" : "schedule";
 	if (card.status === status && status !== "started") return;
 	card.status = status;
 	const foot = card.lastElementChild;
 	if (status === "waiting") {
-		const start = el("button", info.remove ? "btn btn-danger" : "btn btn-primary", info.remove ? "Delete schedule" : info.change ? "Apply change" : "Start schedule");
+		const start = el("button", info.remove ? "btn btn-danger" : "btn btn-primary", info.remove ? `Delete ${thing}` : info.change ? "Apply change" : `Start ${thing}`);
 		const dismiss = el("button", "btn btn-ghost", "Dismiss");
 		start.type = dismiss.type = "button";
 		start.addEventListener("click", async () => {
-			if (!info.remove || await confirmDelete()) void answer(info, true);
+			if (!info.remove || await confirmDelete(!!info.steps)) void answer(info, true);
 		});
 		dismiss.addEventListener("click", () => answer(info, false));
 		foot.replaceChildren(start, dismiss);
@@ -209,7 +227,7 @@ function paintCard(card) {
 			};
 			share.type = "button";
 			share.setAttribute("role", "switch");
-			share.setAttribute("aria-label", `Share the schedule and its runs with ${project.name}`);
+			share.setAttribute("aria-label", `Share the ${thing} and its runs with ${project.name}`);
 			share.addEventListener("click", () => {
 				sharing.set(info.proposal, !sharedOf(info));
 				paint();
@@ -224,11 +242,11 @@ function paintCard(card) {
 		if (schedule?.settings && !card.closest("#schedule")) {
 			const open = el("button", "chip");
 			open.type = "button";
-			open.append(icon("calendar"), "Open schedule");
+			open.append(icon(info.steps ? "workflow" : "calendar"), `Open ${thing}`);
 			open.addEventListener("click", () => openSchedule(info.schedule));
 			foot.append(el("span", "grow"), open);
 		}
-	} else if (status === "unknown") foot.replaceChildren(el("span", "", "Schedule status unavailable"));
+	} else if (status === "unknown") foot.replaceChildren(el("span", "", info.steps ? "" : "Schedule status unavailable"));
 	else foot.replaceChildren(el("span", "", status === "theirs" ? `${info.host} can answer this` : status === "dismissed" ? "Dismissed" : "No longer waiting"));
 }
 
@@ -243,15 +261,16 @@ async function answer(info, start) {
 	} catch (error) {
 		answers.delete(info.proposal);
 		toast(error.message, "alert");
-		await loadSchedules().catch(() => changed());
+		await Promise.all([loadSchedules(), info.steps && scheduleHooks.loadWorkflows()]).catch(() => changed());
 	}
 }
 
 // The card for a proposal in a conversation's log. `live` is set for one that arrived while the person watched.
 export function showProposal(event, live, host) {
 	if (live && !host) {
-		fresh.add(event.proposal);
+		fresh.set(event.proposal, !!event.steps);
 		void loadSchedules().catch(() => {});
+		if (event.steps) void scheduleHooks.loadWorkflows();
 	}
 	const card = proposalCard({ ...event, host });
 	cards.set(event.proposal, [...(cards.get(event.proposal) ?? []), card]);
@@ -264,10 +283,12 @@ export function settleProposal(proposal, started, live) {
 	if (answers.get(proposal) === started) return;
 	answers.set(proposal, started);
 	changed();
-	if (live) void loadSchedules().catch(() => {});
+	if (!live) return;
+	void loadSchedules().catch(() => {});
+	void scheduleHooks.loadWorkflows();
 }
 
-const infoOf = (schedule) => ({ schedule: schedule.id, proposal: schedule.proposal.id, change: !!schedule.settings, remove: schedule.proposal.remove, ...schedule.proposal.settings });
+export const infoOf = (schedule) => ({ schedule: schedule.id, proposal: schedule.proposal.id, change: !!schedule.settings, remove: schedule.proposal.remove, marks: schedule.proposal.marks, ...schedule.proposal.settings });
 
 // ---- The calendar ----
 
@@ -326,16 +347,18 @@ setInterval(() => {
 		if (due()) void loadSchedules().catch(() => {});
 		return;
 	}
-	const running = cal.data.get(+cal.month)?.runs.some((run) => run.state === "running");
+	const running = cal.data.get(+cal.month)?.runs.some((run) => run.state === "running" && !run.waits);
 	const starting = due();
 	if (starting || running || ++ticks % 6 === 0) void refreshCalendar();
 	if ($("schedule").open && (starting || $("schedule-runs").querySelector(".morph"))) void loadRuns();
 }, 5000);
 
 // How a run shows. A day's runs of one schedule share an entry, which takes the state that most needs a look.
-const STATES = ["running", "failed", "stopped", "planned", "done", "skipped"];
-const STATE_NAMES = { running: "Running", failed: "Failed", stopped: "Stopped", planned: "Planned", done: "Done", skipped: "Skipped" };
-const markOf = (runState) => el("span", runState === "running" ? "morph small" : `run-mark ${runState}`);
+const STATES = ["waiting", "running", "paused", "failed", "stopped", "planned", "done", "skipped"];
+const STATE_NAMES = { waiting: "Waits for you", paused: "Waiting", running: "Running", failed: "Failed", stopped: "Stopped", planned: "Planned", done: "Done", skipped: "Skipped" };
+const markOf = (runState) => el("span", runState === "running" ? "morph small" : runState === "waiting" ? "dot" : `run-mark ${runState}`);
+// A workflow's run can wait for the person, or for a time.
+const runStateOf = (run, settings) => (!run.waits ? run.state : settings.steps && asksAt(settings.steps, run) ? "waiting" : "paused");
 const shows = (settings) => cal.project === undefined || settings.projectId === cal.project;
 
 function entriesByDay(data) {
@@ -351,7 +374,7 @@ function entriesByDay(data) {
 		entry.at = Math.min(entry.at, at);
 		entry.states.push(runState);
 	};
-	for (const run of data.runs) add(run.schedule, run.at, run.state);
+	for (const run of data.runs) add(run.schedule, run.at, runStateOf(run, byId(run.schedule)?.settings ?? {}));
 	for (const [id, times] of Object.entries(data.planned)) for (const at of times) add(id, at, "planned");
 	return (date) => [...(days.get(dayKey(date))?.values() ?? [])].sort((a, b) => a.at - b.at);
 }
@@ -453,7 +476,7 @@ function scheduleList(mine) {
 		const open = el("button", "sched-open");
 		open.type = "button";
 		const text = el("span", "sched-text");
-		text.append(el("span", "cut", settings.name), el("small", "cut", [settings.when, projectName(settings.projectId), schedule.owner?.name ?? (settings.shared && "Shared")].filter(Boolean).join(" · ")));
+		text.append(el("span", "cut", settings.name), el("small", "cut", [settings.when, projectName(settings.projectId), settings.steps && "Workflow", schedule.owner?.name ?? (settings.shared && "Shared")].filter(Boolean).join(" · ")));
 		open.append(text, el("small", "", nextText(schedule)));
 		open.addEventListener("click", () => openSchedule(schedule.id));
 		if (schedule.owner) {
@@ -491,7 +514,7 @@ function renderCalendar() {
 		$("calendar-title").textContent = cal.month.toLocaleDateString("en", { month: "long", year: "numeric" });
 		$("cal-filter-label").textContent = cal.project === undefined ? "All projects" : cal.project === null ? "No project" : projectName(cal.project) || "Project";
 		$("cal-empty").hidden = !data || state.schedules.length > 0;
-		const waiting = mine.filter((schedule) => schedule.proposal && statusOf(infoOf(schedule)) === "waiting");
+		const waiting = mine.filter((schedule) => schedule.proposal && !isWorkflow(schedule) && statusOf(infoOf(schedule)) === "waiting");
 		$("cal-waiting").replaceChildren(...(waiting.length ? [el("p", "group-label", "Waiting for you"), ...waiting.map((schedule) => proposalCard(infoOf(schedule)))] : []));
 		const entriesOn = entriesByDay(data ?? { runs: [], planned: {} });
 		$("cal-body").replaceChildren(mode === "month" ? monthGrid(entriesOn) : agenda(entriesOn));
@@ -574,6 +597,7 @@ let runsRequest = 0;
 
 export function openSchedule(id) {
 	if (!byId(id)?.settings) return toast("That schedule is gone.", "alert");
+	if (isWorkflow(byId(id))) return scheduleHooks.openWorkflow(id);
 	showing = id;
 	$("schedule-message").open = false;
 	paintSchedule();
@@ -654,7 +678,7 @@ function runRow(run) {
 }
 
 // Switches a schedule on or off. The switch moves at once, and moves back if the Worker refuses.
-async function setOn(schedule, on) {
+export async function setOn(schedule, on) {
 	const before = { ...schedule };
 	schedule.settings = { ...schedule.settings, on };
 	if (!on) schedule.next = null;
@@ -672,8 +696,8 @@ $("schedule-switch").addEventListener("click", () => {
 });
 
 // One tap, both ways. Runs that already happened stay as they were.
-$("schedule-shared").addEventListener("click", async () => {
-	const schedule = byId(showing);
+$("schedule-shared").addEventListener("click", () => setShared(byId(showing)));
+export async function setShared(schedule) {
 	if (!schedule?.settings || schedule.sharing) return;
 	const { settings } = schedule;
 	const shared = !settings.shared;
@@ -686,7 +710,7 @@ $("schedule-shared").addEventListener("click", async () => {
 		putSchedule(schedule.id, { ...schedule, settings, sharing: undefined });
 		toast(error.message, "alert");
 	}
-});
+}
 
 $("schedule-run").addEventListener("click", async ({ currentTarget: button }) => {
 	const id = showing;
@@ -707,7 +731,7 @@ $("schedule-run").addEventListener("click", async ({ currentTarget: button }) =>
 	if (showing === id && $("schedule").open) void loadRuns();
 });
 
-const confirmDelete = () => confirmAction({ title: "Delete this schedule?", text: "It stops running, and its runs are deleted with their sessions. Sessions you wrote in are kept. This cannot be undone.", ok: "Delete schedule" });
+export const confirmDelete = (workflow) => confirmAction({ title: workflow ? "Delete this workflow?" : "Delete this schedule?", text: "It stops running, and its runs are deleted with their sessions. Sessions you wrote in are kept. This cannot be undone.", ok: workflow ? "Delete workflow" : "Delete schedule" });
 
 $("schedule-edit").addEventListener("click", () => edit(byId(showing)));
 $("schedule-delete").addEventListener("click", async () => {

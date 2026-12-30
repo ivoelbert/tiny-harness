@@ -11,6 +11,7 @@ import { connectionCard, settleConnection, sessionServers, titleOf, MARKS } from
 import { liveCard } from "./live.js";
 import { artifactCard } from "./artifacts.js";
 import { showProposal, settleProposal } from "./schedules.js";
+import { continueButton, laneRows, questionCard, settleQuestion, stepHead, waitLine } from "./runs.js";
 import { secretCard, settleSecret } from "./secrets.js";
 import { macRequestCard, projectOf, settleMacRequest } from "./projects.js";
 import { toolCard, settleTool } from "./tools.js";
@@ -706,8 +707,13 @@ export function show(event, live) {
 			if (event.followupId) showFollowup(event);
 			else {
 				shown?.node.remove();
+				// A workflow's step says who does it, and the agent asked again about the same step says nothing.
+				if (event.step) {
+					$("welcome").hidden = true;
+					if (!event.agent) append(current.log, stepHead(event.step));
+				}
 				// Approving a card continues the work beneath it. The person wrote no message.
-				if (!event.approved) showUserMessage(event);
+				else if (!event.approved) showUserMessage(event);
 			}
 			setRunning(true, undefined, live);
 			break;
@@ -769,6 +775,46 @@ export function show(event, live) {
 		case "harness.schedule_answer":
 			settleProposal(event.proposal, event.started, current.ready);
 			break;
+		case "harness.started": {
+			$("welcome").hidden = true;
+			append(current.log, el("p", "note", event.text));
+			break;
+		}
+		case "harness.path": {
+			// The answer to a question is already there.
+			if (current.log.lastElementChild?.matches(".decide")) break;
+			const way = el("p", "went");
+			way.append(el("span", "way", event.label));
+			append(current.log, way);
+			break;
+		}
+		case "harness.ask":
+			setRunning(false, undefined, live);
+			append(current.log, stepHead(event.step), questionCard(current, event));
+			break;
+		case "harness.ask_answer":
+			settleQuestion(current.log, event);
+			break;
+		case "harness.wait":
+			setRunning(false, undefined, live);
+			append(current.log, stepHead(event.step), waitLine(event));
+			break;
+		case "harness.lanes":
+			append(current.log, laneRows(event, (id) => hooks.openThread(id)));
+			break;
+		case "harness.flow":
+			for (const button of current.log.querySelectorAll(".flow-continue")) button.remove();
+			if (event.state !== "running") setRunning(false, undefined, live);
+			if (event.state === "done") {
+				const end = el("p", "turn-end");
+				end.append(el("span", "", ["Done", event.out].filter(Boolean).join(" · ")));
+				append(current.log, end);
+			} else if (event.state !== "running") {
+				// The turn's end already said why, unless the harness itself ended the run.
+				if (event.reason && current.log.lastElementChild?.textContent !== event.reason) problem(event.reason);
+				append(current.log, continueButton(current));
+			}
+			break;
 		case "harness.secret":
 			append(current.log, forOwner(secretCard(event, current.id)));
 			break;
@@ -824,7 +870,8 @@ export function show(event, live) {
 				append(current.log, end);
 			} else if (event.error) problem(event.error);
 			else if (event.exitCode !== 0) problem(`The turn ended with exit code ${event.exitCode}.`);
-			else if (!result?.is_error) {
+			// Between the steps of a workflow the next head says enough.
+			else if (!result?.is_error && !(event.continuing && current.log.querySelector(":scope > .run-step"))) {
 				if (event.to) showTold(event.to);
 				const end = el("p", "turn-end");
 				end.dataset.turn = event.turn;
