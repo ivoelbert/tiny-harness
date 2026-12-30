@@ -109,6 +109,8 @@ const previewInfo = ({ preview, kind, name }: PreviewInfo): PreviewInfo => ({ pr
 const TURN_TICK_MS = 15_000;
 // Less than a tick, so that the next one decides.
 const MISSING_MS = 10_000;
+// A turn's output that has been read for this long had reconnected.
+const RECONNECTED_MS = 60_000;
 // A workflow's command is stopped after half an hour, and any of its steps after an hour.
 const COMMAND_SECONDS = 1800;
 const STEP_LIMIT_MS = 60 * 60_000;
@@ -170,6 +172,8 @@ export class Session extends DurableObject<Env> {
 	private turn: Turn | undefined;
 	// The task that follows the running turn's output. At most one exists.
 	private following: Turn | undefined;
+	// The turn whose output last stopped arriving because of an error.
+	private lost: Turn | undefined;
 	private readonly commands = new Set<AbortController>();
 	private mac?: MacLease;
 	private creatingMac?: Promise<string>;
@@ -2416,10 +2420,15 @@ export class Session extends DurableObject<Env> {
 	// Follows the turn's output until it stops arriving, then closes the turn if it has ended.
 	// When it has not, for example after a failed read, the next alarm calls follow() again.
 	private async followTurn(turn: Turn): Promise<void> {
+		const since = Date.now();
 		try {
 			if (this.container.running) await this.read(turn, FOLLOW);
+			this.lost = undefined;
 		} catch (error) {
-			this.problem("following the turn", error);
+			// Every deploy cuts this once, and the next read continues from the same offset. It is an error only when that
+			// one fails soon too.
+			this.problem("following the turn", error, this.lost === turn && Date.now() - since < RECONNECTED_MS ? "error" : "warn");
+			this.lost = turn;
 		}
 		await this.exclusive(async () => {
 			if (this.turn === turn) await this.settle();
@@ -2941,8 +2950,8 @@ export class Session extends DurableObject<Env> {
 		return { exitCode: output.exitCode, text: new TextDecoder().decode(output.stdout) };
 	}
 
-	private problem(where: string, error: unknown): void {
-		console.error(where, String(error));
+	private problem(where: string, error: unknown, level: "error" | "warn" = "error"): void {
+		console[level](where, String(error));
 		this.problems.push(`${new Date().toISOString()} ${where}: ${String(error)}`);
 		if (this.problems.length > 10) this.problems.shift();
 	}
