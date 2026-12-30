@@ -1,8 +1,8 @@
 // What the page knows, shared by its modules: who is signed in (their profile and plan connections),
 // their projects, sessions, MCP servers and schedules, and the session that is open. `view` is "projects", "schedules",
-// "artifacts" or "artifact" while one of those takes the open session's place. A session with `run` set is a schedule's
+// "workflows", "workflow", "artifacts" or "artifact" while one of those takes the open session's place. A session with `run` set is a schedule's
 // run that nobody wrote in or kept, which newer runs push out.
-export const state = { me: null, projects: [], project: null, sessions: [], servers: null, schedules: null, current: null, view: "session" };
+export const state = { me: null, projects: [], project: null, sessions: [], servers: null, schedules: null, workflows: null, current: null, view: "session" };
 export const listed = (id) => state.sessions.find((s) => s.id === id);
 // The person whose shared session this is, or undefined for one's own. Their row carries it from the Worker.
 export const hostOf = (session = state.current) => listed(session?.id)?.owner;

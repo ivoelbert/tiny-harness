@@ -1,0 +1,50 @@
+[
+ {"id": "00000000-0000-4000-9000-000000000001", "name": "Sort new issues", "shared": true, "projectId": "p-harness", "start": {"event": "issue_opened", "repo": "acme/harness"}, "steps": [
+  {"agent": "Reads it and decides what it is", "prompt": "Read the issue and the ones that look like it. Say if it’s a bug, an idea, or already reported. If you aren’t sure, call it an idea.", "paths": [
+   {"when": "A bug", "steps": [{"agent": "Reproduces it and opens a PR", "prompt": "Make the problem happen first. Then fix it and open a PR that shows it before and after. If it won’t happen here, say what you tried."}]},
+   {"when": "An idea", "steps": [{"run": "Adds it to the ideas list", "command": "gh issue edit \"$EVENT_NUMBER\" --add-label idea"}]},
+   {"when": "Already reported", "steps": [{"run": "Links the first one and closes it", "command": "gh issue close \"$EVENT_NUMBER\" --reason 'not planned' --comment \"$REPLY\""}]}]},
+  {"run": "Thanks the author and says what happens next", "command": "gh issue comment \"$EVENT_NUMBER\" --body \"$REPLY\""}],
+  "runs": [
+   {"ago": 40, "title": "Login page is blank in Safari", "out": "Opened PR #143", "ways": {"s1": [1, 0, 0]}, "done": ["s1", "s2", "s5"]},
+   {"ago": 320, "title": "Let me pin a session", "out": "An idea", "ways": {"s1": [0, 1, 0]}, "done": ["s1", "s3", "s5"]},
+   {"ago": 1500, "title": "Dictation stops after a minute", "out": "Already reported", "ways": {"s1": [0, 0, 1]}, "done": ["s1", "s4", "s5"]},
+   {"ago": 3900, "title": "Wrong time on runs after midnight", "out": "Opened PR #137", "ways": {"s1": [1, 0, 0]}, "done": ["s1", "s2", "s5"]}]},
+ {"id": "00000000-0000-4000-9000-000000000002", "name": "Check pull requests", "shared": true, "projectId": "p-harness", "start": {"event": "pull_request_opened", "repo": "acme/harness"}, "steps": [
+  {"run": "Checks out the change", "command": "gh pr checkout \"$EVENT_NUMBER\""},
+  {"together": [
+   {"name": "Web", "agent": "Clicks through what changed", "prompt": "Check out the pull request, start the web app and use what it changed, as a person would. List only what is broken."},
+   {"name": "Mac", "agent": "Opens the app and does the same", "prompt": "Check out the pull request, build the Mac app and use what it changed. List only what is broken."},
+   {"name": "iPhone", "agent": "Opens the app and does the same", "prompt": "Check out the pull request, build the iPhone app and use what it changed. List only what is broken."}]},
+  {"agent": "Puts the three together", "prompt": "Write one short comment with what the three found. Say so in one line if nothing is broken."},
+  {"run": "Comments on the pull request", "command": "gh pr comment \"$EVENT_NUMBER\" --body \"$REPLY\""}],
+  "runs": [
+   {"ago": 25, "title": "Fix the blank login page", "out": "No problems found", "done": ["s1", "s2", "s6", "s7"]},
+   {"ago": 130, "title": "Add the steps column", "out": "1 problem on iPhone", "done": ["s1", "s2", "s6", "s7"]}]},
+ {"id": "00000000-0000-4000-9000-000000000003", "name": "Update dependencies", "projectId": "p-harness", "start": {"days": ["mon"], "at": "02:30"}, "steps": [
+  {"run": "Lists what is out of date", "command": "npm outdated --parseable | cut -d: -f4 | cut -d@ -f1"},
+  {"each": "For every package", "steps": [
+   {"agent": "Updates it and fixes what breaks", "prompt": "Update this one package to its latest version. Read its changelog and fix what no longer works. Don’t touch the others."},
+   {"run": "Runs the tests", "command": "npm test", "paths": [
+    {"when": "They pass", "steps": [{"run": "Keeps the update", "command": "git commit -am \"Update $ITEM\""}]},
+    {"when": "They fail", "steps": [{"run": "Undoes it and notes why", "command": "git restore . && echo \"$ITEM\" >> skipped.txt"}]}]}]},
+  {"run": "Opens one PR with everything that passed", "command": "gh pr create --fill"}],
+  "runs": [
+   {"ago": 700, "state": "failed", "reason": "The machine ran out of disk while running the tests.", "at": "s4", "ways": {"s4": [1, 0]}, "done": ["s1", "s3"]},
+   {"ago": 10800, "out": "Updated 5 of 6", "ways": {"s4": [5, 1]}, "done": ["s1", "s2", "s3", "s4", "s5", "s6", "s7"]}]},
+ {"id": "00000000-0000-4000-9000-000000000004", "name": "Changelog", "shared": true, "projectId": "p-harness", "start": {"days": ["tue"], "at": "16:00"}, "steps": [
+  {"run": "Collects what was merged this week", "command": "gh pr list --state merged --search \"merged:>=$(date -d '7 days ago' +%F)\""},
+  {"id": "write", "agent": "Writes a short changelog", "prompt": "Write what is new this week for the people who use the app, in five lines or fewer. Leave out what nobody can see."},
+  {"ask": "Should this go out?", "paths": [
+   {"when": "Post it", "steps": [{"run": "Posts it", "command": "tiny mcp call slack send_message \"$(jq -n --arg text \"$REPLY\" '{channel: \"announcements\", text: $text}')\""}]},
+   {"when": "Change something", "then": "back", "to": "write"},
+   {"when": "Not this week", "then": "end"}]}],
+  "runs": [
+   {"ago": 10100, "out": "Post it", "ways": {"s3": [1, 0, 0]}, "done": ["s1", "write", "s3", "s4"]},
+   {"ago": 20200, "out": "Post it", "ways": {"s3": [1, 1, 0]}, "done": ["s1", "write", "s3", "s4"]}]},
+ {"id": "00000000-0000-4000-9000-000000000005", "name": "Fix releases", "projectId": "p-harness", "start": {"event": "workflow_failed", "workflow": "Release", "branch": "main", "repo": "acme/harness"}, "steps": [
+  {"run": "Gets the log of what went wrong", "command": "gh run view \"$EVENT_RUN\" --log-failed | tail -n 300"},
+  {"agent": "Finds the cause and opens a PR with the fix", "prompt": "Find out why the release broke and open a PR with the fix. If our code isn’t the cause, change nothing and say so."},
+  {"run": "Says what happened in #topic-tiny", "command": "tiny mcp call slack send_message \"$(jq -n --arg text \"$REPLY\" '{channel: \"topic-tiny\", text: $text}')\""}],
+  "runs": [{"ago": 140, "title": "The upgrade read runs too early", "out": "Opened PR #141", "done": ["s1", "s2", "s3"]}]}
+]

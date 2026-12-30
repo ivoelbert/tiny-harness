@@ -68,6 +68,8 @@
 	<symbol id="i-card" viewBox="0 0 24 24"><path d="M2.5 5h19v14h-19zM2.5 10h19M6 15h4"/></symbol>
 	<symbol id="i-mail" viewBox="0 0 24 24"><path d="M2.5 5h19v14h-19zM3 6l9 7 9-7"/></symbol>
 	<symbol id="i-calendar" viewBox="0 0 24 24"><path d="M3.5 5.5h17v15h-17zM3.5 10.5h17M8 3v5M16 3v5"/></symbol>
+	<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5.5l3.5 2"/></symbol>
+	<symbol id="i-workflow" viewBox="0 0 24 24"><path d="M3.5 3.5h7v7h-7zM7 10.5V17h6"/><circle cx="17" cy="17" r="3.7"/></symbol>
 	<symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m14 7-5 5 5 5"/></symbol>
 	<symbol id="i-threads" viewBox="0 0 24 24"><path d="M6 4v16M6 9h12M6 16h12"/></symbol>
 	<symbol id="i-artifact" viewBox="0 0 24 24"><path d="M3 4.5h18v15H3zM3 9.5h18M6.5 7h.01M9.5 7h.01"/></symbol>
@@ -122,6 +124,11 @@
 				<svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>
 				<span>Schedules</span>
 				<span id="schedules-count" class="side-count" hidden></span>
+			</a>
+			<a id="open-workflows" class="side-link" href="/workflows">
+				<svg class="icon" aria-hidden="true"><use href="#i-workflow"/></svg>
+				<span>Workflows</span>
+				<span id="workflows-count" class="side-count" hidden></span>
 			</a>
 			<a id="open-artifacts" class="side-link" href="/artifacts">
 				<svg class="icon" aria-hidden="true"><use href="#i-artifact"/></svg>
@@ -187,6 +194,9 @@
 			</button>
 			<button id="artifact-share" type="button" class="chip" popovertarget="artifact-share-menu" aria-haspopup="menu" hidden></button>
 			<button id="artifact-more" type="button" class="icon-btn" aria-label="Artifact options" popovertarget="artifact-menu" hidden>
+				<svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>
+			</button>
+			<button id="workflow-more" type="button" class="icon-btn" aria-label="Workflow options" popovertarget="workflow-menu" hidden>
 				<svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>
 			</button>
 			<button id="session-menu-button" type="button" class="icon-btn" aria-label="Session options" popovertarget="session-menu" hidden>
@@ -273,6 +283,26 @@
 		<div id="cal-filter-menu" class="menu" popover>
 			<p class="menu-label">Show schedules of</p>
 			<div id="cal-filter-options" role="radiogroup" aria-label="Project"></div>
+		</div>
+
+		<!-- Workflows: what needs the person, what they have, and what happened lately. Then one of them, with its map. -->
+		<section id="workflows" aria-labelledby="workflows-title">
+			<div class="flows">
+				<header class="library-head">
+					<h2 id="workflows-title">workflows</h2>
+					<button id="new-workflow" type="button" class="btn btn-secondary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New workflow</button>
+				</header>
+				<div id="workflow-list"></div>
+			</div>
+		</section>
+		<section id="workflow" aria-labelledby="place-title">
+			<div id="workflow-page"></div>
+		</section>
+		<div id="workflow-menu" class="menu menu-wide" popover>
+			<button type="button" id="workflow-share" class="menu-item" role="switch">
+				<svg class="icon" aria-hidden="true"><use href="#i-people"/></svg><span class="cut grow"></span><span class="switch"></span>
+			</button>
+			<button type="button" id="workflow-delete" class="menu-item danger"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete workflow</button>
 		</div>
 
 		<!-- Artifacts: every page the agents published, and the one that is open. -->

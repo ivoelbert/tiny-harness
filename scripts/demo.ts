@@ -16,33 +16,62 @@ import { extname, join } from "node:path";
 import { Readable } from "node:stream";
 import { storage } from "./worker.ts";
 
-const { default: worker, Accounts, Artifact, Registry, Session, Slack, Spending, WebEgress } = await import("../src/index.ts");
+const { default: worker, Accounts, Artifact, Registry, SchedulesEgress, Session, Slack, Spending, WebEgress } = await import("../src/index.ts");
 const { START_BRIDGE, webName } = await import("../src/webPreview.ts");
 const { TINY } = await import("../src/tiny.ts");
+const { parseSchedule } = await import("../src/schedules.ts");
 const { seal } = await import("../src/vault.ts");
 const root = join(import.meta.dirname, "..");
 const saved = (name: string) => readFileSync(join(root, "macos/Fixtures", name));
 const fixture = (name: string) => JSON.parse(saved(name).toString());
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-globalThis.fetch = async input => { throw new Error(`The demo has no network: ${input instanceof Request ? input.url : input}`); };
+// GitHub, as far as a workflow it starts asks: it takes a webhook, and has one issue, one pull request and one failed release.
+const author = { login: "ana" }, sha = "4f1c2a9e0b7d";
+const github = (path: string) => path.endsWith("/hooks") ? { id: 1 }
+	: path.includes("/issues?") ? [{ number: 142, title: "Login page is blank in Safari", html_url: "https://github.com/acme/harness/issues/142", user: author }]
+	: path.includes("/pulls?") ? [{ number: 143, title: "Fix the blank login page", html_url: "https://github.com/acme/harness/pull/143", user: author, head: { ref: "safari", sha }, merged_at: "2026-12-01" }]
+	: path.includes("/actions/runs?") ? { workflow_runs: [{ id: 7, name: "Release", display_title: "Add the steps column", html_url: "https://github.com/acme/harness/actions/runs/7", conclusion: "failure", event: "push", head_branch: "main", head_sha: sha, head_repository: { full_name: "acme/harness" }, triggering_actor: author }] } : undefined;
+globalThis.fetch = async input => {
+	const url = input instanceof Request ? input.url : String(input), answer = url.startsWith("https://api.github.com/repos/") && github(url);
+	if (answer) return Response.json(answer);
+	throw new Error(`The demo has no network: ${url}`);
+};
 
 // ---- The platform ----
 
-// A session's machine. Every command succeeds and prints nothing, except those of a web preview, which run here.
+// What a workflow's commands print. "npm test" fails for one of the packages.
+function pretend(command: string, item?: string): { output: string; exit: number } {
+	if (command.includes("npm outdated")) return { output: "typescript\nesbuild\nwrangler\n", exit: 0 };
+	if (command.includes("npm test")) return item === "esbuild" ? { output: "✖ 1 of 214 tests failed\n", exit: 1 } : { output: "✔ 214 tests passed\n", exit: 0 };
+	if (command.includes("pr list")) return { output: "139  Show web apps live beside the conversation\n137  Give scheduled runs the project's secrets\n", exit: 0 };
+	if (command.includes("--log-failed")) return { output: "Error: no such column: steps\n", exit: 0 };
+	return { output: "Done\n", exit: 0 };
+}
+
+// A session's machine. Every command succeeds and prints nothing, except those of a web preview and tiny workflows, which run here, and
+// a workflow's, which take a second and only pretend.
 class Machine {
+	private commands = new Map<string, { output: string; exit: number; at: number }>();
 	running = false;
-	web?: { fetch(request: Request): Promise<Response> };
+	web: Record<string, { fetch(request: Request): Promise<Response> }> = {};
 	images = { base: "demo" };
 	start() { this.running = true; }
 	async destroy() { this.running = false; }
 	async setInactivityTimeout() {}
-	async interceptOutboundHttp(host: string, handler: any) { if (host === "web.internal") this.web = handler; }
+	async interceptOutboundHttp(host: string, handler: any) { this.web[host] = handler; }
 	async interceptOutboundHttps() {}
 	monitor() { return new Promise(() => {}); }
 	async snapshotContainer() { return { id: "demo" }; }
 	async exec(command: string[], { env, stdin }: { env?: Record<string, string>; stdin?: ReadableStream } = {}) {
-		const real = command.includes(START_BRIDGE) || command.some(text => /^tiny web /.test(text));
+		const script = command[2] ?? "", dir = command[4], step = this.commands.get(dir);
+		if (script.includes("setsid bash")) this.commands.set(dir, { ...pretend(command.at(-1)!, env?.ITEM), at: Date.now() + 900 });
+		if (step && command[3] === "read") {
+			if (script.includes("-f -s")) await wait(Math.max(0, step.at - Date.now()));
+			return { stdout: new Response(Date.now() < step.at ? "" : Buffer.from(step.output).subarray(Number(command[5]) - 1)).body, exitCode: Promise.resolve(0) };
+		}
+		if (step && script.includes("wrapper.pid")) return { stdout: null, exitCode: Promise.resolve(0), output: async () => ({ exitCode: 0, stdout: Buffer.from(Date.now() < step.at ? "running 0" : String(step.exit)) }) };
+		const real = command.includes(START_BRIDGE) || command.some(text => /^tiny (web|workflows) /.test(text));
 		if (!real) return { stdout: new Response("").body, exitCode: Promise.resolve(0), output: async () => ({ exitCode: 0, stdout: Buffer.alloc(0) }) };
 		if (command[0] === "timeout") command = command.slice(4);
 		const run = spawn(command[0], command.slice(1), { cwd: process.env.DEMO_FOLDER ?? process.cwd(), env: { ...process.env, ...env, HOME: process.env.HOME, PATH: `${tinyFor(this)}:${process.env.PATH}` }, stdio: ["pipe", "pipe", "inherit"] });
@@ -72,7 +101,7 @@ function headersOf({ rawHeaders }: IncomingMessage) {
 }
 
 const waitUntil = (task: Promise<unknown>) => { task.catch(error => console.error(error)); };
-const exports = new Proxy({}, { get: (_, name) => (options: object) => name === "WebEgress" ? new WebEgress(options as any, env) : {} });
+const exports = new Proxy({}, { get: (_, name) => (options: object) => name === "WebEgress" ? new WebEgress(options as any, env) : name === "SchedulesEgress" ? new SchedulesEgress(options as any, env) : {} });
 
 // A Durable Object for each name, with a clock that rings its alarm.
 function objects(make: (ctx: any) => any) {
@@ -97,10 +126,10 @@ function objects(make: (ctx: any) => any) {
 
 // The real tiny, with this computer as the workspace. What it asks the harness for reaches the session's own gateway.
 const gateway = createServer(async (incoming, response) => {
-	const [, machine, path] = incoming.url!.split("/");
+	const [, machine, host, ...path] = incoming.url!.split("/");
 	const body = incoming.method === "GET" ? undefined : Readable.toWeb(incoming) as ReadableStream;
 	const headers = { "x-tiny-turn": String(incoming.headers["x-tiny-turn"] ?? "") };
-	const answer = await machines[Number(machine)].web!.fetch(new Request(`http://web.internal/${path}`, { method: incoming.method, headers, body, duplex: "half" } as RequestInit));
+	const answer = await machines[Number(machine)].web[host].fetch(new Request(`http://${host}/${path.join("/")}`, { method: incoming.method, headers, body, duplex: "half" } as RequestInit));
 	response.writeHead(answer.status, Object.fromEntries(answer.headers)).end(Buffer.from(await answer.arrayBuffer()));
 }).listen(0, "127.0.0.1").unref();
 const machines: Machine[] = [], folders: string[] = [];
@@ -111,7 +140,7 @@ function tinyFor(machine: Machine) {
 		folders[index] = mkdtempSync(join(tmpdir(), "tiny-demo-"));
 		// Also where python3 is not in /usr/bin, or an old one is.
 		const script = TINY.replace(/^#!.*/, "#!/usr/bin/env python3").replace("service + '.internal'", `'127.0.0.1:${(gateway.address() as { port: number }).port}'`);
-		writeFileSync(join(folders[index], "tiny"), script.replace("conn.request(method, path,", `conn.request(method, '/${index}' + path,`), { mode: 0o755 });
+		writeFileSync(join(folders[index], "tiny"), script.replace("conn.request(method, path,", `conn.request(method, '/${index}/' + service + '.internal' + path,`), { mode: 0o755 });
 	}
 	return folders[index];
 }
@@ -119,6 +148,22 @@ function tinyFor(machine: Machine) {
 // ---- The agent ----
 
 const long = Array.from({ length: 8 }, (_, i) => `Paragraph ${i + 1}. ${Array(6).fill("The quick brown fox jumps over the lazy dog.").join(" ")}`).join("\n\n");
+
+// What the agent proposes when someone asks for a workflow, or to change one.
+const BUGS = { name: "Answer bug reports", start: { event: "issue_labeled", label: "bug" }, steps: [
+	{ agent: "Asks for what is missing", prompt: "Read the report. Ask for at most two things you need to make it happen again.", paths: [
+		{ when: "Something is missing", steps: [{ run: "Posts the question", command: 'gh issue comment "$EVENT_NUMBER" --body "$REPLY"' }, { wait: "Gives them time to answer", hours: 48 }] },
+		{ when: "It’s all there" }] },
+	{ agent: "Makes it happen", prompt: "Make the problem happen, starting from a fresh checkout.", paths: [
+		{ when: "It happens", steps: [{ agent: "Fixes it and opens a PR", prompt: "Fix it, and show it before and after." }] },
+		{ when: "It doesn’t", steps: [{ ask: "Should I close it?", paths: [
+			{ when: "Close it", steps: [{ run: "Closes it with what was tried", command: 'gh issue close "$EVENT_NUMBER" --comment "$REPLY"' }] },
+			{ when: "Leave it open", then: "end" }] }] }] }] };
+const ASKS = { steps: fixture("workflows.json")[0].steps.map((step: any) => step.paths ? { ...step, paths: step.paths.map((path: any) => path.when !== "An idea" ? path : { ...path, steps: [
+	{ ask: "Is it worth doing?", paths: [{ when: "Yes", steps: path.steps }, { when: "No", steps: [{ run: "Closes it kindly", command: 'gh issue close "$EVENT_NUMBER" --comment "$REPLY"' }] }] }] }) } : step) };
+const quoted = (value: object) => `'${JSON.stringify(value).replaceAll("'", `'\\''`)}'`;
+const proposes = (text: string) => /^Change the workflow/.test(text) ? `tiny workflows propose 00000000-0000-4000-9000-000000000001 ${quoted(ASKS)}`
+	: /workflow/i.test(text) && !/^tiny /.test(text) ? `tiny workflows propose ${quoted(BUGS)}` : undefined;
 
 // Answers as the apps' demo does (macos/Core/Demo.swift): a message with "slow" runs until stopped, "fail" ends in an
 // error, and "long reply" gets about 450 words.
@@ -135,9 +180,13 @@ class Agent {
 	disconnect() { this.connected = undefined; }
 
 	launch({ key, session, user }: { key: string; session: string; user: string }, _choice: unknown, text: string) {
+		// A step of a workflow takes the first path there is, and names what it made.
+		const paths = /tiny workflows choose with exactly one of: '(.+?)'/.exec(text)?.[1];
+		if (paths) env.SESSION.getByName(session).chooseStep(user, paths);
+		else if (/opens? a PR/i.test(text)) waitUntil(env.SESSION.getByName(session).nameResult(user, "Opened PR #143"));
 		const run = { log: "", done: false, stopped: false, error: undefined as string | undefined };
 		this.runs.set(key, run);
-		waitUntil(this.play(run, text.trim().split("\n").at(-1)!, async command => {
+		waitUntil(this.play(run, proposes(text.trim().split("\n").at(-1)!) ?? text.trim().split("\n").at(-1)!, async command => {
 			if (command === "sleep") return env.SESSION.getByName(session).container.destroy();
 			return (await env.SESSION.getByName(session).workspaceShell(user, key, `tiny ${command} 2>&1`))?.content[0].text;
 		}));
@@ -148,7 +197,7 @@ class Agent {
 		const say = (type: string, content: object) => emit({ type, timestamp: new Date().toISOString(), message: { role: type, content: [content] } });
 		const id = `toolu_${crypto.randomUUID()}`, start = Date.now();
 		emit({ type: "system", subtype: "init", session_id: crypto.randomUUID() });
-		const command = /^tiny (web .+|sleep)$/s.exec(text)?.[1];
+		const command = /^tiny ((?:web|workflows) .+|sleep)$/s.exec(text)?.[1];
 		say("assistant", { type: "tool_use", id, name: "Bash", input: command ? { command: text } : { command: "ls -la", description: "List the workspace" } });
 		await wait(350);
 		const printed = command && await tiny(command);
@@ -156,7 +205,7 @@ class Agent {
 		if (!run.stopped) {
 			say("user", { type: "tool_result", tool_use_id: id, content: printed || "README.md\nsrc\ntest" });
 			emit({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "text" } } });
-			const reply = text.includes("long reply") ? long : `This is the demo, so nothing ran. You wrote: ${text}`;
+			const reply = text.includes("long reply") ? long : command?.includes("propose") ? "Have a look at the map. Nothing runs until you start it." : `This is the demo, so nothing ran. You wrote: ${text}`;
 			for (const word of reply.split(" ")) {
 				if (run.stopped) break;
 				emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: word + " " } } });
@@ -165,7 +214,7 @@ class Agent {
 			if (!run.stopped) {
 				say("assistant", { type: "text", text: reply });
 				if (text.includes("fail")) run.error = "The demo failed, as you asked.";
-				else emit({ type: "result", duration_ms: Date.now() - start, num_turns: 2 });
+				else emit({ type: "result", result: reply, duration_ms: Date.now() - start, num_turns: 2 });
 			}
 		}
 		run.done = true;
@@ -243,6 +292,18 @@ for (const project of fixture("projects.json")) sql.exec("INSERT INTO projects V
 for (const { id, settings, proposal } of fixture("schedules.json")) {
 	sql.exec("INSERT INTO schedules (id, proposal, created_at) VALUES (?, ?, ?)", id, proposal && JSON.stringify({ ...proposal, at: Date.now(), session: "s-nightly" }), Date.now());
 	if (settings) await registry.scheduleSave(ada.id, id, settings);
+}
+for (const { id, start, steps, runs, ...rest } of fixture("workflows.json")) {
+	const settings = parseSchedule({ ...rest, repeat: start, steps, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, model: "opus", effort: "high" });
+	if ("error" in settings) throw new Error(settings.error);
+	sql.exec("INSERT INTO schedules (id, created_at) VALUES (?, ?)", id, Date.now());
+	const saved = await registry.scheduleSave(ada.id, id, settings, { origin: "http://localhost", approved: true });
+	if ("error" in saved) throw new Error(saved.error);
+	registry.ctx.storage.kv.put(`steps:${id}`, 0);
+	for (const { ago, title, out, state = "done", reason, ways = {}, done, at: now } of runs) {
+		const at = Date.now() - ago * 60_000;
+		sql.exec("INSERT INTO runs (schedule_id, at, state, reason, started_at, ended_at, title, out, trace) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", id, at, state, reason ?? null, at, at + 240_000, title ?? null, out ?? null, JSON.stringify({ done: Object.fromEntries(done.map((step: string) => [step, 1])), ways, now }));
+	}
 }
 const artifacts = fixture("artifacts.json");
 // The page opens an artifact's address only when it holds a UUID, so each gets one, the same every time.

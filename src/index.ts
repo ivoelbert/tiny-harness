@@ -15,12 +15,13 @@ import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument, serverOfState } from "./oauth";
 import { connectionRegistry, parseProject, parseSession, prebuilt, serverNames, validBranch, validRole, withoutScripts, type Project } from "./projects";
 import { PROVIDERS as MODEL_PROVIDERS, LEGACY_MODEL, enabled, modelChoices, planFor, plansFor, preferences, sessionPreferences, type Preferences } from "./providers";
-import { parseSchedule, validTimezone } from "./schedules";
+import { parseSchedule, timed, validTimezone } from "./schedules";
 import { secretChange } from "./secrets";
-import { acceptInvitation, accessTo, invitationsFor, managedHost, openInvitation, sharedCalendar, sharedRuns, sharedSchedules, sharedSessions, waitingInvites, type Access, type Person } from "./sharing";
+import { acceptInvitation, accessTo, invitationsFor, managedHost, openInvitation, sharedCalendar, sharedRuns, sharedSchedules, sharedSessions, sharedWorkflows, waitingInvites, type Access, type Person } from "./sharing";
 import { projectBase, projectTools, type Message, type Session } from "./session";
 import { releaseNews } from "./releases";
 import { slackApi, slackNative, slackWebhook } from "./slack";
+import { githubWebhook } from "./triggers";
 import {
 	PROVIDERS,
 	appsFor,
@@ -378,6 +379,14 @@ async function postedChart(env: Env, url: URL, name: string) {
 
 // What someone else in the project can do with a shared session. It runs on its owner's plan and connections,
 // so they read, write, stop and fork, and nothing else.
+// What someone answers a workflow's question, or that a run which failed should go on.
+async function workflowAnswer(session: DurableObjectStub<Session>, body: unknown, by?: Person): Promise<Response> {
+	const { request, pick, note, resume } = (body ?? {}) as Record<string, unknown>;
+	if (resume !== true && (typeof request !== "string" || typeof pick !== "string" || (note !== undefined && (typeof note !== "string" || note.length > 4000)))) return json({ error: "Choose one of the answers." }, 400);
+	const result = resume === true ? await session.continueFlow() : await session.answerFlow(request as string, pick as string, (note as string | undefined)?.trim() || undefined, by);
+	return json(result, "error" in result ? 409 : 200);
+}
+
 async function sharedSession(request: Request, env: Env, ctx: ExecutionContext, user: string, id: string, access: Extract<Access, { role: "member" }>, action?: string, extra?: string): Promise<Response> {
 	const url = new URL(request.url), { method } = request, { owner } = access;
 	const session = env.SESSION.getByName(id);
@@ -428,6 +437,12 @@ async function sharedSession(request: Request, env: Env, ctx: ExecutionContext, 
 			})());
 		}
 		return json(result, 202);
+	}
+	// They could tell the agent the same in a message, so they can answer the workflow too.
+	if (action === "workflow" && method === "POST") {
+		if ((await theirs.preferencesFor(id))?.archived) return json({ error: "Restore the session first." }, 409);
+		const name = (await mine.profile())?.name ?? "A project member";
+		return paid(async () => workflowAnswer(session, await request.json().catch(() => null), { id: user, name }));
 	}
 	return json({ error: `Only ${owner.name} can do that. Fork the session to work on your own copy.` }, 403);
 }
@@ -489,11 +504,12 @@ export default {
 			const headers = { Upgrade: "websocket", authorization: request.headers.get("authorization") ?? "" };
 			return env.SESSION.get(session).fetch(new Request("https://session/preview", { headers }));
 		}
+		if (root === "hooks" && collection && !id && request.method === "POST") return githubWebhook(request, env, collection);
 		if (root === "c" && collection && !id && request.method === "GET") return postedChart(env, url, collection);
 		if (root === "pub" && collection && !id && request.method === "GET") return publicArtifact(env, url, collection);
 		// The addresses of a session, an artifact, a project and the calendar, and the sign-in page, are the page itself;
 		// the page decides what to show.
-		const page = ((root === "s" || root === "a" || root === "p" || root === "join") && collection && !id) || ((root === "projects" || root === "schedules" || root === "artifacts") && !id) || (root === "signin" && !collection);
+		const page = ((root === "s" || root === "a" || root === "p" || root === "join") && collection && !id) || ((root === "projects" || root === "schedules" || root === "workflows" || root === "artifacts") && !id) || (root === "signin" && !collection);
 		if (page && (request.method === "GET" || request.method === "HEAD")) {
 			return env.ASSETS.fetch(new Request(new URL("/", url), request));
 		}
@@ -805,7 +821,8 @@ export default {
 			const body = method === "GET" || method === "DELETE" ? null : await request.json().catch(() => null);
 			// Other people's shared schedules are a separate list: only their owner can change or run them.
 			const others = url.searchParams.has("shared");
-			if (!id && method === "GET") return json(others ? await sharedSchedules(env, user) : await registry.schedules());
+			// What starts without a time is not on the calendar. Workflows have a list of their own.
+			if (!id && method === "GET") return json((others ? await sharedSchedules(env, user) : await registry.schedules()).filter(({ settings, proposal }) => timed((settings ?? proposal!.settings).repeat)));
 			if (id === "calendar" && !action && method === "GET") {
 				const from = Number(url.searchParams.get("from"));
 				const to = Number(url.searchParams.get("to"));
@@ -815,9 +832,10 @@ export default {
 			if ((!id && method === "POST") || (id && !action && method === "PUT")) {
 				const data = body as Partial<Preferences> & { projectId?: string } | null;
 				const model = data && data.model === undefined ? await registry.defaultModel(user, typeof data.projectId === "string" ? data.projectId : null, id) : undefined;
-				const settings = parseSchedule(body, plans, model);
+				const approved = id ? (await registry.schedules()).find((schedule) => schedule.id === id)?.settings?.steps : undefined;
+				const settings = parseSchedule(approved && data ? { ...data, steps: approved } : body, plans, model, approved);
 				if ("error" in settings) return json(settings, 400);
-				const saved = await registry.scheduleSave(user, id ?? null, settings);
+				const saved = await registry.scheduleSave(user, id ?? null, settings, { origin: url.origin });
 				return json(saved, "error" in saved ? 409 : id ? 200 : 201);
 			}
 			if (id && !action && method === "PATCH") {
@@ -840,7 +858,7 @@ export default {
 			}
 			if (id && (action === "start" || action === "dismiss") && method === "POST") {
 				const { proposal, shared, remove } = (body ?? {}) as { proposal?: unknown; shared?: unknown; remove?: unknown };
-				const answered = await registry.scheduleAnswer(user, id, typeof proposal === "string" ? proposal : "", action === "start", typeof shared === "boolean" ? shared : undefined, remove === true);
+				const answered = await registry.scheduleAnswer(user, id, typeof proposal === "string" ? proposal : "", action === "start", typeof shared === "boolean" ? shared : undefined, remove === true, url.origin);
 				if ("error" in answered) return json(answered, 409);
 				// The session that proposed it shows the answer on its card. That session may be gone by now.
 				const told = Promise.resolve().then(() => env.SESSION.get(env.SESSION.idFromString(answered.session)).recordScheduleAnswer(proposal as string, action === "start"));
@@ -849,6 +867,8 @@ export default {
 			}
 			return json({ error: "Not found" }, 404);
 		}
+		// Workflows are schedules with steps, and change through the routes above. This is what their own page shows.
+		if (collection === "workflows" && !id && method === "GET") return json(url.searchParams.has("shared") ? await sharedWorkflows(env, user) : await registry.workflows());
 		if (collection === "artifacts" && !extra) return artifactApi(request, env, user, id, action);
 		if (collection !== "sessions" || (extra && action !== "mac" && action !== "files")) return json({ error: "Not found" }, 404);
 		if (!id) {
@@ -911,6 +931,11 @@ export default {
 			if (typeof card !== "string" || (answer !== "add" && answer !== "dismiss")) return json({ error: "Choose Add or Dismiss." }, 400);
 			const result = await session.answerTool(card, answer);
 			return json(result, "error" in result ? 409 : 200);
+		}
+
+		if (action === "workflow" && method === "POST" && !extra) {
+			if (defaults.archived) return json({ error: "Restore the session first." }, 409);
+			return paid(async () => workflowAnswer(session, await request.json().catch(() => null)));
 		}
 
 		if (action === "mac") {

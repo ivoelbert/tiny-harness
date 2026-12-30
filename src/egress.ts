@@ -14,7 +14,8 @@ import { parseStart, parseWeb } from "./webPreview";
 import { connectionRegistry } from "./projects";
 import { modelChoices, plansFor } from "./providers";
 import type { ScheduleInfo } from "./registry";
-import { MAX_PROMPT_CHARS, localLabel, nextAfter, parseSchedule } from "./schedules";
+import { MAX_PROMPT_CHARS, localLabel, nextAfter, parseSchedule, starts } from "./schedules";
+import { written } from "./workflows";
 import { SECRET_LOOKAHEAD, parseSecretProposal } from "./secrets";
 import { canWork } from "./signin";
 import type { Session } from "./session";
@@ -287,6 +288,8 @@ export class ToolsEgress extends WorkerEntrypoint<Env, { session: string; user: 
 }
 
 export const SCHEDULES_HOST = "schedules.internal";
+// A workflow has steps instead of a prompt, and says when it starts in "start".
+const WORKFLOW_FIELDS = ["name", "start", "steps", "timezone", "model", "effort", "shared"];
 // What the agent may set on a schedule. The project is the session's, and only the person switches one on or off.
 const SCHEDULE_FIELDS = ["name", "prompt", "repeat", "timezone", "model", "effort", "shared"];
 
@@ -302,9 +305,17 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 		const { session: sessionId, user } = this.ctx.props ?? {};
 		if (!sessionId || !user) return reply(503, { error: "The schedules gateway lost track of this session. It works again after the container restarts." });
 		if (!await canWork(this.env, user)) return new Response(null, { status: 403 });
-		const [id, action, extra] = url.pathname.split("/").filter(Boolean);
+		// Workflows are schedules with steps, and have the same routes under /workflows.
+		const route = url.pathname.split("/").filter(Boolean), flows = route[0] === "workflows";
+		const [id, action, extra] = flows ? route.slice(1) : route, kind = flows ? "workflow" : "schedule";
 		const method = request.method;
-		if (url.hostname !== SCHEDULES_HOST || extra || (action && ((action !== "run" && action !== "delete") || method !== "POST")) || (method !== "GET" && method !== "POST")) return reply(404, { error: "See tiny schedules --help." });
+		// What the current step of a run says about itself.
+		if (flows && id === "-" && (action === "choose" || action === "result") && !extra && method === "POST") {
+			const said = await request.text(), session = this.env.SESSION.get(this.env.SESSION.idFromString(sessionId));
+			const result = said.length > 1000 ? { error: "Keep it short." } : action === "choose" ? await session.chooseStep(user, said) : await session.nameResult(user, said);
+			return reply("error" in result ? 409 : 200, result);
+		}
+		if (url.hostname !== SCHEDULES_HOST || extra || (action && ((action !== "run" && action !== "delete") || method !== "POST")) || (method !== "GET" && method !== "POST")) return reply(404, { error: `See tiny ${kind}s --help.` });
 
 		const session = this.env.SESSION.get(this.env.SESSION.idFromString(sessionId));
 		const registry = this.env.REGISTRY.getByName(user);
@@ -319,13 +330,13 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 		const open = !!self && await registry.sharedScope(self) !== undefined;
 		const mine = all.filter((schedule) => {
 			const settings = schedule.settings ?? schedule.proposal?.settings;
-			return settings?.projectId === projectId && (!open || settings?.shared);
+			return !!settings?.steps === flows && settings?.projectId === projectId && (!open || settings?.shared);
 		});
 		const existing = id ? mine.find((schedule) => schedule.id === id) : undefined;
-		if (id && !existing) return reply(404, { error: `No schedule ${JSON.stringify(id)} in this project. Run tiny schedules list.` });
+		if (id && !existing) return reply(404, { error: `No ${kind} ${JSON.stringify(id)} in this project. Run tiny ${kind}s list.` });
 
 		if (existing && action === "run") {
-			if (!existing.settings) return reply(409, { error: "The user has not started this schedule yet. They can do that on its card." });
+			if (!existing.settings) return reply(409, { error: `The user has not started this ${kind} yet. They can do that on its card.` });
 			const { id: caller } = await session.threadBase();
 			if (!caller) return reply(503, { error: "The schedules gateway does not know this session yet. It works from the session's next message." });
 			const run = await registry.scheduleRunFrom(caller, existing.id);
@@ -339,16 +350,16 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 		}
 
 		if (existing && action === "delete") {
-			if (!existing.settings) return reply(409, { error: "The user has not started this schedule, so there is nothing to delete. They can dismiss it on its card." });
+			if (!existing.settings) return reply(409, { error: `The user has not started this ${kind}, so there is nothing to delete. They can dismiss it on its card.` });
 			const { when, ...settings } = existing.settings;
 			const proposed = await registry.schedulePropose(user, existing.id, settings, sessionId, true);
 			if ("error" in proposed) return reply(409, proposed);
 			const { name, model, effort, prompt } = settings;
-			await session.recordSchedule({ shared: settings.shared ?? false, projectId, schedule: existing.id, proposal: proposed.proposal, change: true, remove: true, name, when, prompt, model, effort });
+			await session.recordSchedule({ shared: settings.shared ?? false, projectId, schedule: existing.id, proposal: proposed.proposal, change: true, remove: true, name, when: settings.steps ? starts(settings.repeat).text : when, prompt, model, effort });
 			return reply(200, {
 				id: existing.id, name,
 				state: "waiting for the user to delete it",
-				note: "Nothing is deleted yet, and the schedule keeps running. The user now sees this as a card in the conversation, and deletes the schedule or dismisses the card there. Deleting it also deletes its runs and their sessions, except the ones the user wrote in or kept.",
+				note: `Nothing is deleted yet, and the ${kind} keeps running. The user now sees this as a card in the conversation, and deletes the ${kind} or dismisses the card there. Deleting it also deletes its runs and their sessions, except the ones the user wrote in or kept.`,
 			});
 		}
 
@@ -357,10 +368,11 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 			const runs = await registry.runsOf(existing.id, Number.MAX_SAFE_INTEGER, 10);
 			return reply(200, {
 				...view(existing),
-				prompt: current.prompt,
+				...(current.steps ? { steps: written(current.steps) } : { prompt: current.prompt }),
 				model: current.model,
 				effort: current.effort,
-				"latest runs": runs.map((run) => ({ at: localLabel(run.at, current.timezone), state: run.state,
+				"latest runs": runs.map((run) => ({ at: localLabel(run.at, current.timezone), state: run.waits ? `waiting: ${run.waits}` : run.state,
+					...(run.title ? { for: run.title } : {}), ...(run.out ? { result: run.out } : {}),
 					...(run.session ? { session: run.session } : {}),
 					...(run.reason ? { reason: run.reason } : {}) })),
 			});
@@ -370,33 +382,39 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 				project: projects.find((project) => project.id === projectId)?.name ?? null,
 				timezone,
 				now: localLabel(Date.now(), timezone),
-				schedules: mine.map(view),
+				[`${kind}s`]: mine.map(view),
 				models: modelChoices(plans),
-				...(!known ? { note: "Timezone unknown. Ask for an IANA timezone before proposing a schedule." } : {}),
+				...(!known ? { note: `Timezone unknown. Ask for an IANA timezone before proposing a ${kind}.` } : {}),
 			});
 		}
 
 		const text = await request.text();
-		if (text.length > 2 * MAX_PROMPT_CHARS) return reply(413, { error: `A schedule's prompt holds up to ${MAX_PROMPT_CHARS} characters.` });
+		if (text.length > (flows ? 200_000 : 2 * MAX_PROMPT_CHARS)) return reply(413, { error: flows ? "These steps are too long. Put long scripts and instructions in the repository." : `A schedule's prompt holds up to ${MAX_PROMPT_CHARS} characters.` });
 		let body: unknown;
 		try {
 			body = JSON.parse(text);
 		} catch {
 			body = undefined;
 		}
-		if (typeof body !== "object" || body === null || Array.isArray(body)) return reply(400, { error: "Pass one JSON object. See tiny schedules --help." });
-		const unknown = Object.keys(body).filter((key) => !SCHEDULE_FIELDS.includes(key));
-		if (unknown.length > 0) return reply(400, { error: `A schedule has no ${unknown.map((key) => JSON.stringify(key)).join(", ")}. Its fields are ${SCHEDULE_FIELDS.join(", ")}.` });
+		if (typeof body !== "object" || body === null || Array.isArray(body)) return reply(400, { error: `Pass one JSON object. See tiny ${kind}s --help.` });
+		const fields = flows ? WORKFLOW_FIELDS : SCHEDULE_FIELDS, unknown = Object.keys(body).filter((key) => !fields.includes(key));
+		if (unknown.length > 0) return reply(400, { error: `A ${kind} has no ${unknown.map((key) => JSON.stringify(key)).join(", ")}. Its fields are ${fields.join(", ")}.` });
 
 		const { when: _when, ...base } = existing?.settings ?? existing?.proposal?.settings ?? { when: "", timezone, model: defaults.model, effort: defaults.effort };
-		const settings = parseSchedule({ ...base, ...body, projectId, on: existing?.settings?.on ?? true }, plans);
+		const approved = "steps" in base ? base.steps : undefined;
+		if (flows && !approved && !("steps" in body)) return reply(400, { error: `A workflow needs "steps". See tiny workflows --help.` });
+		const { start, ...given } = body as { start?: { event?: unknown; repo?: unknown } }, repo = projects.find((project) => project.id === projectId)?.repo;
+		// The project's own repository, unless the agent names another.
+		const repeat = start && (start.event !== undefined && start.repo === undefined && repo ? { ...start, repo } : start);
+		const settings = parseSchedule({ ...base, ...given, ...(repeat !== undefined && { repeat }), projectId, on: existing?.settings?.on ?? true }, plans, undefined, approved);
 		if ("error" in settings) return reply(400, settings);
 		const proposed = await registry.schedulePropose(user, existing?.id ?? null, settings, sessionId);
 		if ("error" in proposed) return reply(409, proposed);
 		const proposal = proposed.schedule.proposal!;
 		const change = Boolean(existing?.settings);
-		const { name, model, effort, prompt } = settings;
-		await session.recordSchedule({ shared: settings.shared ?? false, projectId, schedule: proposed.schedule.id, proposal: proposal.id, change, name, when: proposal.settings.when, prompt, model, effort });
+		const { name, model, effort } = settings, { prompt } = proposal.settings;
+		await session.recordSchedule({ shared: settings.shared ?? false, projectId, schedule: proposed.schedule.id, proposal: proposal.id, change, name, when: proposal.settings.starts?.text ?? proposal.settings.when, prompt, model, effort,
+			...(settings.steps && { steps: settings.steps, starts: proposal.settings.starts, marks: proposal.marks }) });
 		const runs: number[] = [];
 		for (let after = proposal.at; runs.length < 3;) {
 			const next = nextAfter(settings.repeat, settings.timezone, after);
@@ -410,8 +428,8 @@ export class SchedulesEgress extends WorkerEntrypoint<Env, { session?: string; u
 			name, model, effort,
 			when: proposal.settings.when,
 			timezone: settings.timezone,
-			"first runs once started": runs.map((run) => localLabel(run, settings.timezone)),
-			note: `Nothing ${change ? "changed" : "runs"} yet. The user now sees this as a card in the conversation, with its prompt, and ${change ? "applies" : "starts"} or dismisses it there.`,
+			...(settings.steps && !runs.length ? { starts: proposal.settings.starts?.text } : { "first runs once started": runs.map((run) => localLabel(run, settings.timezone)) }),
+			note: `Nothing ${change ? "changed" : "runs"} yet. The user now sees this as a card in the conversation, with ${flows ? "a map of its steps" : "its prompt"}, and ${change ? "applies" : "starts"} or dismisses it there.${"event" in settings.repeat ? " GitHub tells the harness when it happens, for which the user must be an admin of the repository. Only what people who can write to the repository do starts a run." : ""}`,
 		});
 	}
 }
@@ -422,7 +440,7 @@ function view({ id, settings, proposal, next, elapsed }: ScheduleInfo) {
 	return {
 		id,
 		name: current.name,
-		repeat: current.repeat,
+		...(current.steps ? { start: current.repeat } : { repeat: current.repeat }),
 		when: current.when,
 		timezone: current.timezone,
 		...(current.projectId && { shared: !!current.shared }),

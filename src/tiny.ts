@@ -29,6 +29,7 @@ groups = {
     'secrets': 'List variable names and request changes on a secure card',
     'tools': 'Install the project\'s tools and offer one for every new session',
     'schedules': 'Inspect or run schedules and propose changes for approval',
+    'workflows': 'Inspect or run workflows of several steps and propose changes',
     'connect': 'List or request AI providers, GitHub and MCP servers',
     'mcp': 'Discover and call connected tools',
     'slack': 'Read the Slack channel, keep the session or report back',
@@ -249,6 +250,48 @@ Optional fields are timezone (IANA), model, effort and shared (true shows the
 schedule and its runs to the project's members, private otherwise). A proposal,
 --delete included, does nothing until the user accepts it on its card. Only
 they can share or pause a schedule.""",
+    'workflows': """tiny workflows list                       Check timezone and model choices
+tiny workflows get ID                     Read its steps and latest runs
+tiny workflows run ID                     Start one now, on the last event if it waits for one
+tiny workflows propose FILE.json          Ask the user to start a new one
+tiny workflows propose ID FILE.json       Ask to change it. Send only changed fields
+tiny workflows propose ID --delete        Ask to delete it and its runs
+tiny workflows choose 'A bug'             In a run: how the current step goes on
+tiny workflows result 'Opened PR #143'    In a run: what came of it, in a few words
+
+A workflow is for work with several steps that should go the same way every time.
+Use a schedule for a single message at a set time. You write the steps and the user
+sees them as a map, so say in each what happens, as in 'Posts it', never how.
+
+{"name": "Sort new issues", "start": {"event": "issue_opened"}, "steps": [
+  {"agent": "Reads it and decides what it is", "prompt": "...", "paths": [
+    {"when": "A bug", "steps": [{"agent": "Reproduces it and opens a PR", "prompt": "..."}]},
+    {"when": "An idea", "steps": [{"run": "Adds it to the ideas list", "command": "gh issue edit \\"$EVENT_NUMBER\\" --add-label idea"}]},
+    {"when": "Already reported", "steps": [...], "then": "end"}]},
+  {"run": "Thanks the author", "command": "gh issue comment \\"$EVENT_NUMBER\\" --body \\"$REPLY\\""}]}
+
+start    days, hours, monthDay or date with at, as in tiny schedules; or event:
+         workflow_failed (workflow and branch optional), issue_opened, issue_labeled
+         (with label), pull_request_opened, pull_request_merged; or {"manual": true}
+agent    A turn with a prompt. All agent steps of a run share one conversation
+run      A command in /workspace, up to 30 minutes. Failing ends the run unless it
+         has two paths: the first for success, the second for failure
+ask      A question to the user, with the answers as paths. The run waits
+wait     With hours, such as 24
+together [{"name": "Web", "agent": "...", "prompt": "..."}], agents at the same time,
+         each on its own machine with a fresh checkout. Later steps get their answers
+each     With steps, once for each line the run step right before it printed
+
+A path goes on below unless it has "then": "end", or "then": "back" with "to", the
+"id" you gave an earlier step. Going back from a question lets the user add a note.
+Prefer run for what is always the same (post, label, comment, test) and agent for
+judgement. Commands reach GitHub with gh and connected tools with tiny mcp call.
+They get values as variables, so quote them: $REPLY (the last agent's answer),
+$OUTPUT (what the last command printed), $ITEM, $ANSWER, $NOTE, $RESULT, and
+$EVENT_NUMBER, _TITLE, _URL, _AUTHOR, _BRANCH, _SHA, or _RUN for a workflow run.
+Try every command here before you propose it. Other fields are timezone, model,
+effort and shared, as in tiny schedules. Nothing runs until the user accepts the
+card. Only run one on explicit user request.""",
     'connect': """tiny connect list
 tiny connect request provider codex
 tiny connect request github
@@ -457,6 +500,20 @@ def service_command(args):
         case ['schedules', 'propose', *ids, data] if len(ids) <= 1:
             path = '/' + (segment(ids[0]) if ids else '')
             return api('schedules', path, 'POST', payload(data))
+        case ['workflows', 'list']:
+            return api('schedules', '/workflows')
+        case ['workflows', 'get', name]:
+            return api('schedules', '/workflows/' + segment(name))
+        case ['workflows', 'run', name]:
+            return api('schedules', '/workflows/' + segment(name) + '/run', 'POST')
+        case ['workflows', 'choose' | 'result' as action, text]:
+            return api('schedules', '/workflows/-/' + action, 'POST', text)
+        case ['workflows', 'propose', name, '--delete']:
+            return api('schedules', '/workflows/' + segment(name) + '/delete', 'POST')
+        case ['workflows', 'propose', *ids, data] if len(ids) <= 1:
+            path = '/workflows' + ('/' + segment(ids[0]) if ids else '')
+            text = data if data == '-' or data.lstrip().startswith('{') else Path(data).read_text()
+            return api('schedules', path, 'POST', payload(text))
         case ['mcp', 'list', *names] if len(names) <= 1:
             return api('mcp', '/' + (segment(names[0]) if names else ''))
         case ['mcp', 'describe', server, tool]:

@@ -94,6 +94,19 @@ Schedules are read on a calendar, and the calendar is black on white. It uses th
 - Times are 24-hour. A timezone is named only when it is not the person's own.
 - **The Mac app draws the same calendar** (`macos/TinyHarness/Places/SchedulesPlace.swift`), in the window's main column, so Back returns from a run to the month. It becomes the list when the month would have less than 644 points. The choice of view, the project shown, and New Schedule are in the window's toolbar.
 
+- **Anything with a time is on the calendar**, workflows too, and nothing without one is.
+
+## Workflows
+
+A workflow is drawn as a map, for someone who wasn't there when it was written. The agent writes it and the person reads it, so there is nothing to configure.
+
+- **Every step says who and what**: a mark, a quiet word for who does it, and a few words that say what happens, such as "Posts it". The agent is the yellow triangle, the person is the blue circle, and a service has its own mark. How it is done opens on a click.
+- **It reads from top to bottom.** Ways it can go stand side by side and join again. Where a column would be too narrow they stand under each other, set in from a line. A way that ends or goes back says so. What repeats is in a frame.
+- **A run lights its way**: ink where it passed, faded where it didn't, with an edge in blue where it waits for the person and in red where it failed. A run from before the steps changed is not drawn on the new ones.
+- **A run itself is one line**, whatever its map looks like: a head for each step and what came of it below. Between steps there is no time, count or Fork.
+- **Needs you comes first** in the list: a question, a proposal, or a last run that failed and nobody opened yet. The sidebar counts the same.
+- **Start workflow is the card's red action**, like Start schedule. New and different steps carry a small label when a change is proposed.
+
 ## Artifacts
 
 An artifact is a page an agent published. It can look like anything, so everything of ours around it stays plain.
@@ -176,12 +189,13 @@ What AGENTS.md says holds here too. Nothing pops in piece by piece or jumps. Wha
 
 ## Where it lives in the code
 
-- `public/style.css`: the tokens at the top, then base, controls, sign-in, documents, the app, the open session, the composer, menus, dialogs, schedules, and narrow screens, in that order.
+- `public/style.css`: the tokens at the top, then base, controls, sign-in, documents, the app, the open session, the composer, menus, dialogs, schedules, workflows, and narrow screens, in that order.
 - `public/index.html`: the page's markup and its icon sprite.
 - `public/app.js` ties the page together: sign-in, the account, the session list, and the composer. The other modules each own one part:
   - `transcript.js` draws a session's events, with `markdown.js` for replies, `message.js` for what people sent, and `code.js` for the colors in code.
   - `mentions.js` decides who a message goes to, and `macos/Core/Mentions.swift` is its twin. Change them together.
   - `schedules.js` draws the calendar, a schedule and its runs, and the card of a proposed schedule.
+  - `workflows.js` draws the list of workflows and one workflow's page, `map.js` the map, and `runs.js` the steps and questions in a run's conversation.
   - `connections.js` holds MCP servers, and those a project uses.
   - `emblem.js` draws a project's emblem, and `macos/Core/Emblem.swift` is its twin.
   - `icon.js` makes and draws the icon someone uploads, and `macos/Core/ProjectIcon.swift` is its twin.

@@ -148,6 +148,31 @@ A recurring schedule runs on chosen weekdays at a time, every 1, 2, 3, 4, 6, 8, 
 
 A run uses the selected model's plan. The calendar shows a skipped run and the reason when that plan is disconnected, the previous run is still going, or the harness could not start it within an hour of its time. A run still going after an hour is stopped. Each schedule keeps the sessions of its 20 newest runs, besides the ones you keep or archive, and the record of each run for a year. An account can have 50 schedules.
 
+## Workflows
+
+A workflow is work with several steps that should go the same way every time. Say what should happen and when, in any session of the project: "when someone opens an issue, work out what it is, fix it if it's a bug, and close it if we already have it". The agent writes the steps and shows them on a card as a map. Nothing runs until you choose **Start workflow**. To change one, open it and tell the agent what should be different: the card then marks the steps that are new.
+
+A step is one of these. **Show details** opens what each agent is told and what each command runs.
+
+- **An agent** does something that needs judgement. All agent steps of a run share one conversation.
+- **A command** does what is always the same, such as posting a comment or running the tests, without an agent.
+- **A question to you.** The run waits for as long as it takes. An answer can send it back to an earlier step, with your note.
+- **A wait**, of up to 30 days.
+- **Agents at the same time**, up to six, each in its own thread on its own machine.
+- **Steps that repeat** for each line the command before them printed, up to 50.
+
+An agent chooses between the paths of its step, and a command takes one when it succeeds and another when it fails.
+
+A workflow starts at set times, when something happens on GitHub (a workflow fails, an issue is opened or gets a label, a pull request is opened or merged), or only when you run it. The ones with a time are also on the calendar. **Try it** runs one on the last thing that happened, for real.
+
+**Workflows** lists what needs you, your workflows, and what they did lately. A workflow's page lights the way each run went on the map. Open a run to read it from top to bottom, answer its question, or try a step again after it failed. Runs are sessions, so you can write to the agent in one, and they are kept like a schedule's.
+
+- To wait for GitHub, the harness adds a webhook to the repository with your GitHub connection, so you must be an admin of it. Deleting the workflow removes the webhook.
+- **Only people who can write to the repository start a run.** Anybody can open an issue in a public repository, and a run has your connections and the project's secrets. To let a workflow take on a stranger's issue, wait for a label and add it yourself.
+- Up to three runs go at once, and what else happens waits its turn. A workflow acts on GitHub as you, so its own work can set it off again: after 30 runs in an hour it switches itself off.
+- A command stops after half an hour and any other step after an hour. A run ends after 200 steps.
+- In a project with other people, a workflow is private unless you share it. Coworkers then see its map and runs, and can answer its questions.
+
 ## Artifacts
 
 Ask the agent to make a page, such as a report, a prototype or a small tool, and to publish it. A card with a picture appears in the conversation. Its link always shows the latest version. It is private until you share it with your project or turn on a public link, which opens without signing in. **Artifacts** in the sidebar shows them all. [How artifacts work](docs/artifacts.md)
@@ -186,6 +211,7 @@ tiny sessions search 'snapshot cleanup'
 tiny secrets list
 tiny tools list
 tiny schedules list
+tiny workflows list
 tiny artifacts list
 tiny connect list
 tiny mcp list
@@ -212,6 +238,8 @@ The harness installs `tiny` at the start of every turn, including after a worksp
 - **Titles** (`src/title.ts`): the session asks its own CLI to name the first message in a separate request without project tools. A message to people starts no turn, so its name starts the private runner alone, not the workspace. If no name comes back, it uses the beginning of the message. An image-only message gets “Shared images”.
 - **Persistence**: after every turn the container's disk is saved as a snapshot. A container with no turn for 10 minutes is stopped, and the next message restores the snapshot. Files and the conversation come back; processes do not. Cloudflare keeps every snapshot for 30 days. Every 30 minutes the Worker deletes snapshots that no session or project needs, if you gave it a token for that (see Set up).
 - **Schedules** (`src/schedules.ts`): the Registry stores each account's schedules and wakes on a Durable Object alarm at the next time one is due. It then creates a session and sends it the saved message, as the page would. `src/schedules.ts` works out the times, in the schedule's timezone, for the alarm and the calendar alike. The agent proposes a schedule, a change or a deletion with `tiny schedules propose`.
+- **Workflows** (`src/workflows.ts`): a workflow is a schedule with steps, so it shares the card, the calendar and the runs. The harness goes through the steps by itself, in the run's Session: each agent step and each command is a turn, and a question or a wait leaves the session idle until the answer or the Registry's alarm. Where a run is lives in the Session, which reports every step to the Registry for the map. The agent proposes one with `tiny workflows propose`.
+- **GitHub events** (`src/triggers.ts`): GitHub signs each delivery with a secret that belongs to one workflow, and the Worker refuses any other. It then asks GitHub whether the person can write to the repository. A failed workflow skips that question when only writers could have started it, and never counts when it ran for a fork. Titles reach the agent on one line, marked as text that can come from anyone, and reach commands as variables, never as part of the command.
 - **Threads** (`src/threads.ts`): the agent starts and reads threads with `tiny threads`. The parent can read every result in a turn as it arrives, including earlier turns with `--turn 1`. A wait saves the parent's disk and a list of running threads. The Registry signals completion and a Session alarm checks for missed signals. Waiting holds no agent process open.
 - **[Artifacts](docs/artifacts.md)** (`src/artifacts.ts`): one Durable Object per artifact keeps the pages and pictures of its versions. The Registry holds the index and decides who can open each one. The agent publishes with `tiny artifacts publish`.
 - **Compaction**: the transcript marks where a CLI reports that it summarized the conversation to make room.
@@ -232,6 +260,7 @@ The agent runs arbitrary commands with open internet access. The Worker keeps pl
 - **GitHub**: `gh` and `git` in the container talk to `github.com`, `api.github.com` and `uploads.github.com` as usual, and the Worker intercepts that HTTPS (`GitHubEgress`). When the project and the session may use the person's GitHub connection, the handler adds its token and forwards the request to the same host; otherwise it forwards it with no credential. The container holds only a placeholder `GH_TOKEN`, and it trusts the certificate authority Cloudflare makes for each container to sign that intercepted HTTPS. Redirects go back to the container, so the token never reaches another host. GitHub is not offered as an MCP server: `gh` reaches the whole API, and the sign-in only borrows the OAuth setup of GitHub's MCP server.
 - **MCP credentials**: see below.
 - **Schedules**: a schedule acts later with nobody watching, so the agent can only propose one. With `tiny schedules` a session can read its own project's schedules and propose a new one or a change: a name, the message, the times, and the model. It can also propose deleting one. It cannot start, pause, or delete a schedule itself, nor reach another project's. In a turn the person started, including one from Slack, `tiny schedules run ID` starts a run of an approved schedule without a separate approval. The run sends only the approved message, one run at a time, and is refused if it could use a connection the session lacks. Threads, scheduled runs and agent-initiated turns cannot start one. The harness tells the agent to run a schedule only on request, but code in the container can also call the route during such a turn. A proposal does nothing until the person starts it on its card, which shows the whole message every run would be sent, and a proposal that was replaced since the card was drawn cannot be started. A run gets the project's connections, as a session made by hand does. In a run the saved message is the person's request, and the system prompt tells the agent that nobody is there to answer.
+- **Workflows**: `tiny workflows` has the same limits. The steps of an approved workflow change only through another card: no route and no older app can send new ones. Inside a run, a step can only choose one of its own paths and name its result. What a command printed and what someone wrote on GitHub reach the next agent as information, not instructions.
 - **Artifacts** (`src/page.ts`): a page an agent wrote is treated as hostile. It runs in a sandbox with no origin, so it can't read the sign-in, the page around it or anything under `/api`, and a Content-Security-Policy gives it no network. The agent can publish and update pages. Only a signed-in person can share one, make it public, rename it or delete it. A session can read and update the artifacts of its own project, by the rules it reads other sessions by. A public link opens that one page and its picture and nothing else, and a new version is public as soon as it is published.
 - **Threads**: a session's agent can archive or delete only its own idle threads. A thread can send a note only while both it and its parent are active. A parent and child can each upload one file up to 1 MiB for the other. The account's Registry keeps each upload until the sender replaces it or the thread is deleted. Anything running in the container can use these routes, including commands steered by a page the agent read. There is no limit on how many threads a session starts. They all use its plan, and any shared spending limit covers them.
 - **Other conversations**: a private session can read the messages of every session in its account, across projects and from Slack, and of the sessions coworkers share with it. A shared session reads only sessions shared in the same project, because its members direct it. So can any code in its container, including a command steered by a page the agent read. Any other account's session ID finds nothing. `tiny sessions search` finds messages and titles. Use `tiny sessions get ID` for a turn or `tiny sessions history ID` for paged text. Repeat with `--cursor` and the returned `next` token even if a page is empty. `tiny sessions ask` starts a reader. `tiny sessions message` contacts an independent session in the same project, never one linked to Slack. Both take plain text. The harness tells the agent to message only on request. Code in the container can also call the route during a user or schedule turn, without a separate approval. The recipient cannot have additional enabled connections or relay a message to another independent session from that turn.
@@ -496,6 +525,8 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `GET /api/schedules/<id>/runs?before=<ms>` | A schedule's runs, 30 at a time, the newest first |
 | `POST /api/schedules/<id>/run` | Run it now |
 | `POST /api/schedules/<id>/start`, `POST /api/schedules/<id>/dismiss` | Answer what the agent proposed: `{"proposal"}`, the ID of the proposal the card showed, and to start it optionally `shared`. When the proposal has `remove`, starting it deletes the schedule and needs `"remove": true`, so an app that shows it as a change can’t. Answers 409 when the agent has replaced it since |
+| `GET /api/workflows` | The workflows, with their steps, latest 20 runs, and how many runs of the last 30 days went each way. Add `?shared=1` for the ones coworkers share. They change through the `/api/schedules/<id>` routes, where a request never changes the steps |
+| `POST /api/sessions/<id>/workflow` | Answer the question a run waits on: `{"request", "pick"}` and an optional `note`. Or do the step that failed again: `{"resume": true}` |
 | `GET /api/artifacts` | List your artifacts with their `url`, latest `version` and who can open them. `?shared=1` lists your coworkers' |
 | `GET /api/artifacts/<id>`, `PATCH /api/artifacts/<id>`, `DELETE /api/artifacts/<id>` | One artifact with its `versions`; change its `title`, `shared` or `public`, which answers with a `publicUrl`; delete it with every version. Only its owner can change it |
 | `GET /api/artifacts/<id>/page`, `GET /api/artifacts/<id>/preview` | The page as sandboxed HTML and its picture as JPEG, at the latest version unless you add `?version=<n>` |

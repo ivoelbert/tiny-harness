@@ -17,13 +17,21 @@ export const projectOf = (id) => state.projects.find((project) => project.id ===
 
 // The session whose agent started the open one, when the open one is a thread.
 const above = () => listed(listed(state.current.id)?.parentId);
+// The workflow whose run is open.
+const flow = () => state.workflows?.find(({ id }) => id === listed(state.current.id)?.scheduleId);
+
+// A run on a schedule has its workflow's name, which needn't stand there twice.
+function runParent(workflow) {
+	const { name } = workflow.settings ?? workflow.proposal.settings;
+	return name === listed(state.current.id)?.title ? "Workflow" : name;
+}
 
 export function renderProjectHeader() {
 	const { project, current } = state;
-	// A thread is read under its session, and a session under its project.
-	const session = above(), page = onPage();
-	$("parent").hidden = !project && !session;
-	$("parent").textContent = session ? titleText(session.title) : page ? "Projects" : project?.name ?? "";
+	// A thread is read under its session, a run under its workflow, and a session under its project.
+	const session = above(), page = onPage(), workflow = flow();
+	$("parent").hidden = !project && !session && !workflow;
+	$("parent").textContent = session ? titleText(session.title) : workflow ? runParent(workflow) : page ? "Projects" : project?.name ?? "";
 	if (!current.id) $("title").textContent = page ? project.name : titleText();
 	$("choose-project").hidden = !!current.id || current.sending || !!project?.archived;
 	$("choose-project").replaceChildren(icon("folder"), project ? "Change project" : "Choose project", icon("chevron-down", "icon-sm"));
@@ -249,7 +257,7 @@ export function renderProjects() {
 $("new-project").onclick = () => edit(null);
 $("restore-project").onclick = () => saveProject(state.project, { ...state.project, archived: false });
 onPlainClick($("projects"), () => showProjects());
-$("parent").onclick = () => (above() ? projectHooks.open(above().id) : showProjects(onPage() ? null : state.project));
+$("parent").onclick = () => (above() ? projectHooks.open(above().id) : flow() ? projectHooks.workflow(flow(), state.current.id) : showProjects(onPage() ? null : state.project));
 $("project-services").onclick = () => openConnections(null, state.project);
 $("project-secrets").onclick = () => openSecrets(state.project);
 $("project-channels").onclick = () => openChannels(state.project);
