@@ -3,37 +3,32 @@
 // is real.
 import SwiftUI
 
-struct WorkflowStory: View {
-	let create: () -> Void
+// `maker` is where the person says what theirs should do.
+struct WorkflowStory<Maker: View>: View {
+	@ViewBuilder let maker: Maker
 	@State private var wide = !Th.phone
 
-	private static let facts = [
+	private var facts: [(String, String, String)] { [
 		("start", "Something starts it", "A day and time, something that happens on GitHub, or you."),
 		("agent", "The agent writes the steps", "Say what you want in your own words. You see the steps before anything runs."),
 		("you", "You make the calls", "It stops and asks when a decision is yours, and shows which way every run went."),
-	]
+	] }
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 0) {
-			let head = wide ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 24)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 18))
-			head {
-				VStack(alignment: .leading, spacing: 12) {
-					Headline(text: "work that runs itself", size: Th.phone ? 34 : 46, tracking: -0.04)
-					Text("A workflow is a job your agent does the same way every time. This one publishes release notes.")
-						.font(.ui(15)).lineSpacing(3).foregroundStyle(Th.ink2)
-						.frame(maxWidth: 440, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-				}
-				if wide { Spacer(minLength: 0) }
-				Button("New workflow", action: create).buttonStyle(.paper(.act)).fixedSize()
-					.accessibilityIdentifier("first-workflow")
-			}
-			.padding(.top, Th.phone ? 4 : 12).padding(.bottom, 26)
+			Headline(text: "work that runs itself", size: Th.phone ? 34 : 46, tracking: -0.04)
+				.padding(.top, Th.phone ? 4 : 12).padding(.bottom, 12)
+			Text("A workflow is a job your agent does the same way every time. This one publishes release notes.")
+				.font(.ui(15)).lineSpacing(3).foregroundStyle(Th.ink2)
+				.frame(maxWidth: 440, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+				.padding(.bottom, Th.phone ? 20 : 26)
 
 			StoryStage(wide: wide)
+			maker.padding(.top, 16)
 
 			let list = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 28)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
 			list {
-				ForEach(Self.facts, id: \.0) { who, title, text in
+				ForEach(facts, id: \.0) { who, title, text in
 					HStack(alignment: .firstTextBaseline, spacing: 10) {
 						Group {
 							switch who {

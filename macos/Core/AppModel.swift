@@ -624,14 +624,8 @@ final class AppModel {
 	}
 
 	// The project a new workflow is most likely for: where the person was last.
-	private var recentProject: String? {
+	var recentProject: String? {
 		([current.projectId] + sessions.map(\.projectId)).compactMap { $0 }.first { id in projects.contains { $0.id == id && !$0.archived } }
-	}
-
-	// A new workflow starts with the person's words in a new session. What they already wrote there stays.
-	func draftWorkflow(_ text: String = "Make a workflow: ") {
-		fresh(recentProject, carry: false)
-		if !current.hasDraft { current.draft = text }
 	}
 
 	// Starts a session with these words, beside any draft the person has.

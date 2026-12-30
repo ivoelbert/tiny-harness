@@ -672,26 +672,39 @@ workflowHooks.title = (title) => {
 	$("place-title").textContent = title;
 	document.title = `${title} · tiny-harness`;
 };
-// A new workflow starts with the person's words in a session, where they choose the project. What they already wrote
-// there stays.
-workflowHooks.fresh = (text) => {
-	const recent = [state.current.projectId, ...state.sessions.map((session) => session.projectId)].find((id) => id && !projectOf(id)?.archived);
-	openSession(null, { history: "push", projectId: recent ?? null });
-	if (hasDraft(state.current)) return;
-	state.current.draft.text = input.value = text;
+// Where a new workflow most likely belongs: the project the person was in last.
+workflowHooks.recent = () => [state.current.projectId, ...state.sessions.map((session) => session.projectId)].find((id) => id && projectOf(id) && !projectOf(id).archived) ?? null;
+// Sends these words in a session of their own. What the person already wrote for a new session in that project stays.
+// Answers whether they went out.
+workflowHooks.begin = (projectId, text) => {
+	const plan = planFor(startingModel(projectOf(projectId), localStorage.getItem("model")));
+	if (!connected(plan)) {
+		openPlan(plan?.id);
+		return false;
+	}
+	const kept = blanks.get(projectId);
+	blanks.delete(projectId);
+	openSession(null, { history: "push", projectId });
+	const { current } = state;
+	current.draft.text = input.value = text;
 	input.dispatchEvent(new Event("input"));
-	input.focus();
-	input.setSelectionRange(text.length, text.length);
+	$("composer").requestSubmit();
+	if (hasDraft(kept)) blanks.set(projectId, kept);
+	return !!current.sending;
 };
 workflowHooks.ask = async ({ projectId, model, effort }, text) => {
 	const plan = planFor(model);
 	if (!plan) throw new Error("Its model is no longer available. Ask in a new session instead.");
-	if (!connected(plan)) return openPlan(plan.id);
+	if (!connected(plan)) {
+		openPlan(plan.id);
+		return false;
+	}
 	const session = await api("POST", "/sessions", { projectId, model, effort });
 	const answer = await api("POST", `/sessions/${session.id}/messages`, { text, model, effort, timezone });
 	if (!answer.accepted) throw new Error(answer.reason);
 	state.sessions.unshift({ ...session, model, running: true });
 	openSession(session.id, { history: "push" });
+	return true;
 };
 artifactHooks.list = (project) => showArtifacts(project);
 artifactHooks.open = (id) => showArtifact(id, null);
@@ -2019,7 +2032,7 @@ $("composer").addEventListener("submit", async (event) => {
 			session.running = tiny;
 			state.sessions = state.sessions.filter((other) => other.id !== session.id);
 			state.sessions.unshift(session);
-			blanks.delete(projectId);
+			if (blanks.get(projectId) === current) blanks.delete(projectId);
 			current.id = session.id;
 			current.setup = session.setup;
 			current.saved = current.connections = session.setup ? { on: session.setup.connections } : connections;

@@ -106,6 +106,15 @@ final class Workflows {
 	// The system's picture of a way with a start and an end, for the sidebar and the marks of its runs.
 	nonisolated static let symbol = "point.topleft.down.to.point.bottomright.curvepath"
 
+	// The new one the person is describing: their words, whether the list shows the box for them, and how often New
+	// Workflow asked for the keyboard in it.
+	var idea = ""
+	var describing = false
+	private(set) var wanted = 0
+	// The project they chose for it, with nil for none, once they did.
+	private var chosen: String??
+	private(set) var beginning = false
+
 	// Nil until they were read once.
 	private(set) var all: [Schedule]?
 	// Why they could not be read, while there is nothing to show.
@@ -131,6 +140,9 @@ final class Workflows {
 		picked = [:]
 		before = [:]
 		whole = []
+		idea = ""
+		describing = false
+		chosen = nil
 	}
 
 	func byId(_ id: String?) -> Schedule? { all?.first { $0.id == id } }
@@ -277,6 +289,38 @@ final class Workflows {
 		await load()
 		app.refreshSessionsSoon()
 		picked[id] = byId(id)?.runs?.first?.id
+	}
+
+	// ---- A new one ----
+
+	func describe() {
+		describing = true
+		wanted += 1
+	}
+
+	// Where the new one works: the project the person was in last, until they choose.
+	var target: String? {
+		get {
+			if let chosen, chosen == nil || app.projects.contains(where: { $0.id == chosen && !$0.archived }) { return chosen }
+			return app.recentProject
+		}
+		set { chosen = .some(newValue) }
+	}
+
+	// The agent draws what the person described in a session of its own. Their words stay here until they go out.
+	func make() async {
+		let words = idea.trimmingCharacters(in: .whitespacesAndNewlines), project = target
+		guard !words.isEmpty, !beginning else { return }
+		beginning = true
+		defer { beginning = false }
+		let model = app.startingModel(project)
+		guard let plan = app.provider(for: model)?.plan else { return app.report("Its model is no longer available. Choose another one in a new session.") }
+		guard app.me?[plan]?.state == "connected" else { app.sheet = .plan(plan); return }
+		guard await app.hasRepository(for: SessionModel(id: nil, projectId: project, model: model, effort: app.effort, app: app)) else { return }
+		idea = ""
+		describing = false
+		chosen = nil
+		app.begin("Make a workflow: \(words)", in: project, model: model, effort: app.effort)
 	}
 
 	// Changing a workflow is telling the agent, in a session of its own. It answers whether the words went out.
