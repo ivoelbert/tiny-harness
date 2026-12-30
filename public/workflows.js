@@ -3,7 +3,7 @@
 // shared and deleted through schedules.js. The agent writes the steps, and here the person only reads them.
 import { api, loadWorkflows as fetchWorkflows } from "./api.js";
 import { state, listed, isTeam, planFor, connected, modelText } from "./state.js";
-import { $, el, icon, toast, anchorPopover } from "./ui.js";
+import { $, el, icon, runMark, toast, anchorPopover } from "./ui.js";
 import { asksAt, drawMap, lightMap, whoMark } from "./map.js";
 import { clock, confirmDelete, dayKey, dayText, infoOf, personMark, proposalCard, putSchedule, scheduleHooks, setOn, setShared, statusOf, whenText, workflowsKnown } from "./schedules.js";
 import { openPlan } from "./plans.js";
@@ -77,9 +77,8 @@ const outOf = (workflow, run) => run.waits ? (asksAt(settingsOf(workflow).steps,
 	: run.state === "skipped" ? run.reason ?? "Skipped"
 	: run.out ?? "Done";
 function markOf(workflow, run) {
-	if (run.waits) return asksAt(settingsOf(workflow).steps, run) ? [el("span", "dot")] : [];
-	if (run.state === "running") return [el("span", "morph small")];
-	return run.state === "failed" || run.state === "stopped" ? [el("span", "run-mark failed")] : [];
+	if (run.waits) return asksAt(settingsOf(workflow).steps, run) ? [runMark("waiting")] : [];
+	return ["running", "failed", "stopped"].includes(run.state) ? [runMark(run.state)] : [];
 }
 
 // Their own workflows' questions and proposals, one that can't hear what it waits for, and a last run that failed until
@@ -108,7 +107,7 @@ function needRow({ workflow, run, proposal, trouble }) {
 	button.type = "button";
 	button.addEventListener("click", () => (run?.session ? workflowHooks.openSession(run.session) : workflowHooks.open(workflow.id, run?.id)));
 	text.append(el("strong", "", title), el("small", "", detail));
-	row.append(el("span", trouble || run?.state === "failed" ? "run-mark failed" : "dot"), text, button);
+	row.append(runMark(trouble || run?.state === "failed" ? "failed" : "waiting"), text, button);
 	return row;
 }
 
@@ -391,7 +390,7 @@ function sideHead(shown, trouble) {
 		button.type = "button";
 		button.setAttribute("role", "radio");
 		button.setAttribute("aria-checked", String(shown === side));
-		if (side === "arrived" && trouble) button.append(el("span", "run-mark failed"));
+		if (side === "arrived" && trouble) button.append(runMark("failed"));
 		button.addEventListener("click", () => {
 			page.side = side;
 			renderPage();
@@ -406,7 +405,7 @@ function arrivedList(workflow) {
 	const { arrived, trouble, settings } = workflow, { repeat } = settings, nodes = [];
 	if (trouble) {
 		const line = el("p", "flow-trouble");
-		line.append(el("span", "run-mark failed"), el("span", "", trouble));
+		line.append(runMark("failed"), el("span", "", trouble));
 		nodes.push(line);
 	}
 	if (repeat.event === "webhook") {

@@ -4,7 +4,7 @@
 // time is a schedule here too. Those without one are only in workflows.js.
 import { api, loadSchedules as fetchSchedules } from "./api.js";
 import { state, isTeam, canShareWith, originOf, workOf, startingModel, effortsFor, chosenEffort, modelText, planFor, connected } from "./state.js";
-import { $, el, icon, toast, confirmAction, anchorPopover, duration, fillModels } from "./ui.js";
+import { $, el, icon, runMark, toast, confirmAction, anchorPopover, duration, fillModels } from "./ui.js";
 import { openPlan } from "./plans.js";
 import { asksAt, drawMap } from "./map.js";
 
@@ -356,7 +356,6 @@ setInterval(() => {
 // How a run shows. A day's runs of one schedule share an entry, which takes the state that most needs a look.
 const STATES = ["waiting", "running", "paused", "failed", "stopped", "planned", "done", "skipped"];
 const STATE_NAMES = { waiting: "Waits for you", paused: "Waiting", running: "Running", failed: "Failed", stopped: "Stopped", planned: "Planned", done: "Done", skipped: "Skipped" };
-const markOf = (runState) => el("span", runState === "running" ? "morph small" : runState === "waiting" ? "dot" : `run-mark ${runState}`);
 // A workflow's run can wait for the person, or for a time.
 const runStateOf = (run, settings) => (!run.waits ? run.state : settings.steps && asksAt(settings.steps, run) ? "waiting" : "paused");
 const shows = (settings) => cal.project === undefined || settings.projectId === cal.project;
@@ -380,7 +379,11 @@ function entriesByDay(data) {
 }
 
 const stateOf = (entry) => STATES.find((runState) => entry.states.includes(runState));
-const countOf = (entry) => (entry.states.length > 1 ? `×${entry.states.length}` : "");
+// One failure among three runs reads "1 of 3", because "×3" beside a red cross would say that all of them failed.
+const countOf = (entry) => {
+	const all = entry.states.length, same = entry.states.filter((runState) => runState === stateOf(entry)).length;
+	return all < 2 ? "" : same < all ? `${same} of ${all}` : `×${all}`;
+};
 const labelOf = (entry) => [entry.name, countOf(entry)].filter(Boolean).join(" ");
 
 function entryButton(entry, className) {
@@ -388,7 +391,8 @@ function entryButton(entry, className) {
 	const button = el("button", `${className} ${runState}`);
 	button.type = "button";
 	button.title = `${clock(entry.at)} · ${labelOf(entry)} · ${STATE_NAMES[runState]}`;
-	button.append(markOf(runState), el("span", "cal-time", clock(entry.at)), el("span", "cut", entry.name));
+	button.setAttribute("aria-label", button.title);
+	button.append(runMark(runState), el("span", "cal-time", clock(entry.at)), el("span", "cut", entry.name));
 	if (countOf(entry)) button.append(el("span", "cal-count", countOf(entry)));
 	button.addEventListener("click", () => openSchedule(entry.id));
 	return button;
@@ -665,7 +669,7 @@ function runRow(run) {
 	const row = el(run.session ? "button" : "div", "run-row");
 	const took = run.state !== "running" && run.startedAt && run.endedAt - run.startedAt >= 1000 ? duration(run.endedAt - run.startedAt) : "";
 	const detail = [STATE_NAMES[run.state], run.reason ?? took].filter(Boolean).join(" · ");
-	row.append(markOf(run.state), el("span", "", whenText(run.at)), el("small", "cut", detail));
+	row.append(runMark(run.state), el("span", "", whenText(run.at)), el("small", "cut", detail));
 	row.title = detail;
 	if (!run.session) return row;
 	row.type = "button";

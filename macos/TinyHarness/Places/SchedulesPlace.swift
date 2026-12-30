@@ -228,7 +228,7 @@ private struct EntryButton: View {
 	var body: some View {
 		let state = entry.state
 		let name = Schedules.stateNames[state] ?? state
-		let count = entry.states.count > 1 ? "×\(entry.states.count)" : ""
+		let count = entry.count
 		Button { app.openSchedule(entry.schedule) } label: {
 			HStack(spacing: listed ? 10 : 6) {
 				RunMark(state: state)
@@ -237,7 +237,7 @@ private struct EntryButton: View {
 						.frame(width: listed ? 38 : nil, alignment: .leading)
 				}
 				Text(entry.name).font(.ui(listed ? 13 : 11.5)).lineLimit(1).truncationMode(.tail)
-					.foregroundStyle(state == "skipped" && !listed ? Th.ink3 : Th.ink)
+					.foregroundStyle(state == "skipped" && !listed ? Th.ink3 : state == "done" ? Th.ink2 : Th.ink)
 				if !count.isEmpty { Text(count).font(.ui(listed ? 12 : 11)).foregroundStyle(Th.ink3).fixedSize() }
 				Spacer(minLength: 0)
 				if listed {
