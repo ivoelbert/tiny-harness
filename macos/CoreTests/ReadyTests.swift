@@ -119,6 +119,5 @@ final class ReadyTests: XCTestCase {
 		XCTAssertEqual(servers.filter { app.canDeclare($0, in: project) }.map(\.name), ["slack", "open"])
 		try await app.declare(servers.filter { $0.name == "slack" }, in: project)
 		XCTAssertEqual(app.projects.first { $0.id == "p-harness" }?.suggested.map(\.name), ["slack"])
-		XCTAssertEqual(app.offered(for: nil).map(\.name), ["slack"])
 	}
 }

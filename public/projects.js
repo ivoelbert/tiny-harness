@@ -4,7 +4,7 @@ import { $, el, icon, toast, titleText, fillModels, onPlainClick, anchorPopover 
 import { emblemOf, drawEmblem, moreEmblems } from "./emblem.js";
 import { drawIcon, drawProject, iconUrl, makeIcon } from "./icon.js";
 import { projectArtifacts } from "./artifacts.js";
-import { MARKS, enabledServers, openConnections, startOAuth, titleOf, toKey } from "./connections.js";
+import { enabledServers, openConnections, startOAuth, titleOf } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { openSecrets } from "./secrets.js";
 import { openPeople } from "./people.js";
@@ -223,13 +223,16 @@ function renderPage(project) {
 	if (!alone) $("project-people").append(peopleMarks(project));
 	fact("project-people", alone ? "" : ["You", ...[owner, ...members].filter((person) => person && person.id !== state.me.id).map(({ name }) => name.split(" ")[0])].join(", ") + (invites.length ? ` · ${invites.length} invited` : ""), invites.length ? `Only you · ${invites.length} invited` : "Only you");
 	fact("project-schedules", nextRun(project.id), state.schedules ? "Nothing scheduled" : "");
-	fact("project-services", [project.repo && "GitHub", ...(project.suggested ?? []).filter(({ name }) => name !== "github").map(({ title }) => title)].filter(Boolean).join(", "), "None yet");
+	fact("project-services", serviceNames(project), "None yet");
 	fact("project-channels", channels?.join(", "), channels ? "No Slack channels" : "");
 	fact("project-secrets", secrets ? `${secrets} saved` : "", secrets === undefined ? "" : "None saved");
 	const model = planFor(project.defaultModel)?.models.find(({ value }) => value === project.defaultModel)?.label;
 	fact("edit-project", [model ?? "Last used model", MACHINE[project.machine ?? defaultMachine]].join(" · "));
 	$("edit-project").hidden = project.archived;
 }
+
+// What a project uses: GitHub for its repository, and the services it names.
+const serviceNames = (project) => [project.repo && "GitHub", ...(project.suggested ?? []).filter(({ name }) => name !== "github").map(({ title }) => title)].filter(Boolean).join(", ");
 
 let drawn;
 export function renderProjects() {
@@ -265,24 +268,7 @@ const projectSettings = () => ({
 	mac: state.me.mac ? fields.mac.ariaChecked === "true" : undefined,
 	emblem: editing && emblem === emblemOf(editing) ? editing.emblem : emblem,
 	image,
-	suggested: [...$("project-connections").children].filter((chip) => chip.ariaPressed === "true").map(({ dataset }) => ({ title: dataset.title, url: dataset.url })),
 });
-// The built-in services, this project's, and those of the person's other projects, each once.
-function fillConnections(chosen = []) {
-	const known = new Map(chosen.map((item) => [toKey(item.title), item]));
-	for (const server of state.servers ?? []) if (server.builtin?.ready && server.name !== "github" && !known.has(server.name)) known.set(server.name, { title: server.builtin.title, url: server.url });
-	for (const project of state.projects) for (const item of project.archived ? [] : project.suggested ?? []) if (!known.has(item.name)) known.set(item.name, item);
-	$("project-uses").hidden = !known.size;
-	$("project-connections").replaceChildren(...[...known].map(([name, { title, url }]) => {
-		const chip = el("button", "chip choice");
-		chip.type = "button";
-		Object.assign(chip.dataset, { title, url });
-		chip.ariaPressed = String(chosen.some((item) => item.title === title));
-		chip.append(MARKS[name] ? icon(MARKS[name]) : icon("plug"), el("span", "cut", title));
-		chip.onclick = () => { chip.ariaPressed = String(chip.ariaPressed !== "true"); };
-		return chip;
-	}));
-}
 // The emblem on the form, and the ones to choose from, which stay put until the person asks for others. `image` is what
 // the form does to the project's own icon: a new one, null to go back to the emblem, or nothing.
 let emblem, emblems, image, reading;
@@ -359,7 +345,8 @@ function edit(project, name = project?.name ?? "", settings = project) {
 	reading = undefined;
 	offerEmblems();
 	refreshProjectModels(settings?.defaultModel ?? "");
-	fillConnections(settings?.suggested);
+	$("project-uses").hidden = !project;
+	showServices();
 	fields.machine.value = settings?.machine ?? defaultMachine;
 	fields.mac.ariaChecked = String(!!settings?.mac);
 	$("project-tools").hidden = !project;
@@ -371,6 +358,10 @@ function edit(project, name = project?.name ?? "", settings = project) {
 
 toolHooks.changed = () => { $("open-tools").querySelector("span").textContent = toolNames(editing); };
 $("open-tools").onclick = () => openTools(editing);
+// Connections has its own dialog, which saves as it goes, so the form only says what it holds.
+const showServices = () => { if (editing) $("open-connections").querySelector("span").textContent = serviceNames(editing) || "None yet"; };
+$("open-connections").onclick = () => openConnections(null, editing);
+$("mcp").addEventListener("close", showServices);
 
 function selectRepo({ repo = "", branch = "main", accountCheckout = false }) {
 	repository = { repo, accountCheckout };

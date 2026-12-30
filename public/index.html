@@ -560,10 +560,9 @@
 		</div>
 		<label class="field"><span class="field-label">Starting branch</span><input name="branch" required maxlength="200" spellcheck="false" autocapitalize="off"></label>
 		<p class="field-help" id="repo-help"></p>
-		<div class="field" id="project-uses" hidden>
+		<div class="field" id="project-uses">
 			<span class="field-label" id="project-uses-label">Connections</span>
-			<div id="project-connections" class="chip-set" role="group" aria-labelledby="project-uses-label"></div>
-			<p class="field-help">Everyone in the project is asked to connect their own account to these.</p>
+			<button id="open-connections" type="button" aria-haspopup="dialog" aria-describedby="project-uses-label"><span class="grow cut"></span><svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
 		</div>
 		<label class="field own"><span class="field-label">Your default model</span><select name="defaultModel" aria-describedby="project-model-help"></select></label>
 		<p class="field-help own" id="project-model-help">Only for you, in new sessions and Slack. With Last used, Slack picks a connected plan.</p>

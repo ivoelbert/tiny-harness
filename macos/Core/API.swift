@@ -305,6 +305,8 @@ struct Project: Decodable, Identifiable, Hashable {
 	// Who is invited and has not answered yet. Only admins see them.
 	var invites: [ProjectInvite] = []
 	var suggested: [Suggestion] = []
+	// What it uses, by name: GitHub for its repository, and the services it names.
+	var services: [String] { (repo.isEmpty ? [] : ["GitHub"]) + suggested.filter { $0.name != "github" }.map(\.title) }
 	// What its new sessions have installed (Tools.swift).
 	var tools: [ToolName] = []
 	// Whether anyone else is in it, which is when sharing something with it means anything.
