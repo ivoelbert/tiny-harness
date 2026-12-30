@@ -104,7 +104,7 @@ open -n /tmp/th-opt/Build/Products/Debug/tiny-harness.app --stderr /tmp/app.log 
   --env TH_DEMO="$PWD/Fixtures" --env TH_DEMO_OPEN=s-long --env TH_DEMO_FRAMES=1
 ```
 
-In an Amp orb use a `macos-26` satellite with `sync_paths: ["macos"]`. For screenshots or frame-rate benchmarks, run `macos/setup.sh mac` once for Mac only, or `macos/setup.sh` to also boot the iPhone simulator. No setup is needed for builds or Core tests.
+For screenshots or frame-rate benchmarks, run `macos/setup.sh mac` once for Mac only, or `macos/setup.sh` to also boot the iPhone simulator. No setup is needed for builds or Core tests.
 
 Name just the states you changed: `macos/shots.sh mac session` or `macos/shots.sh phone connections` saves both themes to `/tmp/th-shots`. `WINDOW=760x620` narrows the Mac window. Omitting state names captures the entire demo.
 
@@ -124,7 +124,7 @@ xcrun simctl io booted screenshot /tmp/phone.png
 
 The root AGENTS.md says when a change needs a test, and most don't. GitHub runs the whole suite after a merge.
 
-- `macos/check.sh` runs the native suite on Mac without building the apps or starting a simulator. To check one flow, pass `-only-testing:CoreTests/AppTests/testScheduledRunsStayTogetherUntilAReplyMovesOneToItsProject`.
+- `macos/check.sh` runs the native suite on Mac without building the apps or starting a simulator. To check one flow, pass `-only-testing:CoreTests/AppTests/testAScheduledRunKeepsItsPlaceAndMarkWhenThePersonReplies`.
 - Test shared rules through `AppModel` with `TestApp.make()`. It uses the demo without simulated network and typing delays. Check layout and interaction in one app on the demo, and in the other only when the change depends on the platform or the size of the screen. Keep app launches out of the test suite.
 - After merging a change to how the transcript draws or scrolls, run `macos/check.sh perf mac` or `macos/check.sh perf phone`, and fix or revert a real regression. Never hold a PR for it. Small differences between cloud runs are noise.
 
