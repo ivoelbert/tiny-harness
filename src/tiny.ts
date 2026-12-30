@@ -32,7 +32,7 @@ groups = {
     'workflows': 'Do several steps by themselves, at set times or when something happens',
     'connect': 'List or request AI providers, GitHub and MCP servers',
     'mcp': 'Call connected tools and list the events they report',
-    'slack': 'Read the Slack channel, keep the session or report back',
+    'slack': 'Read the Slack channel, keep the session, report back or post',
 }
 
 examples = {
@@ -296,6 +296,7 @@ A path goes on below unless it has "then": "end", or "then": "back" with "to", t
 "id" you gave an earlier step. Going back from a question lets the user add a note.
 Prefer run for what is always the same (post, label, comment, test) and agent for
 judgement. Commands reach GitHub with gh and connected tools with tiny mcp call.
+To post in Slack as Tiny, or have Tiny work in a thread there, use tiny slack post.
 They get values as variables, so quote them: $REPLY (the last agent's answer),
 $OUTPUT (what the last command printed), $ITEM, $ANSWER, $NOTE, $RESULT, and
 $EVENT_NUMBER, _TITLE, _URL, _AUTHOR, _BRANCH, _SHA, or _RUN for a workflow run.
@@ -367,6 +368,12 @@ tiny slack read --before TS           Older or newer ones, before any timestamp
 tiny slack read --thread TS           Another thread in the channel
 tiny slack keep                       Keep the linked session for work
 tiny slack report 'Update for the original thread'
+tiny slack post '#team' 'Message' ['What to do about it']
+                                      In a workflow's command: post as Tiny
+
+Post reaches the channels connected to the project. With a third argument Tiny
+starts on that right away and answers in the message's thread, as if the owner had
+asked there. Tiny sees the message too. No agent can post, so you can't try it first.
 
 Read works only while answering a request from Slack. Only report back when
 explicitly asked in the current private message.""",
@@ -589,6 +596,8 @@ def service_command(args):
             return api('mcp', '/-/keep', 'POST')
         case ['slack', 'report', text]:
             return api('mcp', '/-/report', 'POST', payload(text))
+        case ['slack', 'post', channel, text, *task] if len(task) <= 1:
+            return api('mcp', '/-/post', 'POST', json.dumps(dict(channel=channel, text=text, **({'task': task[0]} if task else {}))))
         case ['sessions', 'search', *rest]:
             query = rest.pop(0) if rest and rest[0] != '--cursor' else ''
             return api('threads', '/sessions', q=query, **options(rest, 'cursor'))
