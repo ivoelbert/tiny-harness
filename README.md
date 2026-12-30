@@ -172,9 +172,9 @@ Say what should start it in your own words: "when a payment fails in Stripe", "w
 - **A connected service reports it**, if its MCP server offers events. The harness subscribes with your connection when you start the workflow, keeps the subscription alive, and ends it when you switch the workflow off or delete it.
 - **The service sends it to the workflow's own address**, as a webhook. The agent adds the address to the service when it can reach it. Otherwise you start the workflow and copy the address and the secret from its page. The address works before you start the workflow, and until then only records what arrives.
 
-The workflow's page lists what **arrived**, and why each did or didn't start a run. When the harness can't hear from a service any more, the workflow is under **Needs you**.
+The workflow's page lists what **arrived**, and why each did or didn't start a run. When the harness can't hear from a service any more, the workflow's card says so and comes first.
 
-**Workflows** lists what needs you, your workflows, and what they did lately. A workflow's page lights the way each run went on the map. Open a run to read it from top to bottom, answer its question, or try a step again after it failed. Runs are sessions, so you can write to the agent in one, and they are kept like a schedule's.
+**Workflows** has a card for each workflow, with its steps and what came of its last runs. One that needs you is first. Point at a run to see the way it went. A workflow's page lights the way each run went on the map. Open a run to read it from top to bottom, answer its question, or try a step again after it failed. Runs are sessions, so you can write to the agent in one, and they are kept like a schedule's.
 
 - To wait for GitHub, the harness adds a webhook to the repository with your GitHub connection, so you must be an admin of it. Deleting the workflow removes the webhook.
 - **Only people who can write to the repository start a run.** Anybody can open an issue in a public repository, and a run has your connections and the project's secrets. To let a workflow take on a stranger's issue, wait for a label and add it yourself.

@@ -1,10 +1,11 @@
-// Workflows: the tab with what needs the person, the workflows they have and what those did lately, and one
+// Workflows: the tab with a card for each workflow, which says what it does and what came of its last runs, and one
 // workflow's page with its map and runs. A workflow is a schedule with steps, so it is approved, switched on and off,
 // shared and deleted through schedules.js. The agent writes the steps, and here the person only reads them.
 import { api, loadWorkflows as fetchWorkflows } from "./api.js";
 import { state, listed, isTeam, planFor, connected, modelText } from "./state.js";
 import { $, el, icon, runMark, toast, anchorPopover } from "./ui.js";
 import { asksAt, drawMap, lightMap, whoMark } from "./map.js";
+import { drawTrack, lightTrack } from "./track.js";
 import { clock, confirmDelete, dayKey, dayText, infoOf, personMark, proposalCard, putSchedule, scheduleHooks, setOn, setShared, statusOf, whenText, workflowsKnown } from "./schedules.js";
 import { openPlan } from "./plans.js";
 import { workflowStory } from "./story.js";
@@ -83,9 +84,9 @@ function markOf(workflow, run) {
 
 // Their own workflows' questions and proposals, one that can't hear what it waits for, and a last run that failed until
 // they looked at it.
-function needs() {
+function needs(only) {
 	const rows = [];
-	for (const workflow of state.workflows ?? []) {
+	for (const workflow of only ? [only] : state.workflows ?? []) {
 		if (workflow.owner) continue;
 		if (waitsForAnswer(workflow)) rows.push({ workflow, at: workflow.proposal.at, proposal: true });
 		if (workflow.trouble && workflow.settings.on) rows.push({ workflow, at: Date.now(), trouble: workflow.trouble });
@@ -97,18 +98,11 @@ function needs() {
 	return rows.sort((a, b) => b.at - a.at);
 }
 
-function needRow({ workflow, run, proposal, trouble }) {
-	const { name } = settingsOf(workflow);
-	const [title, detail, label] = trouble ? [`${name} can’t hear what it waits for`, trouble, "Look at it"] : proposal
-		? workflow.proposal.remove ? [`Delete “${name}”?`, "The agent asks to delete it", "Look at it"] : workflow.settings ? [`Change “${name}”?`, "The agent wrote new steps", "Look at them"] : [`Start “${name}”?`, "The agent wrote the steps", "Look at them"]
-		: run.state === "failed" ? [`${name} stopped halfway`, run.reason ?? "A step failed", "See why"]
-		: [run.waits, `${name} · asked ${whenText(run.at)}`, "Answer"];
-	const row = el("div", "need"), text = el("div"), button = el("button", "btn btn-secondary", label);
-	button.type = "button";
-	button.addEventListener("click", () => (run?.session ? workflowHooks.openSession(run.session) : workflowHooks.open(workflow.id, run?.id)));
-	text.append(el("strong", "", title), el("small", "", detail));
-	row.append(runMark(trouble || run?.state === "failed" ? "failed" : "waiting"), text, button);
-	return row;
+// What a card says of it: what waits, why, and the button that leads there.
+function needWords({ workflow, run, proposal, trouble }) {
+	if (trouble) return ["Can’t hear what it waits for", trouble, "Look at it"];
+	if (proposal) return workflow.proposal.remove ? ["Delete it?", "The agent asks to delete it", "Look at it"] : workflow.settings ? ["Change it?", "The agent wrote new steps", "Look at them"] : ["Start it?", "The agent wrote the steps", "Look at them"];
+	return run.state === "failed" ? [run.title ?? "Stopped halfway", run.reason ?? "A step failed", "See why"] : [run.waits, run.title, "Read and answer"];
 }
 
 function onSwitch(workflow) {
@@ -118,49 +112,113 @@ function onSwitch(workflow) {
 	toggle.setAttribute("aria-checked", String(settings.on));
 	toggle.setAttribute("aria-label", `Let ${settings.name} start by itself`);
 	toggle.append(el("span", "switch"));
-	toggle.addEventListener("click", () => setOn(workflow, !workflow.settings.on));
+	toggle.addEventListener("click", () => {
+		const now = workflowOf(workflow.id);
+		if (now?.settings) setOn(now, !now.settings.on);
+	});
 	return toggle;
 }
 // One that only a person starts has nothing to switch off.
 const startsItself = (workflow) => !workflow.settings?.repeat.manual && !workflow.elapsed;
 
-function workflowRow(workflow) {
-	const { settings, owner } = workflow, row = el("div", "sched-row"), open = el("button", "sched-open"), text = el("span", "sched-text"), [last] = workflow.runs;
-	open.type = "button";
-	text.append(el("span", "cut", settings.name), el("small", "cut", [settings.starts.text, projectOf(settings.projectId)?.name, owner?.name ?? (settings.shared && "Shared")].filter(Boolean).join(" · ")));
-	open.append(whoMark(settings.starts.who), text, el("small", "cut", !settings.on ? "Off" : last ? outOf(workflow, last) : ""));
-	open.addEventListener("click", () => workflowHooks.open(workflow.id));
-	const end = owner ? el("span", "sched-switch") : startsItself(workflow) ? onSwitch(workflow) : el("span", "sched-switch");
-	if (owner) end.append(personMark(workflow));
-	row.append(open, end);
+const SHOWN = 3;
+const openRun = (workflow, run) => (run?.session ? workflowHooks.openSession(run.session) : workflowHooks.open(workflow.id, run?.id));
+
+// One run on a card, or something else of the workflow that waits for the person, with its button.
+function cameRow(workflow, { run, need, light }) {
+	const row = el("div", need ? "came asks" : "came"), hit = el("button", "came-hit"), top = el("span", "came-top"), at = need ? (need.trouble ? undefined : need.at) : run.at;
+	// A run at a set time has no name of its own, so what came of it is its name. One that only finished says no more.
+	const said = need || (run.state === "done" && !run.out) ? undefined : outOf(workflow, run);
+	const [title, detail, action] = need ? needWords(need) : [run.title ?? said ?? "Done", run.title && said];
+	const marks = need ? [runMark(need.trouble || run?.state === "failed" ? "failed" : "waiting")] : markOf(workflow, run);
+	hit.type = "button";
+	top.append(...marks, el("b", need ? "" : "cut", title));
+	if (at) top.append(el("time", "", dayKey(new Date(at)) === dayKey(new Date()) ? clock(at) : dayText(at)));
+	hit.append(top);
+	if (detail) hit.append(el("small", need ? "" : "cut", detail));
+	hit.addEventListener("click", () => openRun(workflow, run));
+	row.append(hit);
+	if (action) {
+		const act = el("button", "btn btn-secondary", action);
+		act.type = "button";
+		act.setAttribute("aria-label", `${action}: ${settingsOf(workflow).name}, ${title}`);
+		act.addEventListener("click", () => openRun(workflow, run));
+		row.append(act);
+	}
+	if (run) {
+		for (const event of ["pointerenter", "focusin"]) row.addEventListener(event, () => light(run));
+		for (const event of ["pointerleave", "focusout"]) row.addEventListener(event, () => light());
+	}
 	return row;
 }
 
-function lateRow({ workflow, run }) {
-	const row = el("button", "late"), text = el("span", "late-text"), out = outOf(workflow, run);
-	row.type = "button";
-	text.append(el("span", "cut", out), el("small", "cut", run.title ?? ""));
-	row.append(el("span", "cal-time", clock(run.at)), ...markOf(workflow, run), text, el("span", "late-flow cut", settingsOf(workflow).name));
-	row.addEventListener("click", () => (run.session ? workflowHooks.openSession(run.session) : workflowHooks.open(workflow.id, run.id)));
-	return row;
+// A workflow's card. It stays while its runs change, so only what is different is drawn again and the line can move.
+function flowCard(id) {
+	const node = el("article", "wf"), head = el("header", "wf-head"), way = el("div", "wf-way"), came = el("div", "wf-came"), drawn = {};
+	let workflow, track;
+	const light = (run = workflow.runs.find(({ state }) => state === "running") ?? needs(workflow).find(({ run }) => run)?.run) => lightTrack(track, run && fits(workflow, run) ? run : undefined);
+	const differs = (part, data) => drawn[part] !== (drawn[part] = JSON.stringify(data));
+	const open = () => workflowHooks.open(id);
+	way.addEventListener("click", open);
+	node.append(head, way, came);
+	return {
+		node,
+		update(next) {
+			workflow = next;
+			const { settings, owner, runs } = workflow, shown = settingsOf(workflow), wait = needs(workflow), project = projectOf(shown.projectId)?.name;
+			node.classList.toggle("asleep", !!settings && !settings.on);
+			if (differs("head", [shown.name, project, owner, shown.shared, !!settings, startsItself(workflow)])) {
+				const name = el("button", "wf-name", shown.name);
+				name.type = "button";
+				name.addEventListener("click", open);
+				head.replaceChildren(name, el("span", "wf-where cut", [project, owner?.name ?? (shown.shared && "Shared")].filter(Boolean).join(" · ")));
+				if (owner) {
+					const end = el("span", "sched-switch");
+					end.append(personMark(workflow));
+					head.append(end);
+				} else if (startsItself(workflow)) head.append(onSwitch(workflow));
+			}
+			head.querySelector('[role="switch"]')?.setAttribute("aria-checked", String(settings?.on));
+			if (differs("way", [shown.steps, shown.starts])) way.replaceChildren(track = drawTrack(shown));
+			if (differs("came", [runs, wait.map(({ run, trouble, proposal, at }) => [run?.id, trouble, proposal && at]), dayKey(new Date())])) {
+				// What waits comes first, also when newer runs came after it.
+				const rest = runs.filter((run) => run.state !== "skipped" && !wait.some((need) => need.run === run)), room = Math.max(1, SHOWN - wait.length);
+				const rows = [...wait.map((need) => cameRow(workflow, { run: need.run, need, light })), ...rest.slice(0, room).map((run) => cameRow(workflow, { run, light }))];
+				if (rest.length > room) {
+					const more = el("button", "chip wf-more", "All runs");
+					more.type = "button";
+					more.setAttribute("aria-label", `All runs of ${shown.name}`);
+					more.addEventListener("click", open);
+					rows.push(more);
+				}
+				came.replaceChildren(...(rows.length ? rows : [el("p", "wf-none", "No runs yet")]));
+			}
+			light();
+		},
+	};
 }
 
 // ---- The tab ----
 
-let drawn = "";
+const cards = new Map();
+// Which card stands where. What needs the person is first when they come here, and no card moves while they look.
+let order = [];
+function arrange() {
+	const urgent = new Set(needs().map(({ workflow }) => workflow.id));
+	order = (state.workflows ?? []).map(({ id }) => id).sort((a, b) => urgent.has(b) - urgent.has(a));
+}
 export function openWorkflows() {
-	drawn = "";
 	$("workflows").scrollTop = 0;
+	arrange();
 	renderList();
-	void loadWorkflows().catch((error) => toast(error.message, "alert"));
+	void loadWorkflows().then(() => {
+		arrange();
+		renderList();
+	}, (error) => toast(error.message, "alert"));
 }
 
 function renderList() {
-	const { workflows } = state;
-	const next = JSON.stringify([workflows, state.projects.map(({ name }) => name), needs().length, dayKey(new Date())]);
-	if (next === drawn) return;
-	drawn = next;
-	const list = $("workflow-list");
+	const { workflows } = state, list = $("workflow-list");
 	// Someone who has none sees what one is.
 	$("workflows").classList.toggle("none", workflows?.length === 0);
 	paintMaker();
@@ -169,34 +227,29 @@ function renderList() {
 		if (!list.querySelector(".story")) list.replaceChildren(workflowStory(maker));
 		return;
 	}
-	if (maker.parentElement !== $("workflow-maker")) {
-		$("workflow-maker").append(maker);
-		maker.hidden = true;
+	if (!workflows) {
+		if (!list.firstChild) list.replaceChildren(el("p", "sessions-empty pending", "Loading workflows…"));
+		return;
 	}
-	if (!workflows) return list.replaceChildren(el("p", "sessions-empty pending", "Loading workflows…"));
-	const wait = needs(), ready = workflows.filter(({ settings }) => settings);
-	const lately = workflows.flatMap((workflow) => workflow.runs.filter((run) => run.state !== "skipped").map((run) => ({ workflow, run }))).sort((a, b) => b.run.at - a.run.at).slice(0, 12);
-	const days = new Map();
-	for (const entry of lately) {
-		const key = dayKey(new Date(entry.run.at));
-		if (!days.has(key)) days.set(key, []);
-		days.get(key).push(entry);
-	}
-	const today = dayKey(new Date());
-	list.replaceChildren(
-		...(wait.length ? [el("p", "group-label", "Needs you"), ...wait.map(needRow)] : []),
-		...(ready.length ? [el("p", "group-label", "Your workflows"), ...ready.map(workflowRow)] : []),
-		...(lately.length ? [el("p", "group-label", "Lately")] : []),
-		...[...days].flatMap(([key, rows]) => [el("p", "late-day", key === today ? "Today" : dayText(rows[0].run.at)), ...rows.map(lateRow)]),
-	);
+	if (maker.parentElement !== $("workflow-maker")) $("workflow-maker").append(maker);
+	maker.hidden = false;
+	const place = ({ id }) => (order.includes(id) ? order.indexOf(id) : order.length);
+	for (const id of cards.keys()) if (!workflows.some((workflow) => workflow.id === id)) cards.delete(id);
+	const nodes = [...workflows].sort((a, b) => place(a) - place(b)).map((workflow) => {
+		if (!cards.has(workflow.id)) cards.set(workflow.id, flowCard(workflow.id));
+		const card = cards.get(workflow.id);
+		card.update(workflow);
+		return card.node;
+	});
+	if (nodes.length !== list.children.length || nodes.some((node, i) => node !== list.children[i])) list.replaceChildren(...nodes);
 }
 
 // ---- A new one ----
 
-// The person says what should happen, and the agent draws it in a session of its own. Someone without a workflow has
-// this under the example, and otherwise New workflow opens it over the list.
+// The person says what should happen, and the agent draws it in a session of its own. This stands under the cards, or
+// under the example for someone without a workflow, and New workflow puts the cursor in it.
 const maker = el("form", "flow-make");
-const words = el("textarea"), into = el("button", "chip"), shut = el("button", "icon-btn"), go = el("button", "act");
+const words = el("textarea"), into = el("button", "chip"), go = el("button", "act");
 const projects = el("div", "menu flow-projects"), choices = el("div");
 // The project they chose here, or undefined while it is the one they were in last.
 let chosen;
@@ -206,20 +259,18 @@ const target = () => (chosen === undefined || (chosen && !projectOf(chosen)) ? w
 	words.maxLength = 4000;
 	words.placeholder = "What should happen, and when?";
 	words.setAttribute("aria-label", words.placeholder);
-	into.type = shut.type = "button";
+	into.type = "button";
 	into.setAttribute("aria-haspopup", "menu");
 	projects.popover = "auto";
 	choices.setAttribute("role", "radiogroup");
 	choices.setAttribute("aria-label", "Project");
 	projects.append(el("p", "menu-label", "Where it works"), choices);
 	into.popoverTargetElement = projects;
-	shut.append(icon("x"));
-	shut.setAttribute("aria-label", "Close");
 	go.append(icon("arrow-up"));
 	go.setAttribute("aria-label", "Send");
 	go.disabled = true;
 	const row = el("div", "composer-row");
-	row.append(into, el("span", "grow"), shut, go);
+	row.append(into, el("span", "grow"), go);
 	maker.append(words, row, projects);
 	maker.hidden = true;
 }
@@ -248,23 +299,15 @@ function paintMaker() {
 	into.replaceChildren(icon("folder"), el("span", "cut", name), icon("chevron-down", "icon-sm"));
 	into.setAttribute("aria-label", `Project: ${name}`);
 	into.hidden = !state.projects.some((project) => !project.archived);
-	shut.hidden = state.workflows?.length === 0;
-}
-function shutMaker() {
-	if (state.workflows?.length === 0) return;
-	maker.hidden = true;
-	$("new-workflow").focus();
 }
 $("new-workflow").addEventListener("click", () => {
-	maker.hidden = false;
-	paintMaker();
-	words.focus();
+	words.focus({ preventScroll: true });
+	$("workflow-maker").scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 });
-shut.addEventListener("click", shutMaker);
 words.addEventListener("input", () => { go.disabled = !words.value.trim(); });
 words.addEventListener("keydown", (event) => {
 	if (event.isComposing) return;
-	if (event.key === "Escape") shutMaker();
+	if (event.key === "Escape") words.blur();
 	if (event.key !== "Enter" || event.shiftKey) return;
 	event.preventDefault();
 	maker.requestSubmit();
@@ -275,7 +318,6 @@ maker.addEventListener("submit", (event) => {
 	if (!text || !workflowHooks.begin(target(), `Make a workflow: ${text}`)) return;
 	words.value = "";
 	go.disabled = true;
-	maker.hidden = state.workflows?.length !== 0;
 	chosen = undefined;
 });
 

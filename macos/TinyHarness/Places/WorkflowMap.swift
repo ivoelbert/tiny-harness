@@ -108,7 +108,7 @@ private struct StepText: View {
 
 	var body: some View {
 		HStack(alignment: .top, spacing: 11) {
-			WhoMark(who: who, onInk: onInk)
+			WhoMark(who: who, ground: onInk ? .onInk : .quiet)
 			VStack(alignment: .leading, spacing: 1) {
 				HStack(spacing: 6) {
 					Text(label).font(.ui(11.5)).opacity(onInk ? 0.65 : 1).foregroundStyle(onInk ? Th.bg : Th.ink3)

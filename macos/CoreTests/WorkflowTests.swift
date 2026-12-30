@@ -6,7 +6,7 @@ import XCTest
 final class WorkflowTests: XCTestCase {
 	func testARunLightsOnlyTheWayItWent() async throws {
 		let app = await TestApp.make()
-		let sort = try XCTUnwrap(app.workflows.ready.first { $0.name == "Sort new issues" })
+		let sort = try XCTUnwrap(app.workflows.all?.first { $0.name == "Sort new issues" })
 		let steps = try XCTUnwrap(sort.settings?.steps), run = try XCTUnwrap(sort.runs?.first)
 		let light = FlowLight(steps, run)
 		XCTAssertEqual(["s1", "s2", "s3", "s5"].map(light.state), [.done, .done, .off, .done])
@@ -15,14 +15,14 @@ final class WorkflowTests: XCTestCase {
 		XCTAssertFalse(FlowLight(steps, nil).isLit)
 
 		// The last run of this one failed at a step that repeats, and its first is still to come after it.
-		let update = try XCTUnwrap(app.workflows.ready.first { $0.name == "Update dependencies" })
+		let update = try XCTUnwrap(app.workflows.all?.first { $0.name == "Update dependencies" })
 		let failed = FlowLight(try XCTUnwrap(update.settings?.steps), update.runs?.first)
 		XCTAssertEqual(["s1", "s2", "s4", "s7"].map(failed.state), [.done, .done, .failed, .ahead])
 	}
 
 	func testWhatWaitsIsCountedUntilThePersonAnswers() async throws {
 		let app = await TestApp.make(["flows"])
-		XCTAssertEqual(app.workflows.needs.map(\.title).sorted(), ["Should this go out?", "Start “Answer bug reports”?", "Update dependencies stopped halfway"])
+		XCTAssertEqual(app.workflows.needs.map(\.title).sorted(), ["Should this go out?", "Start it?", "Stopped halfway"])
 		// Only what has a time is on the calendar, and no workflow waits there.
 		XCTAssertEqual(app.schedules.all.filter(\.isWorkflow).map(\.name), ["Update dependencies", "Changelog"])
 		XCTAssertFalse(app.schedules.waiting.contains(where: \.isWorkflow))
@@ -84,7 +84,6 @@ final class WorkflowTests: XCTestCase {
 		XCTAssertEqual(app.current.items.first?.text, "Make a workflow: every Friday, write the release notes")
 		XCTAssertEqual(app.current.projectId, "p-harness")
 		XCTAssertEqual(workflows.idea, "")
-		XCTAssertFalse(workflows.describing)
 		app.fresh("p-harness", carry: false)
 		XCTAssertEqual(app.current.draft, "Half a thought")
 	}
@@ -103,7 +102,7 @@ final class WorkflowTests: XCTestCase {
 		let app = await TestApp.make()
 		app.fresh("p-harness", carry: false)
 		app.current.draft = "Half a thought"
-		let id = try XCTUnwrap(app.workflows.ready.first?.id)
+		let id = try XCTUnwrap(app.workflows.all?.first?.id)
 		app.showWorkflow(id)
 		let sent = await app.workflows.ask(id, "ask me first")
 		XCTAssertTrue(sent)

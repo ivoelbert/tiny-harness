@@ -1476,26 +1476,87 @@ select {
 
 /* The tab. */
 #workflows, #workflow { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; }
-.flows { max-width: 900px; margin: 0 auto; padding: 28px 28px 64px; }
-#workflow-list > .group-label { margin: 30px 0 6px; font-size: 12px; }
-#workflow-list > .group-label:first-child { margin-top: 0; }
-.need { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; padding: 12px 12px 12px 16px; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line); background: var(--surface); }
-.need > div { display: grid; flex: 1; min-width: 0; gap: 1px; }
-.need strong { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
-.need small { font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; }
-.need .btn { flex: none; }
-:is(.need, .late, .run-line) .dot { flex: none; margin: 0 1.5px; }
-:is(.need, .late, .run-line) .morph { margin: 0 1px; }
-.flows .sched-open { gap: 13px; min-height: 56px; }
-.late-day { margin: 10px 0 2px; padding-left: 8px; font-size: 13px; font-weight: 600; }
-.group-label + .late-day { margin-top: 0; }
-.late { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 5px 8px; border-radius: var(--r-control); font-size: 13.5px; text-align: left; }
-.late:hover { background: var(--fill); }
-.late .cal-time { width: 38px; font-size: 12px; }
-.late-text { display: flex; align-items: baseline; gap: 10px; flex: 1; min-width: 0; }
-.late-text > span { flex: 0 1 auto; font-weight: 500; }
-.late-text small { flex: 1 1 0; font-size: 13px; color: var(--ink-2); }
-.late-flow { flex: none; max-width: 180px; font-size: 12px; color: var(--ink-3); }
+.flows { max-width: 1200px; margin: 0 auto; padding: 28px 28px 64px; }
+#workflows.none .flows { max-width: 900px; }
+#workflow-list:not(:has(.story)) { display: grid; gap: 14px; }
+/* A card has the shape of the workflow's page: what it does on the left, and what came of it on the right. */
+.wf { display: grid; grid-template: "head head" auto "way came" 1fr / minmax(0, 1fr) 352px; column-gap: 20px; border-radius: 16px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
+.wf-head { grid-area: head; display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 52px; padding: 8px 13px 0 20px; }
+.wf-name { flex: none; max-width: 70%; overflow: hidden; border-radius: 4px; font-size: 15px; font-weight: 600; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.wf-where { flex: 1; min-width: 0; font-size: 12.5px; color: var(--ink-3); }
+.wf-way { grid-area: way; min-width: 0; padding: 10px 0 22px 20px; cursor: pointer; }
+.wf-came { grid-area: came; display: grid; align-content: start; min-width: 0; padding: 2px 10px 12px 0; }
+.wf-more { justify-self: start; margin-top: 2px; color: var(--ink-3); }
+.wf-none { margin: 0; padding: 12px 10px; font-size: 13px; color: var(--ink-3); }
+.came { border-radius: 10px; transition: background-color 0.12s; }
+.came:hover { background: var(--fill); }
+.came-hit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; width: 100%; padding: 7px 10px; border-radius: 10px; text-align: left; }
+.came-hit:focus-visible { outline-offset: -2px; }
+.came-top { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; line-height: 18px; }
+.came-top b { flex: 1; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
+.came-top time { flex: none; font-size: 12px; color: var(--ink-3); }
+.came small { font-size: 12.5px; line-height: 17px; color: var(--ink-2); overflow-wrap: anywhere; }
+.came :is(.dot, .morph) { flex: none; margin: 0 1px; }
+.asks { margin-bottom: 6px; padding-bottom: 10px; background: var(--fill); }
+.asks .came-hit { padding-top: 10px; }
+.asks .came-top { align-items: flex-start; }
+.asks .came-top > :first-child { margin-top: 4px; }
+.asks b { font-weight: 600; }
+.asks small { padding-left: 20px; }
+.asks .btn { margin: 4px 0 0 30px; }
+.run-line .dot { flex: none; margin: 0 1.5px; }
+.run-line .morph { margin: 0 1px; }
+
+/* The track (track.js): a stop for each step, and the ways one can go between two of them. */
+.track { --wire: color-mix(in srgb, var(--ink) 20%, var(--surface)); --stop: 0px; display: grid; align-items: start; }
+.stop { min-width: 0; transition: opacity 0.2s; }
+.rail { display: flex; align-items: center; height: 28px; }
+.line { position: relative; display: block; flex: 1; min-width: 10px; height: 2px; background: var(--wire); }
+.line::after { content: ""; position: absolute; inset: 0; background: var(--ink); transform: scaleX(0); transform-origin: left; transition: transform 0.28s var(--ease); }
+.line.on::after { transform: none; }
+.track > .stop:last-child .line { visibility: hidden; }
+.stop p { margin: 9px 0 0; padding-right: 18px; font-size: 13px; line-height: 18px; text-wrap: pretty; overflow-wrap: anywhere; }
+.stop small { display: block; font-size: 12.5px; color: var(--ink-2); }
+.track .who { font-size: 12px; font-weight: 600; transition: box-shadow 0.2s; }
+.start .who:not(.who-you) { background: var(--ink); color: var(--bg); }
+.ways { display: flex; align-items: flex-start; }
+.ways > div { display: grid; min-width: 0; margin-top: -1px; }
+.way-row { display: flex; align-items: center; height: 30px; transition: opacity 0.2s; }
+.fan { display: block; flex: none; overflow: visible; fill: none; stroke: var(--wire); stroke-width: 2; }
+.fan path { vector-effect: non-scaling-stroke; transition: stroke 0.25s, opacity 0.2s; }
+.pill { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 170px; height: 24px; padding: 0 10px; border-radius: 12px; background: var(--fill); font-size: 12px; font-weight: 500; white-space: nowrap; transition: background-color 0.2s, color 0.2s, box-shadow 0.2s; }
+.pill .icon { width: 12px; height: 12px; flex: none; }
+.pill .who { width: 13px; height: 13px; border-radius: 0; background: none; }
+.pill .tri { width: 11px; height: 9.5px; }
+.pill .circle { width: 10px; height: 10px; }
+.track-when { display: none; margin: 9px 0 0; font-size: 13px; line-height: 18px; color: var(--ink-2); }
+/* Too narrow for words at every stop: the shape stays, and one line says when it starts. */
+.tight .track { --stop: 34px; }
+.tight .line { min-width: 6px; }
+.tight .fan { width: 20px; }
+.tight .pill { height: 22px; padding: 0 8px; font-size: 11.5px; }
+.tight .stop p { display: none; }
+.tight .track-when { display: block; }
+.dots .track { --stop: 30px; }
+.dots .line { min-width: 2px; }
+.dots .fan { width: 14px; }
+.dots .pill { width: 10px; background: var(--wire); height: 10px; padding: 0; }
+.dots .pill > * { display: none; }
+/* The way a run went. */
+.lit > .stop.ahead { opacity: 0.6; }
+.lit :is(.stop, .way-row, path).off { opacity: 0.4; }
+.lit path.on { stroke: var(--ink); }
+.lit .way-row.on .pill { background: var(--ink); color: var(--bg); }
+.lit > .stop:is(.now, .waiting, .failed) .who { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ring, var(--ink)); }
+.lit > .stop.waiting .who { --ring: var(--blue-mark); }
+.lit > .stop.waiting .who-you { border-radius: 50%; }
+.lit > .stop.failed .who { --ring: var(--red); }
+.lit .way-row:is(.now, .waiting, .failed) .pill { background: var(--fill); color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ring, var(--ink)); }
+.lit .way-row.waiting { --ring: var(--blue-mark); }
+.lit .way-row.failed { --ring: var(--red); }
+/* One that is off keeps its shape and loses its color. */
+.asleep .wf-name { color: var(--ink-2); }
+.asleep .track { opacity: 0.45; filter: grayscale(1); }
 
 /* Someone without a workflow sees one that plays (story.js). The light goes along the track, and the ways it can go
    are the buttons. */
@@ -1556,7 +1617,7 @@ select {
 #workflows .flow-make textarea { display: block; width: 100%; min-height: calc(2 * var(--message-line)); max-height: 40vh; margin: 0 0 8px; padding: 0 9px 0 0; border: 0; border-radius: 0; background: none; box-shadow: none; outline: none; resize: none; font-size: var(--read); line-height: var(--message-line); caret-color: var(--blue-mark); field-sizing: content; }
 .flow-make .chip { min-width: 0; max-width: 260px; }
 .flow-projects > div { max-height: min(320px, 50vh); overflow-y: auto; }
-#workflow-maker .flow-make { margin-bottom: 30px; animation: rise 0.25s var(--ease-out); }
+#workflow-maker { margin-top: 14px; scroll-margin-bottom: 40px; }
 .story .flow-make { margin-top: 16px; }
 
 /* One workflow: its map, the runs beside it, and a line to change it with. */
@@ -1617,6 +1678,11 @@ select {
 .proposal:has(.map) { grid-template-columns: minmax(0, 1fr); }
 .proposal .map { margin-top: 14px; }
 
+@media (max-width: 1100px) {
+	.wf { grid-template: "head" auto "way" auto "came" auto / minmax(0, 1fr); }
+	.wf-way { padding: 10px 20px 14px; }
+	.wf-came { padding: 0 10px 12px; }
+}
 @media (max-width: 1000px) {
 	#workflow-page { grid-template: "head" auto "map" auto "runs" auto / minmax(0, 1fr); }
 	.flow-runs { margin-top: 28px; }
@@ -1627,12 +1693,10 @@ select {
 	.flow-head > div:first-child { flex-basis: 100%; }
 	.flow-head h2 { font-size: 28px; }
 	.flow-on { flex: 1; }
-	.late { min-height: 50px; }
-	.late-text { display: grid; gap: 0; }
-	.late-flow { display: none; }
-	.need { flex-wrap: wrap; }
-	.need > div { flex-basis: 70%; }
-	.need .btn { margin-left: 23px; }
+	.wf-head { padding: 6px 4px 0 16px; }
+	.wf-way { padding-inline: 16px; }
+	.wf-came { padding-inline: 6px; }
+	.came-hit { padding-block: 10px; }
 	.story-head { margin: 4px 0 20px; }
 	.story-head h2 { font-size: 34px; }
 	.story-facts { grid-template-columns: minmax(0, 1fr); gap: 20px; }

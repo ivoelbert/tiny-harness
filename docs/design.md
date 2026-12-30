@@ -105,9 +105,13 @@ A workflow is drawn as a map, for someone who wasn't there when it was written. 
 - **A run lights its way**: ink where it passed, faded where it didn't, with an edge in blue where it waits for the person and in red where it failed. A run from before the steps changed is not drawn on the new ones.
 - **A run itself is one line**, whatever its map looks like: a head for each step and what came of it below. Between steps there is no time, count or Fork.
 - **What arrived is beside the runs** of a workflow that waits for a service, in the same column: each event with the run it started or why it started none. A click lights the run, or opens what the event said. It shows first until there is a run, because that is when someone wonders whether the service gets through.
-- **Needs you comes first** in the list: a question, a proposal, a workflow that can't hear what it waits for, or a last run that failed and nobody opened yet. The sidebar counts the same.
+- **A workflow is one card in the list** (`WorkflowCard`), in the shape of its page: what it does on the left, and what came of its last three runs on the right. Its name is there once. On a narrow page the runs stand below.
+- **What it does is a track** (`track.js`, `WorkflowTrack`), the map in one row: a stop for each step at the top level, with the ways one can go fanned out between two stops. What is inside a way is only on the map. A long one counts the steps in its middle. Where words don't fit at every stop, the shape stays and one line says when it starts.
+- **Pointing at a run lights its way** on the track. Without the pointer, a run that is under way, waits or needs a look lights it. One that is off keeps its shape and loses its color.
+- **A run says what came of it**, never only that it is done. One without a result shows its name and the time.
+- **What needs the person is on its card**, with its button: a question, a proposal, a workflow that can't hear what it waits for, or a last run that failed and nobody opened yet. Those cards are first when someone comes to the page, and no card moves while they look. The sidebar counts the same.
 - **Someone without a workflow sees one that plays** (`story.js`, `WorkflowStory`), and no list of suggestions. It starts by itself, the agent's shape changes while it works, and then it waits: the ways on its track are the buttons, so the person finds out what a workflow is by answering one. It says it is only an example. It plays once and rests, and with motion reduced it goes from stop to stop without moving.
-- **A new one starts with one question**, "What should happen, and when?", in a box on the page itself, beside the project it works in. It stands under the example, and over the list when New workflow asks for it. Sending it opens the session where the agent draws the map, and an unsent draft in that project stays as it was.
+- **A new one starts with one question**, "What should happen, and when?", in a box on the page itself, beside the project it works in. It stands under the example or under the cards, always, and New workflow puts the cursor in it. Sending it opens the session where the agent draws the map, and an unsent draft in that project stays as it was.
 - **Start workflow is the card's red action**, like Start schedule. New and different steps carry a small label when a change is proposed.
 
 ## Artifacts
@@ -202,7 +206,7 @@ The details. Text that turns into a field keeps its exact place. Focus rings are
   - `transcript.js` draws a session's events, with `markdown.js` for replies, `message.js` for what people sent, and `code.js` for the colors in code.
   - `mentions.js` decides who a message goes to, and `macos/Core/Mentions.swift` is its twin. Change them together.
   - `schedules.js` draws the calendar, a schedule and its runs, and the card of a proposed schedule.
-  - `workflows.js` draws the list of workflows and one workflow’s page, `story.js` the example someone without one sees, `map.js` the map, and `runs.js` the steps and questions in a run's conversation.
+  - `workflows.js` draws the list of workflows and one workflow’s page, `story.js` the example someone without one sees, `map.js` the map, `track.js` the row of it on a card, and `runs.js` the steps and questions in a run's conversation.
   - `connections.js` holds MCP servers, and those a project uses.
   - `emblem.js` draws a project's emblem, and `macos/Core/Emblem.swift` is its twin.
   - `icon.js` makes and draws the icon someone uploads, and `macos/Core/ProjectIcon.swift` is its twin.

@@ -1,30 +1,35 @@
-// Workflows in the window's main column: the tab with what needs the person, the workflows they have, and what those
-// did lately, and one workflow's page with its map and runs. The agent writes the steps, so nothing here edits them:
+// Workflows in the window's main column: the tab with a card for each workflow, which says what it does and what came of
+// its last runs, and one workflow's page with its map and runs. The agent writes the steps, so nothing here edits them:
 // a change is something the person tells the agent. Core/Workflows.swift holds the rules.
 import SwiftUI
 
 struct WorkflowsPlace: View {
 	@Environment(AppModel.self) private var app
+	// The runs stand beside the track where there is room for both.
+	@State private var beside = !Th.phone
 
 	var body: some View {
 		let workflows = app.workflows!
 		ScrollViewReader { page in ScrollView {
 			VStack(alignment: .leading, spacing: 0) {
 				if let all = workflows.all {
-					if all.isEmpty { WorkflowStory { WorkflowMaker(closes: false).id("maker") } } else {
-						if workflows.describing { WorkflowMaker(closes: true).id("maker").padding(.bottom, 30) }
-						lists(workflows)
+					if all.isEmpty { WorkflowStory { WorkflowMaker().id("maker") } } else {
+						VStack(spacing: 14) {
+							ForEach(workflows.cards) { WorkflowCard(workflow: $0, beside: beside) }
+							WorkflowMaker().id("maker")
+						}
+						.onGeometryChange(for: Bool.self) { $0.size.width >= 840 } action: { beside = $0 }
 					}
 				} else if let failed = workflows.failed {
 					Problem(text: failed).padding(.bottom, 12)
 					Button("Try again") { Task { await workflows.load() } }.buttonStyle(.paper(.plain))
 				}
 			}
-			.frame(maxWidth: 844, alignment: .leading)
+			.frame(maxWidth: workflows.all?.isEmpty == true ? 844 : 1144, alignment: .leading)
 			.padding(.horizontal, Th.gutter).padding(.top, Th.phone ? 12 : 20).padding(.bottom, 48)
 			.frame(maxWidth: .infinity)
-			// What opens the box also brings it into view.
-			.onChange(of: workflows.wanted) { withAnimation(Th.ease(0.25)) { page.scrollTo("maker", anchor: workflows.all?.isEmpty == true ? .bottom : .center) } }
+			// What asks for the box also brings it into view.
+			.onChange(of: workflows.wanted) { withAnimation(Th.ease(0.25)) { page.scrollTo("maker", anchor: .bottom) } }
 		} }
 		.onPaper()
 		.paperBar()
@@ -36,25 +41,10 @@ struct WorkflowsPlace: View {
 					.accessibilityIdentifier("new-workflow")
 			}
 		}
-		.task { await workflows.load() }
-	}
-
-	@ViewBuilder private func lists(_ workflows: Workflows) -> some View {
-		let needs = workflows.needs, ready = workflows.ready, lately = workflows.lately
-		if !needs.isEmpty {
-			SectionLabel(text: "Needs you").padding(.bottom, 8)
-			VStack(spacing: 8) { ForEach(needs) { NeedRow(need: $0) } }.padding(.bottom, 30)
-		}
-		if !ready.isEmpty {
-			SectionLabel(text: "Your workflows").padding(.bottom, 6)
-			PaperList(items: ready) { WorkflowRow(workflow: $0) }.padding(.bottom, 30)
-		}
-		if !lately.isEmpty {
-			SectionLabel(text: "Lately").padding(.bottom, 6)
-			ForEach(lately, id: \.day) { day, runs in
-				Text(Times.calendar.isDateInToday(day) ? "Today" : Times.day(day)).font(.ui(13, .semibold)).padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 2)
-				ForEach(runs) { LateRow(workflow: $0.workflow, run: $0.run) }
-			}
+		.task {
+			workflows.arrange()
+			await workflows.load()
+			workflows.arrange()
 		}
 	}
 }
@@ -62,8 +52,6 @@ struct WorkflowsPlace: View {
 // Where the person says what a new workflow should do. The agent draws it in a session of its own.
 private struct WorkflowMaker: View {
 	@Environment(AppModel.self) private var app
-	// Over the list it can be put away. Someone without a workflow always has it.
-	let closes: Bool
 	@FocusState private var writing: Bool
 	@State private var choosing = false
 
@@ -95,10 +83,6 @@ private struct WorkflowMaker: View {
 					}
 				}
 				Spacer(minLength: 0)
-				if closes {
-					Button { workflows.describing = false } label: { Icon(name: "x") }
-						.buttonStyle(.mark(size: Th.row)).help("Close (Esc)").accessibilityLabel("Close")
-				}
 				Button { Task { await workflows.make() } } label: { Icon(name: "arrow-up", size: 16, weight: 2.4) }
 					.buttonStyle(ActStyle(stop: false))
 					.disabled(empty || workflows.beginning)
@@ -115,11 +99,9 @@ private struct WorkflowMaker: View {
 		}
 		.animation(Th.ease(0.2), value: writing)
 		.onKeyPress(.escape) {
-			guard closes else { return .ignored }
-			workflows.describing = false
+			writing = false
 			return .handled
 		}
-		.onAppear { if closes { write() } }
 		.onChange(of: workflows.wanted) { write() }
 	}
 
@@ -190,60 +172,126 @@ private struct OutcomeMark: View {
 	}
 }
 
-private struct NeedRow: View {
+// A card has the shape of the workflow's page: what it does on the left, and what came of it on the right.
+private struct WorkflowCard: View {
 	@Environment(AppModel.self) private var app
-	let need: Workflows.Need
+	let workflow: Schedule
+	let beside: Bool
+	// The run under the pointer, whose way the track shows.
+	@State private var pointed: Int?
 
 	var body: some View {
-		HStack(spacing: 14) {
-			RunMark(state: need.failed ? "failed" : "waiting")
-			VStack(alignment: .leading, spacing: 1) {
-				Text(need.title).font(.ui(14, .semibold)).fixedSize(horizontal: false, vertical: true)
-				Text(need.detail).font(.ui(12.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
+		let shown = (workflow.settings ?? workflow.proposal?.settings)!, needs = app.workflows.needs(of: [workflow])
+		VStack(alignment: .leading, spacing: 0) {
+			head(shown)
+			if beside {
+				HStack(alignment: .top, spacing: 20) {
+					way(shown, needs).padding(.top, 10).padding(.bottom, 22).padding(.leading, 20)
+					came(needs).padding(.top, 2).padding(.bottom, 12).padding(.trailing, 10).frame(width: 362)
+				}
+			} else {
+				way(shown, needs).padding(.top, 10).padding(.bottom, 14).padding(.horizontal, Th.phone ? 16 : 20)
+				came(needs).padding(.horizontal, Th.phone ? 6 : 10).padding(.bottom, 12)
 			}
-			Spacer(minLength: 0)
-			Button(need.action) { if let run = need.run { app.openRun(run, of: need.workflow) } else { app.showWorkflow(need.workflow.id) } }
-				.buttonStyle(.paper(.plain)).fixedSize()
-				.accessibilityLabel("\(need.action): \(need.title)")
 		}
-		.padding(.leading, 16).padding(.trailing, 12).padding(.vertical, 12)
-		.card()
-		.accessibilityElement(children: .contain)
+		.frame(maxWidth: .infinity, alignment: .leading)
+		.card(corner: 16)
+	}
+
+	private func head(_ shown: ScheduleSettings) -> some View {
+		HStack(spacing: 4) {
+			Button { app.showWorkflow(workflow.id) } label: {
+				HStack(alignment: .firstTextBaseline, spacing: 10) {
+					Text(shown.name).font(.ui(15, .semibold)).foregroundStyle(workflow.settings?.on == false ? Th.ink2 : Th.ink).lineLimit(1).layoutPriority(1)
+					Text([app.projectName(shown.projectId), workflow.owner?.name ?? (shown.shared == true ? "Shared" : nil)].compactMap { $0 }.joined(separator: " · "))
+						.font(.ui(12.5)).foregroundStyle(Th.ink3).lineLimit(1)
+					Spacer(minLength: 0)
+				}
+				.frame(minHeight: 44)
+			}
+			.buttonStyle(.still)
+			.accessibilityIdentifier("workflow-\(workflow.id)")
+			if workflow.owner != nil { PersonMark(person: workflow.owner, size: 20).padding(.horizontal, 8) }
+			else if workflow.startsItself, let settings = workflow.settings { WorkflowSwitch(workflow: workflow, on: settings.on) }
+		}
+		.padding(.leading, Th.phone ? 16 : 20).padding(.trailing, Th.phone ? 8 : 12).padding(.top, 6)
+	}
+
+	private func way(_ shown: ScheduleSettings, _ needs: [Workflows.Need]) -> some View {
+		let runs = workflow.runs ?? [], resting = runs.first { $0.state == "running" } ?? needs.lazy.compactMap(\.run).first
+		let run = runs.first { $0.id == pointed } ?? resting, asleep = workflow.settings?.on == false
+		return Button { app.showWorkflow(workflow.id) } label: {
+			WorkflowTrack(steps: shown.steps ?? [], starts: shown.starts, run: run.flatMap { app.workflows.fits(workflow, $0) ? $0 : nil })
+				// One that is off keeps its shape and loses its color.
+				.grayscale(asleep ? 1 : 0).opacity(asleep ? 0.45 : 1)
+		}
+		.buttonStyle(.still)
+		.accessibilityLabel("Steps: " + ([shown.starts?.text] + (shown.steps ?? []).map(\.text)).compactMap { $0 }.joined(separator: ". "))
+	}
+
+	private func came(_ needs: [Workflows.Need]) -> some View {
+		// What waits comes first, also when newer runs came after it.
+		let rest = (workflow.runs ?? []).filter { run in run.state != "skipped" && !needs.contains { $0.run?.id == run.id } }, room = max(1, 3 - needs.count)
+		return VStack(alignment: .leading, spacing: 0) {
+			ForEach(needs) { need in CameRow(workflow: workflow, run: need.run, need: need).onHover { point(need.run, $0) } }
+			ForEach(rest.prefix(room)) { run in CameRow(workflow: workflow, run: run, need: nil).onHover { point(run, $0) } }
+			if rest.count > room {
+				Button("All runs") { app.showWorkflow(workflow.id) }.buttonStyle(.chip(tone: Th.ink3)).padding(.top, 2).padding(.leading, 2).accessibilityLabel("All runs of \(workflow.name)")
+			} else if needs.isEmpty, rest.isEmpty { Text("No runs yet").font(.ui(13)).foregroundStyle(Th.ink3).padding(.horizontal, 10).padding(.vertical, 12) }
+		}
+		.frame(maxWidth: .infinity, alignment: .leading)
+	}
+
+	private func point(_ run: Run?, _ over: Bool) {
+		if over { pointed = run?.id } else if pointed == run?.id { pointed = nil }
 	}
 }
 
-private struct WorkflowRow: View {
+// One run on a card, or something else of the workflow that waits for the person, with its button.
+private struct CameRow: View {
 	@Environment(AppModel.self) private var app
 	let workflow: Schedule
+	let run: Run?
+	let need: Workflows.Need?
 
 	var body: some View {
-		if let settings = workflow.settings {
-			HStack(spacing: 4) {
-				Button { app.showWorkflow(workflow.id) } label: {
-					HStack(spacing: 13) {
-						WhoMark(who: settings.starts?.who ?? "you")
-						VStack(alignment: .leading, spacing: 1) {
-							Text(settings.name).font(.ui(14, .medium)).lineLimit(1)
-							Text([settings.starts?.text, app.projectName(settings.projectId), workflow.owner?.name ?? (settings.shared == true ? "Shared" : nil)].compactMap { $0 }.joined(separator: " · "))
-								.font(.ui(11.5)).foregroundStyle(Th.ink3).lineLimit(1)
-						}
-						.layoutPriority(1)
-						Spacer(minLength: 0)
-						// A phone's row has room for the name, and what it did last is under Lately.
-						let last = settings.on ? workflow.runs?.first.map { app.workflows.outcome(workflow, $0) } : "Off"
-						if !Th.phone, let last { Text(last).font(.ui(11.5)).foregroundStyle(Th.ink3).lineLimit(1) }
+		// A run at a set time has no name of its own, so what came of it is its name. One that only finished says no more.
+		let said = run.flatMap { $0.state == "done" && $0.out == nil ? nil : app.workflows.outcome(workflow, $0) }
+		let title = need?.title ?? run?.title ?? said ?? "Done", detail = need == nil ? run?.title == nil ? nil : said : need?.detail
+		VStack(alignment: .leading, spacing: 4) {
+			Button(action: open) {
+				HStack(alignment: .firstTextBaseline, spacing: 8) {
+					if let need { RunMark(state: need.failed ? "failed" : "waiting").alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 } }
+					else if let run, let state = mark(run) { RunMark(state: state).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 } }
+					VStack(alignment: .leading, spacing: 2) {
+						Text(title).font(.ui(13, need == nil ? .medium : .semibold)).foregroundStyle(Th.ink)
+						if let detail { Text(detail).font(.ui(12.5)).foregroundStyle(Th.ink2) }
 					}
-					.padding(.horizontal, 4).padding(.vertical, 6).frame(minHeight: 56)
+					.lineLimit(need == nil ? 1 : nil).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+					Spacer(minLength: 0)
+					if need?.trouble == nil, let at = need?.at ?? run?.at {
+						Text(Times.calendar.isDateInToday(Times.date(at)) ? Times.clock(at) : Times.day(Times.date(at))).font(.ui(12)).monospacedDigit().foregroundStyle(Th.ink3).fixedSize()
+					}
 				}
-				.buttonStyle(.row)
-				.accessibilityIdentifier("workflow-\(workflow.id)")
-				if workflow.owner != nil {
-					PersonMark(person: workflow.owner, size: 20).padding(.horizontal, 8)
-				} else if workflow.startsItself {
-					WorkflowSwitch(workflow: workflow, on: settings.on)
-				}
+				.padding(.horizontal, 10).padding(.top, need == nil ? 7 : 10).padding(.bottom, 7).frame(minHeight: Th.phone ? 44 : nil)
+			}
+			.buttonStyle(.row(inset: need != nil, corner: 10))
+			if let need {
+				Button(need.action, action: open).buttonStyle(.paper(.plain)).padding(.leading, 30).padding(.bottom, 10)
+					.accessibilityLabel("\(need.action): \(workflow.name), \(title)")
 			}
 		}
+		.background(need == nil ? .clear : Th.fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+		.padding(.bottom, need == nil ? 0 : 6)
+	}
+
+	private func open() {
+		if let run { app.openRun(run, of: workflow) } else { app.showWorkflow(workflow.id) }
+	}
+
+	private func mark(_ run: Run) -> String? {
+		if run.waits != nil { return app.workflows.asks(workflow, run) ? "waiting" : nil }
+		return ["running", "failed", "stopped"].contains(run.state) ? run.state : nil
 	}
 }
 
@@ -261,31 +309,6 @@ private struct WorkflowSwitch: View {
 		.toggleStyle(.paper)
 		.accessibilityLabel("Let \(workflow.name) start by itself")
 		.help(on ? "Starts by itself" : "Doesn’t start by itself")
-	}
-}
-
-private struct LateRow: View {
-	@Environment(AppModel.self) private var app
-	let workflow: Schedule
-	let run: Run
-
-	var body: some View {
-		Button { app.openRun(run, of: workflow) } label: {
-			HStack(spacing: 12) {
-				Text(Times.clock(run.at)).font(.ui(12)).monospacedDigit().foregroundStyle(Th.ink3).frame(width: 38, alignment: .leading)
-				OutcomeMark(workflow: workflow, run: run)
-				// A phone's row says under the outcome what the run was for.
-				let layout = Th.phone ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
-				layout {
-					Text(app.workflows.outcome(workflow, run)).font(.ui(13.5, .medium)).lineLimit(1).layoutPriority(1)
-					if let title = run.title ?? (Th.phone ? workflow.name : nil) { Text(title).font(.ui(13)).foregroundStyle(Th.ink2).lineLimit(1) }
-				}
-				Spacer(minLength: 0)
-				if !Th.phone { Text(workflow.name).font(.ui(12)).foregroundStyle(Th.ink3).lineLimit(1).frame(maxWidth: 180, alignment: .trailing) }
-			}
-			.padding(.horizontal, 8).padding(.vertical, 5).frame(minHeight: Th.phone ? 50 : 40)
-		}
-		.buttonStyle(.row(corner: Th.control))
 	}
 }
 
