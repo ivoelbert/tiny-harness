@@ -105,11 +105,6 @@ final class Workflows {
 
 	// The system's picture of a way with a start and an end, for the sidebar and the marks of its runs.
 	nonisolated static let symbol = "point.topleft.down.to.point.bottomright.curvepath"
-	static let examples = [
-		"When someone opens an issue, work out what it is. Fix it if it’s a bug, keep it if it’s an idea, and close it if we already have it.",
-		"Every Tuesday at 16:00, write a short changelog of the week, ask me if it’s good, then post it in Slack.",
-		"When a release fails on main, find out why and open a pull request with the fix.",
-	]
 
 	// Nil until they were read once.
 	private(set) var all: [Schedule]?
