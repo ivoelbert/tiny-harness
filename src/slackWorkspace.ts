@@ -298,7 +298,7 @@ export class Slack extends DurableObject<Env> {
 	}
 
 	// An in-app report must still belong to this account, project and exact thread.
-	async report(user: string, thread: string, session: string, text: string) {
+	async report(user: string, thread: string, session: string, text: string, answering = false) {
 		const current = this.installation();
 		const account = this.account(user);
 		const pin = this.pin(thread);
@@ -309,6 +309,8 @@ export class Slack extends DurableObject<Env> {
 		const token = await this.token(current);
 		if (account.version !== this.account(user)?.version || this.pin(thread)?.session !== session) return false;
 		await slack(token, "chat.postMessage", { channel, thread_ts: root, markdown_text: escape(text), unfurl_links: false, unfurl_media: false });
+		// Slack takes the status away with each message, but the answer is still to come.
+		if (answering) await slack(token, "assistant.threads.setStatus", { channel_id: channel, thread_ts: root, status: WORKING }, 2000).catch(() => null);
 		return true;
 	}
 

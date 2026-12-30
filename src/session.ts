@@ -18,7 +18,7 @@ import { INSTALL_TINY } from "./tiny";
 import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR, within } from "./process";
 import { builderKey, builderName, MACHINES, type Project, type Setup } from "./projects";
 import { namedIn, peopleIn } from "../public/mentions.js";
-import { chatPrompt, crowdPrompt, MAC_PROMPT, MAC_REQUEST_PROMPT, memberPrompt, mentionPrompt, previewPrompt, readerPrompt, slackPrompt } from "./prompt";
+import { chatPrompt, crowdPrompt, MAC_PROMPT, MAC_REQUEST_PROMPT, memberPrompt, mentionPrompt, previewPrompt, readerPrompt, SLACK_ASIDE, slackPrompt } from "./prompt";
 import { planFor, type Preferences, type Provider } from "./providers";
 import { accessOf, canWork, sameText } from "./signin";
 import { savedDisk, type SavedDisk } from "./snapshots";
@@ -336,8 +336,6 @@ export class Session extends DurableObject<Env> {
 	private join(message: Message): Delivery {
 		const turn = this.turn!;
 		if (turn.stopping) return { accepted: false, reason: "Stopping. Send again when the turn ends." };
-		// Slack shows this turn's answer to the whole thread.
-		if (!message.agent && !turn.waiting && this.kv.get<{ turn: number }>("slack")?.turn === turn.n) return { accepted: false, reason: "Tiny is answering in Slack. Send this when it has finished." };
 		if (this.unread() >= 32) return { accepted: false, reason: "The agent hasn’t read your last messages yet. Try again in a moment." };
 		const id = crypto.randomUUID();
 		message = { ...message, followupId: message.followupId ?? id };
@@ -381,13 +379,20 @@ export class Session extends DurableObject<Env> {
 		if (this.turn !== turn || turn.stopping || turn.runnerDone || !this.container.running) return;
 		const images = message.images?.map(image => image.data);
 		if (turn.runnerKey) {
-			let chats = "";
+			let before = "";
 			if (!message.agent) {
-				chats = this.chatsSince(Math.max(this.kv.get<number>("told") ?? 0, ...Object.values(turn.told ?? {})), message.followupId);
-				turn.told = { ...turn.told, [id]: this.lastSeq() };
+				const slack = this.kv.get<{ turn: number }>("slack");
+				// Each message can ask for one update in the Slack thread.
+				if (slack) turn.canReport = true;
+				// Slack sees this turn's answer, so what people wrote to each other waits for a private turn.
+				if (slack?.turn === turn.n) before = SLACK_ASIDE;
+				else {
+					before = this.chatsSince(Math.max(this.kv.get<number>("told") ?? 0, ...Object.values(turn.told ?? {})), message.followupId);
+					turn.told = { ...turn.told, [id]: this.lastSeq() };
+				}
 				this.kv.put("turn", turn);
 			}
-			const input = this.runnerInput(chats + this.addressed(message) + (message.context ? `${message.context}\n` : "") + message.text, images, id);
+			const input = this.runnerInput(before + this.addressed(message) + (message.context ? `${message.context}\n` : "") + message.text, images, id);
 			await this.runner().steer(turn.runnerKey, id, input.text, input.images ?? []);
 		}
 	}
@@ -1374,10 +1379,17 @@ export class Session extends DurableObject<Env> {
 	}
 
 	// A follow-up may already be running by the time the parent asks for an answer.
-	reply(number?: number): ThreadReply & { turn: number } {
+	reply(number?: number, slack = false): ThreadReply & { turn: number } {
 		const { turn, start, end } = this.span(number);
 		const rows = this.sql.exec<{ json: string }>(`SELECT json FROM events WHERE seq > ? AND seq <= ? AND json_extract(json, '$.type') IN ('result','harness.turn_end') ORDER BY seq DESC`, start, end);
-		const answer = replyOf(rows.toArray().map((row) => JSON.parse(row.json)), { running: turn === this.turn?.n, started: start !== null });
+		let events = rows.toArray().map((row) => JSON.parse(row.json));
+		// Claude answers a message that arrives just after its answer in the same turn. What a person wrote in the app
+		// is private, so Slack gets only the first answer then.
+		if (slack && this.sql.exec(`SELECT 1 FROM events WHERE seq > ? AND seq <= ? AND json LIKE '{"type":"harness.followup",%' AND json_extract(json, '$.agent') IS NULL LIMIT 1`, start, end).toArray().length) {
+			const first = events.findLast(event => event.type === "result" && typeof event.result === "string" && event.result.trim());
+			events = events.filter(event => event.type !== "result" || event === first);
+		}
+		const answer = replyOf(events, { running: turn === this.turn?.n, started: start !== null });
 		return { ...answer, turn };
 	}
 
@@ -1479,7 +1491,7 @@ export class Session extends DurableObject<Env> {
 	slackResult(event: string): (ReturnType<Session["reply"]> & { charts: PostedChart[] }) | undefined {
 		const slack = this.kv.get<SlackThread & { turn: number }>("slack");
 		if (slack?.event !== event) return;
-		const answer = this.reply(slack.turn);
+		const answer = this.reply(slack.turn, true);
 		return { ...answer, charts: answer.state === "done" && answer.reply ? this.charts(slack.turn, answer.reply) : [] };
 	}
 
@@ -1500,16 +1512,16 @@ export class Session extends DurableObject<Env> {
 		});
 	}
 
-	// The project shell can neither choose the destination nor publish an extra reply on a Slack turn.
+	// The project shell can neither choose the destination nor publish an update nobody asked for in the app.
 	async slackAction(user: string, report?: string) {
 		const turn = this.turn;
-		const link = this.kv.get<SlackThread>("slack");
+		const link = this.kv.get<SlackThread & { turn: number }>("slack");
 		if (!turn || turn.stopping || !link || this.owner() !== user) return false;
 		if (report === undefined) return this.env.REGISTRY.getByName(user).keep(turn.id);
 		if (!turn.canReport) return false;
 		turn.canReport = false;
 		this.kv.put("turn", turn);
-		return this.env.SLACK.getByName(link.team).report(user, link.thread, turn.id, report);
+		return this.env.SLACK.getByName(link.team).report(user, link.thread, turn.id, report, link.turn === turn.n);
 	}
 
 	// Only while answering Slack: in the app, people outside a private channel can direct the session.
