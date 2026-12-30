@@ -513,7 +513,11 @@ private struct StepsCard: View {
 		VStack(alignment: .leading, spacing: 0) {
 			Button { withAnimation(Th.ease(0.2)) { session.fold(item.id) } } label: {
 				HStack(spacing: 8) {
-					Text(activity.label).font(.ui(12.5)).lineLimit(1)
+					HStack(spacing: 0) {
+						Text(activity.label).lineLimit(1)
+						if let since = activity.since { Slow(since: since) }
+					}
+					.font(.ui(12.5)).monospacedDigit()
 					Icon(name: "chevron-right", size: 12).rotationEffect(.degrees(open ? 90 : 0))
 				}
 				.frame(maxWidth: .infinity, minHeight: Th.row, alignment: .leading)
@@ -532,6 +536,18 @@ private struct StepsCard: View {
 				.padding(.top, 2).padding(.bottom, 6)
 				.transition(.opacity)
 			}
+		}
+	}
+}
+
+// A command that runs longer than ten seconds says for how long.
+private struct Slow: View {
+	let since: Date
+
+	var body: some View {
+		TimelineView(.periodic(from: since, by: 1)) { context in
+			let took = context.date.timeIntervalSince(since)
+			if took >= 10 { Text(" · " + Words.duration(took * 1000)).fixedSize() }
 		}
 	}
 }

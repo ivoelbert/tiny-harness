@@ -50,7 +50,7 @@ const work = `
 export const SYSTEM_PROMPT = environment + pictures + workspace + work;
 
 const neonShell = "Your Bash tool is mcp_tiny_bash. It runs in the remote project, not in Antigravity's own directory. Each call starts in /workspace and has 110 seconds.";
-const codexShell = 'Use the tiny MCP server\'s bash tool for all project work. In functions.exec call text(await tools.mcp__tiny__bash({command: "pwd"})). Each command runs in the remote /workspace for up to 110 seconds. Codex\'s local directory is not the project.';
+const codexShell = 'Use the tiny MCP server\'s bash tool for all project work. In functions.exec call text(await tools.mcp__tiny__bash({command: "pwd", description: "Checking the current folder"})). Each command runs in the remote /workspace for up to 110 seconds. Codex\'s local directory is not the project.';
 
 export function slackPrompt(history?: string, thread = "", member?: string) {
 	const [channel, root] = thread.split(":");

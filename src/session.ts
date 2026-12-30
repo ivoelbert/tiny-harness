@@ -1630,7 +1630,7 @@ export class Session extends DurableObject<Env> {
 	}
 	// Run the shell outside the provider CLI so it only receives scrubbed results, even
 	// when it saves its own transcript. A turn key works only for its originating session.
-	async workspaceShell(user: string, key: string, command: string) {
+	async workspaceShell(user: string, key: string, command: string, description?: string) {
 		if (user !== this.owner() || !await canWork(this.env, user)) return;
 		const turn = this.turn;
 		if (!key || !this.container.running || !turn || turn.runnerKey !== key || turn.stopping || turn.waiting || turn.runnerDone) return;
@@ -1645,7 +1645,7 @@ export class Session extends DurableObject<Env> {
 		const id = crypto.randomUUID();
 		// Claude's stream already includes the tool call and result.
 		const claude = this.provider() === "claude";
-		if (!claude) this.append(shellCall(id, command));
+		if (!claude) this.append(shellCall(id, command, description));
 		const controller = new AbortController();
 		this.commands.add(controller);
 		let text: string, exitCode: number;

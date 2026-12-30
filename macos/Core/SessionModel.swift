@@ -49,6 +49,8 @@ struct Step: Identifiable, Equatable {
 	var meta = ""
 	var pictures: [Picture] = []
 	var started: Double?
+	// When it began by this device's clock, which may differ from the server's.
+	var since: Date?
 	var server = ""
 	var calls: [Call] = []
 	var threads: [ThreadLink] = []
@@ -65,6 +67,8 @@ struct Item: Identifiable, Equatable {
 	var previews: [Picture] = []
 	var followupId: String?
 	var steps: [Step] = []
+	// The agent is still on this run of steps and may add to it.
+	var working = false
 	// A successful turn ends before its disk necessarily finishes saving.
 	var turn: Int?
 	var savedUntil: Date?
@@ -96,13 +100,14 @@ struct Item: Identifiable, Equatable {
 	var fresh = false
 
 	// Count calls, not their rows: several calls to one server can share a row or straddle a command.
-	var activity: (label: String, running: Bool) {
+	// While the agent works on them, the line also names the last command. It keeps that name until the next command
+	// starts, so it doesn't flicker between two. `since` is when the command that runs began.
+	var activity: (label: String, running: Bool, since: Date?) {
 		let commands = steps.filter { $0.kind == .command }
 		let servers = steps.filter { $0.kind == .mcp }
 		let calls = servers.flatMap(\.calls)
-		if let active = commands.last(where: \.running) {
-			return (active.mono ? "Running a command" : active.title, true)
-		}
+		let active = commands.last(where: \.running)
+		let running = working || active != nil
 		var parts: [String] = []
 		if !commands.isEmpty { parts.append(Words.plural(commands.count, "command")) }
 		if let first = servers.first {
@@ -113,7 +118,8 @@ struct Item: Identifiable, Equatable {
 		}
 		let threads = Set(steps.flatMap(\.threads).map(\.thread))
 		if !threads.isEmpty { parts.append(Words.plural(threads.count, "thread")) }
-		return (parts.joined(separator: " · "), false)
+		if running, let named = active ?? commands.last, !named.mono { parts.append(named.title) }
+		return (parts.joined(separator: " · "), running, active?.since)
 	}
 }
 
@@ -203,6 +209,7 @@ final class SessionModel {
 	@ObservationIgnored weak var app: AppModel?
 	@ObservationIgnored var lastSeq = 0
 	@ObservationIgnored private var pending: [String: (item: Int, step: Int)] = [:]
+	@ObservationIgnored private var workingSteps: Int?
 	@ObservationIgnored private var nextID = 0
 	@ObservationIgnored private var task: Task<Void, Never>?
 	@ObservationIgnored private var heard = Date()
@@ -364,6 +371,7 @@ final class SessionModel {
 	}
 
 	func apply(_ event: [String: Any], at stored: Double? = nil, replay: Bool = false) {
+		defer { endSteps(event["type"] as? String == "harness.waiting") }
 		let at = Self.time(event) ?? stored
 		if ["stream_event", "assistant", "user"].contains(event["type"] as? String ?? "") {
 			finishing?.cancel()
@@ -655,6 +663,7 @@ final class SessionModel {
 	// then hears where the session stands, so its mark does not flicker while a session loads.
 	func setRunning(_ value: Bool, replay: Bool = false) {
 		running = value
+		endSteps()
 		if value { startedAt = startedAt ?? (sending ? Date() : nil) } else {
 			startedAt = nil
 			stopping = false
@@ -679,7 +688,7 @@ final class SessionModel {
 		case "tool_use":
 			let input = block["input"] as? [String: Any] ?? [:]
 			let command = input["command"] as? String
-			let description = input["description"] as? String
+			let description = (input["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
 			let name = block["name"] as? String ?? "tool"
 			let firstLine = String((command ?? name).split(separator: "\n", omittingEmptySubsequences: false).first ?? "")
 			let inputJSON = (try? JSONSerialization.data(withJSONObject: input)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
@@ -689,6 +698,7 @@ final class SessionModel {
 			step.command = command ?? "\(name) \(inputJSON)"
 			step.running = running
 			step.started = at
+			step.since = ready ? Date() : at.map { Date(timeIntervalSince1970: $0 / 1000) }
 			let item = stepsCard()
 			items[item].steps.append(step)
 			if let toolID = block["id"] as? String { pending[toolID] = (item, items[item].steps.count - 1) }
@@ -700,9 +710,20 @@ final class SessionModel {
 
 	// A run of commands shares one card. A reply or note between them starts a new card.
 	private func stepsCard() -> Int {
-		if items.last?.kind == .steps { return items.count - 1 }
-		items.append(make(.steps))
-		return items.count - 1
+		if items.last?.kind != .steps { items.append(make(.steps)) }
+		let index = items.count - 1
+		if running, !items[index].working {
+			items[index].working = true
+			workingSteps = items[index].id
+		}
+		return index
+	}
+
+	// Once the agent moves on from a run of steps, their line says only what they came to.
+	private func endSteps(_ waiting: Bool = false) {
+		guard let id = workingSteps, waiting || !running || !written.isEmpty || items.last?.id != id else { return }
+		workingSteps = nil
+		if let index = items.lastIndex(where: { $0.id == id }) { items[index].working = false }
 	}
 
 	private func toolResult(_ block: [String: Any], at: Double?) {

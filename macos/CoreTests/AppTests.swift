@@ -433,8 +433,8 @@ final class AppTests: XCTestCase {
 		let read: [String: Any] = ["type": "harness.mcp", "server": "slack", "tool": "slack_read_thread", "ok": false]
 		session.apply(read)
 		session.apply(read)
-		session.apply(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "check", "input": ["command": "git status"]]]]])
-		XCTAssertEqual(session.items.last?.activity.label, "Running a command")
+		session.apply(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "check", "input": ["command": "git status", "description": "Checking the changes"]]]]])
+		XCTAssertEqual(session.items.last?.activity.label, "1 command · 2 Slack reads · Checking the changes")
 		XCTAssertEqual(session.items.last?.activity.running, true)
 		let group = session.items.last?.steps.first
 		XCTAssertEqual(group?.meta, "2 calls")
@@ -442,9 +442,12 @@ final class AppTests: XCTestCase {
 		XCTAssertEqual(group?.calls.map(\.ok), [false, false])
 		session.apply(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "check", "is_error": true]]]])
 		session.apply(read)
-		XCTAssertEqual(session.items.last?.activity.label, "1 command · 3 Slack reads")
-		XCTAssertEqual(session.items.last?.activity.running, false)
-		XCTAssertEqual(session.items.last?.steps.first { $0.kind == .command }?.failed, true)
+		XCTAssertEqual(session.items.last?.activity.label, "1 command · 3 Slack reads · Checking the changes")
+		session.apply(["type": "harness.turn_end", "exitCode": 0])
+		let ended = session.items.last { $0.kind == .steps }
+		XCTAssertEqual(ended?.activity.label, "1 command · 3 Slack reads")
+		XCTAssertEqual(ended?.activity.running, false)
+		XCTAssertEqual(ended?.steps.first { $0.kind == .command }?.failed, true)
 	}
 
 	func testAMessageRunsATurnWhichLeavesItsStepsReplyAndEnd() async {
@@ -458,7 +461,7 @@ final class AppTests: XCTestCase {
 		let added = Array(session.items.dropFirst(3))
 		XCTAssertEqual(added.map(\.kind), [.user, .steps, .reply, .end])
 		XCTAssertEqual(added[0].text, "Count the files")
-		XCTAssertEqual(added[1].steps.map(\.title), ["List the workspace"])
+		XCTAssertEqual(added[1].steps.map(\.title), ["Listing the workspace"])
 		XCTAssertEqual(added[1].steps[0].output, "README.md\nsrc\ntest")
 		XCTAssertFalse(added[1].steps[0].running)
 		XCTAssertEqual(added[2].text, "This is the demo, so nothing ran. You wrote: Count the files")

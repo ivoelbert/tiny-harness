@@ -1061,7 +1061,7 @@ actor Demo: Transport {
 				if let index = sessions.firstIndex(where: { $0["id"] as? String == id }) { sessions[index]["title"] = String(title) }
 				emit(id, ["type": "harness.title", "title": String(title)])
 			}
-			emit(id, ["type": "assistant", "timestamp": stamp(), "message": ["content": [["type": "tool_use", "id": tool, "name": "Bash", "input": ["command": "ls -la", "description": "List the workspace"]]]]])
+			emit(id, ["type": "assistant", "timestamp": stamp(), "message": ["content": [["type": "tool_use", "id": tool, "name": "Bash", "input": ["command": "ls -la", "description": "Listing the workspace"]]]]])
 			let slow = text.contains("slow")
 			stopped = !(await pause(slow ? 120_000 : 350, required: slow))
 		}

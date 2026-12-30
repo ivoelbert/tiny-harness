@@ -550,6 +550,9 @@ input:read-only { color: var(--ink-2); }
 :is(.thinking, .activity) summary:hover, .activity summary.running { color: var(--ink); }
 :is(.thinking, .activity) summary .icon:last-child { width: 12px; height: 12px; transition: transform 0.2s var(--ease); }
 :is(.thinking, .activity)[open] summary .icon:last-child { transform: rotate(90deg); }
+/* A long name is cut before the time after it. */
+.activity-text { display: flex; min-width: 0; white-space: pre; }
+.activity-time { flex: none; }
 .thinking summary { height: 26px; }
 .thinking summary .icon:first-child { width: 15px; height: 15px; }
 /* The words begin under the word "Thought", past the brain, and nothing else sets them apart. */
