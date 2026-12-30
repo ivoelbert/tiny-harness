@@ -46,6 +46,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	private readonly kv: SyncKvStorage;
 	private readonly machine: Container;
 	private queue: Promise<unknown> = Promise.resolve();
+	private readonly since = Date.now();
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
@@ -110,11 +111,12 @@ abstract class PrivateRunner extends DurableObject<Env> {
 		const claude = this.provider === "claude";
 		const password = claude ? undefined : disk ? await unseal(this.env.MCP_KEY, "keyring", this.kv.get<string>("keyring")!) : crypto.randomUUID();
 		if (!disk && password) this.kv.put("keyring", await seal(this.env.MCP_KEY, "keyring", password));
-		// A sibling's checkpoint can contain turn files, but never live processes. Don't reuse their PIDs.
-		for (const run of this.active()) this.kv.delete(`run:${run.key}`);
 		await this.route();
 		this.machine.start({ ...(disk ? { containerSnapshot: { id: disk } } : { image: this.machine.images.agent }),
 			instance: "standard-1", enableInternet: true, entrypoint: ["tini", "--", "sleep", "infinity"] });
+		// A sibling's checkpoint can contain turn files, but never live processes. Don't reuse their PIDs. Forget them only
+		// now: start() throws if the machine was running after all, and then those turns are still at work.
+		for (const run of this.active()) this.kv.delete(`run:${run.key}`);
 		await this.keepAlive(true);
 		const init = claude ? `rm -rf -- "${TURNS_DIR}" && mkdir -p -m 700 /run/agent && rm -f /run/agent/signed-in` : UNLOCK;
 		if ((await this.run(init, [], password, 120_000)).exitCode) {
@@ -440,7 +442,11 @@ timeout -k 2 12 "$@" | jq -er 'select(.is_error != true) | .result | strings'`, 
 
 	status(key: string, stop: boolean) {
 		return this.exclusive(async () => {
-			if (!this.workspace(key)) return { running: false, size: 0, error: "The private runner stopped. Check the workspace before retrying." };
+			if (!this.workspace(key)) {
+				// The logs otherwise can't tell a machine that stopped from a turn this object doesn't know.
+				console.warn(JSON.stringify({ runner: "turn missing", provider: this.provider, session: this.kv.get<Run>(`run:${key}`)?.session, machine: this.machine.running, objectAgeMs: Date.now() - this.since }));
+				return { running: false, size: 0, missing: true, error: "The private runner stopped. Check the workspace before retrying." };
+			}
 			// Output can arrive between alarms. Do not extend the machine on an
 			// unsuccessful limit check, or block a stop on a billing read.
 			const reason = stop ? undefined : await checkRunning(this.env);
