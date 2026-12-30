@@ -1413,7 +1413,7 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 			"copy-link": true,
 			"open-app": canOpenApp,
 			archive: active,
-			delete: mine && (!!row.run || !!restoreTarget),
+			delete: mine && !!restoreTarget,
 		};
 		for (const [action, shown] of Object.entries(offered)) item(action).hidden = !shown;
 		const [marks, ending] = menu.querySelectorAll(".menu-sep");
