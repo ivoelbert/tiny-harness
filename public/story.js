@@ -4,21 +4,21 @@
 import { el, icon } from "./ui.js";
 
 const STOPS = [
-	{ id: "start", who: "Starts", text: "Every Friday" },
-	{ id: "agent", who: "Agent", text: "Writes the release notes" },
+	{ id: "start", who: "Starts", text: "Someone reports a bug" },
+	{ id: "agent", who: "Agent", text: "Fixes it and opens a PR" },
 	{ id: "you", who: "You", text: "Good to go?" },
-	{ id: "end", who: "GitHub", text: "Publishes them" },
+	{ id: "end", who: "GitHub", text: "Merges it" },
 ];
 const SAYS = {
-	start: "It’s Friday, so it starts by itself.",
+	start: "Someone reports a bug, so it starts by itself.",
 	agent: "The agent does its part.",
 	ask: "Now it waits for you. Pick one, it’s only an example.",
-	back: "Back it goes, to write them again.",
+	back: "Back it goes, for another try.",
 	on: "You said yes, so it goes on by itself.",
-	end: "Done. Next Friday it all happens again.",
+	end: "Done. The next bug starts it all again.",
 };
 const FACTS = [
-	["start", "Something starts it", "A day and time, something that happens on GitHub, or you."],
+	["start", "Something starts it", "Something that happens on GitHub, a day and time, or you."],
 	["agent", "The agent writes the steps", "Say what you want in your own words. You see the steps before anything runs."],
 	["you", "You make the calls", "It stops and asks when a decision is yours, and shows which way every run went."],
 ];
@@ -57,12 +57,12 @@ export function workflowStory(maker) {
 	const stops = STOPS.map(({ id, who, text }) => {
 		const stop = el("div", `story-stop ${id}`), mark = el("span", "story-mark"), words = el("span", "story-text");
 		mark.setAttribute("aria-hidden", "true");
-		if (id === "start" || id === "end") mark.append(icon(id === "start" ? "calendar" : "github"));
+		if (id === "start" || id === "end") mark.append(icon("github"));
 		words.append(el("small", "", who), el("b", "", text));
 		stop.append(mark, words);
 		return stop;
 	});
-	const yes = el("button", "story-way", "Publish"), no = el("button", "story-way", "Change it");
+	const yes = el("button", "story-way", "Merge"), no = el("button", "story-way", "Change it");
 	says.setAttribute("aria-live", "polite");
 	for (const button of [yes, no, again]) button.type = "button";
 	const foot = el("div", "story-foot");
@@ -150,7 +150,7 @@ export function workflowStory(maker) {
 	again.addEventListener("click", () => void play(false));
 
 	const head = el("header", "story-head");
-	head.append(el("h2", "", "work that runs itself"), el("p", "", "A workflow is a job your agent does the same way every time. This one publishes release notes."));
+	head.append(el("h2", "", "work that runs itself"), el("p", "", "A workflow is a job your agent does the same way every time. This one fixes bugs."));
 	const facts = el("div", "story-facts");
 	for (const [id, title, text] of FACTS) {
 		const fact = el("div", `story-fact ${id}`), mark = el("span", "story-mark");
