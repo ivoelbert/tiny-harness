@@ -100,11 +100,12 @@ Schedules are read on a calendar, and the calendar is black on white. It uses th
 
 A workflow is drawn as a map, for someone who wasn't there when it was written. The agent writes it and the person reads it, so there is nothing to configure.
 
-- **Every step says who and what**: a mark, a quiet word for who does it, and a few words that say what happens, such as "Posts it". The agent is the yellow triangle, the person is the blue circle, and a service has its own mark. How it is done opens on a click.
+- **Every step says who and what**: a mark, a quiet word for who does it, and a few words that say what happens, such as "Posts it". The agent is the yellow triangle, the person is the blue circle, and a service has its own mark. How it is done opens on a click, and so does what the first one listens to.
 - **It reads from top to bottom.** Ways it can go stand side by side and join again. Where a column would be too narrow they stand under each other, set in from a line. A way that ends or goes back says so. What repeats is in a frame.
 - **A run lights its way**: ink where it passed, faded where it didn't, with an edge in blue where it waits for the person and in red where it failed. A run from before the steps changed is not drawn on the new ones.
 - **A run itself is one line**, whatever its map looks like: a head for each step and what came of it below. Between steps there is no time, count or Fork.
-- **Needs you comes first** in the list: a question, a proposal, or a last run that failed and nobody opened yet. The sidebar counts the same.
+- **What arrived is beside the runs** of a workflow that waits for a service, in the same column: each event with the run it started or why it started none. A click lights the run, or opens what the event said. It shows first until there is a run, because that is when someone wonders whether the service gets through.
+- **Needs you comes first** in the list: a question, a proposal, a workflow that can't hear what it waits for, or a last run that failed and nobody opened yet. The sidebar counts the same.
 - **Someone without a workflow sees one that plays** (`story.js`, `WorkflowStory`), and no list of suggestions. It starts by itself, the agent's shape changes while it works, and then it waits: the ways on its track are the buttons, so the person finds out what a workflow is by answering one. It says it is only an example. It plays once and rests, and with motion reduced it goes from stop to stop without moving.
 - **A new one starts with one question**, "What should happen, and when?", in a box on the page itself, beside the project it works in. It stands under the example, and over the list when New workflow asks for it. Sending it opens the session where the agent draws the map, and an unsent draft in that project stays as it was.
 - **Start workflow is the card's red action**, like Start schedule. New and different steps carry a small label when a change is proposed.

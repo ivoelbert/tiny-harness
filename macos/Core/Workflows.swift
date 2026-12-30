@@ -4,8 +4,8 @@
 import Foundation
 import Observation
 
-// What starts a workflow, in words, and whose mark goes with it.
-struct Starts: Decodable, Equatable { let who: String; let text: String }
+// What starts a workflow, in words, and whose mark goes with it. `detail` says what it listens to in a service.
+struct Starts: Decodable, Equatable { let who: String; let text: String; var detail: String? }
 
 // One step (src/workflows.ts). `kind` is agent, run, ask, wait, together, or each. `who` is who does it: the agent, the
 // person, or the service its command reaches.
@@ -81,24 +81,28 @@ struct FlowLight: Equatable {
 
 @MainActor @Observable
 final class Workflows {
-	// What waits for the person: a workflow the agent proposed, a question a run asked, or a run that stopped halfway.
+	// What waits for the person: a workflow the agent proposed, one that can't hear what it waits for, a question a run
+	// asked, or a run that stopped halfway.
 	struct Need: Identifiable {
 		let workflow: Schedule
 		let run: Run?
 		let at: Double
-		var id: String { "\(workflow.id) \(run?.id ?? 0)" }
-		var failed: Bool { run?.state == "failed" }
+		var trouble: String?
+		var id: String { "\(workflow.id) \(run?.id ?? 0)\(trouble == nil ? "" : " trouble")" }
+		var failed: Bool { trouble != nil || run?.state == "failed" }
 
 		@MainActor var title: String {
 			let name = workflow.name
+			if trouble != nil { return "\(name) can’t hear what it waits for" }
 			if let run { return failed ? "\(name) stopped halfway" : run.waits ?? "" }
 			return workflow.proposal?.remove == true ? "Delete “\(name)”?" : workflow.settings != nil ? "Change “\(name)”?" : "Start “\(name)”?"
 		}
 		@MainActor var detail: String {
+			if let trouble { return trouble }
 			if let run { return failed ? run.reason ?? "A step failed" : "\(workflow.name) · asked \(Times.when(run.at))" }
 			return workflow.proposal?.remove == true ? "The agent asks to delete it" : workflow.settings != nil ? "The agent wrote new steps" : "The agent wrote the steps"
 		}
-		var action: String { run != nil ? failed ? "See why" : "Answer" : workflow.proposal?.remove == true ? "Look at it" : "Look at them" }
+		var action: String { trouble != nil ? "Look at it" : run != nil ? failed ? "See why" : "Answer" : workflow.proposal?.remove == true ? "Look at it" : "Look at them" }
 	}
 	// A run of any workflow, for the list of what they did lately.
 	struct Late: Identifiable { let workflow: Schedule; let run: Run; var id: Int { run.id } }
@@ -187,6 +191,7 @@ final class Workflows {
 		workflow.since = workflow.since ?? old.since
 		workflow.total = workflow.total ?? old.total
 		workflow.counts = workflow.counts ?? old.counts
+		workflow.arrived = workflow.arrived ?? old.arrived
 		all![index] = workflow
 	}
 
@@ -226,6 +231,7 @@ final class Workflows {
 		var needs: [Need] = []
 		for workflow in all ?? [] where workflow.owner == nil {
 			if let info = workflow.info, app.schedules.status(of: info) == .waiting { needs.append(Need(workflow: workflow, run: nil, at: workflow.proposal?.at ?? 0)) }
+			if let trouble = workflow.trouble, workflow.settings?.on == true { needs.append(Need(workflow: workflow, run: nil, at: Date().timeIntervalSince1970 * 1000, trouble: trouble)) }
 			for (index, run) in (workflow.runs ?? []).enumerated() {
 				if asks(workflow, run) { needs.append(Need(workflow: workflow, run: run, at: run.at)) }
 				else if index == 0, run.state == "failed" {
@@ -277,6 +283,21 @@ final class Workflows {
 			before[workflow.id, default: []] += page
 			if page.count < 30 { whole.insert(workflow.id) }
 		} catch is SignedOut {} catch { app.report(error) }
+	}
+
+	// What one arrival said, or nil for one that was refused.
+	func payload(_ item: Int, of id: String) async -> String? {
+		struct Said: Decodable { let payload: String }
+		return try? await app.api.get("/schedules/\(id)/arrived?item=\(item)", as: Said.self).payload
+	}
+
+	// Where the service sends events, or what it signs them with.
+	func webhook(of id: String, secret: Bool) async -> String? {
+		struct Webhook: Decodable { let url: String; let secret: String? }
+		do {
+			let webhook = try await app.api.get("/schedules/\(id)/webhook", as: Webhook.self)
+			return secret ? webhook.secret : webhook.url
+		} catch is SignedOut { return nil } catch { app.report(error); return nil }
 	}
 
 	// Starts a run now, and shows it on the map.

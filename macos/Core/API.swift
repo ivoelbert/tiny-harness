@@ -230,12 +230,16 @@ struct Repeat: Decodable, Equatable {
 	var monthDay: Int?
 	var date: String?
 	var at: String?
-	// What starts a workflow that keeps no time: something on GitHub, or only the person.
+	// What starts a workflow that keeps no time: something on GitHub or in a service, or only the person. The Worker
+	// keeps the rest of what it knows about a service's events, whatever the app sends back.
 	var event: String?
 	var repo: String?
 	var workflow: String?
 	var branch: String?
 	var label: String?
+	// Who sends the events of a "webhook", and the project secret it signs with when it isn't the workflow's own.
+	var from: String?
+	var secret: String?
 	var manual: Bool?
 
 	var json: [String: Any] {
@@ -288,7 +292,18 @@ struct Schedule: Decodable, Identifiable, Equatable {
 	var since: Double?
 	var total: Int?
 	var counts: [String: [Int]]?
+	// For one that waits for something in a service: what arrived lately, and why it can't hear of more.
+	var arrived: [Arrival]?
+	var trouble: String?
 	var isWorkflow: Bool { (settings ?? proposal?.settings)?.steps != nil }
+}
+// Something a service sent a workflow. `run` is the run it started, and `reason` says why it started none.
+struct Arrival: Decodable, Identifiable, Equatable {
+	let id: Int
+	let at: Double
+	var title: String?
+	var run: Int?
+	var reason: String?
 }
 // One run: "running", "done", "failed", "stopped", or "skipped", which is a run the harness did not start. `session`
 // is nil once the run's session is gone. A workflow's run also says what it was for, what came of it, the way it went,

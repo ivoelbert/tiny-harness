@@ -29,9 +29,9 @@ groups = {
     'secrets': 'List variable names and request changes on a secure card',
     'tools': 'Install the project\'s tools and offer one for every new session',
     'schedules': 'Inspect or run schedules and propose changes for approval',
-    'workflows': 'Inspect or run workflows of several steps and propose changes',
+    'workflows': 'Do several steps by themselves, at set times or when something happens',
     'connect': 'List or request AI providers, GitHub and MCP servers',
-    'mcp': 'Discover and call connected tools',
+    'mcp': 'Call connected tools and list the events they report',
     'slack': 'Read the Slack channel, keep the session or report back',
 }
 
@@ -257,7 +257,10 @@ schedule and its runs to the project's members, private otherwise). A proposal,
 they can share or pause a schedule.""",
     'workflows': """tiny workflows list                       Check timezone and model choices
 tiny workflows get ID                     Read its steps and latest runs
-tiny workflows run ID                     Start one now, on the last event if it waits for one
+tiny workflows run ID [EXAMPLE.json]      Start one now, on the last event if it waits for
+                                          one, or on an example of what a service sends
+tiny workflows arrived ID [NUMBER]        What a service sent it and why each did or didn't
+                                          start a run, or all that one of them said
 tiny workflows propose FILE.json          Ask the user to start a new one
 tiny workflows propose ID FILE.json       Ask to change it. Send only changed fields
 tiny workflows propose ID --delete        Ask to delete it and its runs
@@ -277,7 +280,8 @@ sees them as a map, so say in each what happens, as in 'Posts it', never how.
 
 start    days, hours, monthDay or date with at, as in tiny schedules; or event:
          workflow_failed (workflow and branch optional), issue_opened, issue_labeled
-         (with label), pull_request_opened, pull_request_merged; or {"manual": true}
+         (with label), pull_request_opened, pull_request_merged, all on GitHub; or
+         mcp or webhook, for any other service (below); or {"manual": true}
 agent    A turn with a prompt. All agent steps of a run share one conversation
 run      A command in /workspace, up to 30 minutes. Failing ends the run unless it
          has two paths: the first for success, the second for failure
@@ -296,7 +300,49 @@ $OUTPUT (what the last command printed), $ITEM, $ANSWER, $NOTE, $RESULT, and
 $EVENT_NUMBER, _TITLE, _URL, _AUTHOR, _BRANCH, _SHA, or _RUN for a workflow run.
 Try every command here before you propose it. Other fields are timezone, model,
 effort and shared, as in tiny schedules. Nothing runs until the user accepts the
-card. Only run one on explicit user request.""",
+card. Only run one on explicit user request.
+
+When something happens in a service
+1. tiny mcp events SERVER lists what a connected server can report. The harness
+   subscribes when the user accepts, renews it, and checks every delivery:
+   {"event": "mcp", "server": "linear", "name": "issue.created",
+    "arguments": {"team": "WEB"}, "when": "someone files an issue in Linear"}
+2. If it offers no such event, use a webhook. Nearly every service sends them. Look
+   up in its docs how it signs them and what they say:
+   {"event": "webhook", "from": "Stripe", "when": "a payment fails",
+    "check": {"signature": "stripe-signature", "time": "part:t",
+              "signed": "{time}.{body}", "prefix": "v1="},
+    "id": "id", "where": {"type": "payment_intent.payment_failed"},
+    "title": "data.object.description"}
+Never poll with a schedule for what a service can report.
+
+when     What happens, as the user reads it after the word When
+where    Starts a run only if each place has that value, or one from a list. A place
+         is a path in the payload, such as data.issue.state, which looks through
+         lists, or header:NAME. Leave out test messages and what needs no run
+title    The place of a short name for the run
+check    How a request proves it is genuine. Leave it out for Standard Webhooks
+         (webhook-signature). {"token": HEADER, "prefix": "Bearer "} if the service
+         sends the secret itself. Otherwise signature is the header with the HMAC,
+         signed what it covers, from {body} (default), {time}, {url}, {method} and
+         {header:NAME}, time the header with the time or part:t, prefix the text
+         before the signature, hash sha256, sha1 or sha512, encoding hex or base64,
+         key text or base64
+id       The place of the delivery's own number, so a repeat doesn't start another run
+secret   The name of a project secret, for a service that makes the signing secret
+         itself: ask for it with tiny secrets request. Otherwise each workflow has one
+
+propose answers with a webhook's address and a placeholder for its secret. The address
+works at once, and until the user accepts it only records what arrives. So add it to
+the service right away with tiny mcp call, writing the placeholder where the secret
+goes. If you can't reach the service, tell the user where in it to add a webhook: once
+they start the workflow, its page has the address and the secret to copy. Then send a
+test from the service, look at it with tiny workflows arrived, and correct check,
+where, id and title.
+
+Steps get the whole payload: the first agent reads it, and commands have it as JSON in
+$EVENT, as in: jq -r .data.title <<<"$EVENT". An event often says little, so have a
+step look up the rest with tiny mcp call.""",
     'connect': """tiny connect list
 tiny connect request provider codex
 tiny connect request github
@@ -312,6 +358,7 @@ the turn. Approval continues the conversation. Never ask for credentials.""",
 tiny mcp list SERVER                  List available tools
 tiny mcp describe SERVER TOOL         Check the input schema before calling
 tiny mcp call SERVER TOOL '{"key":"value"}'
+tiny mcp events SERVER [EVENT]        What it can report by itself, to start a workflow
 
 The harness adds credentials outside the workspace. A tool error exits 1.""",
     'slack': """tiny slack read                       The 20 channel messages before this thread
@@ -355,6 +402,10 @@ def api(service, path='/', method='GET', body=None, **query):
 
 def payload(value):
     return sys.stdin.buffer.read() if value == '-' else value
+
+# JSON itself, a file with it, or - for stdin.
+def written(value):
+    return payload(value if value == '-' or value.lstrip().startswith(('{', '[')) else Path(value).read_text())
 
 def segment(name):
     if not name or name in ('.', '..'):
@@ -510,20 +561,23 @@ def service_command(args):
             return api('schedules', '/workflows')
         case ['workflows', 'get', name]:
             return api('schedules', '/workflows/' + segment(name))
-        case ['workflows', 'run', name]:
-            return api('schedules', '/workflows/' + segment(name) + '/run', 'POST')
+        case ['workflows', 'run', name, *example] if len(example) <= 1:
+            return api('schedules', '/workflows/' + segment(name) + '/run', 'POST', written(example[0]) if example else None)
+        case ['workflows', 'arrived', name, *number] if len(number) <= 1:
+            return api('schedules', '/workflows/' + segment(name) + '/arrived' + ('/' + segment(number[0]) if number else ''))
         case ['workflows', 'choose' | 'result' as action, text]:
             return api('schedules', '/workflows/-/' + action, 'POST', text)
         case ['workflows', 'propose', name, '--delete']:
             return api('schedules', '/workflows/' + segment(name) + '/delete', 'POST')
         case ['workflows', 'propose', *ids, data] if len(ids) <= 1:
             path = '/workflows' + ('/' + segment(ids[0]) if ids else '')
-            text = data if data == '-' or data.lstrip().startswith('{') else Path(data).read_text()
-            return api('schedules', path, 'POST', payload(text))
+            return api('schedules', path, 'POST', written(data))
         case ['mcp', 'list', *names] if len(names) <= 1:
             return api('mcp', '/' + (segment(names[0]) if names else ''))
         case ['mcp', 'describe', server, tool]:
             return api('mcp', '/' + segment(server) + '/' + segment(tool))
+        case ['mcp', 'events', server, *name] if len(name) <= 1:
+            return api('mcp', '/-/events/' + segment(server) + ('/' + segment(name[0]) if name else ''))
         case ['mcp', 'call', server, tool, data] if server != '-':
             return api('mcp', '/' + segment(server) + '/' + segment(tool), 'POST', payload(data))
         case ['slack', 'read']:

@@ -15,13 +15,13 @@ import { validName, validateServer } from "./mcp";
 import { CLIENT_DOCUMENT_PATH, clientDocument, serverOfState } from "./oauth";
 import { connectionRegistry, parseProject, parseSession, prebuilt, serverNames, validBranch, validRole, withoutScripts, type Project } from "./projects";
 import { PROVIDERS as MODEL_PROVIDERS, LEGACY_MODEL, enabled, modelChoices, planFor, plansFor, preferences, sessionPreferences, type Preferences } from "./providers";
-import { parseSchedule, timed, validTimezone } from "./schedules";
+import { addressOf, receive, secretOf } from "./listen";
+import { happening, parseSchedule, timed, validTimezone } from "./schedules";
 import { secretChange } from "./secrets";
 import { acceptInvitation, accessTo, invitationsFor, managedHost, openInvitation, sharedCalendar, sharedRuns, sharedSchedules, sharedSessions, sharedWorkflows, waitingInvites, type Access, type Person } from "./sharing";
 import { projectBase, projectTools, type Message, type Session } from "./session";
 import { releaseNews } from "./releases";
 import { slackApi, slackNative, slackWebhook } from "./slack";
-import { githubWebhook } from "./triggers";
 import {
 	PROVIDERS,
 	appsFor,
@@ -504,7 +504,7 @@ export default {
 			const headers = { Upgrade: "websocket", authorization: request.headers.get("authorization") ?? "" };
 			return env.SESSION.get(session).fetch(new Request("https://session/preview", { headers }));
 		}
-		if (root === "hooks" && collection && !id && request.method === "POST") return githubWebhook(request, env, collection);
+		if (root === "hooks" && collection && !id && ["GET", "HEAD", "POST"].includes(request.method)) return receive(request, env, collection);
 		if (root === "c" && collection && !id && request.method === "GET") return postedChart(env, url, collection);
 		if (root === "pub" && collection && !id && request.method === "GET") return publicArtifact(env, url, collection);
 		// The addresses of a session, an artifact, a project and the calendar, and the sign-in page, are the page itself;
@@ -823,8 +823,9 @@ export default {
 			if ((!id && method === "POST") || (id && !action && method === "PUT")) {
 				const data = body as Partial<Preferences> & { projectId?: string } | null;
 				const model = data && data.model === undefined ? await registry.defaultModel(user, typeof data.projectId === "string" ? data.projectId : null, id) : undefined;
-				const approved = id ? (await registry.schedules()).find((schedule) => schedule.id === id)?.settings?.steps : undefined;
-				const settings = parseSchedule(approved && data ? { ...data, steps: approved } : body, plans, model, approved);
+				const stored = id ? (await registry.schedules()).find((schedule) => schedule.id === id)?.settings : undefined, approved = stored?.steps;
+				// Only the agent writes what a workflow waits for in a service, and an older app sends back just a part of it.
+				const settings = parseSchedule(approved && data ? { ...data, steps: approved, ...(happening(stored!.repeat) && { repeat: stored!.repeat }) } : body, plans, model, approved);
 				if ("error" in settings) return json(settings, 400);
 				const saved = await registry.scheduleSave(user, id ?? null, settings, { origin: url.origin });
 				return json(saved, "error" in saved ? 409 : id ? 200 : 201);
@@ -842,6 +843,16 @@ export default {
 			if (id && action === "runs" && method === "GET") {
 				const before = Number(url.searchParams.get("before")) || Number.MAX_SAFE_INTEGER;
 				return json(others ? await sharedRuns(env, user, id, before, 30) : await registry.runsOf(id, before, 30));
+			}
+			// Where a service sends what the workflow waits for, and what it signs with, for whoever adds them there by hand.
+			if (id && action === "webhook" && method === "GET") {
+				const { rule } = await registry.listens(id, "webhook") ?? {};
+				if (rule?.event !== "webhook") return json({ error: "No such webhook." }, 404);
+				return json({ url: await addressOf(env, "webhook", user, id, url.origin), from: rule.from, ...(rule.secret ? { name: rule.secret } : { secret: await secretOf(env, id) }) });
+			}
+			if (id && action === "arrived" && method === "GET") {
+				const payload = await registry.payload(id, Number(url.searchParams.get("item")));
+				return payload === undefined ? json({ error: "This is no longer kept." }, 404) : json({ payload });
 			}
 			if (id && action === "run" && method === "POST") {
 				const run = await registry.scheduleRun(id);

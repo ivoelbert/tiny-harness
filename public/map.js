@@ -27,16 +27,17 @@ function node(id, step, mark) {
 	if (mark) label.append(el("span", "agenda-today", mark));
 	text.append(label, el("b", "", step.text));
 	box.append(whoMark(step.who ?? "agent"), text);
-	if (detail) {
-		box.type = "button";
-		box.title = step.command ? "The command it runs" : "What the agent is told";
-		box.setAttribute("aria-expanded", "false");
-		text.append(el("span", step.command ? "node-how mono" : "node-how", detail));
-		box.append(icon("chevron-down", "icon-sm node-chev"));
-		box.addEventListener("click", () => open(box, box.ariaExpanded !== "true"));
-	}
+	if (detail) howOf(box, text, detail, step.command ? "The command it runs" : "What the agent is told", !!step.command);
 	cell.append(wire(), box);
 	return cell;
+}
+function howOf(box, text, detail, title, mono) {
+	box.type = "button";
+	box.title = title;
+	box.setAttribute("aria-expanded", "false");
+	text.append(el("span", mono ? "node-how mono" : "node-how", detail));
+	box.append(icon("chevron-down", "icon-sm node-chev"));
+	box.addEventListener("click", () => open(box, box.ariaExpanded !== "true"));
 }
 const open = (box, on) => {
 	box.ariaExpanded = String(on);
@@ -120,9 +121,11 @@ const widths = new ResizeObserver((entries) => {
 
 // `marks` names the steps the person hasn't approved before, and `counts` how many runs went each way.
 export function drawMap({ steps, starts }, { marks = {}, counts = {} } = {}) {
-	const map = el("div", "map"), all = everyStep(steps), first = el("div", "cell"), start = el("div", "node start"), text = el("span", "node-text");
+	const map = el("div", "map"), all = everyStep(steps), first = el("div", "cell"), start = el(starts?.detail ? "button" : "div", "node start"), text = el("span", "node-text");
 	text.append(el("small", "", "Starts"), el("b", "", starts?.text ?? "When you run it"));
 	start.append(whoMark(starts?.who ?? "you"), text);
+	// What it listens to in a service, for whoever wants more than the words for it.
+	if (starts?.detail) howOf(start, text, starts.detail, "What it listens to");
 	first.append(start);
 	map.append(first, ...sequence(steps, "nothing", marks, counts, new Map(all.map((step) => [step.id, step.text]))));
 	map.steps = all;

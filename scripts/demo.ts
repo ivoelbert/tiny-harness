@@ -294,7 +294,7 @@ for (const { id, settings, proposal } of fixture("schedules.json")) {
 	sql.exec("INSERT INTO schedules (id, proposal, created_at) VALUES (?, ?, ?)", id, proposal && JSON.stringify({ ...proposal, at: Date.now(), session: "s-nightly" }), Date.now());
 	if (settings) await registry.scheduleSave(ada.id, id, settings);
 }
-for (const { id, settings: { prompt: _, when: __, starts: ___, steps, ...rest }, runs } of fixture("workflows.json")) {
+for (const { id, settings: { prompt: _, when: __, starts: ___, steps, ...rest }, runs, arrived = [] } of fixture("workflows.json")) {
 	const settings = parseSchedule({ ...rest, steps: written(steps), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, model: "opus", effort: "high" });
 	if ("error" in settings) throw new Error(settings.error);
 	sql.exec("INSERT INTO schedules (id, created_at) VALUES (?, ?)", id, Date.now());
@@ -305,6 +305,9 @@ for (const { id, settings: { prompt: _, when: __, starts: ___, steps, ...rest },
 		const at = Date.now() - ago * 60_000;
 		sql.exec("INSERT INTO runs (schedule_id, at, state, reason, started_at, ended_at, title, out, trace) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", id, at, state, reason ?? null, at, at + 240_000, title ?? null, out ?? null, JSON.stringify({ done: Object.fromEntries(done.map((step: string) => [step, 1])), ways, now, part }));
 	}
+	const [last] = sql.exec("SELECT id FROM runs WHERE schedule_id = ? ORDER BY at DESC", id).toArray();
+	for (const { ago, title = "", run, reason, payload } of arrived) sql.exec("INSERT INTO schedule_events (delivery, schedule_id, at, event, taken, reason, run) VALUES (?, ?, ?, ?, 1, ?, ?)",
+		crypto.randomUUID(), id, Date.now() - ago * 60_000, JSON.stringify({ text: `Stripe: ${title}`, title, vars: payload ? { EVENT: JSON.stringify(payload, null, 1) } : {} }), reason ?? null, run === undefined ? null : last.id);
 }
 const artifacts = fixture("artifacts.json");
 // The page opens an artifact's address only when it holds a UUID, so each gets one, the same every time.
