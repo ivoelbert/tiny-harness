@@ -854,6 +854,7 @@ dialog:not([open])::backdrop { opacity: 0; }
 #project-editor h2 { margin-bottom: 0; }
 #project-form { display: grid; gap: 10px; padding-bottom: 16px; }
 #project-form .field { min-width: 0; gap: 4px; }
+#project-form textarea { display: block; height: 88px; min-height: 60px; padding: 8px 10px; resize: vertical; line-height: 1.5; }
 #project-form.personal > :not(.own) { display: none; }
 #project-mac, .share-row { display: flex; align-items: center; gap: 16px; padding-block: 4px; }
 :is(#project-mac, .share-row) .field { flex: 1; }
@@ -1711,7 +1712,7 @@ select {
 	.ask { padding: 8px 0 8px 8px; margin: -8px 0 -8px 4px; }
 	.composer-row .chip { height: 36px; padding: 0 6px; gap: 4px; font-size: 13.5px; }
 	.act, #dictate, #discard { width: 34px; height: 34px; }
-	#billing input, #invitation-list input, #people-form input, #project-form :is(input, select), #query, #repo-query, #channels input, #secret-form input, #branch, #plan-code, #microphone { font-size: 16px; }
+	#billing input, #invitation-list input, #people-form input, #project-form :is(input, textarea, select), #query, #repo-query, #channels input, #secret-form input, #branch, #plan-code, #microphone { font-size: 16px; }
 	:is(#settings, #channels, #secrets, #project-editor, #mcp) :is(.sheet-head, .sheet-body), .project-actions { padding-inline: 14px; }
 	/* The first page of Settings also lists the others, which take its place with a way back. */
 	#settings { width: min(480px, calc(100vw - 32px)); height: min(552px, calc(100dvh - 48px)); }

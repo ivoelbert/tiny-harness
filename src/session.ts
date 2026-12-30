@@ -492,9 +492,9 @@ export class Session extends DurableObject<Env> {
 			const claude = this.provider() === "claude";
 			if (n === 1 && setup?.scope && !setup.reader) input.text = await this.describeTools(id, setup.scope) + input.text;
 			if (claude && !this.kv.get("privateFrom")) this.kv.put("privateFrom", n);
-			const context = claude ? { ...MACHINES[this.machine()], instructions: setup?.instructions, previous: n > 1 ? this.recentText(n) : undefined } : undefined;
+			const context = claude ? { ...MACHINES[this.machine()], previous: n > 1 ? this.recentText(n) : undefined } : undefined;
 			const error = await this.runner().launch({ session: id, key: turn.runnerKey!, user: this.owner()! },
-				{ model: message.model, effort: message.effort }, input.text, origin, input.images, context);
+				{ model: message.model, effort: message.effort }, input.text, origin, input.images, context, setup?.instructions);
 			if (error) {
 				await this.finish(turn, 1, error);
 				return { accepted: true, turn: n, failed: true };
@@ -936,8 +936,8 @@ export class Session extends DurableObject<Env> {
 			const provider = this.provider();
 			await this.media.copy(point.seq, target);
 			if (guest) {
-				const { repo = "", branch = "main", accountCheckout = false, machine } = this.kv.get<Setup>("setup") ?? {};
-				await target.restoreGuestFork(guest, { repo, branch, accountCheckout, machine, ...guest.setup }, this.machine(), destination, point);
+				const { repo = "", branch = "main", accountCheckout = false, machine, instructions } = this.kv.get<Setup>("setup") ?? {};
+				await target.restoreGuestFork(guest, { repo, branch, accountCheckout, machine, instructions, ...guest.setup }, this.machine(), destination, point);
 				return true;
 			}
 			const history = { provider, id: destination, privateFrom: this.kv.get<number>("privateFrom") };

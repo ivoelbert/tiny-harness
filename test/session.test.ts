@@ -5037,6 +5037,11 @@ test("a proposed tool is tested on a clean machine, and one approval gives it to
 	// Older clients replace a project's settings without knowing its tools, and can't add one.
 	f.registry.saveProject(f.project.id, { ...f.project, name: "Acme 2", tools: [{ id: "x", ...bun, script: "other" }] });
 	assert.deepEqual(f.registry.projects()[0].tools, [{ id: request, ...bun }]);
+	// Nor do they know its instructions. Only an empty text clears them.
+	for (const [instructions, kept] of [["Use staging.", "Use staging."], [undefined, "Use staging."], ["", undefined]]) {
+		f.registry.saveProject(f.project.id, JSON.parse(JSON.stringify({ ...f.project, instructions })));
+		assert.equal(f.registry.projects()[0].instructions, kept);
+	}
 });
 
 test("a tool that fails its test shows no card, and the agent reads why", async () => {

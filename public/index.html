@@ -595,6 +595,8 @@
 			<span class="field-label" id="project-uses-label">Connections</span>
 			<button id="open-connections" type="button" aria-haspopup="dialog" aria-describedby="project-uses-label"><span class="grow cut"></span><svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
 		</div>
+		<label class="field"><span class="field-label">Instructions <span class="field-optional">optional</span></span><textarea name="instructions" maxlength="8000" placeholder="What should every agent know about this project?" aria-describedby="project-instructions-help"></textarea></label>
+		<p class="field-help" id="project-instructions-help">Agents read this in every new session. Everyone in the project can see it, so keep secrets out.</p>
 		<label class="field own"><span class="field-label">Your default model</span><select name="defaultModel" aria-describedby="project-model-help"></select></label>
 		<p class="field-help own" id="project-model-help">Only for you, in new sessions and Slack. With Last used, Slack picks a connected plan.</p>
 		<label class="field">

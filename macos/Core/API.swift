@@ -322,6 +322,8 @@ struct Project: Decodable, Identifiable, Hashable {
 	var defaultModel: String?
 	var machine: String
 	var mac: Bool?
+	// What its admins tell the agent in every new session.
+	var instructions = ""
 	// New sessions read the repository with the person's own GitHub sign-in (src/projects.ts). Archiving or restoring
 	// sends the whole project back, so it must keep this as it was. A fixture written before it existed has none.
 	var accountCheckout = false
@@ -352,6 +354,7 @@ struct Project: Decodable, Identifiable, Hashable {
 		defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel)
 		machine = try c.decodeIfPresent(String.self, forKey: .machine) ?? Self.defaultMachine
 		mac = try c.decodeIfPresent(Bool.self, forKey: .mac)
+		instructions = try c.decodeIfPresent(String.self, forKey: .instructions) ?? ""
 		accountCheckout = try c.decodeIfPresent(Bool.self, forKey: .accountCheckout) ?? false
 		owner = try c.decodeIfPresent(Person.self, forKey: .owner)
 		members = try c.decodeIfPresent([Person].self, forKey: .members) ?? []
@@ -360,7 +363,7 @@ struct Project: Decodable, Identifiable, Hashable {
 		tools = try c.decodeIfPresent([ToolName].self, forKey: .tools) ?? []
 	}
 
-	private enum CodingKeys: String, CodingKey { case id, name, archived, emblem, icon, repo, branch, defaultModel, machine, mac, accountCheckout, owner, members, invites, suggested, tools }
+	private enum CodingKeys: String, CodingKey { case id, name, archived, emblem, icon, repo, branch, defaultModel, machine, mac, instructions, accountCheckout, owner, members, invites, suggested, tools }
 }
 struct ProviderInfo: Decodable, Identifiable { let id: String; let title: String }
 // An MCP server as GET /api/mcp lists it (McpServerInfo in src/mcp.ts). `name` is the key the agent calls it by.
