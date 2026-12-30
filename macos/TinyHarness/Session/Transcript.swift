@@ -576,10 +576,10 @@ private struct StepRowView: View {
 					mark
 					HStack(alignment: .firstTextBaseline, spacing: 10) {
 						Text(step.title)
-							.font(step.mono ? .mono(12) : .text(Th.text, .medium))
+							.font(step.mono ? .mono(12) : .text(Th.text))
 							.foregroundStyle(step.running ? Th.ink : Th.ink2)
 							.lineLimit(1).layoutPriority(1)
-						// A phone's row has room for what the step is, not also for its command.
+						// A phone's row has room for the service, not also for what was called.
 						if !Th.phone, let detail = step.detail, !detail.isEmpty {
 							Text(detail).font(.mono(11.5)).foregroundStyle(Th.ink3).lineLimit(1)
 						}
