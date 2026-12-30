@@ -1715,7 +1715,7 @@ test("stopping a Slack turn takes away the sign of work and posts nothing", asyn
 test("Slack keeps showing long work, or edits a note where it can't", async t => {
 	const { one, link, mention, tick, posts, sessions, finish, statuses, history } = await slackFixture(t);
 	await link(one);
-	const start = Date.now();
+	const start = Math.ceil(Date.now() / 60_000) * 60_000; // Checks come at :00 and :30.
 	let now = start;
 	t.mock.method(Date, "now", () => now);
 	await mention("2.0", "Can you check?");
@@ -1860,7 +1860,7 @@ test("Slack investigation, private follow-up and work use one live session and o
 	assert.deepEqual(posts, []);
 	const secret = { ...message("Something private in the app"), model: session.model, effort: session.effort };
 	assert.equal((await get(session.id).send({ ...secret, followupId: crypto.randomUUID() }, session.id)).joined, true);
-	await tick();
+	while (!m.cli.followups.length) await new Promise(setImmediate);
 	const [{ uuid, message: { content } }] = m.cli.followups;
 	assert.match(String(content), /not Slack, while you work on the Slack request[^]*Something private in the app$/);
 	assert.equal((await slackAction(m, "report", "Merged")).status, 200);

@@ -2363,6 +2363,9 @@ export class Session extends DurableObject<Env> {
 			this.problem("session list", error);
 			await this.ctx.storage.setAlarm(Date.now() + TURN_TICK_MS);
 		}
+		// Slack also checks now and then, so a lost wake only delays the answer.
+		const slack = this.kv.get<SlackThread & { turn: number }>("slack");
+		if (slack && slack.turn !== this.turn?.n) await this.env.SLACK.getByName(slack.team).wake(slack.thread).catch(error => this.problem("waking Slack", error));
 	}
 
 	private async tick(): Promise<void> {
