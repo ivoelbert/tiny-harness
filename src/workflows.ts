@@ -55,11 +55,19 @@ const long = (value: unknown, where: string, max: number) => {
 	return value.trim();
 };
 
-// Who a command reaches, which says more than that it is a command.
+// Who a command reaches, which says more than that it is a command. It often looks something up before it acts, so the
+// last service it calls counts. One that only its text mentions, as in a message it posts, doesn't.
 const NAMES: Record<string, string> = { github: "GitHub", linear: "Linear", slack: "Slack", notion: "Notion", sentry: "Sentry", figma: "Figma", stripe: "Stripe", posthog: "PostHog", vercel: "Vercel", cloudflare: "Cloudflare" };
+const CALLS = /(?:^|[;|&(]|\b(?:then|do|else|if|while|until)\s)[ \t]*(?:\w+=\S*[ \t]+)*(?:tiny mcp call ([\w-]+)|gh\s)/gm;
 function reaches(command: string): Pick<Said, "who" | "label"> {
-	const server = /\btiny mcp call ([\w-]+)/.exec(command)?.[1] ?? (/(^|[\s;|&(])gh\s/.test(command) ? "github" : undefined);
+	const calls = [...command.matchAll(CALLS)], server = calls.findLast(call => call[1])?.[1] ?? (calls.length ? "github" : undefined);
 	return server ? { who: server, label: NAMES[server] ?? server[0].toUpperCase() + server.slice(1) } : { who: "command", label: "Command" };
+}
+
+// Saved steps, with who does each worked out again: the ones from before named the first service in a command's text.
+export function named(steps: Step[]): Step[] {
+	return steps.map(step => ({ ...step, ...(step.kind === "run" && reaches(step.command)), ...(step.kind === "each" && { steps: named(step.steps) }),
+		...("paths" in step && step.paths && { paths: step.paths.map(path => ({ ...path, steps: named(path.steps) })) }) }) as Step);
 }
 
 // Returns the steps in their stored form, or what to change, in words the agent reads.

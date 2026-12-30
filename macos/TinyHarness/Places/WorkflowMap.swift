@@ -10,14 +10,12 @@ struct WorkflowMap: View {
 	var marks: [String: String] = [:]
 	var counts: [String: [Int]] = [:]
 	var run: Run?
-	// The steps that show what the agent is told or the command it runs.
-	@Binding var open: Set<String>
 	@State private var narrow = Th.phone
 
 	var body: some View {
 		let all = steps.every
 		let names = Dictionary(all.map { ($0.id, $0.text) }) { first, _ in first }
-		let map = MapContext(marks: marks, counts: counts, names: names, light: FlowLight(steps, run), open: $open)
+		let map = MapContext(marks: marks, counts: counts, names: names, light: FlowLight(steps, run))
 		// Ways that would be too narrow to read stand under each other instead.
 		let ways = all.map { max($0.paths?.count ?? 1, $0.lanes?.count ?? 1) }.max() ?? 1
 		VStack(alignment: narrow ? .leading : .center, spacing: 0) {
@@ -34,32 +32,8 @@ struct WorkflowMap: View {
 		.accessibilityIdentifier("workflow-map")
 	}
 
-	// What it listens to in a service opens on a click, as what a step does.
-	@ViewBuilder private var start: some View {
-		let detail = starts?.detail, shows = open.contains("start")
-		let text = StepText(label: "Starts", text: starts?.text ?? "When you run it", who: starts?.who ?? "you", detail: detail, open: detail == nil ? nil : shows, onInk: true)
-		if detail == nil { text } else {
-			Button { withAnimation(Th.ease(0.2)) { if shows { open.remove("start") } else { open.insert("start") } } } label: { text }
-				.buttonStyle(.row(corner: Th.card))
-				.help("What it listens to")
-		}
-	}
-}
-
-// Opens what every step does, or closes it all again.
-struct MapDetails: View {
-	let steps: [FlowStep]
-	@Binding var open: Set<String>
-
-	var body: some View {
-		Button { withAnimation(Th.ease(0.2)) { open = open.isEmpty ? Set(["start"] + steps.every.flatMap { [$0.id] + ($0.lanes ?? []).map(\.id) }) : [] } } label: {
-			HStack(spacing: 6) {
-				Icon(name: "terminal", size: 14)
-				Text(open.isEmpty ? "Show details" : "Hide details")
-			}
-		}
-		.buttonStyle(.chip)
-		.accessibilityIdentifier("map-details")
+	private var start: some View {
+		StepText(label: "Starts", text: starts?.text ?? "When you run it", who: starts?.who ?? "you", onInk: true)
 	}
 }
 
@@ -68,7 +42,6 @@ private struct MapContext {
 	let counts: [String: [Int]]
 	let names: [String: String]
 	let light: FlowLight
-	let open: Binding<Set<String>>
 }
 
 // Side by side in the middle, under each other from the start, or in one of several ways.
@@ -117,8 +90,7 @@ private struct MapSteps: View {
 				case "together": MapSplit(map: map, step: step, after: below, place: place, faded: faded)
 				case "each": MapRepeat(map: map, step: step, place: place, faded: faded)
 				default:
-					MapNode(map: map, id: step.id, label: step.label, text: step.text, who: step.who, detail: step.prompt ?? step.command, code: step.command != nil, mark: map.marks[step.id],
-						place: place, faded: faded, bare: bare && index == 0)
+					MapNode(map: map, id: step.id, label: step.label, text: step.text, who: step.who, mark: map.marks[step.id], place: place, faded: faded, bare: bare && index == 0)
 					if step.paths != nil { MapSplit(map: map, step: step, after: below, place: place, faded: faded) }
 				}
 			}
@@ -132,10 +104,6 @@ private struct StepText: View {
 	let text: String
 	let who: String
 	var mark: String?
-	var detail: String?
-	var code = false
-	// Whether the detail shows, or nil when there is none.
-	var open: Bool?
 	var onInk = false
 
 	var body: some View {
@@ -147,16 +115,8 @@ private struct StepText: View {
 					if let mark { Text(mark).font(.ui(11)).foregroundStyle(Th.bg).padding(.horizontal, 6).padding(.vertical, 1).background(Th.ink) }
 				}
 				Text(text).font(.ui(13.5, .medium)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-				if open == true, let detail {
-					Text(detail).font(code ? .mono(Th.code) : .ui(12.5)).lineSpacing(3).foregroundStyle(onInk ? Th.bg.opacity(0.75) : Th.ink2).multilineTextAlignment(.leading)
-						.fixedSize(horizontal: false, vertical: true)
-						.frame(maxWidth: .infinity, alignment: .leading)
-						.padding(.top, 8).overlay(alignment: .top) { (onInk ? Th.bg.opacity(0.25) : Th.line).frame(height: 1) }
-						.padding(.top, 8)
-				}
 			}
 			Spacer(minLength: 0)
-			if let open { Icon(name: "chevron-down", size: 14).foregroundStyle(onInk ? Th.bg.opacity(0.75) : Th.ink3).rotationEffect(.degrees(open ? 180 : 0)).padding(.top, 8) }
 		}
 		.padding(.leading, 11).padding(.trailing, 14).padding(.top, 11).padding(.bottom, 12)
 	}
@@ -169,8 +129,6 @@ private struct MapNode: View {
 	let label: String
 	let text: String
 	let who: String
-	var detail: String?
-	var code = false
 	var mark: String?
 	let place: MapPlace
 	let faded: Bool
@@ -187,26 +145,14 @@ private struct MapNode: View {
 		.opacity(state == .off && !faded ? 0.28 : 1)
 	}
 
-	@ViewBuilder private func box(_ state: FlowLight.State) -> some View {
+	private func box(_ state: FlowLight.State) -> some View {
 		let ring: Color? = switch state {
 		case .now: Th.ink
 		case .waiting: Th.blueMark
 		case .failed: Th.red
 		default: nil
 		}
-		// What an agent is told and what a command runs open on a click, so nobody approves what they can't read.
-		if let detail {
-			let open = map.open.wrappedValue.contains(id)
-			Button { withAnimation(Th.ease(0.2)) { if open { map.open.wrappedValue.remove(id) } else { map.open.wrappedValue.insert(id) } } } label: {
-				StepText(label: label, text: text, who: who, mark: mark, detail: detail, code: code, open: open)
-			}
-			.buttonStyle(StepStyle(ring: ring))
-			.help(code ? "The command it runs" : "What the agent is told")
-			.accessibilityValue(open ? "Expanded" : "Collapsed")
-			.accessibilityIdentifier("step-\(id)")
-		} else {
-			StepText(label: label, text: text, who: who, mark: mark).stepBox(ring: ring)
-		}
+		return StepText(label: label, text: text, who: who, mark: mark).stepBox(ring: ring)
 	}
 }
 
@@ -297,7 +243,7 @@ private struct MapSplit: View {
 		return VStack(alignment: beside ? .center : .leading, spacing: 0) {
 			WayPill(text: way.label, count: map.light.isLit ? 0 : way.count, taken: taken)
 			if let lane = way.lane {
-				MapNode(map: map, id: lane.id, label: "Agent", text: lane.text, who: "agent", detail: lane.prompt, mark: map.marks[step.id], place: inside, faded: faded || off(way))
+				MapNode(map: map, id: lane.id, label: "Agent", text: lane.text, who: "agent", mark: map.marks[step.id], place: inside, faded: faded || off(way))
 			} else if !way.steps.isEmpty {
 				MapSteps(map: map, steps: way.steps, after: way.back != nil ? .round : way.ends ? .nothing : after, place: inside, faded: faded || off(way))
 			}

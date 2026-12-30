@@ -114,13 +114,6 @@ export function parseHappening(input: Record<string, unknown>): HappeningRule | 
 	}
 }
 
-// What a rule listens to, for whoever approves it.
-export function listensTo(rule: HappeningRule): string {
-	const lines = rule.event === "mcp" ? [`Event ${rule.name} of ${rule.server}`, ...Object.entries(rule.arguments ?? {}).map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`)]
-		: [`Webhook from ${rule.from}`, rule.check && "token" in rule.check ? `Checked by the secret in ${rule.check.token}` : `Checked by the signature in ${((rule.check ?? STANDARD) as Signature).signature}`, ...(rule.secret ? [`Project secret ${rule.secret}`] : [])];
-	return [...lines, ...Object.entries(rule.where ?? {}).map(([key, values]) => `Only when ${key} is ${values.map(value => JSON.stringify(value)).join(" or ")}`)].join("\n");
-}
-
 // ---- Is it genuine? ----
 
 const bytes = new TextEncoder();

@@ -28,7 +28,7 @@ import { privateHome } from "./runner";
 import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal, type StoredSecret } from "./secrets";
 import { accessTo, type Person } from "./sharing";
 import { replyOf, type ThreadReply } from "./threads";
-import { advance, current, MAX_ITEMS, MAX_RUN_STEPS, newFlow, part, stepPrompt, trace, variables, type Flow, type Lane, type Step } from "./workflows";
+import { advance, current, MAX_ITEMS, MAX_RUN_STEPS, named, newFlow, part, stepPrompt, trace, variables, type Flow, type Lane, type Step } from "./workflows";
 import { INSTALL_TOOL, LIST_INSTALLED, TOOLS_MS, labelOf, recipe, sameTool, toolsPrompt, type Tool, type ToolCard, type ToolProposal, type ToolState } from "./tools";
 
 // `timezone` is where the person who sent it is. The Worker keeps it for the account; the session does not use it.
@@ -156,6 +156,12 @@ const KEEP_ALIVE = encoder.encode(": keep-alive\n\n");
 
 // A chart in a reply: its line there, its saved file, and what it shows.
 export type PostedChart = { line: number; file: string; label: string };
+
+// A card keeps its steps as they were proposed. Who does each is worked out when it is read.
+const relabelled = (json: string) => {
+	const card = JSON.parse(json) as { steps?: Step[] };
+	return card.steps ? JSON.stringify({ ...card, steps: named(card.steps) }) : json;
+};
 
 export class Session extends DurableObject<Env> {
 	private readonly sql: SqlStorage;
@@ -2273,7 +2279,7 @@ export class Session extends DurableObject<Env> {
 				pull: (controller) => {
 					if (client.caughtUp) return;
 					const rows = this.sql.exec<{ seq: number; json: string }>("SELECT seq, json FROM events WHERE seq > ? ORDER BY seq LIMIT ?", client.cursor, REPLAY_BATCH).toArray();
-					for (const row of rows) controller.enqueue(frame(row.json, row.seq));
+					for (const row of rows) controller.enqueue(frame(row.json.startsWith('{"type":"harness.schedule",') ? relabelled(row.json) : row.json, row.seq));
 					if (rows.length > 0) client.cursor = rows[rows.length - 1].seq;
 					else {
 						client.caughtUp = true;

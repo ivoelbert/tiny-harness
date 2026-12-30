@@ -4,8 +4,8 @@
 import Foundation
 import Observation
 
-// What starts a workflow, in words, and whose mark goes with it. `detail` says what it listens to in a service.
-struct Starts: Decodable, Equatable { let who: String; let text: String; var detail: String? }
+// What starts a workflow, in words, and whose mark goes with it.
+struct Starts: Decodable, Equatable { let who: String; let text: String }
 
 // One step (src/workflows.ts). `kind` is agent, run, ask, wait, together, or each. `who` is who does it: the agent, the
 // person, or the service its command reaches.

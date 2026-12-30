@@ -365,8 +365,6 @@ struct ProposalCard: View {
 	// Whose agent asks, when the conversation is a coworker's. The answer is theirs.
 	var host: Person?
 	@State private var whole = false
-	// The steps of a workflow whose details show.
-	@State private var open: Set<String> = []
 
 	var body: some View {
 		let flat = place == .calendar
@@ -379,8 +377,7 @@ struct ProposalCard: View {
 					.font(.ui(12.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true)
 				if let steps = info.steps {
 					if !info.remove {
-						WorkflowMap(steps: steps, starts: info.starts, marks: info.marks, open: $open).padding(.top, 12)
-						MapDetails(steps: steps, open: $open).padding(.leading, -8).padding(.top, 8)
+						WorkflowMap(steps: steps, starts: info.starts, marks: info.marks).padding(.top, 12)
 					}
 				} else {
 					prompt

@@ -269,7 +269,8 @@ tiny workflows result 'Opened PR #143'    In a run: what came of it, in a few wo
 
 A workflow is for work with several steps that should go the same way every time.
 Use a schedule for a single message at a set time. You write the steps and the user
-sees them as a map, so say in each what happens, as in 'Posts it', never how.
+sees them as a map, without the prompts and commands. So say in each what happens, as
+in 'Posts it in #team', and name everything it sends, changes or deletes, never how.
 
 {"name": "Sort new issues", "start": {"event": "issue_opened"}, "steps": [
   {"agent": "Reads it and decides what it is", "prompt": "...", "paths": [

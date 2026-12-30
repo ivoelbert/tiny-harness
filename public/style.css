@@ -1422,21 +1422,11 @@ select {
 .map .cell, .map .split { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; }
 .map .wire { display: block; width: 2px; height: 22px; background: var(--wire); }
 .map .node { display: flex; align-items: flex-start; gap: 11px; width: min(100%, 316px); padding: 11px 14px 12px 11px; border-radius: var(--r-card); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); text-align: left; }
-.map button.node { transition: background-color 0.12s; }
-.map button.node:hover { background: var(--fill); }
 .node-text { display: grid; flex: 1; min-width: 0; gap: 1px; }
 .map .node small { display: flex; align-items: center; gap: 6px; font-size: 11.5px; line-height: 15px; color: var(--ink-3); }
 .map .node b { font-size: 13.5px; font-weight: 500; line-height: 19px; text-wrap: pretty; overflow-wrap: anywhere; }
-.node-how { display: none; margin-top: 8px; padding-top: 8px; border-top: var(--hair); font-size: 12.5px; line-height: 18px; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
-.node-how.mono { font-size: 11.5px; }
-.node.open .node-how { display: block; }
-.node-chev { align-self: center; margin-right: -4px; color: var(--ink-3); transition: transform 0.2s var(--ease); }
-.node.open .node-chev { transform: rotate(180deg); }
 .map .node.start { background: var(--ink); color: var(--bg); box-shadow: none; }
 .map .node.start small { color: inherit; opacity: 0.65; }
-.map button.node.start:hover { background: color-mix(in srgb, var(--ink) 88%, var(--bg)); }
-.node.start :is(.node-how, .node-chev) { color: inherit; opacity: 0.75; }
-.node.start .node-how { border-color: color-mix(in srgb, var(--bg) 25%, transparent); }
 .node.start .who:not(.who-you) { background: color-mix(in srgb, var(--bg) 18%, transparent); }
 .map .curves { display: block; width: 100%; height: 34px; overflow: visible; }
 .map .curves path { fill: none; stroke: var(--wire); stroke-width: 2; vector-effect: non-scaling-stroke; }
@@ -1480,7 +1470,6 @@ select {
 :is(.map.narrow, .map .lane .split) .lane .cell > .wire { height: 10px; visibility: hidden; }
 :is(.map.narrow, .map .lane .split) .rest { display: none; }
 .map.narrow .split-note { margin: 12px 0 -4px; }
-.map-details { justify-self: start; }
 
 /* The tab. */
 #workflows, #workflow { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; }
