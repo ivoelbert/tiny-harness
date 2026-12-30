@@ -837,9 +837,9 @@ final class AppModel {
 		} catch { report(error) }
 	}
 
-	// Sessions and threads are archived first, and only what is archived offers Delete. A scheduled run can go at once.
+	// Sessions and threads are archived first, and only what is archived offers Delete.
 	func canDelete(_ row: SessionRow) -> Bool {
-		row.owner == nil && (row.run || archive(for: row.id) != nil)
+		row.owner == nil && archive(for: row.id) != nil
 	}
 
 	// Asks first: a deleted session cannot come back.
