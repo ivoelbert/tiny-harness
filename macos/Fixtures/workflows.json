@@ -332,5 +332,135 @@
 			]
 		},
 		"runs": [{"ago": 140, "title": "The upgrade read runs too early", "out": "Opened PR #141", "done": ["s1", "s2", "s3"]}]
+	},
+	{
+		"id": "00000000-0000-4000-9000-000000000006",
+		"settings": {
+			"projectId": "p-harness",
+			"name": "Rescue failed payments",
+			"prompt": "- Works out why it failed and writes to the customer\n- Asks you: Send it?\n  - Yes\n    - Sends it\n  - No: ends here",
+			"repeat": {
+				"event": "webhook",
+				"from": "Stripe",
+				"when": "a payment fails",
+				"check": {
+					"signature": "stripe-signature",
+					"prefix": "v1=",
+					"signed": "{time}.{body}",
+					"time": "part:t"
+				},
+				"id": "id",
+				"where": {
+					"type": [
+						"payment_intent.payment_failed"
+					]
+				},
+				"title": "data.object.description"
+			},
+			"timezone": "UTC",
+			"on": true,
+			"model": "opus",
+			"effort": "high",
+			"when": "when a payment fails",
+			"starts": {
+				"who": "stripe",
+				"text": "When a payment fails",
+				"detail": "Webhook from Stripe\nChecked by the signature in stripe-signature\nOnly when type is \"payment_intent.payment_failed\""
+			},
+			"steps": [
+				{
+					"id": "write",
+					"kind": "agent",
+					"text": "Works out why it failed and writes to the customer",
+					"who": "agent",
+					"label": "Agent",
+					"prompt": "Look up the customer and the payment in Stripe. Write them a short, friendly message that says what went wrong and how to fix it. End with the message alone."
+				},
+				{
+					"id": "s2",
+					"kind": "ask",
+					"text": "Send it?",
+					"who": "you",
+					"label": "You",
+					"paths": [
+						{
+							"label": "Yes",
+							"steps": [
+								{
+									"id": "s3",
+									"kind": "run",
+									"text": "Sends it",
+									"who": "command",
+									"label": "Command",
+									"command": "./scripts/send-mail \"$(jq -r .data.object.receipt_email <<<\"$EVENT\")\" \"$REPLY\""
+								}
+							]
+						},
+						{
+							"label": "No",
+							"steps": [],
+							"end": true
+						}
+					]
+				}
+			]
+		},
+		"arrived": [
+			{
+				"ago": 95,
+				"title": "Team plan, December",
+				"run": 0,
+				"payload": {
+					"id": "evt_3",
+					"type": "payment_intent.payment_failed",
+					"data": {
+						"object": {
+							"description": "Team plan, December",
+							"amount": 4900,
+							"currency": "eur",
+							"receipt_email": "lea@example.com"
+						}
+					}
+				}
+			},
+			{
+				"ago": 180,
+				"title": "Starter plan, December",
+				"reason": "Didn’t fit: type was \"payment_intent.succeeded\"",
+				"payload": {
+					"id": "evt_2",
+					"type": "payment_intent.succeeded",
+					"data": {
+						"object": {
+							"description": "Starter plan, December",
+							"amount": 900,
+							"currency": "eur"
+						}
+					}
+				}
+			},
+			{
+				"ago": 1500,
+				"reason": "Refused. The signature in stripe-signature was wrong."
+			}
+		],
+		"runs": [
+			{
+				"ago": 95,
+				"title": "Team plan, December",
+				"out": "Sent to Lea",
+				"done": [
+					"write",
+					"s2",
+					"s3"
+				],
+				"ways": {
+					"s2": [
+						1,
+						0
+					]
+				}
+			}
+		]
 	}
 ]

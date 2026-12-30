@@ -21,7 +21,7 @@ struct WorkflowMap: View {
 		// Ways that would be too narrow to read stand under each other instead.
 		let ways = all.map { max($0.paths?.count ?? 1, $0.lanes?.count ?? 1) }.max() ?? 1
 		VStack(alignment: narrow ? .leading : .center, spacing: 0) {
-			StepText(label: "Starts", text: starts?.text ?? "When you run it", who: starts?.who ?? "you", onInk: true)
+			start
 				.foregroundStyle(Th.bg)
 				.background(Th.ink, in: RoundedRectangle(cornerRadius: Th.card, style: .continuous))
 				.frame(maxWidth: narrow ? .infinity : MapNode.width)
@@ -33,6 +33,17 @@ struct WorkflowMap: View {
 		.accessibilityElement(children: .contain)
 		.accessibilityIdentifier("workflow-map")
 	}
+
+	// What it listens to in a service opens on a click, as what a step does.
+	@ViewBuilder private var start: some View {
+		let detail = starts?.detail, shows = open.contains("start")
+		let text = StepText(label: "Starts", text: starts?.text ?? "When you run it", who: starts?.who ?? "you", detail: detail, open: detail == nil ? nil : shows, onInk: true)
+		if detail == nil { text } else {
+			Button { withAnimation(Th.ease(0.2)) { if shows { open.remove("start") } else { open.insert("start") } } } label: { text }
+				.buttonStyle(.row(corner: Th.card))
+				.help("What it listens to")
+		}
+	}
 }
 
 // Opens what every step does, or closes it all again.
@@ -41,7 +52,7 @@ struct MapDetails: View {
 	@Binding var open: Set<String>
 
 	var body: some View {
-		Button { withAnimation(Th.ease(0.2)) { open = open.isEmpty ? Set(steps.every.flatMap { [$0.id] + ($0.lanes ?? []).map(\.id) }) : [] } } label: {
+		Button { withAnimation(Th.ease(0.2)) { open = open.isEmpty ? Set(["start"] + steps.every.flatMap { [$0.id] + ($0.lanes ?? []).map(\.id) }) : [] } } label: {
 			HStack(spacing: 6) {
 				Icon(name: "terminal", size: 14)
 				Text(open.isEmpty ? "Show details" : "Hide details")
@@ -137,15 +148,15 @@ private struct StepText: View {
 				}
 				Text(text).font(.ui(13.5, .medium)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
 				if open == true, let detail {
-					Text(detail).font(code ? .mono(Th.code) : .ui(12.5)).lineSpacing(3).foregroundStyle(Th.ink2).multilineTextAlignment(.leading)
+					Text(detail).font(code ? .mono(Th.code) : .ui(12.5)).lineSpacing(3).foregroundStyle(onInk ? Th.bg.opacity(0.75) : Th.ink2).multilineTextAlignment(.leading)
 						.fixedSize(horizontal: false, vertical: true)
 						.frame(maxWidth: .infinity, alignment: .leading)
-						.padding(.top, 8).overlay(alignment: .top) { Th.line.frame(height: 1) }
+						.padding(.top, 8).overlay(alignment: .top) { (onInk ? Th.bg.opacity(0.25) : Th.line).frame(height: 1) }
 						.padding(.top, 8)
 				}
 			}
 			Spacer(minLength: 0)
-			if let open { Icon(name: "chevron-down", size: 14).foregroundStyle(Th.ink3).rotationEffect(.degrees(open ? 180 : 0)).padding(.top, 8) }
+			if let open { Icon(name: "chevron-down", size: 14).foregroundStyle(onInk ? Th.bg.opacity(0.75) : Th.ink3).rotationEffect(.degrees(open ? 180 : 0)).padding(.top, 8) }
 		}
 		.padding(.leading, 11).padding(.trailing, 14).padding(.top, 11).padding(.bottom, 12)
 	}

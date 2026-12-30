@@ -1,6 +1,6 @@
-// Workflows that something on GitHub starts, instead of a time. The harness adds a webhook to the repository with the
-// person's own GitHub connection. Each delivery is checked here, put in words and handed to the account's registry,
-// which starts the run. Only people who can write to the repository set one off: anybody can open an issue in a public
+// Workflows that something on GitHub starts, instead of a time. For any other service, see listen.ts. The harness adds
+// a webhook to the repository with the person's own GitHub connection. Each delivery is checked here, put in words and
+// handed to the account's registry, which starts the run. Only people who can write to the repository set one off: anybody can open an issue in a public
 // one, and the run acts with its owner's connections and secrets.
 import { openSignedLink, signedLink } from "./chart.ts";
 import { githubToken } from "./checkout.ts";

@@ -11,10 +11,12 @@
 //
 // A workflow is a schedule with steps (workflows.ts). It can also start without a time of its own:
 //   { event: "issue_opened", repo: "owner/repo" }  when that happens on GitHub (triggers.ts)
+//   { event: "mcp" | "webhook", when: "…", … }     when that happens in any other service (happenings.ts)
 //   { manual: true }                               when the person, or an agent they ask, runs it
 
 // With its extension, so that Node can load this file in the tests.
 import { PUBLIC_PLANS, modelChoices, preferences, type Plans, type Preferences } from "./providers.ts";
+import { isHappening, listensTo, parseHappening, type HappeningRule } from "./happenings.ts";
 import { parseSteps, type Step, type Trace } from "./workflows.ts";
 
 export const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
@@ -30,10 +32,11 @@ export type GitHubRule =
 	| { event: "issue_opened" | "pull_request_opened" | "pull_request_merged"; repo: string }
 	| { event: "issue_labeled"; repo: string; label: string };
 export type Timed = Once | Recurring;
-export type Repeat = Timed | GitHubRule | { manual: true };
+export type Repeat = Timed | GitHubRule | HappeningRule | { manual: true };
 // A workflow has `steps` and an empty prompt.
 export type ScheduleSettings = Preferences & { projectId: string | null; name: string; prompt: string; steps?: Step[]; repeat: Repeat; timezone: string; on: boolean; shared?: boolean };
 export const timed = (repeat: Repeat): repeat is Timed => "at" in repeat;
+export const happening = (repeat: Repeat): repeat is HappeningRule => isHappening(repeat);
 
 // `shared` lets the project's members see a schedule and open the sessions of its later runs.
 // A run is "running" from its start to the end of its session's first turn. "skipped" is a run the harness did
@@ -51,7 +54,7 @@ const DAY_MS = 24 * HOUR_MS;
 export const PAST_DATE = "Choose a future date and time for a one-time run.";
 const REPEAT_HELP = `For a one-time run, use "repeat": {"date": "YYYY-MM-DD", "at": "09:00"}. For recurring runs, "repeat" is one of {"days": ["mon", "wed", "fri"], "at": "09:00"}, {"hours": 6, "at": "09:00"} with hours of ${HOUR_STEPS.join(", ")}, or {"monthDay": 1, "at": "09:00"}. Times are 24-hour HH:MM.`;
 
-const START_HELP = `"start" is one of {"days": ["mon", "wed"], "at": "09:00"}, {"hours": 6, "at": "09:00"}, {"monthDay": 1, "at": "09:00"}, {"date": "YYYY-MM-DD", "at": "09:00"}, {"event": "workflow_failed", "workflow": "Release", "branch": "main"} with workflow and branch optional, {"event": "issue_opened"}, {"event": "issue_labeled", "label": "agent"}, {"event": "pull_request_opened"}, {"event": "pull_request_merged"}, or {"manual": true}. Times are 24-hour HH:MM. An event is on the project's own repository unless "repo" is another "owner/repo".`;
+const START_HELP = `"start" is one of {"days": ["mon", "wed"], "at": "09:00"}, {"hours": 6, "at": "09:00"}, {"monthDay": 1, "at": "09:00"}, {"date": "YYYY-MM-DD", "at": "09:00"}, {"event": "workflow_failed", "workflow": "Release", "branch": "main"} with workflow and branch optional, {"event": "issue_opened"}, {"event": "issue_labeled", "label": "agent"}, {"event": "pull_request_opened"}, {"event": "pull_request_merged"}, or {"manual": true}. Times are 24-hour HH:MM. An event is on the project's own GitHub repository unless "repo" is another "owner/repo". For anything that happens in another service, use {"event": "mcp", …} or {"event": "webhook", …}: see tiny workflows --help.`;
 
 const clock = (at: unknown) => (typeof at === "string" ? /^([01]\d|2[0-3]):([0-5]\d)$/.exec(at) : null);
 const two = (n: number) => String(n).padStart(2, "0");
@@ -70,8 +73,9 @@ function parseEvent(input: Record<string, unknown>): GitHubRule | undefined {
 	return { event, repo, ...(named && { workflow: named }), ...(on && { branch: on }) };
 }
 
-const parseStart = (input: unknown): Repeat | undefined => {
+const parseStart = (input: unknown): Repeat | { error: string } | undefined => {
 	if (typeof input !== "object" || input === null) return undefined;
+	if (isHappening(input)) return parseHappening(input as Record<string, unknown>);
 	if ("event" in input) return parseEvent(input as Record<string, unknown>);
 	return "manual" in input ? (input.manual === true && Object.keys(input).length === 1 ? { manual: true } : undefined) : parseRepeat(input);
 };
@@ -123,6 +127,7 @@ export function parseSchedule(input: unknown, plans: Plans = PUBLIC_PLANS, defau
 	if (!flow && (typeof prompt !== "string" || prompt.trim() === "" || prompt.length > MAX_PROMPT_CHARS)) return { error: `"prompt" is the message each run starts with, up to ${MAX_PROMPT_CHARS} characters.` };
 	const rule = flow ? parseStart(repeat) : parseRepeat(repeat);
 	if (!rule) return { error: flow ? START_HELP : REPEAT_HELP };
+	if ("error" in rule) return rule;
 	if (!validTimezone(timezone)) return { error: `"timezone" is an IANA timezone, such as "America/Argentina/Cordoba".` };
 	if ("date" in rule && nextAfter(rule, timezone, Date.now()) === null) return { error: PAST_DATE };
 	if (projectId !== null && (typeof projectId !== "string" || !projectId)) return { error: "No such project." };
@@ -141,6 +146,7 @@ const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ([
 // When a schedule runs, as the page and the agent read it: "every day · 09:00".
 export function describe(repeat: Repeat): string {
 	if ("manual" in repeat) return "when you run it";
+	if (happening(repeat)) return `when ${repeat.when}`;
 	if ("event" in repeat) {
 		return repeat.event === "workflow_failed" ? `when ${repeat.workflow ? `“${repeat.workflow}”` : "a workflow"} fails${repeat.branch ? ` on ${repeat.branch}` : ""}`
 			: repeat.event === "issue_labeled" ? `when an issue gets the label “${repeat.label}”`
@@ -165,8 +171,10 @@ export function describe(repeat: Repeat): string {
 }
 
 // What starts a workflow, as the first step on its map: "Every Tuesday at 16:00".
-export function starts(repeat: Repeat): { who: string; text: string } {
+// `detail` says what it listens to, for whoever wants to know before they approve it.
+export function starts(repeat: Repeat): { who: string; text: string; detail?: string } {
 	const text = describe(repeat).replace(" · ", " at ").replace("every hour at :", "every hour, at minute ");
+	if (happening(repeat)) return { who: repeat.event === "mcp" ? repeat.server : repeat.from.toLowerCase().replace(/[^a-z0-9]+/g, "-"), text: text[0].toUpperCase() + text.slice(1), detail: listensTo(repeat) };
 	return { who: "event" in repeat ? "github" : timed(repeat) ? "calendar" : "you", text: text[0].toUpperCase() + text.slice(1) };
 }
 

@@ -9,13 +9,14 @@ import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch
 import { builderKey, builderName, connectionRegistry, declarable, manages, startingPoint, type Project, type ProjectSettings, type NewSession, type Setup, type Suggestion } from "./projects";
 import { PROVIDERS, LEGACY_MODEL, enabled, planFor, plansFor, type Preferences, type Provider } from "./providers";
 import { privateHome } from "./runner";
-import { describe, nextAfter, occurrences, PAST_DATE, starts, timed, validTimezone, type GitHubRule, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
+import { describe, happening, nextAfter, occurrences, PAST_DATE, starts, timed, validTimezone, type GitHubRule, type RunInfo, type RunState, type ScheduleSettings } from "./schedules";
 import type { SecretChange, SecretInfo, SecretProposal, StoredSecret } from "./secrets";
 import type { Connections } from "./session";
 import { SESSION_MS, addressOf, randomToken, sha256, type Identity } from "./signin";
 import { sharedArtifacts, sharedSessions, type Member, type Person, type Role, type SharedSession } from "./sharing";
 import type { NewThread, ThreadMessage } from "./threads";
 import { TITLE_LENGTH } from "./title";
+import { subscribe, subscribed, toldOf, unsubscribe, type Kind, type Listening, type Subscription } from "./listen";
 import { addHook, hooked, lastTime, removeHook, type Happened, type Hook } from "./triggers";
 import { MAX_TOOLS, sameTool, type Tool } from "./tools";
 import { seal, unseal } from "./vault";
@@ -55,10 +56,13 @@ const RENEW_BEFORE_MS = 60_000;
 // `proposal` holds what the agent asked for, a new schedule, a change or with `remove` its deletion, until the person
 // answers. `when` says the timing in words. `next` is null while off or archived. An elapsed one-time schedule needs a new time to run again.
 // A workflow says what starts it in `starts`, and its proposal which steps are new.
-type Shown = ScheduleSettings & { when: string; starts?: { who: string; text: string } };
+type Shown = ScheduleSettings & { when: string; starts?: ReturnType<typeof starts> };
 export type ScheduleInfo = { id: string; createdAt: number; settings: Shown | null; proposal: { id: string; at: number; settings: Shown; remove?: true; marks?: ReturnType<typeof changed> } | null; next: number | null; elapsed?: boolean };
 // `counts` says how many runs took each path since the steps last changed, `since` when that was, and `total` how many ran.
-export type WorkflowInfo = ScheduleInfo & { runs: RunInfo[]; since: number; total: number; counts: Record<string, number[]> };
+// One that waits for something in a service also has what `arrived` lately, and in `trouble` why it can't hear of more.
+export type WorkflowInfo = ScheduleInfo & { runs: RunInfo[]; since: number; total: number; counts: Record<string, number[]>; arrived?: Arrival[]; trouble?: string };
+// Something that arrived for a workflow. `run` is the run it started, `reason` says why it started none, and without either it waits.
+export type Arrival = { id: number; at: number; title?: string; run?: number; reason?: string };
 type ScheduleRow = { id: string; settings: string | null; proposal: string | null; next: number | null; created_at: number };
 // A proposal as stored. `session` is the Durable Object ID of the session whose agent made it, which is told the answer.
 // One to delete keeps the schedule's settings, because apps from before `remove` read them from every proposal.
@@ -84,6 +88,12 @@ const RUN_LIMIT_MS = HOUR_MS;
 const MAX_TRIGGERED = 30;
 // Runs of one workflow at the same time. What else happens waits its turn.
 const MAX_AT_ONCE = 3;
+// What arrived for a workflow is kept for the person to look at, and so that nothing counts twice: this many that
+// started a run, and this many that didn't.
+const KEEP_STARTED = 200;
+const KEEP_OTHERS = 50;
+// A request without a number of its own is the same as an equal one from the last ten minutes.
+const SAME_MS = 600_000;
 const WORKFLOW_DAYS = 30;
 // A run this late is skipped instead, as after an outage.
 const LATE_MS = HOUR_MS;
@@ -175,9 +185,11 @@ export class Registry extends DurableObject<Env> {
 		// start a workflow. Until the table is replaced every use of the alarm fails, so set the alarm again below.
 		const outdated = this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('schedule_events')").toArray().some(column => column.name === "text");
 		if (outdated) this.sql.exec("DROP TABLE schedule_events");
-		// What happened on GitHub that a workflow waits for (triggers.ts). `taken` is 1 once it has its run, and the row
-		// stays a day so that a delivery GitHub repeats doesn't start another.
+		// What happened that a workflow waits for (triggers.ts, listen.ts). `taken` is 1 once it has its `run`, or a `reason`
+		// for not having one. The row stays, so that a delivery that comes again doesn't start another.
 		this.sql.exec("CREATE TABLE IF NOT EXISTS schedule_events (delivery TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, at INTEGER NOT NULL, event TEXT NOT NULL, taken INTEGER NOT NULL DEFAULT 0)");
+		const eventColumns = this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('schedule_events')").toArray().map(column => column.name);
+		for (const [name, type] of [["reason", "TEXT"], ["run", "INTEGER"]]) if (!eventColumns.includes(name)) this.sql.exec(`ALTER TABLE schedule_events ADD COLUMN ${name} ${type}`);
 		// The pages agents published (artifacts.ts). An artifact without a version is one still being stored, and is only
 		// here so that its bytes can always be found and deleted. `link` is the ID its public address carries.
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS artifacts (
@@ -340,8 +352,8 @@ export class Registry extends DurableObject<Env> {
 		if (kv.get("erased")) return;
 		if (!await this.reconcileAccess(user, removal)) throw new Error("Account still active.");
 		await this.ctx.storage.deleteAlarm();
-		// This needs the GitHub connection that goes below.
-		for (const [, hook] of kv.list<Hook>({ prefix: "hook:" })) await removeHook(this.env, user, null, hook);
+		// This needs the connections that go below.
+		for (const [key, hook] of kv.list<Hook | Subscription>({ prefix: "hook:" })) await this.unhook(user, this.projectOf(key.slice(5)), hook);
 		// Stop all builders before destroying any private home. A previous checkout may
 		// still be used by an older session, including after the project is archived.
 		const projects = this.projects();
@@ -936,6 +948,13 @@ export class Registry extends DurableObject<Env> {
 		return { vault: this.projectVault(project) ?? host, records };
 	}
 
+	// One of the project's secrets as it is now, for a workflow whose service signs with it (listen.ts).
+	async sealedSecret(user: string, project: string, name: string) {
+		if (!this.activeProject(project)) return;
+		const owner = this.projects().find(p => p.id === project)?.owner, versions = (await this.secretList(project, user)).filter(secret => secret.name === name);
+		return owner ? this.env.REGISTRY.getByName(owner.id).sealedSecrets(owner.id, project, versions, user) : this.sealedSecrets(user, project, versions, user);
+	}
+
 	// The account that seals the project's secrets, for the Worker, which seals a value before it is stored.
 	async secretVault(user: string, project: string): Promise<string> {
 		const owner = this.projects().find(p => p.id === project)?.owner;
@@ -1460,7 +1479,9 @@ export class Registry extends DurableObject<Env> {
 				if (!trace || at < since) continue;
 				for (const [step, ways] of Object.entries((JSON.parse(trace) as Trace).ways)) ways.forEach((n, i) => { (counts[step] ??= [])[i] = (counts[step][i] ?? 0) + n; });
 			}
-			return { ...info, runs: this.runsOf(info.id, Number.MAX_SAFE_INTEGER, 20, projects), since, total: lately.length, counts };
+			return { ...info, runs: this.runsOf(info.id, Number.MAX_SAFE_INTEGER, 20, projects), since, total: lately.length, counts,
+				// What a service sent is for its owner, whoever else sees the workflow.
+				...(!projects && info.settings && happening(info.settings.repeat) && { arrived: this.arrivals(info.id, 10), ...this.troubleOf(info.id) }) };
 		});
 	}
 
@@ -1503,7 +1524,7 @@ export class Registry extends DurableObject<Env> {
 		if (stale && "error" in stale) return stale;
 		// It was deleted while GitHub answered.
 		if (id && !this.scheduleRow(id)) {
-			this.unwatch(user, id, settings.projectId);
+			await this.unwatch(user, id, settings.projectId);
 			return { error: settings.steps ? "No such workflow." : "No such schedule." };
 		}
 		// Older clients don't know this setting. A schedule without a project has nobody to share with.
@@ -1514,46 +1535,153 @@ export class Registry extends DurableObject<Env> {
 			key, JSON.stringify(settings), next, Date.now(),
 		);
 		if (settings.steps && JSON.stringify(settings.steps) !== JSON.stringify(previous?.steps)) this.ctx.storage.kv.put(`steps:${key}`, Date.now());
-		if (stale) this.ctx.waitUntil(removeHook(this.env, user, settings.projectId, stale));
+		if (stale) this.ctx.waitUntil(this.unhook(user, settings.projectId, stale));
 		// What still waited for a run belongs to the rule it had.
-		if (!settings.on || stale) this.sql.exec("UPDATE schedule_events SET taken = 1 WHERE schedule_id = ?", key);
+		if (!settings.on || stale) this.sql.exec("UPDATE schedule_events SET taken = 1, reason = ? WHERE schedule_id = ? AND taken = 0", settings.on ? "The workflow changed before it could start." : "The workflow was switched off.", key);
 		await this.arm();
 		return this.schedules().find((schedule) => schedule.id === key)!;
 	}
 
-	// Sees to it that GitHub reports what a workflow waits for. Answers a webhook that is no longer needed.
-	private async watch(user: string, id: string, { repeat, projectId }: ScheduleSettings, origin: string): Promise<Hook | { error: string } | undefined> {
-		const kv = this.ctx.storage.kv, key = `hook:${id}`, had = kv.get<Hook>(key);
-		if (!("event" in repeat)) {
+	// Sees to it that GitHub, or a connected server, reports what a workflow waits for. Answers what is no longer needed.
+	private async watch(user: string, id: string, { repeat, projectId, on }: ScheduleSettings, origin: string): Promise<Hook | Subscription | { error: string } | undefined> {
+		const kv = this.ctx.storage.kv, key = `hook:${id}`, had = kv.get<Hook | Subscription>(key), subscription = had && "server" in had ? had : undefined;
+		if (!("event" in repeat) || repeat.event === "webhook" || (repeat.event === "mcp" && !on)) {
 			kv.delete(key);
 			return had;
 		}
-		if (hooked(had, repeat)) return;
+		if (repeat.event === "mcp") {
+			const kept = subscription && subscribed(subscription, repeat);
+			if (kept && !subscription.trouble) return;
+			const made = await subscribe(this.env, user, projectId, id, repeat, origin);
+			if ("error" in made) return made;
+			kv.put(key, made);
+			return kept ? undefined : had;
+		}
+		if (had && !subscription && hooked(had as Hook, repeat)) return;
 		const hook = await addHook(this.env, user, projectId, id, repeat, origin);
 		if ("error" in hook) return hook;
 		kv.put(key, hook);
 		return had;
 	}
 
-	private unwatch(user: string, id: string, project: string | null) {
-		const key = `hook:${id}`, hook = this.ctx.storage.kv.get<Hook>(key);
+	private async unwatch(user: string, id: string, project: string | null) {
+		const key = `hook:${id}`, hook = this.ctx.storage.kv.get<Hook | Subscription>(key);
 		if (!hook) return;
 		this.ctx.storage.kv.delete(key);
-		this.ctx.waitUntil(removeHook(this.env, user, project, hook));
+		this.ctx.waitUntil(this.unhook(user, project, hook));
+	}
+
+	private unhook(user: string, project: string | null, hook: Hook | Subscription): Promise<void> {
+		return "server" in hook ? unsubscribe(this.env, user, project, hook) : removeHook(this.env, user, project, hook);
+	}
+
+	private projectOf(id: string): string | null {
+		const saved = this.scheduleRow(id)?.settings;
+		return saved ? (JSON.parse(saved) as ScheduleSettings).projectId : null;
+	}
+
+	// A workflow that waits for something to happen, while it is on.
+	private waits(id: string): ScheduleSettings | undefined {
+		const saved = this.scheduleRow(id)?.settings, settings = saved && JSON.parse(saved) as ScheduleSettings;
+		return settings && settings.on && "event" in settings.repeat && (!settings.projectId || this.activeProject(settings.projectId)) ? settings : undefined;
 	}
 
 	// What a workflow waits for on GitHub, while it is on.
 	trigger(id: string): { rule: GitHubRule; hook: number; project: string | null } | undefined {
-		const saved = this.scheduleRow(id)?.settings, hook = this.ctx.storage.kv.get<Hook>(`hook:${id}`);
-		const settings = saved && JSON.parse(saved) as ScheduleSettings;
-		if (!settings || !hook || !settings.on || !("event" in settings.repeat) || (settings.projectId && !this.activeProject(settings.projectId))) return;
+		const settings = this.waits(id), hook = this.ctx.storage.kv.get<Hook>(`hook:${id}`);
+		if (!settings || !hook || !("event" in settings.repeat) || happening(settings.repeat)) return;
 		return { rule: settings.repeat, hook: hook.id, project: settings.projectId };
+	}
+
+	// What a workflow waits for in a service. One that only waits for its owner's approval already listens at its address,
+	// so that the agent can add it to the service and everyone can see that it works, but it starts nothing.
+	listens(id: string, kind: Kind): Listening | undefined {
+		const row = this.scheduleRow(id), saved = row?.settings && JSON.parse(row.settings) as ScheduleSettings, asked = row?.proposal && (JSON.parse(row.proposal) as Proposal).settings;
+		const settings = [saved, asked].find(one => one && happening(one.repeat) && one.repeat.event === kind);
+		if (!settings || !happening(settings.repeat)) return;
+		const subscription = kind === "mcp" ? this.ctx.storage.kv.get<Subscription>(`hook:${id}`) : undefined;
+		return { rule: settings.repeat, project: settings.projectId, ...(subscription && { subscription }) };
+	}
+
+	// Something arrived for a workflow that waits for it. `reason` says why it starts no run, where the request already
+	// tells. The alarm starts one, so that the service gets its answer in time and nothing is lost in between.
+	async arrived(id: string, kind: Kind, { delivery, brief, event, reason }: { delivery: string; brief?: boolean; event: Happened; reason?: string }): Promise<void> {
+		if (!this.listens(id, kind)) return;
+		const saved = this.scheduleRow(id)!.settings, settings = saved && JSON.parse(saved) as ScheduleSettings;
+		reason ??= !settings || !happening(settings.repeat) || settings.repeat.event !== kind ? "You haven’t started this workflow yet." : !settings.on ? "The workflow was off." : !this.waits(id) ? "Its project is archived." : undefined;
+		// Services number their requests as they like, so a number only means something within one workflow.
+		const key = `${id}:${delivery}`, now = Date.now();
+		if (brief) this.sql.exec("UPDATE schedule_events SET delivery = delivery || ':' || at WHERE delivery = ? AND at < ?", key, now - SAME_MS);
+		// One that started nothing gets another chance when the service sends it again.
+		this.sql.exec(`INSERT INTO schedule_events (delivery, schedule_id, at, event, taken, reason) VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT(delivery) DO UPDATE SET at = excluded.at, event = excluded.event, taken = excluded.taken, reason = excluded.reason WHERE reason IS NOT NULL AND run IS NULL`,
+			key, id, now, JSON.stringify(event), Number(!!reason), reason ?? null);
+		this.forget(id);
+		if (!reason) await this.arm(true);
+	}
+
+	private forget(id: string) {
+		for (const [which, keep] of [["reason IS NULL", KEEP_STARTED], ["reason IS NOT NULL", KEEP_OTHERS]]) {
+			this.sql.exec(`DELETE FROM schedule_events WHERE schedule_id = ? AND taken = 1 AND ${which} AND rowid NOT IN (SELECT rowid FROM schedule_events WHERE schedule_id = ? AND taken = 1 AND ${which} ORDER BY at DESC, rowid DESC LIMIT ?)`, id, id, keep);
+		}
+	}
+
+	// What arrived for a workflow, the newest first.
+	arrivals(id: string, limit: number): Arrival[] {
+		return this.sql.exec<{ id: number; at: number; title: string | null; run: number | null; reason: string | null }>(
+			"SELECT rowid AS id, at, json_extract(event, '$.title') AS title, run, reason FROM schedule_events WHERE schedule_id = ? ORDER BY at DESC, rowid DESC LIMIT ?", id, limit).toArray()
+			.map(({ id, at, title, run, reason }) => ({ id, at, ...(title && { title }), ...(run && { run }), ...(reason && { reason }) }));
+	}
+
+	// One of them with what it said, or without a number the newest that said anything, best one that fit.
+	private arrival(id: string, which?: number): Happened | undefined {
+		const [row] = this.sql.exec<{ event: string }>(`SELECT event FROM schedule_events WHERE schedule_id = ? AND ${which === undefined ? "json_extract(event, '$.vars.EVENT') IS NOT NULL ORDER BY reason IS NOT NULL, at DESC LIMIT 1" : "rowid = ?"}`, id, ...(which === undefined ? [] : [which])).toArray();
+		return row && JSON.parse(row.event) as Happened;
+	}
+	payload(id: string, which: number): string | undefined {
+		return this.arrival(id, which)?.vars.EVENT;
+	}
+
+	// Why a workflow can't hear of what it waits for, once trying again didn't help.
+	troubleOf(id: string): { trouble?: string } {
+		const hook = this.ctx.storage.kv.get<Subscription>(`hook:${id}`);
+		return hook?.trouble ? { trouble: hook.trouble } : {};
+	}
+
+	// A server forgets a subscription after a while, so each is renewed well before. The person hears of trouble only when
+	// a few tries in a row didn't help, or when they are the one who can.
+	private async renewHooks(now: number): Promise<void> {
+		const due = [...this.ctx.storage.kv.list<Hook | Subscription>({ prefix: "hook:" })].filter((entry): entry is [string, Subscription] => "server" in entry[1] && entry[1].renewAt <= now);
+		if (!due.length) return;
+		// Losing access switches every workflow off, and the subscriptions end below.
+		await this.invited();
+		const user = this.ctx.storage.kv.get<string>("user")!;
+		await Promise.all(due.map(async ([key, hook]) => {
+			const id = key.slice(5), kv = this.ctx.storage.kv, saved = this.scheduleRow(id)?.settings, settings = saved && JSON.parse(saved) as ScheduleSettings;
+			if (!settings || !settings.on || !happening(settings.repeat) || settings.repeat.event !== "mcp") return this.unwatch(user, id, settings ? settings.projectId : null);
+			// An archived project rests. Its workflows listen again soon after it is back.
+			if (settings.projectId && !this.activeProject(settings.projectId)) return kv.put(key, { ...hook, renewAt: now + SAME_MS });
+			const made = await subscribe(this.env, user, settings.projectId, id, settings.repeat, this.address() ?? new URL(hook.url).origin);
+			// It was switched off, changed or deleted meanwhile.
+			const latest = kv.get<Subscription>(key);
+			if (!latest || latest.id !== hook.id) return "error" in made || latest ? undefined : this.unhook(user, settings.projectId, made);
+			if (!("error" in made)) return kv.put(key, made);
+			const fails = (hook.fails ?? 0) + 1;
+			kv.put(key, { ...hook, fails, renewAt: Date.now() + Math.min(60_000 * 2 ** (fails - 1), HOUR_MS / 2), ...(fails >= 3 && { trouble: made.error }) });
+		}));
+	}
+
+	// The server ended a subscription before its time.
+	async renewSoon(id: string): Promise<void> {
+		const key = `hook:${id}`, hook = this.ctx.storage.kv.get<Subscription>(key);
+		if (hook) this.ctx.storage.kv.put(key, { ...hook, renewAt: Date.now() });
+		await this.arm(true);
 	}
 
 	// It happened. The alarm starts the run, so that GitHub gets its answer in time and nothing is lost in between.
 	async triggered(id: string, delivery: string, { text, title, vars }: Happened): Promise<boolean> {
 		if (!this.trigger(id)) return false;
-		this.sql.exec("DELETE FROM schedule_events WHERE taken = 1 AND at < ?", Date.now() - DAY_MS);
+		this.forget(id);
 		this.sql.exec("INSERT INTO schedule_events (delivery, schedule_id, at, event) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", delivery, id, Date.now(), JSON.stringify({ text, title, vars }));
 		await this.arm(true);
 		return true;
@@ -1573,16 +1701,18 @@ export class Registry extends DurableObject<Env> {
 
 	private async tell({ delivery, id, at, event }: ReturnType<Registry["told"]>[number], now: number): Promise<void> {
 		// Taken first, so nothing that fails below can start this run again.
-		if (!this.sql.exec("UPDATE schedule_events SET taken = 1 WHERE delivery = ? AND taken = 0", delivery).rowsWritten || !this.trigger(id)) return;
-		const settings = JSON.parse(this.scheduleRow(id)!.settings!) as ScheduleSettings;
+		if (!this.sql.exec("UPDATE schedule_events SET taken = 1 WHERE delivery = ? AND taken = 0", delivery).rowsWritten) return;
+		const settings = this.waits(id);
+		if (!settings) return void this.sql.exec("UPDATE schedule_events SET reason = 'The workflow was off.' WHERE delivery = ?", delivery);
 		const { n } = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM runs WHERE schedule_id = ? AND started_at > ?", id, now - HOUR_MS).one();
 		if (n >= MAX_TRIGGERED) {
-			this.sql.exec("UPDATE schedule_events SET taken = 1 WHERE schedule_id = ?", id);
+			this.sql.exec("UPDATE schedule_events SET taken = 1, reason = 'The workflow switched itself off after too many runs.' WHERE schedule_id = ? AND run IS NULL AND reason IS NULL", id);
 			this.sql.exec("UPDATE schedules SET settings = ? WHERE id = ?", JSON.stringify({ ...settings, on: false }), id);
 			this.sql.exec("INSERT INTO runs (schedule_id, at, state, reason, ended_at) VALUES (?, ?, 'skipped', ?, ?)", id, now, `Switched off after ${n} runs in an hour.`, now);
 			return;
 		}
-		await this.start(id, settings, at, undefined, JSON.parse(event));
+		const run = await this.start(id, settings, at, undefined, JSON.parse(event));
+		this.sql.exec("UPDATE schedule_events SET run = ?, reason = ? WHERE delivery = ?", typeof run === "number" ? run : null, typeof run === "number" ? null : run.error, delivery);
 		await this.prune(id);
 	}
 
@@ -1620,14 +1750,17 @@ export class Registry extends DurableObject<Env> {
 			return "error" in saved ? saved : { schedule: saved, session: waiting.session };
 		}
 		if (row.settings) this.sql.exec("UPDATE schedules SET proposal = NULL WHERE id = ?", id);
-		else this.sql.exec("DELETE FROM schedules WHERE id = ?", id);
+		else {
+			this.sql.exec("DELETE FROM schedules WHERE id = ?", id);
+			this.sql.exec("DELETE FROM schedule_events WHERE schedule_id = ?", id);
+		}
 		return { schedule: this.schedules().find((schedule) => schedule.id === id) ?? null, session: waiting.session };
 	}
 
 	// Deletes a schedule, what is recorded of its runs, and the sessions of the runs the person never wrote in.
 	async scheduleRemove(id: string): Promise<void> {
 		const saved = this.scheduleRow(id)?.settings, user = this.ctx.storage.kv.get<string>("user");
-		if (saved && user) this.unwatch(user, id, (JSON.parse(saved) as ScheduleSettings).projectId);
+		if (saved && user) await this.unwatch(user, id, (JSON.parse(saved) as ScheduleSettings).projectId);
 		this.sql.exec("DELETE FROM schedule_events WHERE schedule_id = ?", id);
 		this.ctx.storage.kv.delete(`steps:${id}`);
 		const sessions = this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE schedule_id = ? AND run = 1", id).toArray();
@@ -1640,13 +1773,17 @@ export class Registry extends DurableObject<Env> {
 
 	// Starts a run now, whether or not the schedule is on.
 	// `within` holds the connections of the session whose agent asks, which the run may not exceed.
-	async scheduleRun(id: string, within?: Connections): Promise<RunInfo | { error: string }> {
+	// `example` is what a service might send, for a workflow that waits for something nobody can make happen on demand.
+	async scheduleRun(id: string, within?: Connections, example?: unknown): Promise<RunInfo | { error: string }> {
 		const row = this.scheduleRow(id);
 		if (!row?.settings) return { error: "No such schedule." };
 		if (this.running(id)) return { error: "The previous run is still going." };
 		const settings = JSON.parse(row.settings) as ScheduleSettings, user = this.ctx.storage.kv.get<string>("user");
 		// A run needs something to run on, so one the person starts takes the last thing that happened.
-		const event = "event" in settings.repeat && user ? await lastTime(this.env, user, settings.projectId, settings.repeat) : undefined;
+		const { repeat } = settings;
+		if (example !== undefined && !happening(repeat)) return { error: "Only a workflow that waits for something in a service can run on an example." };
+		const event = happening(repeat) ? (example === undefined ? this.arrival(id) : toldOf(repeat, example)) ?? { error: "Nothing has arrived yet, so there is nothing to try this on. Ask the agent to run it on an example." }
+			: "event" in repeat && user ? await lastTime(this.env, user, settings.projectId, repeat) : undefined;
 		if (event && "error" in event) return event;
 		const run = await this.start(id, settings, undefined, within, event);
 		if (typeof run !== "number") return run;
@@ -1656,10 +1793,10 @@ export class Registry extends DurableObject<Env> {
 
 	// The agent of `caller` runs a schedule the person already approved. The person must have started the turn:
 	// a run that could start runs would let schedules keep each other going with nobody watching.
-	async scheduleRunFrom(caller: string, id: string): Promise<RunInfo | { error: string }> {
+	async scheduleRunFrom(caller: string, id: string, example?: unknown): Promise<RunInfo | { error: string }> {
 		const source = await this.env.SESSION.getByName(caller).threadBase();
 		if (!source.active || source.agent || source.thread || source.scheduled) return { error: "Only a turn the user started can run a schedule. They can choose Run now in Schedules." };
-		return this.scheduleRun(id, source.connections);
+		return this.scheduleRun(id, source.connections, example);
 	}
 
 	// What the calendar shows from `from` up to `to`: the runs that happened, and the times of the runs to come,
@@ -1699,6 +1836,7 @@ export class Registry extends DurableObject<Env> {
 		} catch (error) {
 			console.error(JSON.stringify({ schedules: "alarm failed", error: String(error) }));
 		}
+		await this.renewHooks(Date.now()).catch((error: unknown) => console.error(JSON.stringify({ events: "renewing failed", error: String(error) })));
 		// Claim expired families before awaiting deletion. A retry uses the same read-only tombstone as an archive.
 		this.sql.exec(`UPDATE sessions SET delete_at = ephemeral_until, ephemeral_until = NULL
 			WHERE ephemeral_until <= ? AND running = 0 AND NOT EXISTS
@@ -1819,7 +1957,10 @@ export class Registry extends DurableObject<Env> {
 		// Back off if the account lookup failed before we advanced a due run.
 		const due = next !== null && next <= Date.now() ? Date.now() + 15_000 : next;
 		const told = this.told().length ? Date.now() + (soon ? 0 : 15_000) : null;
-		const times = [due, told, wake, started].filter((time) => time !== null);
+		const renewals = [...this.ctx.storage.kv.list<Hook | Subscription>({ prefix: "hook:" })].flatMap(([, hook]) => ("server" in hook ? [hook.renewAt] : []));
+		// One that is still overdue failed in a way nobody foresaw.
+		const renew = renewals.length ? Math.max(Math.min(...renewals), Date.now() + (soon ? 0 : 15_000)) : null;
+		const times = [due, told, wake, started, renew].filter((time) => time !== null);
 		if (expiry !== null) times.push(expiry <= Date.now() ? Date.now() + 60_000 : expiry);
 		if (times.length === 0) await this.ctx.storage.deleteAlarm();
 		else await this.ctx.storage.setAlarm(Math.max(Math.min(...times), Date.now() + 1000));

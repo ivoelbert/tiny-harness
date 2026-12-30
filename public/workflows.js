@@ -82,12 +82,14 @@ function markOf(workflow, run) {
 	return run.state === "failed" || run.state === "stopped" ? [el("span", "run-mark failed")] : [];
 }
 
-// Their own workflows' questions and proposals, and a last run that failed until they looked at it.
+// Their own workflows' questions and proposals, one that can't hear what it waits for, and a last run that failed until
+// they looked at it.
 function needs() {
 	const rows = [];
 	for (const workflow of state.workflows ?? []) {
 		if (workflow.owner) continue;
 		if (waitsForAnswer(workflow)) rows.push({ workflow, at: workflow.proposal.at, proposal: true });
+		if (workflow.trouble && workflow.settings.on) rows.push({ workflow, at: Date.now(), trouble: workflow.trouble });
 		workflow.runs.forEach((run, i) => {
 			if (asksAt(settingsOf(workflow).steps, run)) rows.push({ workflow, run, at: run.at });
 			else if (!i && run.state === "failed" && (run.session ? listed(run.session)?.unread : run.at > Date.now() - 86_400_000)) rows.push({ workflow, run, at: run.at });
@@ -96,9 +98,9 @@ function needs() {
 	return rows.sort((a, b) => b.at - a.at);
 }
 
-function needRow({ workflow, run, proposal }) {
+function needRow({ workflow, run, proposal, trouble }) {
 	const { name } = settingsOf(workflow);
-	const [title, detail, label] = proposal
+	const [title, detail, label] = trouble ? [`${name} can’t hear what it waits for`, trouble, "Look at it"] : proposal
 		? workflow.proposal.remove ? [`Delete “${name}”?`, "The agent asks to delete it", "Look at it"] : workflow.settings ? [`Change “${name}”?`, "The agent wrote new steps", "Look at them"] : [`Start “${name}”?`, "The agent wrote the steps", "Look at them"]
 		: run.state === "failed" ? [`${name} stopped halfway`, run.reason ?? "A step failed", "See why"]
 		: [run.waits, `${name} · asked ${whenText(run.at)}`, "Answer"];
@@ -106,7 +108,7 @@ function needRow({ workflow, run, proposal }) {
 	button.type = "button";
 	button.addEventListener("click", () => (run?.session ? workflowHooks.openSession(run.session) : workflowHooks.open(workflow.id, run?.id)));
 	text.append(el("strong", "", title), el("small", "", detail));
-	row.append(el("span", run?.state === "failed" ? "run-mark failed" : "dot"), text, button);
+	row.append(el("span", trouble || run?.state === "failed" ? "run-mark failed" : "dot"), text, button);
 	return row;
 }
 
@@ -281,7 +283,7 @@ maker.addEventListener("submit", (event) => {
 // ---- One workflow ----
 
 // Its regions, each drawn again only when what it shows is different, so what the person has open or typed stays.
-const page = { id: null, run: null, more: [], map: null, drawn: {} };
+const page = { id: null, run: null, more: [], map: null, drawn: {}, side: null, item: null };
 const regions = { head: el("header", "flow-head"), change: el("div"), pick: el("div", "map-head"), map: el("div"), ask: el("form", "flow-ask"), runs: el("aside", "flow-runs") };
 const middle = el("div", "flow-map");
 middle.append(regions.change, regions.pick, regions.map, regions.ask);
@@ -295,7 +297,7 @@ const draw = (region, data, build) => {
 
 export function openWorkflow(id, run = null) {
 	const same = page.id === id;
-	Object.assign(page, { id, run, more: same ? page.more : [], drawn: {} });
+	Object.assign(page, { id, run, more: same ? page.more : [], drawn: {}, ...(!same && { side: null, item: null }) });
 	if (!same) regions.ask.querySelector("textarea")?.replaceWith(askField());
 	// One that is under way shows where it is.
 	const [last] = workflowOf(id)?.runs ?? [];
@@ -353,7 +355,12 @@ function renderPage() {
 	});
 	draw("pick", [run, workflow.since, total, settings.steps, counts], () => pickHead(workflow, run));
 	lightMap(page.map, run && fits(workflow, run) ? run : undefined);
-	draw("runs", [runs, page.run, dayKey(new Date())], () => {
+	const { arrived, trouble } = workflow;
+	// Until they choose: before the first run, and when there is a problem, what arrived says more.
+	const side = arrived && (page.side ?? (trouble || !runs.length ? "arrived" : "runs"));
+	draw("runs", [runs, page.run, dayKey(new Date()), arrived, trouble, side, page.item], () => {
+		const head = arrived ? sideHead(side, trouble) : el("p", "group-label", "Runs");
+		if (side === "arrived") return [head, ...arrivedList(workflow)];
 		const lines = runs.map((other) => {
 			const line = el("button", "run-line"), title = el("span", "run-line-title");
 			line.type = "button";
@@ -370,8 +377,81 @@ function renderPage() {
 			more.addEventListener("click", () => earlier(workflow, runs.at(-1).at));
 			lines.push(more);
 		}
-		return [el("p", "group-label", "Runs"), ...(lines.length ? lines : [el("p", "sessions-empty", "No runs yet.")])];
+		return [head, ...(lines.length ? lines : [el("p", "sessions-empty", "No runs yet.")])];
 	});
+}
+
+// A workflow that waits for a service shows its runs, or everything the service sent it and why some started none.
+function sideHead(shown, trouble) {
+	const head = el("div", "segmented flow-side");
+	head.setAttribute("role", "radiogroup");
+	head.setAttribute("aria-label", "Show");
+	for (const [side, label] of [["runs", "Runs"], ["arrived", "Arrived"]]) {
+		const button = el("button", "", label);
+		button.type = "button";
+		button.setAttribute("role", "radio");
+		button.setAttribute("aria-checked", String(shown === side));
+		if (side === "arrived" && trouble) button.append(el("span", "run-mark failed"));
+		button.addEventListener("click", () => {
+			page.side = side;
+			renderPage();
+			regions.runs.querySelector('[aria-checked="true"]')?.focus();
+		});
+		head.append(button);
+	}
+	return head;
+}
+
+function arrivedList(workflow) {
+	const { arrived, trouble, settings } = workflow, { repeat } = settings, nodes = [];
+	if (trouble) {
+		const line = el("p", "flow-trouble");
+		line.append(el("span", "run-mark failed"), el("span", "", trouble));
+		nodes.push(line);
+	}
+	if (repeat.event === "webhook") {
+		const box = el("div", "flow-address");
+		box.append(el("p", "", `${repeat.from} sends events to an address of this workflow.`), copyChip(workflow, "Copy address", "url"), ...(repeat.secret ? [] : [copyChip(workflow, "Copy secret", "secret")]));
+		nodes.push(box);
+	}
+	for (const { id, at, title, run, reason } of arrived) {
+		const line = el("button", "run-line"), open = page.item?.id === id;
+		line.type = "button";
+		line.append(el("span", "cut run-line-title", title ?? whenText(at)), el("small", open ? "" : "cut", [title && whenText(at), run ? "Started a run" : reason ?? "Waits to start"].filter(Boolean).join(" · ")));
+		line.setAttribute(run ? "aria-pressed" : "aria-expanded", String(run ? run === page.run : open));
+		line.addEventListener("click", () => (run ? pick(run === page.run ? null : run) : showItem(workflow, open ? null : id)));
+		nodes.push(line);
+		if (open && page.item.payload) nodes.push(el("pre", "flow-payload", page.item.payload));
+	}
+	if (!arrived.length) nodes.push(el("p", "sessions-empty", "Nothing has arrived yet."));
+	return nodes;
+}
+
+// What one of them said. A refused one has nothing to show but its reason.
+async function showItem(workflow, id) {
+	page.item = id && { id };
+	renderPage();
+	if (!id) return;
+	const { payload } = await api("GET", `/schedules/${workflow.id}/arrived?item=${id}`).catch(() => ({}));
+	if (page.item?.id !== id || !payload) return;
+	page.item = { id, payload };
+	renderPage();
+}
+
+function copyChip(workflow, label, field) {
+	const chip = el("button", "chip");
+	chip.type = "button";
+	chip.append(icon("copy", "icon-sm"), label);
+	chip.addEventListener("click", async () => {
+		try {
+			const webhook = await api("GET", `/schedules/${workflow.id}/webhook`);
+			await navigator.clipboard.writeText(webhook[field]);
+			toast(field === "url" ? "Address copied" : "Secret copied");
+		} catch (error) {
+			toast(error.message, "alert");
+		}
+	});
+	return chip;
 }
 
 // A run from before the steps changed went another way than this map shows.

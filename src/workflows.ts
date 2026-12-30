@@ -209,7 +209,7 @@ export type Flow = {
 	name: string; steps: Step[]; at: Frame[]; state: FlowState;
 	// Set by the current step: the path the agent chose, and whether it was asked again after choosing none.
 	choice?: number; nudged?: true;
-	// What later steps can use, in a command as $REPLY, $OUTPUT, $ITEM, $ANSWER, $NOTE and $EVENT_….
+	// What later steps can use, in a command as $REPLY, $OUTPUT, $ITEM, $ANSWER, $NOTE, $EVENT and $EVENT_….
 	vars: Record<string, string>;
 	// What the agent has not seen yet, for its next step.
 	news: string[];
@@ -221,7 +221,7 @@ export type Flow = {
 export type Trace = { done: Record<string, number>; ways: Record<string, number[]>; now?: string; part?: { k: number; n: number; item: string } };
 
 export const newFlow = (name: string, steps: Step[], event?: { text: string; vars: Record<string, string> }): Flow => ({
-	name, steps, at: [{ list: [], i: 0 }], state: "running", vars: { ...event?.vars }, news: [], ...(event && { event: event.text }), count: 0, done: {}, ways: {},
+	name, steps, at: [{ list: [], i: 0 }], state: "running", vars: { ...event?.vars }, news: [], ...(event && { event: [event.text, event.vars.EVENT].filter(Boolean).join("\n") }), count: 0, done: {}, ways: {},
 });
 
 function listAt(steps: Step[], where: number[]): Step[] {

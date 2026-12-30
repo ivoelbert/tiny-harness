@@ -436,12 +436,30 @@ private struct RunList: View {
 	@Environment(AppModel.self) private var app
 	let workflow: Schedule
 	let picked: () -> Void
+	// Nil until they chose. Before the first run, and when there is a problem, what arrived says more.
+	@State private var chosen: Bool?
 
 	var body: some View {
+		let arrivals = chosen ?? (workflow.trouble != nil || app.workflows.runs(of: workflow).isEmpty)
+		VStack(alignment: .leading, spacing: 0) {
+			// One that waits for a service shows its runs, or everything the service sent it and why some started none.
+			if let arrived = workflow.arrived, workflow.settings != nil {
+				Picker("Show", selection: Binding { arrivals } set: { chosen = $0 }) {
+					Text("Runs").tag(false)
+					Text(workflow.trouble == nil ? "Arrived" : "Arrived, with a problem").tag(true)
+				}
+				.pickerStyle(.segmented).labelsHidden().padding(.bottom, 10)
+				.accessibilityIdentifier("runs-or-arrived")
+				if arrivals { ArrivedList(workflow: workflow, arrived: arrived, picked: picked) } else { list }
+			} else { list }
+		}
+	}
+
+	@ViewBuilder private var list: some View {
 		let workflows = app.workflows!, runs = workflows.runs(of: workflow), shown = workflows.shownRun(of: workflow)?.id
 		if workflow.settings != nil {
 			VStack(alignment: .leading, spacing: 0) {
-				SectionLabel(text: "Runs").padding(.horizontal, 10).padding(.bottom, 8)
+				if workflow.arrived == nil { SectionLabel(text: "Runs").padding(.horizontal, 10).padding(.bottom, 8) }
 				if runs.isEmpty { Text("No runs yet.").font(.ui(12.5)).foregroundStyle(Th.ink3).padding(.horizontal, 10) }
 				ForEach(runs) { run in
 					Button {
@@ -465,6 +483,106 @@ private struct RunList: View {
 				}
 			}
 		}
+	}
+}
+
+// What a service sent, the newest first. One that started a run lights it on the map, and another opens to what it said.
+private struct ArrivedList: View {
+	@Environment(AppModel.self) private var app
+	let workflow: Schedule
+	let arrived: [Arrival]
+	let picked: () -> Void
+	@State private var open: Int?
+	@State private var payload: String?
+
+	var body: some View {
+		let shown = app.workflows.shownRun(of: workflow)?.id
+		VStack(alignment: .leading, spacing: 0) {
+			if let trouble = workflow.trouble {
+				HStack(alignment: .firstTextBaseline, spacing: 8) {
+					RunMark(state: "failed")
+					Text(trouble).font(.ui(13)).fixedSize(horizontal: false, vertical: true)
+				}
+				.padding(.horizontal, 10).padding(.bottom, 10)
+			}
+			if let event = workflow.settings?.repeat, event.event == "webhook" {
+				VStack(alignment: .leading, spacing: 4) {
+					Text("\(event.from ?? "The service") sends events to an address of this workflow.")
+						.font(.ui(12.5)).foregroundStyle(Th.ink2).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 6)
+					HStack(spacing: 4) {
+						CopyWebhook(id: workflow.id, secret: false)
+						if event.secret == nil { CopyWebhook(id: workflow.id, secret: true) }
+					}
+				}
+				.padding(.horizontal, 6).padding(.top, 10).padding(.bottom, 6)
+				.frame(maxWidth: .infinity, alignment: .leading)
+				.background(Th.side, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
+				.padding(.bottom, 8)
+			}
+			if arrived.isEmpty { Text("Nothing has arrived yet.").font(.ui(12.5)).foregroundStyle(Th.ink3).padding(.horizontal, 10) }
+			ForEach(arrived) { item in
+				let active = item.run.map { $0 == shown } ?? (item.id == open)
+				Button { choose(item, active) } label: {
+					VStack(alignment: .leading, spacing: 1) {
+						Text(item.title ?? Times.when(item.at)).font(.ui(13, .medium)).lineLimit(1)
+						Text([item.title == nil ? nil : Times.when(item.at), item.run == nil ? item.reason ?? "Waits to start" : "Started a run"].compactMap { $0 }.joined(separator: " · "))
+							.font(.ui(12)).foregroundStyle(Th.ink2).lineLimit(item.id == open ? nil : 1).multilineTextAlignment(.leading)
+					}
+					.frame(maxWidth: .infinity, alignment: .leading)
+					.padding(.horizontal, 10).padding(.vertical, 9)
+				}
+				.buttonStyle(.row(active: active, corner: Th.control))
+				.accessibilityAddTraits(active ? .isSelected : [])
+				if item.id == open, let payload {
+					ScrollView { Text(payload).font(.mono(11.5)).lineSpacing(3).foregroundStyle(Th.ink2).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10) }
+						.frame(maxHeight: 320).fixedSize(horizontal: false, vertical: true)
+						.background(Th.side, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
+						.padding(.top, 4).padding(.bottom, 8)
+				}
+			}
+		}
+	}
+
+	private func choose(_ item: Arrival, _ active: Bool) {
+		open = nil
+		payload = nil
+		if let run = item.run {
+			app.workflows.pick(active ? nil : run, of: workflow.id)
+			if !active { picked() }
+			return
+		}
+		guard !active else { return }
+		open = item.id
+		Task {
+			let said = await app.workflows.payload(item.id, of: workflow.id)
+			if open == item.id { payload = said }
+		}
+	}
+}
+
+// The address or the secret stays in the Worker until someone asks for it, and says so for a moment once copied.
+private struct CopyWebhook: View {
+	@Environment(AppModel.self) private var app
+	let id: String
+	let secret: Bool
+	@State private var copied = false
+
+	var body: some View {
+		Button {
+			Task {
+				guard let text = await app.workflows.webhook(of: id, secret: secret) else { return }
+				Clipboard.copy(text)
+				copied = true
+				try? await Task.sleep(for: .seconds(1.6))
+				copied = false
+			}
+		} label: {
+			HStack(spacing: 6) {
+				Icon(name: copied ? "check" : "copy", size: 14)
+				Text(copied ? "Copied" : secret ? "Copy secret" : "Copy address")
+			}
+		}
+		.buttonStyle(.chip).fixedSize()
 	}
 }
 

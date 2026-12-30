@@ -38,6 +38,8 @@ actor Demo: Transport {
 	private var schedules: [[String: Any]]
 	// The runs of each workflow, the newest first.
 	private var flowRuns: [String: [[String: Any]]] = [:]
+	// What services sent the workflows that wait for one, with what each said.
+	private var flowArrived: [String: [[String: Any]]] = [:]
 	// Each artifact with its number of versions. Its page and picture are files (Fixtures/artifacts).
 	private var artifacts: [[String: Any]]
 	private var gathered: Bool
@@ -174,10 +176,21 @@ actor Demo: Transport {
 				return row
 			}
 		}
+		for (index, flow) in flows.enumerated() {
+			guard let arrived = flow["arrived"] as? [[String: Any]] else { continue }
+			flowArrived[flow["id"] as! String] = arrived.enumerated().map { number, item in
+				var item = item
+				item["id"] = number + 1
+				item["at"] = now - (item["ago"] as? Double ?? 0) * 60_000
+				if let run = item["run"] as? Int { item["run"] = -100 * (index + 1) - run }
+				return item
+			}
+		}
 		let saved = empty ? [] : read("schedules.json") as? [[String: Any]] ?? []
 		schedules = (saved + flows).map { schedule in
 			var schedule = schedule
 			schedule["runs"] = nil
+			schedule["arrived"] = nil
 			for key in ["settings", "proposal"] {
 				guard var holder = schedule[key] as? [String: Any] else { continue }
 				if key == "settings" { holder["timezone"] = TimeZone.current.identifier } else if var settings = holder["settings"] as? [String: Any] {
@@ -252,7 +265,9 @@ actor Demo: Transport {
 		for run in runs {
 			for (step, ways) in (run["trace"] as? [String: Any])?["ways"] as? [String: [Int]] ?? [:] { counts[step] = zip(counts[step] ?? ways.map { _ in 0 }, ways).map(+) }
 		}
-		return listed(schedule).merging(["runs": runs, "since": 0, "total": runs.count, "counts": counts]) { $1 }
+		var shown = listed(schedule).merging(["runs": runs, "since": 0, "total": runs.count, "counts": counts]) { $1 }
+		shown["arrived"] = flowArrived[schedule["id"] as! String]
+		return shown
 	}
 
 	// The person's answer to a run's question, or Try This Step Again. The rest of the run takes no time.
@@ -767,6 +782,10 @@ actor Demo: Transport {
 			guard let schedule = schedules.first(where: { $0["id"] as? String == at(1) }) else { throw none }
 			let before = Double(query["before"] ?? "") ?? now()
 			return Array(runs(of: schedule, from: before - 120 * 86_400_000, to: before).reversed().prefix(30))
+		case ("GET", "schedules", 3) where at(2) == "webhook": return ["url": "https://tiny.example/hooks/demo", "from": "Stripe", "secret": "whsec_demo"]
+		case ("GET", "schedules", 3) where at(2) == "arrived":
+			guard let said = flowArrived[at(1)!]?.first(where: { "\($0["id"]!)" == query["item"] })?["payload"], let data = try? JSONSerialization.data(withJSONObject: said, options: .prettyPrinted) else { throw none }
+			return ["payload": String(decoding: data, as: UTF8.self)]
 		case ("POST", "schedules", 3) where at(2) == "run":
 			if let schedule = schedules.first(where: { $0["id"] as? String == at(1) }), Self.isWorkflow(schedule) { start(schedule) }
 			return [:] as [String: Any]
