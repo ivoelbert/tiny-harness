@@ -73,4 +73,4 @@ A link to a session, `https://tiny-harness.ivo-elbert1.workers.dev/s/<id>`, is e
 
 The README lists [every operator route](README.md#operator-api), including those that change access or delete accounts. Use those only when the user asks.
 
-The Worker's logs are in Workers Observability, which `$HARNESS_CF_API_TOKEN` can query.
+The Worker's logs are in Workers Observability. Query them through the project's Cloudflare connection: `tiny mcp call cloudflare execute`, with a `POST` to `/accounts/${accountId}/workers/observability/telemetry/query`.
