@@ -21,6 +21,8 @@ This is about waiting and ceremony. It doesn't lower the bar for what people see
 
 ## Upgrades and migrations
 
+This section is for changes to stored data or settings. There it wins over "Look once, then ship". Other changes skip it.
+
 - Ship the complete workflow on web, Mac and iPhone. Migrate existing data and settings automatically. People should be able to use the new feature immediately, without an import prompt or a setup step to finish the upgrade.
 - Give each setting one source of truth. Preserve existing choices and permissions. Retire the old read and write paths when the migration finishes. Clearing the new list must never reactivate a fallback or restore a removed grant. Older clients must use the same rules.
 - Keep deployment commands, environment variable names and recovery procedures in operator documentation. In the app, explain what happened and what the person can do. Ask for a decision only when the outcome genuinely requires their choice.

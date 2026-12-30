@@ -481,9 +481,18 @@ export class Session extends DurableObject<Env> {
 			if (personal) await this.pinSecrets(turn);
 			let stdin = message.context ? `${message.context}\n${message.text}` : message.text;
 			const [access, crowd] = await Promise.all([this.macAccess(), message.agent || message.slack ? [] : this.crowd()]);
-			if (crowd.length) stdin = crowdPrompt(crowd.map(person => person.handle)) + stdin;
-			stdin = previewPrompt({ web: !!webDomain(this.env) && !setup?.reader, mac: !!access?.enabled }) + stdin;
-			if (access?.enabled || access?.admin) stdin = (access.enabled ? MAC_PROMPT : MAC_REQUEST_PROMPT) + stdin;
+			// Nobody has the app open beside a Slack thread or a scheduled run.
+			const watched = !scheduled && this.kv.get<{ turn: number }>("slack")?.turn !== n;
+			const notes: Record<string, string> = {
+				mac: access?.enabled ? MAC_PROMPT : access?.admin ? MAC_REQUEST_PROMPT : "",
+				preview: watched ? previewPrompt({ web: !!webDomain(this.env) && !setup?.reader, mac: !!access?.enabled }) : "",
+				people: crowd.length ? crowdPrompt(crowd.map(person => person.handle)) : "",
+			};
+			// The conversation keeps what it was told, so a later turn gets only what is new or different.
+			const noted = this.kv.get<Record<string, string>>("notes") ?? {};
+			const given = Object.entries(notes).filter(([, text]) => text);
+			const news = given.filter(([name, text]) => noted[name] !== text);
+			const join = (some: typeof given) => some.map(([, text]) => text).join("");
 			stdin = this.addressed(message) + stdin;
 			// Slack sees the answer, so what people wrote here stays out of it. A wake-up continues work already under way.
 			if (!message.agent && !message.slack && !setup?.reader) {
@@ -503,12 +512,13 @@ export class Session extends DurableObject<Env> {
 			if (claude && !this.kv.get("privateFrom")) this.kv.put("privateFrom", n);
 			const context = claude ? { ...MACHINES[this.machine()], previous: n > 1 ? this.recentText(n) : undefined } : undefined;
 			const error = await this.runner().launch({ session: id, key: turn.runnerKey!, user: this.owner()! },
-				{ model: message.model, effort: message.effort }, input.text, origin, input.images, context, setup?.instructions);
+				{ model: message.model, effort: message.effort }, input.text, origin, input.images, context, setup?.instructions, { all: join(given), news: join(news) });
 			if (error) {
 				await this.finish(turn, 1, error);
 				return { accepted: true, turn: n, failed: true };
 			}
 			if (recap) this.kv.delete("recap");
+			this.kv.put("notes", { ...noted, ...Object.fromEntries(given) });
 			this.follow();
 		} catch (error) {
 			this.problem("launch", error);
@@ -2446,6 +2456,8 @@ export class Session extends DurableObject<Env> {
 				if (turn.runnerKey && output.conversation) turn.conversation = output.conversation;
 				if (output.failed) turn.failed = true;
 				const seq = this.appendJson(attachments?.json ?? output.json);
+				// A summary can drop the notes, so the next turn brings them all again.
+				if (output.json.includes('"subtype":"compact_boundary"')) this.kv.delete("notes");
 				if (attachments?.files.length) {
 					this.media.commit(attachments.files, seq);
 					turn.attachmentBytes = (turn.attachmentBytes ?? 0) + attachments.files.reduce((sum, file) => sum + file.size, 0);

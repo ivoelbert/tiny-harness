@@ -359,7 +359,7 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	}
 
 	// Serialize changes to the shared home, not the lifetime of the detached CLI processes.
-	launch(run: Run, { model, effort }: Preferences, text: string, origin?: Origin, images?: string[], context?: ClaudeContext, instructions?: string) {
+	launch(run: Run, { model, effort }: Preferences, text: string, origin?: Origin, images?: string[], context?: ClaudeContext, instructions?: string, notes = { all: "", news: "" }) {
 		return this.exclusive(async () => {
 			if (planFor(model)?.id !== this.provider || !await this.eligible(run.user) || this.info()?.state !== "connected") return this.reconnect;
 			try {
@@ -374,6 +374,8 @@ abstract class PrivateRunner extends DurableObject<Env> {
 			this.kv.put(`run:${run.key}`, run);
 			const conversation = this.kv.get<string>(`conversation:${run.session}`);
 			const dir = DIR(run.key);
+			// A conversation that starts over has none of the notes earlier turns brought.
+			text = (conversation ? notes.news : notes.all) + text;
 			if (this.provider === "claude") {
 				if (!context) throw new Error("Missing workspace details.");
 				const command = claudeCommand(conversation, dir, { model, effort }, `http://${HOST}/${run.key}`, context, origin, instructions);
