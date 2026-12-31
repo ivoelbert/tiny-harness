@@ -190,8 +190,8 @@ export class Session extends DurableObject<Env> {
 	private readonly clients = new Set<Client>();
 	private keepAlive: ReturnType<typeof setInterval> | undefined;
 	private nextStreamCheck = 0;
-	// The machine that runs since this object started it, and whether we ended it ourselves.
-	private started?: { off: boolean };
+	// The machine that runs, and whether we ended it ourselves.
+	private watched?: { off: boolean };
 	// The last few things that went wrong in this object since it started, shown by view().
 	private readonly problems: string[] = [];
 
@@ -215,6 +215,7 @@ export class Session extends DurableObject<Env> {
 		}
 		// A container that outlived this object keeps running, but its link to the outbound handlers may not.
 		if (ctx.container?.running) {
+			this.watchMachine();
 			void ctx.blockConcurrencyWhile(async () => {
 				await this.intercept();
 				if (!await checkRunning(this.env)) {
@@ -2951,15 +2952,23 @@ export class Session extends DurableObject<Env> {
 			entrypoint: ["tini", "--", "sleep", "infinity"],
 		});
 		await container.setInactivityTimeout(INACTIVITY_MS);
-		const started = this.started = { off: false };
-		if (this.owner()) this.ctx.waitUntil(container.monitor().then(() => "exited", String).then(how => { if (!started.off) this.problem("container", how); }));
+		this.watchMachine();
 		// exec() waits for a container that is still starting.
 		await this.trustCa();
 	}
 
+	// Reports a machine that ends without being asked to, for as long as this object lives. The next one, such as after a
+	// deploy, watches it again, so losing sight of a machine that still runs is no error.
+	private watchMachine(): void {
+		const watched = this.watched = { off: false };
+		if (this.owner()) this.ctx.waitUntil(this.container.monitor().then(() => "exited", String).then(how => {
+			if (!watched.off) this.problem("container", how, /network connection lost/i.test(how) ? "warn" : "error");
+		}));
+	}
+
 	// Every machine we end exits with an error, as one that crashed would. Only the crash is worth reporting.
 	private async turnOff(): Promise<void> {
-		if (this.started) this.started.off = true;
+		if (this.watched) this.watched.off = true;
 		await this.container.destroy();
 	}
 
