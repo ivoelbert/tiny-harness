@@ -6,7 +6,7 @@ import { PRIVATE_FORK } from "./privateFork";
 import { GEMINI_TITLE, LOGIN, NEON_TURN, PASTE } from "./privateGemini";
 import { CODEX_PROMPT, NEON_PROMPT, originPrompt, projectPrompt } from "./prompt";
 import { enabled, planFor, type Preferences, type Provider } from "./providers";
-import { DETACH, FOLLOW, READ_REST, STATUS, STEER, STOP, TURNS_DIR, timed } from "./process";
+import { DETACH, FOLLOW, INTERRUPTED, READ_REST, SHELL_SECONDS, STATUS, STEER, STOP, TURNS_DIR, timed, type ShellReply } from "./process";
 import type { Origin, Session } from "./session";
 import { canWork } from "./signin";
 import { checkRunning, checkSpending, spendingRefusal } from "./spending";
@@ -628,11 +628,29 @@ export class WorkspaceEgress extends WorkerEntrypoint<Env, { runner: string; pro
 		const runner = binding.get(binding.idFromString(this.ctx.props.runner));
 		const run = await runner.workspace(url.pathname.slice(1));
 		if (!run || binding.idFromName(run.user).toString() !== this.ctx.props.runner || !enabled(this.env, run.user, this.ctx.props.provider) || !await canWork(this.env, run.user)) return new Response(null, { status: 404 });
-		return workspaceTool(request, this.env.SESSION.getByName(run.session), run.user, run.key);
+		return workspaceTool(request, () => this.env.SESSION.getByName(run.session), run.user, run.key);
 	}
 }
 
-export async function workspaceTool(request: Request, session: DurableObjectStub<Session>, user: string, key: string) {
+// A deploy replaces the session's object while a command runs, often within a second. Ask the new one for the same command.
+async function throughDeploys(run: (call: { id: string; again: boolean }) => ReturnType<Session["workspaceShell"]>): Promise<ShellReply | undefined> {
+	const id = crypto.randomUUID(), until = Date.now() + SHELL_SECONDS * 1000 + 10_000;
+	for (let tries = 0; ; tries++) {
+		const since = Date.now();
+		try {
+			const result = await run({ id, again: tries > 0 });
+			if (!result || !("lost" in result)) return result;
+		} catch (error) {
+			console.warn("asking for a command again", String(error));
+		}
+		// One that was waiting for a while was cut off by another deploy, not by a fault that lasts.
+		if (Date.now() - since > 5_000) tries = 0;
+		if (tries >= 12 || Date.now() > until) return { isError: true, content: [{ type: "text", text: INTERRUPTED }] };
+		await new Promise(resolve => setTimeout(resolve, Math.min(200 * 2 ** tries, 2_000)));
+	}
+}
+
+export async function workspaceTool(request: Request, session: () => DurableObjectStub<Session>, user: string, key: string) {
 	const { method, id, params } = await request.json<{ method: string; id?: number | string; params?: { name?: string; arguments?: { command?: unknown; description?: unknown } } }>();
 	if (id === undefined) return new Response(null, { status: 202 });
 	const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
@@ -646,7 +664,7 @@ export async function workspaceTool(request: Request, session: DurableObjectStub
 		if (typeof command !== "string" || !command || command.includes("\0") || new TextEncoder().encode(command).length > 100_000) {
 			return reply({ isError: true, content: [{ type: "text", text: "Send a command up to 100,000 bytes." }] });
 		}
-		const result = await session.workspaceShell(user, key, command, typeof description === "string" ? description.trim().slice(0, 200) : undefined);
+		const result = await throughDeploys(call => session().workspaceShell(user, key, command, typeof description === "string" ? description.trim().slice(0, 200) : undefined, call));
 		return reply(result ?? { isError: true, content: [{ type: "text", text: "This turn has ended." }] });
 	}
 	return Response.json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });

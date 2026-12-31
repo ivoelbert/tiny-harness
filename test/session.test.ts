@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -9,7 +9,7 @@ import { buffer } from "node:stream/consumers";
 import { pack } from "../src/chart.ts";
 import { INSTALL_TINY, TINY } from "../src/tiny.ts";
 import { INSTALL_TOOL, LIST_INSTALLED } from "../src/tools.ts";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { storage, webSockets } from "../scripts/worker.ts";
 import { within } from "../src/process.ts";
@@ -30,6 +30,7 @@ const { Artifact } = await import("../src/artifacts.ts");
 const { CHECKOUT, GitEgress, GIT_HOST } = await import("../src/checkout.ts");
 const { catalogEntry } = await import("../src/catalog.ts");
 const { CHECK_PORT } = await import("../src/webPreview.ts");
+const { workspaceTool } = await import("../src/runner.ts");
 const { default: worker, Spending, Claude, Codex, Gemini, Slack, WorkspaceEgress } = await import("../src/index.ts");
 
 test("Apple can associate session paths with both apps without signing in or redirecting the web page", async () => {
@@ -77,6 +78,9 @@ function setGrants(env, emails) {
 	env.ACCOUNTS.getByName("main").ctx.storage.kv.put("invitations", list);
 }
 
+// What a machine prints about a command of the agent's that ended.
+const shellEnded = (output: string | Buffer, exit = 0) => Buffer.concat([Buffer.from(`${exit} ${Buffer.byteLength(output)}\n`), Buffer.from(output)]);
+
 class Machine {
 	running = false;
 	images = { base: "image" };
@@ -111,6 +115,7 @@ class Machine {
 	monitor() { return new Promise(() => {}); }
 	snapshotContainer() { return { id: "disk" }; }
 	async exec([,, script, op, first, from, ...args], options) {
+		if (op === "shell") return { stdout: [shellEnded("")], exitCode: 0 };
 		if (op === "read") {
 			if (script.includes("-f -s")) return { stdout: new ReadableStream({ start: (controller) => { this.followers.push(controller); } }) };
 			return { stdout: new Response(Buffer.from(this.log).subarray(Number(from) - 1)).body };
@@ -2869,8 +2874,8 @@ test("two invited accounts connect independently, including their terminals, she
 	assert.equal((await call(two, shell)).status, 404);
 	assert.equal(await one.get(one.root).workspaceShell(b, one.rootStore.get("turn").runnerKey, "pwd"), undefined);
 	one.machine().exec = async args => {
-		assert.equal(args[0], "timeout");
-		return { stdout: [Buffer.from("data:image/png;base64,iVBORw0KGgo=")], exitCode: 0 };
+		assert.equal(args[3], "shell");
+		return { stdout: [shellEnded("data:image/png;base64,iVBORw0KGgo=")], exitCode: 0 };
 	};
 	const picture = await (await call(one, shell)).json();
 	assert.equal(picture.result.content[0].mimeType, "image/png");
@@ -3121,6 +3126,37 @@ test("a secret card binds the owner’s decision to one session, project, operat
 	assert.equal((await agent()).status, 409);
 });
 
+test("a command goes on through a deploy, runs once and keeps its secrets masked", { skip: process.platform !== "linux" }, async t => {
+	const { request, get, machine, restart, env } = await personalRunner();
+	const { id: projectId } = await (await request("projects", { name: "Tools" })).json(), value = crypto.randomUUID();
+	await request(`projects/${projectId}/secrets`, { name: "SERVICE_KEY", value, action: "save" });
+	const { id } = await (await request("sessions", { projectId })).json();
+	const folder = mkdtempSync(join(tmpdir(), "shells-")), ran = join(folder, "ran");
+	t.after(() => rmSync(folder, { recursive: true, force: true }));
+	const workspace = machine(id), exec = workspace.exec.bind(workspace);
+	let readers = 0;
+	workspace.exec = async (args, options) => {
+		if (args[3] !== "shell") return exec(args, options);
+		const reader = spawn("bash", ["-c", args[2].replaceAll("/run/tiny-harness", folder), ...args.slice(3)], { env: { ...process.env, ...options.env }, stdio: ["pipe", "pipe", "inherit"] });
+		reader.stdin.end(Buffer.from(await new Response(options.stdin).arrayBuffer()));
+		const exitCode = once(reader, "close").then(([code]) => code ?? 137);
+		if (!readers++) void (async () => {
+			while (!existsSync(ran)) await new Promise(r => setTimeout(r, 10));
+			restart(id);
+			reader.kill("SIGKILL");
+		})();
+		return { stdout: reader.stdout, exitCode };
+	};
+	await get(id).send(message("Check"), id);
+	const { owner, turn } = get(id).diagnosis();
+	const call = new Request("http://workspace.internal/", { method: "POST", body: JSON.stringify({ method: "tools/call", id: 1, params: { name: "bash",
+		arguments: { command: `echo x >> ${ran}; echo before; sleep 1; echo "after $SERVICE_KEY"; exit 7` } } }) });
+	const { result } = await (await workspaceTool(call, () => env.SESSION.getByName(id), owner, turn.runnerKey)).json();
+	assert.equal(result.content[0].text, "before\nafter [redacted]\n\nExit code 7");
+	assert.equal(readers, 2);
+	assert.equal(readFileSync(ran, "utf8"), "x\n");
+});
+
 test("temporary answers follow one warm session across turns, never the project or restored disk", async () => {
 	const { request, registry, get, machine, store, events, finish, restart } = await personalRunner();
 	const { id: projectId } = await (await request("projects", { name: "Tools" })).json();
@@ -3141,9 +3177,9 @@ test("temporary answers follow one warm session across turns, never the project 
 	for (const id of [session, other]) {
 		const workspace = machine(id), exec = workspace.exec.bind(workspace);
 		workspace.exec = async (args, options) => {
-			if (args[0] !== "timeout") return exec(args, options);
+			if (args[3] !== "shell") return exec(args, options);
 			inherited = options.env;
-			return { exitCode: 0, stdout: [Buffer.from(inherited.SERVICE_KEY ?? "absent")] };
+			return { exitCode: 0, stdout: [shellEnded(inherited.SERVICE_KEY ?? "absent")] };
 		};
 	}
 	await start();
@@ -3260,10 +3296,10 @@ for (const model of ["opus", "neon", "gpt-6.3-astra"]) test(`${model}: only proj
 	const { id } = await created.json();
 	const workspace = machine(id), exec = workspace.exec.bind(workspace);
 	workspace.exec = async (args, options) => {
-		if (args[0] === "timeout") {
-			const command = spawnSync("bash", ["-c", args.at(-1)], { env: options.env });
-			const bytes = command.stdout;
-			return { exitCode: command.status, stdout: [bytes.subarray(0, 18), bytes.subarray(18)] };
+		if (args[3] === "shell") {
+			const command = spawnSync("bash", ["-c", await new Response(options.stdin).text()], { env: options.env });
+			const bytes = shellEnded(command.stdout, command.status);
+			return { exitCode: 0, stdout: [bytes.subarray(0, 18), bytes.subarray(18)] };
 		}
 		assert.ok(!JSON.stringify([args, options.env]).includes(value));
 		return exec(args, options);
@@ -3397,7 +3433,7 @@ for (const Agent of [Codex, Gemini]) test(`Slack resumes the same ${Agent.name} 
 	assert.equal(f.statuses[0].thread_ts, "1.0");
 	const workspace = f.machine(id);
 	const run = workspace.exec.bind(workspace);
-	workspace.exec = async (command, options) => command.includes("pwd") ? { stdout: new Response("/workspace").body, exitCode: 0 } : run(command, options);
+	workspace.exec = async (command, options) => command[3] === "shell" ? { stdout: new Response(shellEnded("/workspace")).body, exitCode: 0 } : run(command, options);
 	assert.equal((await (await call(launches[0].at(-2))).json()).result.content[0].text, "/workspace");
 	assert.ok(f.events(id).some(e => e.message?.content[0].input?.command === "pwd"));
 	turns[0].log = JSON.stringify({ type: "system", subtype: "init", session_id: "original" }) + "\n" + result("The PR changed it.");
@@ -4628,7 +4664,7 @@ test("parallel Neon sessions keep their shells, histories and messages when one 
 		await get(id).send({ ...neon, text: id }, id);
 		await get(id).send({ ...neon, text: `next ${id}`, followupId: crypto.randomUUID() }, id);
 		const workspace = machine(id), exec = workspace.exec.bind(workspace);
-		workspace.exec = (args, options) => args[0] === "timeout" ? { stdout: new Response(id).body, exitCode: 0 } : exec(args, options);
+		workspace.exec = (args, options) => args[3] === "shell" ? { stdout: new Response(shellEnded(id)).body, exitCode: 0 } : exec(args, options);
 	}
 	assert.deepEqual(runner.launches, [a, b]);
 	restartRunner();
@@ -4713,11 +4749,11 @@ test("Neon sends only shell commands to the workspace and resumes once after a f
 	assert.deepEqual(workspace.launches, []);
 	assert.equal(launches[0][0], "xhigh");
 	const exec = workspace.exec.bind(workspace);
-	workspace.exec = (args, options) => {
-		if (args[0] !== "timeout") return exec(args, options);
+	workspace.exec = async (args, options) => {
+		if (args[3] !== "shell") return exec(args, options);
 		assert.equal(options.cwd, "/workspace");
-		assert.equal(args.at(-1), "pwd");
-		return { stdout: new Response("/workspace\n").body, exitCode: 0 };
+		assert.equal(await new Response(options.stdin).text(), "pwd");
+		return { stdout: new Response(shellEnded("/workspace\n")).body, exitCode: 0 };
 	};
 	const url = launches[0][1];
 	assert.equal((await call(url + "other")).status, 404);

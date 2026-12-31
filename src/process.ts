@@ -63,6 +63,56 @@ kill -KILL -- "-$(cat "$1/wrapper.pid")" 2>/dev/null
 echo 137 > "$1/exit.tmp" && mv "$1/exit.tmp" "$1/exit"
 `;
 
+// The agent's own commands. Each runs detached from the call that asked for it, so that a deploy, which replaces the
+// session's object and cuts its connections, doesn't end them: the same call again finds the command and waits on.
+// Their output can hold secrets, so it stays in memory, which no saved disk includes, and only for a few minutes.
+const SHELLS_DIR = "/run/tiny-harness/shells";
+export const SHELL_SECONDS = 110;
+export const INTERRUPTED = "The shell was interrupted. Check the workspace before retrying.";
+export type ShellReply = { isError?: boolean; content: ({ type: "text"; text: string } | { type: "image"; mimeType: string; data: string })[] };
+
+// $1 the turn, $2 the call, $3 the command's length in bytes. Standard input is the command, which no process of ours has
+// among its arguments, or the agent's pkill -f would end those too. Prints the exit code, the output's size and the output
+// once the command ends, "gone" if it can't, or nothing if only the waiting was cut short.
+export const SHELL = `
+root=${SHELLS_DIR} dir=${SHELLS_DIR}/$1-$2
+mkdir -p -m 700 "$root"
+find "$root" -name out -mmin +3 -delete 2>/dev/null
+if mkdir "$dir" 2>/dev/null; then
+	cat > "$dir/command"
+	# Never run the first part of a command that a deploy cut off on its way here.
+	[ "$(stat -c %s "$dir/command")" = "$3" ] || { rm -r "$dir"; exit 1; }
+	(setsid bash -c '
+		trap : TERM INT HUP
+		dir=$1 command=$(cat "$1/command")
+		rm "$dir/command"
+		echo $$ > "$dir/pid.tmp"; mv "$dir/pid.tmp" "$dir/pid"
+		timeout -k 5 ${SHELL_SECONDS} bash -c "$command" 2>&1 < /dev/null | { trap "" TERM INT HUP; head -c 5000000 > "$dir/out"; cat > /dev/null; }
+		code=\${PIPESTATUS[0]}
+		[ "$(head -c 11 "$dir/out" | tr -d "\\0")" = data:image/ ] || truncate -c -s "<600000" "$dir/out"
+		echo "$code" > "$dir/exit.tmp"; mv "$dir/exit.tmp" "$dir/exit"
+	' shell "$dir" > /dev/null 2>&1 < /dev/null &)
+fi
+for _ in $(seq 100); do [ -s "$dir/pid" ] && break; sleep 0.02; done
+pid=$(cat "$dir/pid" 2>/dev/null) || { echo gone; exit; }
+left=$(( $(stat -c %Y "$dir/pid") + ${SHELL_SECONDS} + 10 - $(date +%s) ))
+[ -f "$dir/exit" ] || timeout "$(( left > 0 ? left : 1 ))" tail -f /dev/null -s 0.05 --pid="$pid"
+if [ -f "$dir/exit" ] && [ -f "$dir/out" ]; then echo "$(cat "$dir/exit") $(stat -c %s "$dir/out")"; cat "$dir/out"
+elif [ "$(( $(stat -c %Y "$dir/pid") + ${SHELL_SECONDS} + 10 ))" -gt "$(date +%s)" ] && [ -d "/proc/$pid" ]; then exit 1
+else echo gone; fi
+`;
+
+// $1 the turn, which has ended or is being stopped. timeout passes the signal on, and kills what is left 5 seconds later.
+export const END_SHELLS = `
+for dir in ${SHELLS_DIR}/"$1"-*; do
+	[ -d "$dir" ] || continue
+	for _ in $(seq 25); do [ -s "$dir/pid" ] && break; sleep 0.02; done
+	[ -f "$dir/exit" ] || pkill -x -TERM -P "$(cat "$dir/pid")" timeout
+	rm -f "$dir/out"
+done
+true
+`;
+
 // Gives up on a task after a while. The task itself may still be under way.
 export async function within<T>(task: Promise<T>, ms: number): Promise<T> {
 	let timer: ReturnType<typeof setTimeout> | undefined;

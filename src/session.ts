@@ -15,7 +15,7 @@ import { parsePreview, Relay, type Preview, type PreviewInfo } from "./preview";
 import { ALONE_MS, BRIDGE, CHECK_PORT, framed, fromApp, moved, newWebName, OPEN_MS, OPEN_PATH, PIPE_PORT, portOf, preparePage, READY_PATH, START_BRIDGE, stranger, toApp, USED_MS, WEB_HOST, WEB_VIEW, webBlocked, webClosed, webDomain, webDoor, webDown, webEnter, webKey, webLink, webMissed, webPath, webTurn, type Web, type WebChoice, type WebStart } from "./webPreview";
 import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MAC_RUN_MINUTES, MacEnded, MacError, MacRefused, macToken, Namespace, type Mac } from "./mac";
 import { INSTALL_TINY } from "./tiny";
-import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR, timed, within } from "./process";
+import { DETACH, END_SHELLS, FOLLOW, INTERRUPTED, READ_REST, SHELL, SHELL_SECONDS, STATUS, STOP, TURNS_DIR, timed, within, type ShellReply } from "./process";
 import { builderKey, builderName, MACHINES, type Project, type Setup } from "./projects";
 import { namedIn, peopleIn } from "../public/mentions.js";
 import { chatPrompt, crowdPrompt, RESULT_PROMPT, MAC_PROMPT, MAC_REQUEST_PROMPT, memberPrompt, mentionPrompt, previewPrompt, readerPrompt, SLACK_ASIDE, slackPrompt } from "./prompt";
@@ -1679,7 +1679,8 @@ export class Session extends DurableObject<Env> {
 	}
 	// Run the shell outside the provider CLI so it only receives scrubbed results, even
 	// when it saves its own transcript. A turn key works only for its originating session.
-	async workspaceShell(user: string, key: string, command: string, description?: string) {
+	// A deploy can cut this off. The same `call` again waits for the command that already runs, and never runs it twice.
+	async workspaceShell(user: string, key: string, command: string, description?: string, call?: { id: string; again: boolean }): Promise<ShellReply | { lost: true } | undefined> {
 		if (user !== this.owner() || !await canWork(this.env, user)) return;
 		const turn = this.turn;
 		if (!key || !this.container.running || !turn || turn.runnerKey !== key || turn.stopping || turn.waiting || turn.runnerDone) return;
@@ -1691,32 +1692,49 @@ export class Session extends DurableObject<Env> {
 			if (images) return { content: images.map(data => ({ type: "image", mimeType: "image/jpeg", data })) };
 			return { isError: true, content: [{ type: "text", text: "No images attached to this turn." }] };
 		}
-		const id = crypto.randomUUID();
+		const id = call?.id ?? crypto.randomUUID();
 		// Claude's stream already includes the tool call and result.
 		const claude = this.provider() === "claude";
-		if (!claude) this.append(shellCall(id, command, description));
+		const logged = (part: string) => !!call?.again && this.sql.exec("SELECT 1 FROM events WHERE instr(json, ?) LIMIT 1", `"${part}":"${id}"`).toArray().length > 0;
+		if (!claude && !logged("id")) this.append(shellCall(id, command, description));
 		const controller = new AbortController();
 		this.commands.add(controller);
-		const limit = setTimeout(() => controller.abort(), 125_000);
-		let text: string, exitCode: number;
+		const limit = setTimeout(() => controller.abort(), (SHELL_SECONDS + 15) * 1000);
+		let text = "", exitCode = 1, lost = true;
 		try {
 			const secrets = await this.commandSecrets(user, turn);
 			if (this.turn !== turn || turn.stopping || turn.waiting) return;
 			const env = { ...CONTAINER_ENV, ...withNames(secrets), TINY_INTERNAL_TURN: turn.commandKey ?? "" };
-			// Drain the pipe even beyond the display limit: closing it early can change the command's result.
-			const process = await this.container.exec(["timeout", "-k", "5", "110", "bash", "-c", command], {
-				cwd: "/workspace", env, stderr: "combined", signal: controller.signal,
+			// Without a value it can't be masked in what the command printed before access to it ended.
+			if (call?.again && Object.keys(secrets).length < (turn.secrets?.versions.length ?? 0)) {
+				lost = false;
+				throw new Error("A secret is gone.");
+			}
+			const input = new TextEncoder().encode(command);
+			const process = await this.container.exec(["bash", "-c", SHELL, "shell", String(turn.n), id, String(input.length)], {
+				cwd: "/workspace", env, stderr: "ignore", stdin: new Response(input).body!, signal: controller.signal,
 			});
 			const decoder = new TextDecoder();
-			text = "";
+			// The first line has the exit code and the size of the output after it.
+			let head: string | undefined, size = 0;
 			// Keep enough lookahead to mask a value spanning the truncation boundary.
 			// Return Claude a picture when a command prints just one PNG data URL.
 			const picture = "data:image/png;base64,";
 			for await (const chunk of process.stdout as ReadableStream<Uint8Array>) {
+				size += chunk.length;
 				if (text.length <= 100_000 + SECRET_LOOKAHEAD || (claude && text.startsWith(picture) && text.length <= 4_000_000)) text += decoder.decode(chunk, { stream: true });
+				const end = head === undefined ? text.indexOf("\n") : -1;
+				if (end < 0) continue;
+				head = text.slice(0, end);
+				text = text.slice(end + 1);
+				size -= end + 1;
 			}
 			text += decoder.decode();
-			exitCode = await process.exitCode;
+			const failed = await process.exitCode, [code, length] = head?.split(" ") ?? [];
+			// A cut connection can end the output early without an error.
+			lost = failed !== 0 || (code !== "gone" && (!/^\d+$/.test(code ?? "") || size !== Number(length)));
+			if (lost || code === "gone") throw new Error("The command's result is missing.");
+			exitCode = Number(code);
 			if (claude && !exitCode && text.startsWith(picture) && text.length <= 4_000_000 && this.turn === turn && !turn.stopping) {
 				const data = text.slice(picture.length).trimEnd();
 				if (/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(data) && !Object.values(secrets).some(value => data.includes(value))) {
@@ -1727,7 +1745,8 @@ export class Session extends DurableObject<Env> {
 			text = scrubOutput(text, secrets, 100_000);
 			if (truncated || text.length > 100_000) text = text.slice(0, 100_000) + "\nOutput truncated.";
 		} catch {
-			text = "The shell was interrupted. Check the workspace before retrying.";
+			if (call && lost && !controller.signal.aborted && !turn.stopping) return { lost };
+			text = INTERRUPTED;
 			exitCode = 1;
 		} finally {
 			clearTimeout(limit);
@@ -1735,7 +1754,7 @@ export class Session extends DurableObject<Env> {
 		}
 		if (this.turn !== turn || turn.stopping) return;
 		const content = exitCode === 0 ? text : `${text}\nExit code ${exitCode}`;
-		if (!claude) this.append(shellResult(id, content, exitCode !== 0));
+		if (!claude && !logged("tool_use_id")) this.append(shellResult(id, content, exitCode !== 0));
 		return { content: [{ type: "text", text: content || "Exited successfully with no output." }], isError: exitCode !== 0 };
 	}
 
@@ -2541,7 +2560,7 @@ export class Session extends DurableObject<Env> {
 			if (turn.runnerKey) await this.runner().release(turn.runnerKey, true);
 			return this.finish(turn, null, "The machine stopped during this turn. Check the last saved work before retrying.", true);
 		}
-		if (turn.stopping) for (const command of this.commands) command.abort();
+		if (turn.stopping) this.endShells(turn);
 		if (turn.runnerKey) {
 			if (!turn.runnerDone) {
 				const state = await this.runner().status(turn.runnerKey, turn.stopping);
@@ -2557,7 +2576,7 @@ export class Session extends DurableObject<Env> {
 				// The runner can already be serving another session when this workspace retries a save.
 				turn.runnerDone = { error: state.error };
 				this.kv.put("turn", turn);
-				for (const command of this.commands) command.abort();
+				this.endShells(turn);
 			}
 			const completed = !turn.stopping && !turn.runnerDone.error && !turn.failed;
 			turn.runnerDone.forkable ??= await this.runner().release(turn.runnerKey, false, turn.conversation, completed ? turn.n : undefined);
@@ -2582,6 +2601,12 @@ export class Session extends DurableObject<Env> {
 			: exitCode === 137 ? "The process was killed. Check memory use and reduce parallel work."
 			: exitCode === 0 ? undefined : (await this.run(`tail -c 2000 "$1/err.log"`, [dir])).text.trim() || undefined;
 		await this.finish(turn, turn.failed && exitCode === 0 ? 1 : exitCode, error);
+	}
+
+	// Ends the turn's commands and forgets their output, including those that ran on through a deploy.
+	private endShells(turn: Turn) {
+		for (const command of this.commands) command.abort();
+		if (turn.runnerKey) this.ctx.waitUntil(this.run(END_SHELLS, [String(turn.n)], { timeoutMs: PROBE_MS }).catch(error => this.problem("ending commands", error, "warn")));
 	}
 
 	private async commandEnded(turn: Turn, exitCode: number | null) {
