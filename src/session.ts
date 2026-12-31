@@ -15,7 +15,7 @@ import { parsePreview, Relay, type Preview, type PreviewInfo } from "./preview";
 import { ALONE_MS, BRIDGE, CHECK_PORT, framed, fromApp, moved, newWebName, OPEN_MS, OPEN_PATH, PIPE_PORT, portOf, preparePage, READY_PATH, START_BRIDGE, stranger, toApp, USED_MS, WEB_HOST, WEB_VIEW, webBlocked, webClosed, webDomain, webDoor, webDown, webEnter, webKey, webLink, webMissed, webPath, webTurn, type Web, type WebChoice, type WebStart } from "./webPreview";
 import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MAC_RUN_MINUTES, MacEnded, MacError, MacRefused, macToken, Namespace, type Mac } from "./mac";
 import { INSTALL_TINY } from "./tiny";
-import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR, within } from "./process";
+import { DETACH, FOLLOW, READ_REST, STATUS, STOP, TURNS_DIR, timed, within } from "./process";
 import { builderKey, builderName, MACHINES, type Project, type Setup } from "./projects";
 import { namedIn, peopleIn } from "../public/mentions.js";
 import { chatPrompt, crowdPrompt, RESULT_PROMPT, MAC_PROMPT, MAC_REQUEST_PROMPT, memberPrompt, mentionPrompt, previewPrompt, readerPrompt, SLACK_ASIDE, slackPrompt } from "./prompt";
@@ -190,6 +190,8 @@ export class Session extends DurableObject<Env> {
 	private readonly clients = new Set<Client>();
 	private keepAlive: ReturnType<typeof setInterval> | undefined;
 	private nextStreamCheck = 0;
+	// The machine that runs since this object started it, and whether we ended it ourselves.
+	private started?: { off: boolean };
 	// The last few things that went wrong in this object since it started, shown by view().
 	private readonly problems: string[] = [];
 
@@ -291,7 +293,7 @@ export class Session extends DurableObject<Env> {
 			try {
 				await this.checkout(user, setup);
 			} catch (error) {
-				if (this.container.running) await this.container.destroy();
+				if (this.container.running) await this.turnOff();
 				if (spendingRefusal(error)) return { accepted: false, reason: error.message };
 				this.problem("checkout", error);
 				return { accepted: false, code: "checkout", reason: setup.repo ? `Couldn’t start the workspace for ${setup.repo} on ${setup.branch}. Try again.` : "Couldn’t start the workspace. Try again." };
@@ -1691,6 +1693,7 @@ export class Session extends DurableObject<Env> {
 		if (!claude) this.append(shellCall(id, command, description));
 		const controller = new AbortController();
 		this.commands.add(controller);
+		const limit = setTimeout(() => controller.abort(), 125_000);
 		let text: string, exitCode: number;
 		try {
 			const secrets = await this.commandSecrets(user, turn);
@@ -1698,7 +1701,7 @@ export class Session extends DurableObject<Env> {
 			const env = { ...CONTAINER_ENV, ...withNames(secrets), TINY_INTERNAL_TURN: turn.commandKey ?? "" };
 			// Drain the pipe even beyond the display limit: closing it early can change the command's result.
 			const process = await this.container.exec(["timeout", "-k", "5", "110", "bash", "-c", command], {
-				cwd: "/workspace", env, stderr: "combined", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(125_000)]),
+				cwd: "/workspace", env, stderr: "combined", signal: controller.signal,
 			});
 			const decoder = new TextDecoder();
 			text = "";
@@ -1723,6 +1726,7 @@ export class Session extends DurableObject<Env> {
 			text = "The shell was interrupted. Check the workspace before retrying.";
 			exitCode = 1;
 		} finally {
+			clearTimeout(limit);
 			this.commands.delete(controller);
 		}
 		if (this.turn !== turn || turn.stopping) return;
@@ -2284,7 +2288,7 @@ export class Session extends DurableObject<Env> {
 			// Account deletion clears the entire private home. Never start it just to remove a conversation.
 			if (!account && this.owner() && this.kv.get("name")) await this.runner().forget(this.kv.get<string>("name"));
 			this.closeStreams();
-			if (this.container.running) await this.container.destroy();
+			if (this.container.running) await this.turnOff();
 			await this.ctx.storage.deleteAlarm();
 			await this.ctx.storage.deleteAll();
 			this.problems.length = 0;
@@ -2427,7 +2431,7 @@ export class Session extends DurableObject<Env> {
 				this.kv.put("silent", silent);
 				this.problem("machine not answering", error);
 				if (silent < (this.turn?.waiting && this.turn.stopping ? FROZEN_AFTER_STOP : FROZEN_AFTER)) return false;
-				await within(this.container.destroy(), PROBE_MS);
+				await within(this.turnOff(), PROBE_MS);
 			}
 		}
 		if (this.kv.get("silent")) this.kv.delete("silent");
@@ -2438,7 +2442,7 @@ export class Session extends DurableObject<Env> {
 		if (!this.kv.get<boolean>("inspectOnly")) await this.snapshot();
 		this.kv.delete("inspectOnly");
 		this.kv.delete("temporarySecrets");
-		await this.container.destroy();
+		await this.turnOff();
 	}
 
 	// Makes sure the running turn's output is being followed. Safe to call at any time.
@@ -2472,11 +2476,14 @@ export class Session extends DurableObject<Env> {
 	// Copies the turn's output from its current offset into the log, until the command ends.
 	private async read(turn: Turn, script: string): Promise<void> {
 		const offset = turn.offset;
-		const stream = turn.runnerKey ? await this.runner().read(turn.runnerKey, offset, script === FOLLOW)
-			: (await this.container.exec(["bash", "-c", script, "read", turnDir(turn.n), String(offset + 1)], { stderr: "ignore", signal: script === FOLLOW ? undefined : AbortSignal.timeout(30_000) })).stdout;
-		if (!stream) return;
-		const reader = new LineReader(offset);
-		for await (const chunk of stream as ReadableStream<Uint8Array>) await this.ingest(turn, reader.push(chunk));
+		const copy = async (signal?: AbortSignal) => {
+			const stream = turn.runnerKey ? await this.runner().read(turn.runnerKey, offset, script === FOLLOW)
+				: (await this.container.exec(["bash", "-c", script, "read", turnDir(turn.n), String(offset + 1)], { stderr: "ignore", signal })).stdout;
+			if (!stream) return;
+			const reader = new LineReader(offset);
+			for await (const chunk of stream as ReadableStream<Uint8Array>) await this.ingest(turn, reader.push(chunk));
+		};
+		return script === FOLLOW ? copy() : timed(30_000, copy);
 	}
 
 	// Capture before committing a reply. An alarm may read the same offset while the follower
@@ -2671,7 +2678,7 @@ export class Session extends DurableObject<Env> {
 			} else if (!job && this.container.running && Date.now() >= Math.max(turn.waiting + IDLE_STOP_MS, this.webInUse())) {
 				await this.snapshot();
 				this.kv.delete("temporarySecrets");
-				await this.container.destroy();
+				await this.turnOff();
 			}
 			return;
 		}
@@ -2789,7 +2796,7 @@ export class Session extends DurableObject<Env> {
 			this.problem("prebuild", error);
 		} finally {
 			clearInterval(check);
-			if (this.container.running) await this.container.destroy();
+			if (this.container.running) await this.turnOff();
 		}
 	}
 
@@ -2799,7 +2806,7 @@ export class Session extends DurableObject<Env> {
 		const until = Date.now() + TOOLS_MS;
 		const broken: Record<string, string> = {};
 		for (;;) {
-			if (this.container.running) await this.container.destroy();
+			if (this.container.running) await this.turnOff();
 			await this.ensureContainer(undefined, machine);
 			const failed = await this.installTools(tools.filter(tool => !(tool.id in broken)), until, signal);
 			if (!failed) return { broken };
@@ -2834,7 +2841,7 @@ export class Session extends DurableObject<Env> {
 
 	async cancelTools() {
 		this.kv.delete("tools");
-		if (this.container.running) await this.container.destroy();
+		if (this.container.running) await this.turnOff();
 		await this.erase();
 	}
 
@@ -2853,7 +2860,7 @@ export class Session extends DurableObject<Env> {
 			error = "The test machine stopped before the tool was installed. Try again.";
 		} finally {
 			clearInterval(check);
-			if (this.container.running) await this.container.destroy();
+			if (this.container.running) await this.turnOff();
 		}
 		if (!this.kv.get("tools")) return; // Cancelled.
 		await this.env.SESSION.get(this.env.SESSION.idFromString(run.session)).toolTested(request, error);
@@ -2879,7 +2886,7 @@ export class Session extends DurableObject<Env> {
 			} catch (error) {
 				// Only a disposable project base may fall back to an empty workspace.
 				this.problem("project base", error);
-				if (this.container.running) await this.container.destroy();
+				if (this.container.running) await this.turnOff();
 				if (base) this.ctx.waitUntil(projectBase(this.env, user, source, { failed: base }));
 			}
 		}
@@ -2944,9 +2951,16 @@ export class Session extends DurableObject<Env> {
 			entrypoint: ["tini", "--", "sleep", "infinity"],
 		});
 		await container.setInactivityTimeout(INACTIVITY_MS);
-		if (this.owner()) this.ctx.waitUntil(container.monitor().then(() => this.problem("container", "exited"), (error: unknown) => this.problem("container", error)));
+		const started = this.started = { off: false };
+		if (this.owner()) this.ctx.waitUntil(container.monitor().then(() => "exited", String).then(how => { if (!started.off) this.problem("container", how); }));
 		// exec() waits for a container that is still starting.
 		await this.trustCa();
+	}
+
+	// Every machine we end exits with an error, as one that crashed would. Only the crash is worth reporting.
+	private async turnOff(): Promise<void> {
+		if (this.started) this.started.off = true;
+		await this.container.destroy();
 	}
 
 	private recordFork({ n: turn, runnerKey, runnerDone }: Turn) {
@@ -2967,17 +2981,16 @@ export class Session extends DurableObject<Env> {
 
 	private async run(script: string, args: string[], options: { stdin?: string; cwd?: string; timeoutMs?: number; env?: Record<string, string>; signal?: AbortSignal } = {}): Promise<{ exitCode: number; text: string }> {
 		const timeoutMs = options.timeoutMs ?? 30_000;
-		const timeout = AbortSignal.timeout(timeoutMs);
 		// The signal kills the command, but a frozen machine never confirms that and exec() would wait forever.
-		return within(this.command(script, args, options, timeout), timeoutMs + 5_000);
+		return within(timed(timeoutMs, signal => this.command(script, args, options, signal), options.signal), timeoutMs + 5_000);
 	}
 
-	private async command(script: string, args: string[], options: { stdin?: string; cwd?: string; env?: Record<string, string>; signal?: AbortSignal }, timeout: AbortSignal) {
+	private async command(script: string, args: string[], options: { stdin?: string; cwd?: string; env?: Record<string, string> }, signal: AbortSignal) {
 		const process = await this.container.exec(["bash", "-c", script, "harness", ...args], {
 			cwd: options.cwd ?? "/",
 			env: { ...CONTAINER_ENV, ...options.env },
 			stderr: "combined",
-			signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
+			signal,
 			...(options.stdin === undefined ? {} : { stdin: new Response(options.stdin).body as ReadableStream }),
 		});
 		const output = await process.output();
