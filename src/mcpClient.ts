@@ -7,14 +7,15 @@ import type { Registry } from "./registry";
 export type Connection = { url: string; headers: Record<string, string>; auth?: AuthProvider };
 
 // `secrets` fills with everything a request used that nobody may see: the stored header values and each OAuth token.
-export function connectionTo(env: Env, registry: DurableObjectStub<Registry>, name: string, found: McpServerOpen): { server: Connection; secrets: Record<string, string> } {
+// `fresh` is for what the server keeps only as long as the token it was asked with: see oauthToken in the registry.
+export function connectionTo(env: Env, registry: DurableObjectStub<Registry>, name: string, found: McpServerOpen, fresh = false): { server: Connection; secrets: Record<string, string> } {
 	const secrets: Record<string, string> = { ...found.headers };
 	let token: string | undefined;
 	const server: Connection = { url: found.url, headers: found.headers };
 	if (found.signedIn) {
 		server.auth = {
 			token: async () => {
-				token = await registry.oauthToken(name, appsOf(env));
+				token = await registry.oauthToken(name, appsOf(env), fresh);
 				if (token) secrets[`oauth token ${Object.keys(secrets).length}`] = token;
 				return token;
 			},
