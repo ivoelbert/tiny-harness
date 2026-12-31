@@ -4,7 +4,7 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2026-12-01",
 	"ai": { "binding": "AI" },
-	// `issues` groups errors in Cloudflare, which emails the owner about each new one (docs/releases.md).
+	// `issues` groups errors in Cloudflare, which has Tiny post each new one in Slack (docs/releases.md).
 	"observability": { "enabled": true, "issues": { "enabled": true } },
 	// MCP_KEY: 64 hex characters (`openssl rand -hex 32`) that encrypt connection records and the sign-in cookie.
 	// People sign in with Google or GitHub, once `npm run sign-in <provider>` has stored the deployment's app.

@@ -74,3 +74,14 @@ export async function within<T>(task: Promise<T>, ms: number): Promise<T> {
 		clearTimeout(timer);
 	}
 }
+
+// Runs a command with a time limit, and forgets the limit once the command ends. An AbortSignal.timeout() would still go
+// off later, and by then the machine may be off, which Cloudflare reports as an error of ours: "Network connection lost."
+export async function timed<T>(ms: number, command: (signal: AbortSignal) => Promise<T>, stop?: AbortSignal): Promise<T> {
+	const limit = new AbortController(), timer = setTimeout(() => limit.abort(new DOMException(`It took over ${ms / 1000} seconds.`, "TimeoutError")), ms);
+	try {
+		return await command(stop ? AbortSignal.any([stop, limit.signal]) : limit.signal);
+	} finally {
+		clearTimeout(timer);
+	}
+}

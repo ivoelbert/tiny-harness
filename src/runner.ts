@@ -6,7 +6,7 @@ import { PRIVATE_FORK } from "./privateFork";
 import { GEMINI_TITLE, LOGIN, NEON_TURN, PASTE } from "./privateGemini";
 import { CODEX_PROMPT, NEON_PROMPT, originPrompt, projectPrompt } from "./prompt";
 import { enabled, planFor, type Preferences, type Provider } from "./providers";
-import { DETACH, FOLLOW, READ_REST, STATUS, STEER, STOP, TURNS_DIR } from "./process";
+import { DETACH, FOLLOW, READ_REST, STATUS, STEER, STOP, TURNS_DIR, timed } from "./process";
 import type { Origin, Session } from "./session";
 import { canWork } from "./signin";
 import { checkRunning, checkSpending, spendingRefusal } from "./spending";
@@ -76,15 +76,17 @@ abstract class PrivateRunner extends DurableObject<Env> {
 	}
 
 	private async run(script: string, args: string[] = [], stdin?: string, timeout = 45_000) {
-		const process = await this.machine.exec(["bash", "-c", script, "agent", ...args], {
-			cwd: "/agent", stderr: "ignore", signal: AbortSignal.timeout(timeout),
-			env: { HOME: "/root", LANG: "C.UTF-8", XDG_RUNTIME_DIR: "/run/agent",
-				...(this.provider === "claude" ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" }
-					: { DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/agent/bus" }) },
-			...(stdin === undefined ? {} : { stdin: new Response(stdin).body! }),
+		return timed(timeout, async signal => {
+			const process = await this.machine.exec(["bash", "-c", script, "agent", ...args], {
+				cwd: "/agent", stderr: "ignore", signal,
+				env: { HOME: "/root", LANG: "C.UTF-8", XDG_RUNTIME_DIR: "/run/agent",
+					...(this.provider === "claude" ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" }
+						: { DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/agent/bus" }) },
+				...(stdin === undefined ? {} : { stdin: new Response(stdin).body! }),
+			});
+			const { exitCode, stdout } = await process.output();
+			return { exitCode, text: new TextDecoder().decode(stdout).trim() };
 		});
-		const { exitCode, stdout } = await process.output();
-		return { exitCode, text: new TextDecoder().decode(stdout).trim() };
 	}
 
 	private async requireSpendingAccess() {

@@ -104,11 +104,11 @@ export class Media {
 	}
 
 	private async save(container: Container, ref: Reference, limit: number): Promise<FileInfo | string> {
-		const id = crypto.randomUUID();
+		const id = crypto.randomUUID(), limited = new AbortController(), timer = setTimeout(() => limited.abort(), 20_000);
 		let saved = false;
 		try {
 			const proc = await container.exec(["/usr/bin/python3", "-I", "-c", READ_FILE, ref.path, String(limit), ref.embed ? "embed" : "file"],
-				{ stderr: "ignore", signal: AbortSignal.timeout(20_000) });
+				{ stderr: "ignore", signal: limited.signal });
 			this.sql.exec("INSERT INTO files VALUES (?, NULL, '{}')", id);
 			// Bound memory independently of video size and the producer's chunk boundaries.
 			let buf = new Uint8Array(20), used = 0, part = -2, remaining = 0;
@@ -150,6 +150,7 @@ export class Media {
 		} catch {
 			return "Couldn’t save file";
 		} finally {
+			clearTimeout(timer);
 			if (!saved) this.discard([{ id }]);
 		}
 	}
