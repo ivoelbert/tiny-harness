@@ -72,9 +72,13 @@ class Machine {
 			return { stdout: new Response(Date.now() < step.at ? "" : Buffer.from(step.output).subarray(Number(command[5]) - 1)).body, exitCode: Promise.resolve(0) };
 		}
 		if (step && script.includes("wrapper.pid")) return { stdout: null, exitCode: Promise.resolve(0), output: async () => ({ exitCode: 0, stdout: Buffer.from(Date.now() < step.at ? "running 0" : String(step.exit)) }) };
+		if (command[3] === "shell") {
+			const text = await new Response(stdin).text(), { stdout, exitCode } = /^tiny (web|workflows) /.test(text) ? await this.exec(["bash", "-c", text], { env }) : { stdout: "", exitCode: 0 };
+			const output = Buffer.from(await new Response(stdout).arrayBuffer());
+			return { stdout: new Response(Buffer.concat([Buffer.from(`${await exitCode} ${output.length}\n`), output])).body, exitCode: Promise.resolve(0) };
+		}
 		const real = command.includes(START_BRIDGE) || command.some(text => /^tiny (web|workflows) /.test(text));
 		if (!real) return { stdout: new Response("").body, exitCode: Promise.resolve(0), output: async () => ({ exitCode: 0, stdout: Buffer.alloc(0) }) };
-		if (command[0] === "timeout") command = command.slice(4);
 		const run = spawn(command[0], command.slice(1), { cwd: process.env.DEMO_FOLDER ?? process.cwd(), env: { ...process.env, ...env, HOME: process.env.HOME, PATH: `${tinyFor(this)}:${process.env.PATH}` }, stdio: ["pipe", "pipe", "inherit"] });
 		run.stdin.end(stdin && Buffer.from(await new Response(stdin).arrayBuffer()));
 		const exitCode = new Promise<number>(resolve => run.on("close", code => resolve(code ?? 1)));
