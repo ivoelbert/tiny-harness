@@ -120,6 +120,9 @@ const MAX_OUTPUT = 32_000;
 const IDLE_STOP_MS = 10 * 60_000;
 // Cloudflare's own stop for a container this object stopped looking after. Longer than both timers above.
 const INACTIVITY_MS = 20 * 60_000;
+// What keeps the machine running: it does nothing, under its own name. A plain "sleep infinity" ended the machine whenever
+// an agent cleaned up its own commands with pkill sleep. Perl is in every Debian image, so saved disks have it too.
+const KEEP_RUNNING = ["tini", "--", "perl", "-e", '$0 = "workspace"; select undef, undef, undef, undef while 1'];
 // A machine that is out of memory can freeze while Cloudflare still counts it as running. This many checks in a row
 // without an answer, about five minutes, end it. A person who stopped a saved machine waits for fewer.
 const PROBE_MS = 10_000;
@@ -2949,7 +2952,7 @@ export class Session extends DurableObject<Env> {
 			...(snapshot ? { containerSnapshot: { id: snapshot } } : { image: container.images.base }),
 			instance: machine,
 			enableInternet: true,
-			entrypoint: ["tini", "--", "sleep", "infinity"],
+			entrypoint: KEEP_RUNNING,
 		});
 		await container.setInactivityTimeout(INACTIVITY_MS);
 		this.watchMachine();
