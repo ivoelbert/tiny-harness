@@ -57,10 +57,10 @@ function mirrored(schema: Record<string, unknown>, args: object = {}) {
 	return headers;
 }
 
-async function reach(env: Env, user: string, project: string | null, name: string) {
+async function reach(env: Env, user: string, project: string | null, name: string, fresh = false) {
 	const usable = await env.REGISTRY.getByName(user).usableIn(user, project ?? undefined, appsOf(env));
 	const registry = env.REGISTRY.getByName(connectionRegistry(user, project ?? undefined)), found = usable.includes(name) ? await registry.mcpOpen(name) : undefined;
-	return found && connectionTo(env, registry, name, found);
+	return found && connectionTo(env, registry, name, found, fresh);
 }
 
 // The event a rule names, or why nobody can subscribe to it as the rule says.
@@ -94,12 +94,14 @@ export function trouble(error: unknown, server: string, secrets: Record<string, 
 	return `Couldn’t reach ${server}. Try again.`;
 }
 
-// Subscribes, or renews when the server has the subscription already.
-export async function subscribe(env: Env, user: string, project: string | null, schedule: string, rule: McpRule, origin: string): Promise<Subscription | { error: string }> {
+// Subscribes, or renews when the server has the subscription already. A server may end it with the token that asked for
+// it, so this asks with a fresh one. Otherwise each renewal would run into the same end. `again` says that a failure is
+// no error yet, because another try follows.
+export async function subscribe(env: Env, user: string, project: string | null, schedule: string, rule: McpRule, origin: string, again = false): Promise<Subscription | { error: string }> {
 	const { server, name, arguments: args } = rule;
 	let secrets: Record<string, string> = {};
 	try {
-		const opened = await reach(env, user, project, server);
+		const opened = await reach(env, user, project, server, true);
 		if (!opened) return { error: `Connect ${server}${project ? ", and leave it on in this project," : ""} to start runs from what happens there.` };
 		secrets = opened.secrets;
 		const url = await addressOf(env, "mcp", user, schedule, origin), secret = await secretOf(env, schedule);
@@ -112,7 +114,7 @@ export async function subscribe(env: Env, user: string, project: string | null, 
 			return { server, name, ...(args && { arguments: args }), url, id, renewAt: Date.now() + Math.max(20_000, (Number.isFinite(left) ? left : 0) * 0.6) };
 		}) ?? { error: `${server} offers no events.` };
 	} catch (error) {
-		console.error(JSON.stringify({ events: "subscribing failed", server, name, error: redact(String(error), secrets).slice(0, 300) }));
+		console[again ? "warn" : "error"](JSON.stringify({ events: "subscribing failed", server, name, error: redact(String(error), secrets).slice(0, 300) }));
 		return { error: trouble(error, server, secrets) };
 	}
 }

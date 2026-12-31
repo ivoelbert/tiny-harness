@@ -1666,12 +1666,12 @@ export class Registry extends DurableObject<Env> {
 			if (!settings || !settings.on || !happening(settings.repeat) || settings.repeat.event !== "mcp") return this.unwatch(user, id, settings ? settings.projectId : null);
 			// An archived project rests. Its workflows listen again soon after it is back.
 			if (settings.projectId && !this.activeProject(settings.projectId)) return kv.put(key, { ...hook, renewAt: now + SAME_MS });
-			const made = await subscribe(this.env, user, settings.projectId, id, settings.repeat, this.address() ?? new URL(hook.url).origin);
+			const fails = (hook.fails ?? 0) + 1;
+			const made = await subscribe(this.env, user, settings.projectId, id, settings.repeat, this.address() ?? new URL(hook.url).origin, fails < 3);
 			// It was switched off, changed or deleted meanwhile.
 			const latest = kv.get<Subscription>(key);
 			if (!latest || latest.id !== hook.id) return "error" in made || latest ? undefined : this.unhook(user, settings.projectId, made);
 			if (!("error" in made)) return kv.put(key, made);
-			const fails = (hook.fails ?? 0) + 1;
 			kv.put(key, { ...hook, fails, renewAt: Date.now() + Math.min(60_000 * 2 ** (fails - 1), HOUR_MS / 2), ...(fails >= 3 && { trouble: made.error }) });
 		}));
 	}
@@ -2281,9 +2281,10 @@ export class Registry extends DurableObject<Env> {
 		});
 	}
 
-	// The access token for a request to the server, renewed first when it is about to end.
+	// The access token for a request to the server, renewed first when it is about to end, or with `fresh` once half its
+	// life is over.
 	// Only the MCP gateway calls this and oauthRenew; no route of the Worker does.
-	async oauthToken(name: string, apps: OAuthApps): Promise<string | undefined> {
+	async oauthToken(name: string, apps: OAuthApps, fresh = false): Promise<string | undefined> {
 		return this.exclusive(name, async () => {
 			const loaded = await this.oauthLoad(name, apps);
 			const tokens = loaded?.record.tokens;
@@ -2291,7 +2292,7 @@ export class Registry extends DurableObject<Env> {
 			const life = tokens.expires_in === undefined ? Infinity : tokens.expires_in * 1000;
 			const left = (loaded.record.obtainedAt ?? 0) + life - Date.now();
 			// At most half the token's life, or a token that lives less than the margin would be renewed on every request.
-			if (tokens.refresh_token && left < Math.min(RENEW_BEFORE_MS, life / 2)) await this.renew(name, loaded);
+			if (tokens.refresh_token && left < Math.min(fresh ? Infinity : RENEW_BEFORE_MS, life / 2)) await this.renew(name, loaded);
 			return loaded.record.tokens?.access_token ?? tokens.access_token;
 		});
 	}
