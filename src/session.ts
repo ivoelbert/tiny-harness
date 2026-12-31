@@ -2491,9 +2491,10 @@ export class Session extends DurableObject<Env> {
 			this.problem("following the turn", error, this.lost === turn && Date.now() - since < RECONNECTED_MS ? "error" : "warn");
 			this.lost = turn;
 		}
+		// A deploy that cut the read has usually replaced this object too. The new one's next alarm settles the turn.
 		await this.exclusive(async () => {
 			if (this.turn === turn) await this.settle();
-		}).catch((error) => this.problem("settling the turn", error));
+		}).catch((error) => this.problem("settling the turn", error, /reset because its code was updated/i.test(String(error)) ? "warn" : "error"));
 	}
 
 	// Copies the turn's output from its current offset into the log, until the command ends.
