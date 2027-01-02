@@ -1027,15 +1027,14 @@ function renderWorkspace(byItself) {
 		$("ephemeral-expiry").textContent = root.run ? `${runName(root)} · Deleted after 20 newer runs` : "Expires after 7 idle days";
 		$("ephemeral-expiry").title = originText(root);
 		$("keep-session").disabled = !!root.filing;
-		$("keep-session").onclick = () => updateRetention(root, { keep: true });
+		$("keep-session").onclick = () => keepSession(root);
 	}
 	$("archive-expiry").hidden = $("restore-session").hidden = !archived;
 	renderShare();
 	if (archived) {
 		$("archive-date").textContent = new Date(row.deleteAt ?? archived.deleteAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 		$("restore-session").textContent = restoreLabel(row, archived);
-		$("restore-session").disabled = !!archived.filing;
-		$("restore-session").onclick = () => updateRetention(archived, { archived: false });
+		$("restore-session").onclick = () => setArchived(archived, false);
 		$("checkout-error").hidden = true;
 	}
 }
@@ -1210,7 +1209,7 @@ async function refreshSessions() {
 			changed = true;
 		}
 		for (const key of ["deleteAt", "ephemeralUntil", "slackThread", "shared", "projectId", ...(item.owner ? ["model", "effort"] : [])]) {
-			if (row[key] === item[key] || row.sharing) continue;
+			if (row[key] === item[key] || row.sharing || (row.filing && (key === "deleteAt" || key === "ephemeralUntil"))) continue;
 			row[key] = item[key];
 			row.updatedAt = item.updatedAt;
 			changed = true;
@@ -1387,7 +1386,7 @@ document.addEventListener("keydown", (event) => {
 	if (!row || row.owner || archivedBy(row)) return;
 	event.preventDefault();
 	for (const menu of document.querySelectorAll(".menu:popover-open")) menu.hidePopover();
-	void updateRetention(row, { archived: true });
+	void setArchived(row, true);
 });
 
 // The session menu acts on the open session from the header's button, and on any session from a right-click on
@@ -1459,8 +1458,8 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 			row.keepUnread = !row.unread;
 			void mark(row, { unread: !row.unread });
 		} else if (action === "mute") void mark(row, { muted: !row.muted });
-		else if (action === "restore") void updateRetention(archivedBy(row), { archived: false });
-		else if (action === "keep") void updateRetention(familyRoot(row), { keep: true });
+		else if (action === "restore") void setArchived(archivedBy(row), false);
+		else if (action === "keep") void keepSession(familyRoot(row));
 		else if (action === "rename") renameSession(id, inList);
 		else if (action === "setup") showSetup();
 		else if (action === "share") void toggleShared(row);
@@ -1470,7 +1469,7 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		else if (action === "project") showProjects(projectOf(row.projectId));
 		else if (action === "copy-link") void copyLink(id);
 		else if (action === "open-app") location.href = appLink(pathOf(id));
-		else if (action === "archive") void updateRetention(row, { archived: true });
+		else if (action === "archive") void setArchived(row, true);
 		else if (action === "delete") void deleteSession(id);
 	});
 }
@@ -1512,20 +1511,55 @@ function openMenu(event, menu, entry) {
 	});
 }
 
-// Archiving the open session goes on to the next one, and its toast can bring it back (`reopen`).
-async function updateRetention(row, change, reopen = null) {
+// Asks the Worker to keep, archive or restore a session, one change at a time in the order they were made. `row.filing`
+// settles with what went wrong, if anything, and `row.saved` is what the Worker last said.
+function file(row, change) {
+	const earlier = row.filing;
+	row.saved ??= { deleteAt: row.deleteAt, ephemeralUntil: row.ephemeralUntil, run: row.run };
+	return row.filing = (async () => {
+		await earlier;
+		try {
+			const { deleteAt } = await api("PATCH", `/sessions/${row.id}`, change);
+			row.saved = { deleteAt: deleteAt ?? undefined, ephemeralUntil: undefined, run: false };
+		} catch (error) {
+			return error;
+		}
+	})();
+}
+
+// The last change is through. A list the Worker read before it must not undo it.
+function filed(row) {
+	refreshes++;
+	Object.assign(row, row.saved);
+	row.saved = row.filing = undefined;
+	if (state.me) renderWorkspace();
+}
+
+async function keepSession(row) {
 	if (!row || row.filing) return;
-	row.filing = true;
-	const affectsOpen = () => row.id === state.current.id || familyRoot(listed(state.current.id)) === row;
-	if (affectsOpen()) $("keep-session").disabled = $("restore-session").disabled = true;
-	try {
-		const { deleteAt } = await api("PATCH", `/sessions/${row.id}`, change);
-		refreshes++;
+	const filing = file(row, { keep: true });
+	renderWorkspace();
+	const error = await filing;
+	if (row.filing !== filing) return;
+	filed(row);
+	if (error) toast(error.message, "alert");
+	else toast("Session kept");
+}
+
+const ARCHIVED_MS = 7 * 24 * 3_600_000;
+// The list shows the change at once, and goes back if the Worker refuses. Archiving the open session goes on to the
+// next one, and its toast can bring it back (`reopen`).
+async function setArchived(row, archived, reopen = null) {
+	if (!row || !!row.deleteAt === archived) return;
+	// The Worker archives nothing that runs. What the page last heard may be old, so ask before anything moves.
+	const busy = archived && state.sessions.some((each) => each.running && (each === row || each.parentId === row.id));
+	if (busy && row.filing) return;
+	const filing = file(row, { archived });
+	const show = () => {
 		const from = state.current.id;
-		const next = change.archived && state.view === "session" && affectsOpen() ? nextTo(row) : null;
-		delete row.ephemeralUntil;
-		row.run = false;
-		if (!change.keep) row.deleteAt = deleteAt ?? undefined;
+		const affectsOpen = () => row.id === state.current.id || familyRoot(listed(state.current.id)) === row;
+		const next = archived && state.view === "session" && affectsOpen() ? nextTo(row) : null;
+		Object.assign(row, { deleteAt: archived ? Date.now() + ARCHIVED_MS : undefined, ephemeralUntil: undefined, run: false });
 		if (next) {
 			openSession(next.id, { projectId: next.projectId });
 			const landed = state.current;
@@ -1533,21 +1567,25 @@ async function updateRetention(row, change, reopen = null) {
 				label: "Undo",
 				// A project's page has its name and the composer at the top.
 				high: !!next.id || !next.projectId,
-				run: () => void updateRetention(listed(row.id), { archived: false }, () => openSession(from, { history: state.view === "session" && state.current === landed ? "replace" : "push" })),
+				run: () => void setArchived(listed(row.id), false, () => openSession(from, { history: state.view === "session" && state.current === landed ? "replace" : "push" })),
 			});
-			return;
+		} else {
+			reopen?.();
+			if (!affectsOpen() || state.view !== "session") toast(archived ? "Archived for 7 days" : row.parentId ? "Thread restored" : "Session restored");
 		}
-		reopen?.();
-		if (change.keep) toast("Session kept");
-		else if (!affectsOpen() || state.view !== "session") {
-			toast(change.archived ? "Archived for 7 days" : row.parentId ? "Thread restored" : "Session restored");
-		}
-	} catch (error) {
-		toast(error.message, "alert");
-	} finally {
-		row.filing = false;
-		if (state.me) renderWorkspace();
-	}
+		renderWorkspace();
+	};
+	if (!busy) show();
+	const error = await filing;
+	// A later change to the same session speaks for this one.
+	if (row.filing !== filing || !state.me) return;
+	if (busy && !error) show();
+	filed(row);
+	if (!error || !listed(row.id)) return;
+	// By now the person may be somewhere else, so the toast names the session.
+	toast(error.status === 409 ? error.message : archived ? `Couldn’t archive “${titleText(row.title)}”. It’s back in the list.` : `Couldn’t restore “${titleText(row.title)}”. It’s still archived.`, "alert");
+	// The answer may have been lost after the Worker made the change.
+	refreshSoon();
 }
 
 async function deleteSession(id) {
@@ -2080,6 +2118,9 @@ $("composer").addEventListener("submit", async (event) => {
 			renderSessions();
 		}
 		if (sharing) await shareNow(current);
+		// A restore on its way must reach the Worker first.
+		const row = listed(current.id);
+		await Promise.all([row?.filing, familyRoot(row)?.filing]);
 		const answer = await api("POST", `/sessions/${current.id}/messages`, {
 			text, images, followupId, ...(to.length && { mentions: to.map((person) => person.id) }),
 			...(tiny ? { model, effort, branch, timezone } : { chat: true }),

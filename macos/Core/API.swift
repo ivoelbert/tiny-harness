@@ -160,6 +160,9 @@ struct Notice: Equatable {
 	var subtitle = ""
 	let body: String
 }
+
+struct Deadlines { var deleteAt: Double?; var ephemeralUntil: Double?; var run = false }
+
 struct SessionRow: Decodable, Identifiable, Equatable {
 	let id: String
 	var title: String
@@ -203,6 +206,11 @@ struct SessionRow: Decodable, Identifiable, Equatable {
 	// Whether it goes by itself unless the person keeps it.
 	var expires: Bool { run || ephemeralUntil != nil }
 	var isActiveSession: Bool { parentId == nil && !run && deleteAt == nil }
+	// When it goes, which archiving, restoring and keeping change together.
+	var deadlines: Deadlines {
+		get { Deadlines(deleteAt: deleteAt, ephemeralUntil: ephemeralUntil, run: run) }
+		set { (deleteAt, ephemeralUntil, run) = (newValue.deleteAt, newValue.ephemeralUntil, newValue.run) }
+	}
 	// Only sessions from before the model was recorded have an implicit model.
 	static let legacyModel = "opus"
 

@@ -27,7 +27,6 @@ struct SessionActions: View {
 			EmptyView()
 		} else if let archive {
 			Button(archive.restoreTitle) { Task { await app.setArchived(archive.id, false) } }
-				.disabled(app.filing.contains(archive.id))
 		} else {
 			if root.expires {
 				Button("Keep Session") { Task { await app.keep(root.id) } }

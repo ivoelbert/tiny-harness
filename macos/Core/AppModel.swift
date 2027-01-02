@@ -74,7 +74,7 @@ final class AppModel {
 	// What the person put off connecting, by project, with "" for sessions without one (Ready.swift).
 	var later: [String: [String]] = [:]
 	var laterKey: String { "later:\(me?.id ?? "")" }
-	// Sessions and threads waiting for the Worker to keep, archive or restore them.
+	// Sessions waiting for the Worker before anything changes here: to keep or share them, or to archive one that runs.
 	private(set) var filing: Set<String> = []
 	// What the person just archived while it was on show, the session or thread they were reading, and where that led. For
 	// a few seconds the place they landed on offers to undo it.
@@ -123,6 +123,11 @@ final class AppModel {
 	// before one does not undo it. A change on its way is newer than any list.
 	@ObservationIgnored private var changes = 0
 	@ObservationIgnored private var changed: [String: Int] = [:]
+	// Archives and restores on their way, the newest for each session, with what the Worker last said. Those that
+	// finished are counted as above.
+	private struct Archiving { let number: Int; let task: Task<Void, Never>; var saved: Deadlines }
+	@ObservationIgnored private var archiving: [String: Archiving] = [:]
+	@ObservationIgnored private var filed: [String: Int] = [:]
 	// Posts a notification. The demo keeps to itself.
 	@ObservationIgnored var post: (Notice) -> Void = { _ in }
 	// Counts each time the person asked to go somewhere, also to where the model already is. A platform whose own
@@ -415,6 +420,8 @@ final class AppModel {
 		setups = [:]
 		justRead = []
 		keptUnread = []
+		archiving = [:]
+		justArchived = nil
 		usage = [:]
 		sheet = nil
 		renaming = nil
@@ -756,7 +763,7 @@ final class AppModel {
 	// a plan in the browser, so the app reads it again when it comes back to the front.
 	func refresh() async {
 		guard phase == .signedIn else { return }
-		let before = Set(self.sessions.map(\.id))
+		let before = Set(self.sessions.map(\.id)), asked = changes
 		async let me = try? api.get("/me", as: Me.self)
 		async let projects = try? api.get("/projects", as: [Project].self)
 		async let servers = try? api.get("/mcp", as: [Server].self)
@@ -780,7 +787,7 @@ final class AppModel {
 			// One made here since the list was asked for may not be in it yet.
 			let made = self.sessions.filter { !before.contains($0.id) && !listed.contains($0.id) }
 			let merged = made + newSessions.map { row in
-				var row = row
+				var row = holdingArchived(row, since: asked)
 				if let shown, row.id == shown.id { row.running = shown.running }
 				return row
 			}
@@ -878,39 +885,86 @@ final class AppModel {
 		} catch { report(error) }
 	}
 
+	func setArchived(_ id: String, _ archived: Bool) async { await file(id, archived)?.value }
+
+	// Shows the change at once and goes back if the Worker refuses. The task ends when the Worker has answered.
+	private func file(_ id: String, _ archived: Bool) -> Task<Void, Never>? {
+		guard let row = sessions.first(where: { $0.id == id }), (row.deleteAt != nil) != archived, !filing.contains(id) else { return nil }
+		// The Worker archives nothing that runs. What the app last heard may be old, so ask before anything moves.
+		let busy = archived && sessions.contains { $0.running && ($0.id == id || $0.parentId == id) }
+		if busy { filing.insert(id) }
+		changes += 1
+		let number = changes, earlier = archiving[id]
+		let task = Task {
+			defer { if busy { filing.remove(id) } }
+			await earlier?.task.value
+			var failure: Error?
+			do {
+				let answer = try await api.object("PATCH", "/sessions/\(id)", ["archived": archived])
+				archiving[id]?.saved = Deadlines(deleteAt: answer["deleteAt"] as? Double)
+			} catch { failure = error }
+			// A later change to the same session speaks for this one.
+			guard let last = archiving[id], last.number == number else { return }
+			if busy, failure == nil { showArchived(id, archived) }
+			archiving[id] = nil
+			changes += 1
+			filed[id] = changes
+			guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+			sessions[index].deadlines = last.saved
+			guard let failure else { return }
+			if justArchived?.id == id { justArchived = nil }
+			// By now the person may be somewhere else, so the alert names the session.
+			if (failure as? APIError)?.status == 409 { report(failure) } else {
+				let title = Words.title(sessions[index].title)
+				report(archived ? "Couldn’t archive “\(title)”. It’s back in the list." : "Couldn’t restore “\(title)”. It’s still archived.")
+			}
+			// The answer may have been lost after the Worker made the change.
+			refreshSessionsSoon()
+		}
+		archiving[id] = Archiving(number: number, task: task, saved: earlier?.saved ?? row.deadlines)
+		if !busy { showArchived(id, archived) }
+		return task
+	}
+
 	// Archiving the session on show, or the one its thread is in, goes on to the next one. One archived from the list, or
 	// by its agent, moves nobody.
-	func setArchived(_ id: String, _ archived: Bool) async {
-		guard filing.insert(id).inserted else { return }
-		defer { filing.remove(id) }
-		do {
-			let answer = try await api.object("PATCH", "/sessions/\(id)", ["archived": archived])
-			guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
-			let onShow = onScreen() && (shown == id || shown.flatMap(parent(of:))?.id == id)
-			let from = archived && onShow ? shown : nil
-			let next = next(to: sessions[index])
-			sessions[index].deleteAt = answer["deleteAt"] as? Double
-			if archived {
-				sessions[index].ephemeralUntil = nil
-				sessions[index].run = false
-			} else if justArchived?.id == id { justArchived = nil }
-			guard let from else { return }
-			swap(to: next.id, projectId: next.projectId)
-			justArchived = Archived(id: id, from: from, landed: current)
-			offering?.cancel()
-			offering = Task { [weak self] in
-				try? await Task.sleep(for: .seconds(8))
-				if !Task.isCancelled { self?.justArchived = nil }
-			}
-		} catch { report(error) }
+	private func showArchived(_ id: String, _ archived: Bool) {
+		guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+		let onShow = onScreen() && (shown == id || shown.flatMap(parent(of:))?.id == id)
+		let from = archived && onShow ? shown : nil
+		let next = next(to: sessions[index])
+		sessions[index].deadlines = Deadlines(deleteAt: archived ? Date().timeIntervalSince1970 * 1000 + 7 * 86_400_000 : nil)
+		if !archived, justArchived?.id == id { justArchived = nil }
+		guard let from else { return }
+		swap(to: next.id, projectId: next.projectId)
+		justArchived = Archived(id: id, from: from, landed: current)
+		offering?.cancel()
+		offering = Task { [weak self] in
+			try? await Task.sleep(for: .seconds(8))
+			if !Task.isCancelled { self?.justArchived = nil }
+		}
 	}
 
 	// Restores what was just archived and returns to it.
 	func undoArchive() async {
-		guard let was = justArchived else { return }
-		await setArchived(was.id, false)
-		guard let row = sessions.first(where: { $0.id == was.id }), row.deleteAt == nil else { return }
+		guard let was = justArchived, let restoring = file(was.id, false) else { return }
 		if place == .session, current === was.landed { swap(to: was.from) } else { open(was.from) }
+		await restoring.value
+	}
+
+	// A message to a session, or to a thread of one, must not overtake its restore.
+	func waitForRestore(of id: String) async {
+		let parent = parent(of: id)?.id
+		await archiving[id]?.task.value
+		if let parent { await archiving[parent]?.task.value }
+	}
+
+	// A list the Worker read before the last archive or restore must not undo it.
+	private func holdingArchived(_ item: SessionRow, since asked: Int) -> SessionRow {
+		guard archiving[item.id] != nil || filed[item.id, default: 0] > asked, let row = sessions.first(where: { $0.id == item.id }) else { return item }
+		var item = item
+		item.deadlines = row.deadlines
+		return item
 	}
 
 	// Sessions and threads are archived first, and only what is archived offers Delete.
@@ -1166,6 +1220,7 @@ final class AppModel {
 		let asked = changes
 		guard var fresh = try? await listSessions() else { return nil }
 		for index in fresh.indices {
+			fresh[index] = holdingArchived(fresh[index], since: asked)
 			let item = fresh[index]
 			let local = sessions.firstIndex { $0.id == item.id }
 			if let local, changed[item.id, default: 0] > asked {
