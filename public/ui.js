@@ -45,12 +45,33 @@ document.addEventListener("animationstart", (event) => {
 });
 
 let toastTimer;
-export function toast(text, iconName = "check") {
+// `action` is a button that takes back what the toast says. It stays longer, and as long as someone is on it.
+// Over a conversation it hangs under the header (`high`), where it covers neither the composer nor the newest words.
+export function toast(text, iconName = "check", action = null) {
 	const node = $("toast");
-	node.replaceChildren(icon(iconName), el("span", "", text));
+	const button = action && el("button", "", action.label);
+	const hide = () => {
+		node.classList.remove("show");
+		if (button) button.inert = true;
+	};
+	const wait = () => {
+		clearTimeout(toastTimer);
+		toastTimer = setTimeout(hide, action ? 8000 : 2600);
+	};
+	node.replaceChildren(icon(iconName), el("span", "", text), ...button ? [button] : []);
+	node.classList.toggle("high", !!action?.high);
 	node.classList.add("show");
-	clearTimeout(toastTimer);
-	toastTimer = setTimeout(() => node.classList.remove("show"), 2600);
+	wait();
+	if (!button) return;
+	button.type = "button";
+	button.onpointerenter = button.onfocus = () => clearTimeout(toastTimer);
+	button.onpointerleave = button.onblur = wait;
+	button.onclick = () => {
+		clearTimeout(toastTimer);
+		button.onpointerleave = button.onblur = null;
+		hide();
+		action.run();
+	};
 }
 
 // An in-page replacement for confirm(). Resolves true when the person confirms.

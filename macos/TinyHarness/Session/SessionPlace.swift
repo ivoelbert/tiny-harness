@@ -43,6 +43,7 @@ struct SessionPlace: View {
 				} else { Composer(session: session, focused: $typing) }
 			}
 		}
+		.overlay(alignment: page == nil ? .top : .bottom) { UndoArchive(session: session) }
 		// The composer of a project's page is not the one under a conversation, so the keyboard goes along.
 		.onChange(of: page == nil) { if typing { shell.writing += 1 } }
 		.onPaper()
@@ -320,5 +321,39 @@ struct PlanGone: View {
 private extension View {
 	func compose(_ composed: Bool, from: CGSize, delay: Double) -> some View {
 		opacity(composed ? 1 : 0).offset(composed ? .zero : from).animation(Th.easeOut(0.7).delay(delay), value: composed)
+	}
+}
+
+// Archiving the session on show goes on to another one, so that one says for a few seconds what happened and takes it
+// back. It floats over the top, where it covers neither the composer nor the newest words, and on a
+// project's page, which begins with its name and the composer, over the bottom.
+private struct UndoArchive: View {
+	@Environment(AppModel.self) private var app
+	let session: SessionModel
+
+	var body: some View {
+		let was = app.justArchived.flatMap { $0.landed === session ? $0 : nil }
+		ZStack {
+			if let was {
+				HStack(spacing: 10) {
+					Text("Archived for 7 days").font(.ui(13)).foregroundStyle(Th.ink)
+					Button("Undo") { Task { await app.undoArchive() } }
+						.buttonStyle(.paperLink)
+						.font(.ui(13, .semibold))
+						.disabled(app.filing.contains(was.id))
+						.accessibilityIdentifier("undo-archive")
+				}
+				.padding(.horizontal, 14).frame(height: Th.row)
+				.background {
+					Capsule().fill(Th.surface)
+						.overlay(Capsule().strokeBorder(Th.line, lineWidth: 1))
+						.shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+				}
+				.padding(.vertical, 10)
+				.transition(.opacity)
+				.onAppear { AccessibilityNotification.Announcement("Archived for 7 days").post() }
+			}
+		}
+		.animation(Th.easeOut(0.25), value: was?.id)
 	}
 }

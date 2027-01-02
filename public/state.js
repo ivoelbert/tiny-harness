@@ -83,6 +83,19 @@ export function sessionListing(sessions, projects, open, now = Date.now()) {
 	return { groups: [...groups.values(), unfiled].filter(group => group.rows.length || group.older.length), threads, archived };
 }
 
+// Where to go once the open session is archived: a thread's session, or the session next in its project's list, the one
+// below before the one above. Older comes last, because it is folded away. Without an `id` it is the project's page.
+export function nextTo(row) {
+	if (row.parentId && listed(row.parentId)) return { id: row.parentId };
+	const project = state.projects.find((each) => each.id === row.projectId);
+	// An archived project still lists its own on its page.
+	const projects = state.projects.map((each) => each === project ? { ...each, archived: false } : each);
+	const { rows = [], older = [] } = sessionListing(state.sessions, projects, row.id).groups.find((group) => group.project?.id === project?.id) ?? {};
+	const [own, other] = rows.includes(row) ? [rows, older[0]] : [older, rows.at(-1)];
+	const at = own.indexOf(row);
+	return { id: (own[at + 1] ?? own[at - 1] ?? other)?.id ?? null, projectId: project?.id ?? null };
+}
+
 // A browser keeps pictures by address. Naming the picture keeps one account's photo from showing for the next.
 export const avatarPath = (profile) => `/auth/avatar?${new URLSearchParams({ of: profile.avatar })}`;
 

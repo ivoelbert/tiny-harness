@@ -76,6 +76,11 @@ final class AppModel {
 	var laterKey: String { "later:\(me?.id ?? "")" }
 	// Sessions and threads waiting for the Worker to keep, archive or restore them.
 	private(set) var filing: Set<String> = []
+	// What the person just archived while it was on show, the session or thread they were reading, and where that led. For
+	// a few seconds the place they landed on offers to undo it.
+	struct Archived { let id: String; let from: String; let landed: SessionModel }
+	private(set) var justArchived: Archived?
+	@ObservationIgnored private var offering: Task<Void, Never>?
 
 	@ObservationIgnored let api: API
 	// Opens a sign-in page and answers where it ended (WebSheet in API.swift).
@@ -123,6 +128,8 @@ final class AppModel {
 	// Counts each time the person asked to go somewhere, also to where the model already is. A platform whose own
 	// navigation follows the model reads it: the iPhone pushes a screen whenever it changes (Phone/PhoneApp.swift).
 	private(set) var moves = 0
+	// The move, if any, that took the place of what was on show instead of going on from it.
+	@ObservationIgnored private(set) var swapped = 0
 
 	// The person's own sessions with those of scheduled runs, which the Worker leaves out unless asked, and what
 	// coworkers share. `alone` goes on without the coworkers, so one who can't be reached never keeps anyone out.
@@ -483,6 +490,14 @@ final class AppModel {
 			blanks[projectId ?? ""] = current
 		}
 		defaults.set(id, forKey: "open")
+	}
+
+	// Opens a session in place of the one on show, which Back then does not return to.
+	private func swap(to id: String?, projectId: String? = nil) {
+		moves += 1
+		swapped = moves
+		open(id, projectId: projectId, history: false)
+		while back.last == here { back.removeLast() }
 	}
 
 	private func loadSetup(_ session: SessionModel) async {
@@ -863,19 +878,39 @@ final class AppModel {
 		} catch { report(error) }
 	}
 
+	// Archiving the session on show, or the one its thread is in, goes on to the next one. One archived from the list, or
+	// by its agent, moves nobody.
 	func setArchived(_ id: String, _ archived: Bool) async {
 		guard filing.insert(id).inserted else { return }
 		defer { filing.remove(id) }
 		do {
 			let answer = try await api.object("PATCH", "/sessions/\(id)", ["archived": archived])
-			if let index = sessions.firstIndex(where: { $0.id == id }) {
-				sessions[index].deleteAt = answer["deleteAt"] as? Double
-				if archived {
-					sessions[index].ephemeralUntil = nil
-					sessions[index].run = false
-				}
+			guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+			let onShow = onScreen() && (shown == id || shown.flatMap(parent(of:))?.id == id)
+			let from = archived && onShow ? shown : nil
+			let next = next(to: sessions[index])
+			sessions[index].deleteAt = answer["deleteAt"] as? Double
+			if archived {
+				sessions[index].ephemeralUntil = nil
+				sessions[index].run = false
+			} else if justArchived?.id == id { justArchived = nil }
+			guard let from else { return }
+			swap(to: next.id, projectId: next.projectId)
+			justArchived = Archived(id: id, from: from, landed: current)
+			offering?.cancel()
+			offering = Task { [weak self] in
+				try? await Task.sleep(for: .seconds(8))
+				if !Task.isCancelled { self?.justArchived = nil }
 			}
 		} catch { report(error) }
+	}
+
+	// Restores what was just archived and returns to it.
+	func undoArchive() async {
+		guard let was = justArchived else { return }
+		await setArchived(was.id, false)
+		guard let row = sessions.first(where: { $0.id == was.id }), row.deleteAt == nil else { return }
+		if place == .session, current === was.landed { swap(to: was.from) } else { open(was.from) }
 	}
 
 	// Sessions and threads are archived first, and only what is archived offers Delete.
