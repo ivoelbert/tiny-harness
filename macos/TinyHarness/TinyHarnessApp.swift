@@ -378,6 +378,9 @@ private struct WindowCommands: Commands {
 			Divider()
 			Button("Quick Prompt") { shell.quick.toggle() }
 				.keyboardShortcut(shell.quick.shortcut.inMenu)
+			Toggle("Share Screen", isOn: Binding { shell.quick.sharing } set: { _ in shell.quick.share() })
+				.keyboardShortcut("s", modifiers: .control)
+				.disabled(!shell.quick.open)
 		}
 	}
 

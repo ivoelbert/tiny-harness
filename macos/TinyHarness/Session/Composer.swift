@@ -8,15 +8,21 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private struct DraftImage: View {
-	let picture: Picture
-	let number: Int
+	// Nil while it is being taken, which its frame already has the room for.
+	let picture: Picture?
+	// What removing it does, in words.
+	let label: String
+	let help: String
 	let remove: () -> Void
 	@State private var hovered = false
 	@FocusState private var focused: Bool
 
 	var body: some View {
 		ZStack(alignment: .topTrailing) {
-			ImagePreview(picture: picture, side: Th.thumbnail)
+			Group {
+				if let picture { ImagePreview(picture: picture, side: Th.thumbnail) }
+				else { Th.fill.frame(width: Th.thumbnail, height: Th.thumbnail).framed() }
+			}
 				.accessibilityHidden(true)
 				.padding([.top, .trailing], 8)
 			Button(action: remove) { Icon(name: "x", size: 14, weight: 2.2) }
@@ -24,12 +30,19 @@ private struct DraftImage: View {
 				.focused($focused)
 				.focusShape(Circle())
 				.offset(x: Th.phone ? 10 : 0, y: Th.phone ? -10 : 0)
-				.accessibilityLabel("Remove image \(number)")
-				.help("Remove image")
+				.accessibilityLabel(label)
+				.help(help)
 		}
 		.onHover { hovered = $0 }
 		.animation(Th.ease(0.12), value: hovered)
 	}
+}
+
+// The quick prompt's switch for sending a picture of the screen with the words.
+struct ScreenShare {
+	let on: Bool
+	let picture: Picture?
+	let toggle: () -> Void
 }
 
 struct Composer: View {
@@ -42,6 +55,7 @@ struct Composer: View {
 	var flush = false
 	// Set in the Mac's quick prompt, which has a project in place of the connections, and sends by opening the window.
 	var quick: (() -> Void)?
+	var screen: ScreenShare?
 	// Changes when ⌘P asks for the quick prompt's projects.
 	var choosing = 0
 	@Environment(\.scenePhase) private var scenePhase
@@ -55,10 +69,13 @@ struct Composer: View {
 		let route = session.route
 		let people = route.tiny ? nil : Mentions.list(route.to.map(\.handle))
 		return VStack(alignment: .leading, spacing: 8) {
-			if !session.draftImages.isEmpty {
+			if !session.draftImages.isEmpty || screen?.on == true {
 				HStack(spacing: 6) {
+					if let screen, screen.on {
+						DraftImage(picture: screen.picture, label: "Stop sharing screen", help: "Stop sharing screen (⌃S)", remove: screen.toggle)
+					}
 					ForEach(Array(session.draftImages.enumerated()), id: \.element.id) { index, image in
-						DraftImage(picture: image.preview, number: index + 1) {
+						DraftImage(picture: image.preview, label: "Remove image \(index + 1)", help: "Remove image") {
 							session.draftImages.removeAll { $0.id == image.id }
 						}
 					}
@@ -81,6 +98,17 @@ struct Composer: View {
 					if quick != nil {
 						ProjectChip(chosen: session.projectId, menu: .bottom, asked: choosing) { app.file(session, in: $0) } closed: { returning += 1 }
 							.help("Project (⌘P)")
+						if let screen {
+							Button(action: screen.toggle) {
+								HStack(spacing: 6) { Icon(name: "screen"); Text("Share screen") }.fixedSize()
+							}
+							// On, it is the person's blue, as every switch is.
+							.buttonStyle(.chip(tone: screen.on ? Th.blueMark : Th.ink))
+							.help(screen.on ? "Stop sharing screen (⌃S)" : "Send a picture of this screen with your message (⌃S)")
+							.accessibilityAddTraits(.isToggle)
+							.accessibilityValue(screen.on ? "On" : "Off")
+							.accessibilityIdentifier("share-screen")
+						}
 					} else {
 						// It gives way first when the composer is narrow.
 						ConnectionsChip(session: session)

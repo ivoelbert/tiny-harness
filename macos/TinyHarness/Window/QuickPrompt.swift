@@ -2,6 +2,7 @@
 // the app runs, also with its window closed. Sending opens the new session in the window.
 import AppKit
 import Carbon.HIToolbox
+import ScreenCaptureKit
 import ServiceManagement
 import SwiftUI
 
@@ -54,6 +55,10 @@ final class QuickPrompt {
 	private(set) var open = false
 	// Each change opens or closes its projects.
 	var choosing = 0
+	// Whether what is on the screen goes along, which its picture in the prompt shows. Each prompt takes a new one.
+	private(set) var sharing = false
+	private(set) var picture: PastedImage?
+	@ObservationIgnored private var taking: Task<Void, Never>?
 	@ObservationIgnored private let defaults: UserDefaults
 	@ObservationIgnored private let app: AppModel
 	@ObservationIgnored private unowned let shell: Shell
@@ -80,6 +85,19 @@ final class QuickPrompt {
 			return noErr
 		}, 1, &pressed, nil, nil)
 		register()
+		// ⌃S. With another app in front, macOS offers the menus only what is pressed with ⌘. As ⌘ would type it, the key
+		// is the same on a keyboard without Latin letters.
+		NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+			guard event.modifierFlags.intersection([.control, .shift, .option, .command]) == .control,
+			      event.characters(byApplyingModifiers: .command)?.lowercased() == "s" else { return event }
+			let held = event.isARepeat
+			let taken = MainActor.assumeIsolated {
+				guard let self, self.open else { return false }
+				if !held { self.share() }
+				return true
+			}
+			return taken ? nil : event
+		}
 		NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] _ in
 			// The window that takes the keyboard instead has it a moment later.
 			DispatchQueue.main.async { self?.leave() }
@@ -107,6 +125,8 @@ final class QuickPrompt {
 		self.panel = panel
 		panel.onCancel = { [weak self] in self?.cancel() }
 		before = NSApp.isActive ? nil : NSWorkspace.shared.frontmostApplication
+		// As the person left it. Without macOS's permission it is off, and only turning it on asks.
+		sharing = defaults.bool(forKey: "quickPromptScreen") && CGPreflightScreenCaptureAccess()
 		let view = NSHostingView(rootView: QuickView(session: session) { [weak self] in self?.send() } resize: { [weak panel] in panel?.fit($0) }
 			.environment(app).environment(shell))
 		let height = view.fittingSize.height
@@ -119,6 +139,7 @@ final class QuickPrompt {
 		panel.alphaValue = 0
 		panel.makeKeyAndOrderFront(nil)
 		open = true
+		if sharing { take() }
 		NSAnimationContext.runAnimationGroup({ $0.duration = 0.12; panel.animator().alphaValue = 1 }, completionHandler: nil)
 	}
 
@@ -149,6 +170,7 @@ final class QuickPrompt {
 	private func hide() {
 		panel?.orderOut(nil)
 		open = false
+		stopSharing()
 		// Nothing of it stays alive, and a dictation ends.
 		panel?.contentView = nil
 	}
@@ -156,16 +178,96 @@ final class QuickPrompt {
 	// Typing somewhere else closes it. Its menus and alerts are part of it, and so is macOS asking for the microphone.
 	private func leave() {
 		guard let panel, panel.isVisible, session?.dictating != true else { return }
-		var window = NSApp.keyWindow
-		while let some = window {
-			if some === panel { return }
-			window = some.parent ?? some.sheetParent
-		}
+		if let key = NSApp.keyWindow, Self.belongs(key, to: panel) { return }
 		hide()
 	}
 
+	private static func belongs(_ window: NSWindow, to panel: NSWindow) -> Bool {
+		var window: NSWindow? = window
+		while let some = window {
+			if some === panel { return true }
+			window = some.parent ?? some.sheetParent
+		}
+		return false
+	}
+
+	// ---- The screen ----
+
+	func share() {
+		guard open else { return }
+		if sharing {
+			defaults.set(false, forKey: "quickPromptScreen")
+			return stopSharing()
+		}
+		// Kept also while macOS has yet to allow it, because allowing it reopens the app.
+		defaults.set(true, forKey: "quickPromptScreen")
+		guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+			// macOS asks only the first time, in a window that would open under the prompt. The words are kept.
+			if defaults.bool(forKey: "quickPromptScreenAsked") { Task { await Self.askForScreen() } } else { hide() }
+			return defaults.set(true, forKey: "quickPromptScreenAsked")
+		}
+		sharing = true
+		take()
+	}
+
+	private static func askForScreen() async {
+		guard await Platform.confirm(Question(title: "Allow tiny-harness to see your screen?", message: "In System Settings, turn on tiny-harness under Screen & System Audio Recording. Then quit and reopen tiny-harness.", confirm: "Open System Settings", destructive: false)) else { return }
+		Platform.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+	}
+
+	private func stopSharing() {
+		taking?.cancel()
+		taking = nil
+		sharing = false
+		picture = nil
+	}
+
+	private func take() {
+		guard let panel, let screen = panel.screen ?? NSScreen.main, let display = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return stopSharing() }
+		// The prompt and its menus stay out of the picture. The app's own window is part of what the person sees.
+		let ours = Set(NSApp.windows.filter { Self.belongs($0, to: panel) }.map { CGWindowID(truncatingIfNeeded: $0.windowNumber) })
+		taking = Task { [weak self] in
+			let image = try? await Self.picture(of: display, without: ours)
+			guard let self, !Task.isCancelled else { return }
+			taking = nil
+			picture = image
+			guard image == nil else { return }
+			defaults.set(false, forKey: "quickPromptScreen")
+			stopSharing()
+			Platform.report("Couldn’t take a picture of your screen.")
+		}
+	}
+
+	nonisolated private static func picture(of id: CGDirectDisplayID, without windows: Set<CGWindowID>) async throws -> PastedImage? {
+		let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+		guard let display = content.displays.first(where: { $0.displayID == id }) else { return nil }
+		let filter = SCContentFilter(display: display, excludingWindows: content.windows.filter { windows.contains($0.windowID) })
+		let pixels = CGSize(width: filter.contentRect.width * CGFloat(filter.pointPixelScale), height: filter.contentRect.height * CGFloat(filter.pointPixelScale))
+		let scale = min(1, CGFloat(PastedImage.side) / max(pixels.width, pixels.height))
+		let setup = SCStreamConfiguration()
+		setup.width = Int(pixels.width * scale)
+		setup.height = Int(pixels.height * scale)
+		setup.captureResolution = .best
+		let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: setup)
+		return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]).flatMap { PastedImage($0) }
+	}
+
+	// ---- Sending ----
+
 	private func send() {
 		guard let session, session.hasDraft, !session.dictating, !session.planUnavailable else { return }
+		if let taking {
+			// Return came before the picture did, which takes a moment.
+			Task {
+				await taking.value
+				if open, self.session === session, !sharing || picture != nil { send() }
+			}
+			return
+		}
+		if let picture {
+			guard session.draftImages.count < PastedImage.limit else { return app.report("You can send up to \(PastedImage.limit) images in one message, with the one of your screen.") }
+			session.draftImages.insert(picture, at: 0)
+		}
 		self.session = nil
 		hide()
 		app.begin(session)
@@ -181,7 +283,8 @@ private struct QuickView: View {
 	@State private var focused = false
 
 	var body: some View {
-		Composer(session: session, focused: $focused, flush: true, quick: send, choosing: shell.quick.choosing)
+		Composer(session: session, focused: $focused, flush: true, quick: send,
+			screen: ScreenShare(on: shell.quick.sharing, picture: shell.quick.picture?.preview) { shell.quick.share() }, choosing: shell.quick.choosing)
 			.fixedSize(horizontal: false, vertical: true)
 			.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { resize($0) }
 			.frame(width: QuickPanel.width)
