@@ -20,7 +20,6 @@ struct SessionPlace: View {
 			if page != nil {
 				EmptyView()
 			} else if let archive = app.archive(for: session.id) {
-				let restoring = app.filing.contains(archive.id)
 				HStack(spacing: 12) {
 					VStack(alignment: .leading, spacing: 2) {
 						Text("Archived").font(.ui(14, .semibold))
@@ -28,7 +27,7 @@ struct SessionPlace: View {
 					}
 					Spacer(minLength: 0)
 					Button(archive.restoreTitle) { Task { await app.setArchived(archive.id, false) } }
-						.buttonStyle(.paper(.act, height: Th.row, busy: restoring)).fixedSize().disabled(restoring)
+						.buttonStyle(.paper(.act, height: Th.row)).fixedSize()
 				}
 				.padding(.vertical, 16).overlay(alignment: .top) { Th.line.frame(height: 1) }
 				.frame(maxWidth: Th.column).padding(.horizontal, Th.gutter)
@@ -340,7 +339,6 @@ private struct UndoArchive: View {
 					Button("Undo") { Task { await app.undoArchive() } }
 						.buttonStyle(.paperLink)
 						.font(.ui(13, .semibold))
-						.disabled(app.filing.contains(was.id))
 						.accessibilityIdentifier("undo-archive")
 				}
 				.padding(.horizontal, 14).frame(height: Th.row)

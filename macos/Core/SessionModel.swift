@@ -1099,6 +1099,7 @@ final class SessionModel {
 			if !people.isEmpty { body["mentions"] = people.map(\.id) }
 			if let branch, route.tiny { body["branch"] = branch }
 			if let followupId { body["followupId"] = followupId }
+			await app.waitForRestore(of: id!)
 			let answer = try await app.api.object("POST", "/sessions/\(id!)/messages", body)
 			if answer["accepted"] as? Bool != true { throw APIError(message: answer["reason"] as? String ?? "The message was not accepted.", code: answer["code"] as? String) }
 			started = true
