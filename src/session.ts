@@ -13,7 +13,7 @@ import { Media, references, turnBytes } from "./media";
 import { MCP_HOST } from "./mcp";
 import { parsePreview, Relay, type Preview, type PreviewInfo } from "./preview";
 import { ALONE_MS, BRIDGE, CHECK_PORT, framed, fromApp, moved, newWebName, OPEN_MS, OPEN_PATH, PIPE_PORT, portOf, preparePage, READY_PATH, START_BRIDGE, stranger, toApp, USED_MS, WEB_HOST, WEB_VIEW, webBlocked, webClosed, webDomain, webDoor, webDown, webEnter, webKey, webLink, webMissed, webPath, webTurn, type Web, type WebChoice, type WebStart } from "./webPreview";
-import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MAC_RUN_MINUTES, MacEnded, MacError, MacRefused, macToken, Namespace, type Mac } from "./mac";
+import { Desktops, MAC_IDLE_MINUTES, MAC_LEASE, MAC_RUN_MINUTES, MacEnded, MacError, MacFileError, MacRefused, macToken, Namespace, type Mac } from "./mac";
 import { INSTALL_TINY } from "./tiny";
 import { DETACH, END_SHELLS, FOLLOW, INTERRUPTED, READ_REST, SHELL, SHELL_SECONDS, STATUS, STOP, TURNS_DIR, timed, within, type ShellReply } from "./process";
 import { builderKey, builderName, MACHINES, type Project, type Setup } from "./projects";
@@ -1904,7 +1904,8 @@ export class Session extends DurableObject<Env> {
 			if (!token || !lease.instanceId) return false;
 			try {
 				await new Namespace(token).destroy(lease.instanceId);
-			} catch {
+			} catch (error) {
+				console.warn(JSON.stringify({ mac: "stop", failed: String(error).slice(0, 300) }));
 				return false; // The alarm retries even if the Linux container has stopped.
 			}
 		}
@@ -2019,7 +2020,10 @@ export class Session extends DurableObject<Env> {
 			// A Mac that is ready keeps its builds through a failed upload or a lost answer.
 			const ended = !lease.ready || ((action === "run" || action === "wait") && (error instanceof MacEnded || error instanceof MacRefused));
 			if (this.mac === lease && !lease.stopping && ended) await this.stopMac();
-			return new Response(error instanceof MacError ? error.message : "Lost contact with the Mac.", { status: ended && action === "wait" ? 409 : 502 });
+			const status = error instanceof MacFileError ? error.status : ended && action === "wait" ? 409 : 502;
+			// Cloudflare reports the 502 but not its cause. A warning says why without reporting it twice.
+			if (status === 502) console.warn(JSON.stringify({ mac: action, failed: String(error).slice(0, 300) }));
+			return new Response(error instanceof MacError ? error.message : "Lost contact with the Mac.", { status });
 		} finally {
 			if (this.mac === lease && !lease.stopping) this.touchMac(lease);
 			if (action === "run") this.macBusy = false;
