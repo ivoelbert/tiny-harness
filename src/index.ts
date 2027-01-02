@@ -946,6 +946,13 @@ export default {
 			return json(result, "error" in result ? 409 : 200);
 		}
 
+		if (action === "approval" && method === "POST" && !extra) {
+			const { request: card, choice } = await request.json<Record<string, unknown>>().catch(() => null) ?? {};
+			if (typeof card !== "string" || typeof choice !== "string") return json({ error: "Choose one of the answers." }, 400);
+			const result = await session.answerApproval(card, choice);
+			return json(result, "error" in result ? 409 : 200);
+		}
+
 		if (action === "tool" && method === "POST" && !extra) {
 			const { request: card, action: answer } = await request.json<Record<string, unknown>>().catch(() => null) ?? {};
 			if (typeof card !== "string" || (answer !== "add" && answer !== "dismiss")) return json({ error: "Choose Add or Dismiss." }, 400);

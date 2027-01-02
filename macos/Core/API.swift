@@ -407,7 +407,12 @@ struct Project: Decodable, Identifiable, Hashable {
 struct ProviderInfo: Decodable, Identifiable { let id: String; let title: String }
 // An MCP server as GET /api/mcp lists it (McpServerInfo in src/mcp.ts). `name` is the key the agent calls it by.
 struct Server: Decodable, Identifiable, Equatable {
-	struct Builtin: Decodable, Equatable { let title: String; var ready = true }
+	struct Builtin: Decodable, Equatable {
+		let title: String
+		var ready = true
+		// What connecting it lets the agent do.
+		var about: String?
+	}
 	// `open` is set once the server has answered without any sign-in.
 	struct OAuth: Decodable, Equatable { var signedIn = false; var issuer: String?; var open: Bool? }
 	let name: String

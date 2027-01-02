@@ -105,7 +105,7 @@ final class ReadyTests: XCTestCase {
 		try await app.mcp.save(title: "Open", url: "https://open.example/mcp", headers: [:], tools: nil, project: "p-harness")
 		try await app.mcp.save(title: "Keyed", url: "https://keyed.example/mcp?key=1", headers: [:], tools: nil, project: "p-harness")
 		let servers = app.mcp.servers(for: "p-harness")
-		XCTAssertEqual(servers.filter { app.canDeclare($0, in: project) }.map(\.name), ["slack", "open"])
+		XCTAssertEqual(servers.filter { app.canDeclare($0, in: project) }.map(\.name), ["slack", "gmail", "google-drive", "google-calendar", "open"])
 		try await app.declare(servers.filter { $0.name == "slack" }, in: project)
 		XCTAssertEqual(app.projects.first { $0.id == "p-harness" }?.suggested.map(\.name), ["slack"])
 	}

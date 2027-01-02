@@ -1388,6 +1388,11 @@ a.side-link { text-decoration: none; }
 .proposal .proposal-prompt, #schedule-prompt { max-height: 172px; overflow-y: auto; font-size: 13px; line-height: 1.55; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .proposal .proposal-prompt { margin-top: 8px; padding: 2px 0 2px 12px; box-shadow: inset 2px 0 0 var(--line); }
 .proposal-foot { display: flex; align-items: center; gap: 8px; min-height: 34px; margin-top: 12px; font-size: 13px; color: var(--ink-3); }
+.approval .proposal-kind { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.approval .approval-body { max-height: 260px; white-space: normal; color: var(--ink); }
+.approval-body { display: grid; gap: 6px; }
+.approval-body > * { min-width: 0; margin: 0; }
+.approval .proposal-foot { flex-wrap: wrap; row-gap: 6px; }
 .mac-request .proposal-prompt { text-wrap: balance; }
 .mac-request .proposal-foot { flex-wrap: wrap; row-gap: 0; line-height: 1.25; }
 .mac-request .field-error { margin-top: 6px; overflow-wrap: anywhere; }

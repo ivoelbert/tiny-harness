@@ -101,9 +101,10 @@ export class StoredProvider implements OAuthClientProvider {
 	// `app` is the deployment's OAuth app, for a built-in server whose provider requires one.
 	// `interactive` is true only while the owner is signing in from the page, and `native` when the Mac app
 	// started that sign-in.
-	private readonly options: { app: OAuthApp | undefined; interactive: boolean; native?: boolean };
+	// `authorize` is what a built-in server's sign-in page needs to be asked besides the standard parameters.
+	private readonly options: { app: OAuthApp | undefined; interactive: boolean; native?: boolean; authorize?: Record<string, string> };
 
-	constructor(name: string, record: OAuthRecord, options: { app: OAuthApp | undefined; interactive: boolean; native?: boolean }) {
+	constructor(name: string, record: OAuthRecord, options: { app: OAuthApp | undefined; interactive: boolean; native?: boolean; authorize?: Record<string, string> }) {
 		this.name = name;
 		this.record = record;
 		this.options = options;
@@ -153,6 +154,7 @@ export class StoredProvider implements OAuthClientProvider {
 
 	redirectToAuthorization(url: URL): void {
 		if (!this.options.interactive) throw new NeedsSignIn();
+		for (const [key, value] of Object.entries(this.options.authorize ?? {})) url.searchParams.set(key, value);
 		this.authorizationUrl = url;
 	}
 

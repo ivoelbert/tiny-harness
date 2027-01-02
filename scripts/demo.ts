@@ -257,7 +257,8 @@ class Agent {
 
 // ---- The people ----
 
-const env: any = { MCP_KEY: "ab".repeat(32) };
+// With the Google app registered, so its services are offered.
+const env: any = { MCP_KEY: "ab".repeat(32), OAUTH_GOOGLE_CLIENT_ID: "demo", OAUTH_GOOGLE_CLIENT_SECRET: "demo" };
 for (const provider of ["GOOGLE", "GITHUB"]) Object.assign(env, { [`SIGNIN_${provider}_CLIENT_ID`]: "demo", [`SIGNIN_${provider}_CLIENT_SECRET`]: "demo" });
 Object.assign(env, {
 	ACCOUNTS: objects(ctx => new Accounts(ctx, env)), REGISTRY: objects(ctx => new Registry(ctx, env)), SESSION: objects(ctx => new Session(ctx, env)),
@@ -316,7 +317,9 @@ for (const { id, settings: { prompt: _, when: __, starts: ___, steps, ...rest },
 const artifacts = fixture("artifacts.json");
 // The page opens an artifact's address only when it holds a UUID, so each gets one, the same every time.
 artifacts.forEach((artifact: any, index: number) => { artifact.uuid = `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`; });
-const sessions = fixture("sessions.json");
+// The one that waits for an answer before it sends an email comes first.
+const sessions = fixture("sessions.json"), latest = Math.max(...sessions.map((row: any) => row.updatedAt));
+sessions.unshift({ ...sessions[0], id: "s-approval", title: "Send Bo and Kim the signups", createdAt: latest, updatedAt: latest });
 // The saved sessions end ten minutes ago, whatever day this starts.
 const age = Date.now() - 600_000 - Math.max(...sessions.map((row: any) => row.updatedAt));
 for (const row of sessions) {
@@ -327,6 +330,7 @@ for (const row of sessions) {
 	session.setOwner(ada.id, { provider: "claude", setup: project && { scope: project.id, repo: project.repo, branch: project.branch, accountCheckout: project.accountCheckout, connections: ["github"] } });
 	const events = artifacts.reduce((text: string, { id, uuid }: any) => text.replaceAll(`"${id}"`, `"${uuid}"`), saved(`${row.id}.jsonl`).toString()).trim().split("\n");
 	for (const event of events) session.appendJson(event);
+	for (const { type, request, server, tool, message, question: title, choices } of events.map(event => JSON.parse(event))) if (type === "harness.approval" && request !== "event") session.kv.put(`approval:${request}`, { request, server, tool, args: {}, at: Date.now(), key: "approval_choice", field: "approval_choice", question: { message, title, choices } });
 	session.kv.put("turns", events.filter(event => JSON.parse(event).type === "harness.user").length);
 }
 for (const { id, uuid, title, versions, projectId, session, createdAt, updatedAt } of artifacts) {

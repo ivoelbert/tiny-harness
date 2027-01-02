@@ -7,7 +7,7 @@ import { chartPage, parseChart } from "./chart";
 import { targetOf } from "./connect";
 import { githubToken } from "./checkout";
 import { MAC_LIMIT } from "./mac";
-import { connectionTo, refusedSignIn, withClient } from "./mcpClient";
+import { connectionTo, refusedSignIn, toolsOf } from "./mcpClient";
 import { MCP_HOST, parseRoute, redact, summary, toKey } from "./mcp";
 import { parsePreview } from "./preview";
 import { parseStart, parseWeb } from "./webPreview";
@@ -19,6 +19,7 @@ import { MAX_PROMPT_CHARS, happening, localLabel, nextAfter, parseSchedule, star
 import { written } from "./workflows";
 import { SECRET_LOOKAHEAD, parseSecretProposal } from "./secrets";
 import { canWork } from "./signin";
+import { callTool, whyFailed } from "./approvals";
 import type { Session } from "./session";
 import { parseTool } from "./tools";
 import { MAX_THREAD_PROMPT_CHARS, parseThread, parseThreadMessage, threadChoices, waitSeconds, type NewThread } from "./threads";
@@ -107,7 +108,6 @@ export class GitHubEgress extends WorkerEntrypoint<Env, { session?: string; user
 }
 
 const MAX_ARGUMENT_BYTES = 5_000_000;
-const CALL_TIMEOUT_MS = 110_000;
 
 // Receives what a session's container sends to http://mcp.internal. This handler is the MCP client:
 // it holds the credentials, and the container sees only the three plain operations described in mcp.ts.
@@ -152,6 +152,11 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 				console.error("Slack post failed", String(error));
 				return reply(502, { error: "Slack didn’t confirm the message. Look in the channel before posting it again." });
 			}
+		}
+		// What came of a call the person was asked about.
+		if (request.method === "GET" && url.pathname.startsWith("/-/result/")) {
+			const answer = await session.approvalResult(user, url.pathname.slice("/-/result/".length));
+			return answer.text === undefined ? reply(answer.status, answer.body) : new Response(answer.text + "\n", { status: answer.status, headers: { "content-type": "application/json" } });
 		}
 		// Checks a chart and draws its page, which `tiny chart` takes a picture of. Nothing is stored or published.
 		if (request.method === "POST" && url.pathname === "/-/chart") {
@@ -199,14 +204,14 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 			}
 			if (!route.tool) {
 				if (method !== "GET") return reply(405, { error: `Use tiny mcp list ${name} or tiny mcp call ${name} TOOL JSON.` });
-				const { tools } = await withClient(server, (client) => client.listTools());
+				const tools = await toolsOf(server);
 				return reply(200, { server: name, tools: tools.filter((tool) => allowed(tool.name)).map((tool) => ({ name: tool.name, summary: summary(tool.description) })) }, secrets);
 			}
 
 			const toolName = route.tool;
 			if (!allowed(toolName)) return reply(404, { error: `The tool ${JSON.stringify(toolName)} is not available on ${name}. Run tiny mcp list ${name} for available tools.` });
 			if (method === "GET") {
-				const { tools } = await withClient(server, (client) => client.listTools());
+				const tools = await toolsOf(server);
 				const tool = tools.find((candidate) => candidate.name === toolName);
 				if (!tool) return reply(404, { error: `${name} has no tool named ${JSON.stringify(toolName)}. Run tiny mcp list ${name} for available tools.` });
 				return reply(200, { name: tool.name, description: tool.description, inputSchema: tool.inputSchema, annotations: tool.annotations }, secrets);
@@ -236,10 +241,14 @@ export class McpEgress extends WorkerEntrypoint<Env, { session?: string; user?: 
 						.catch((failure: unknown) => console.error("recording an MCP call failed", String(failure))),
 				);
 			try {
-				const result = await withClient(server, (client) => client.callTool({ name: toolName, arguments: args as Record<string, unknown> }, { timeout: CALL_TIMEOUT_MS }));
-				// A tool that failed says why in its text, such as a 502 from the API behind it. The transcript shows the first line.
-				const why = result.isError ? (result.content as { type?: string; text?: string }[] | undefined)?.find((block) => block.type === "text")?.text?.split("\n")[0] : undefined;
-				record(!result.isError, why);
+				const called = await callTool(server, toolName, args as Record<string, unknown>);
+				if ("asked" in called) {
+					if (!called.asked) return reply(409, { error: `${name} asked the user for something this can't show. Nothing was done.` }, secrets);
+					const shown = await session.requestApproval(user, { ...called.asked, server: name, tool: toolName, args: args as Record<string, unknown> });
+					return reply("error" in shown ? 409 : 202, shown, secrets);
+				}
+				const { result } = called;
+				record(!result.isError, whyFailed(result));
 				return reply(result.isError ? 422 : 200, { isError: Boolean(result.isError), content: result.content, structuredContent: result.structuredContent }, secrets);
 			} catch (error) {
 				// The transcript shows this line to the user.

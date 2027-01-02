@@ -8,24 +8,25 @@
 // The secret is not shown while it is typed or pasted, and it reaches Wrangler on standard input, so it is
 // never in a file, in the shell's history, or in the list of running processes.
 import { spawnSync } from "node:child_process";
-import { CATALOG, appSecretNames } from "../src/catalog.ts";
+import { CATALOG, appName, appSecretNames } from "../src/catalog.ts";
 import { ask } from "./ask.mjs";
 
 const [name, action] = process.argv.slice(2);
-const entry = CATALOG.find((candidate) => candidate.app && candidate.name === name);
+const entry = CATALOG.find((candidate) => candidate.app && appName(candidate) === name);
+const title = entry?.app.title ?? entry?.title;
 if (!entry || (action !== undefined && action !== "remove")) {
-	const names = CATALOG.filter((candidate) => candidate.app).map((candidate) => candidate.name);
+	const names = [...new Set(CATALOG.filter((candidate) => candidate.app).map(appName))];
 	console.error(`Usage: npm run oauth-app <server> [remove]\nServers whose provider needs an OAuth app: ${names.join(", ")}`);
 	process.exit(2);
 }
 
-const secretNames = appSecretNames(entry.name);
+const secretNames = appSecretNames(appName(entry));
 let secrets;
 if (action === "remove") {
 	secrets = { [secretNames.clientId]: null, [secretNames.clientSecret]: null };
 } else {
 	try {
-		console.log(`${entry.title} only signs in apps that were registered with it. Register one for this tiny-harness, once.\n`);
+		console.log(`${title} only signs in apps that were registered with it. Register one for this tiny-harness, once.\n`);
 		let steps;
 		if (entry.app.manifest) {
 			// The provider builds the whole app from a manifest, so a link to its page has every setting filled in.
@@ -34,6 +35,8 @@ if (action === "remove") {
 			link.searchParams.set("new_app", "1");
 			link.searchParams.set("manifest_json", JSON.stringify(entry.app.manifest(origin)));
 			steps = [`Open this link, which fills in the whole app:\n\n     ${link}\n`, "Pick your workspace and create the app.", "Under Basic Information, copy the Client ID and the Client Secret."];
+		} else if (entry.app.steps) {
+			steps = [`Open ${entry.app.registerAt}`, ...entry.app.steps];
 		} else {
 			steps = [`Open ${entry.app.registerAt}`, "As the callback (redirect) URL, enter the address of your tiny-harness followed by /oauth/callback", "Register the app, then create a client secret for it."];
 		}
@@ -53,4 +56,4 @@ if (stored.status !== 0) {
 	console.error("Wrangler could not change the Worker's secrets. Nothing else was changed.");
 	process.exit(stored.status ?? 1);
 }
-console.log(action === "remove" ? `\n${entry.title} can no longer be connected in tiny-harness.` : `\nDone. ${entry.title} now has a Connect button under "Connections" in tiny-harness.`);
+console.log(action === "remove" ? `\n${title} can no longer be connected in tiny-harness.` : `\nDone. ${title} can now be connected under "Connections" in tiny-harness.`);

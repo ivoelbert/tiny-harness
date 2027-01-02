@@ -10,7 +10,7 @@ const selfRegistering = { name: "linear", title: "Linear", url: "https://mcp.lin
 const APP = { OAUTH_GITHUB_CLIENT_ID: "Ov23abc", OAUTH_GITHUB_CLIENT_SECRET: "shh" };
 
 test("built-in servers are reserved, public, and the only ones to receive deployment credentials", () => {
-	assert.deepEqual(CATALOG.map(entry => entry.name), ["github", "slack"]);
+	assert.deepEqual(CATALOG.map(entry => entry.name), ["github", "slack", "gmail", "google-drive", "google-calendar"]);
 	for (const entry of CATALOG) {
 		assert.ok(validName(entry.name));
 		assert.equal(publicHttpsProblem(new URL(entry.url)), undefined);

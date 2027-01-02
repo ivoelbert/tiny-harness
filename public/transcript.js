@@ -7,6 +7,7 @@ import { state, hostOf, modelText, readyToSend, beginTurn } from "./state.js";
 import { joined, listNames, recipients, toWords } from "./mentions.js";
 import { $, el, icon, duration, shortDuration, timeOf, plural } from "./ui.js";
 import { recordUsage } from "./plans.js";
+import { approvalCard, settleApproval } from "./approvals.js";
 import { connectionCard, settleConnection, sessionServers, titleOf, MARKS } from "./connections.js";
 import { liveCard } from "./live.js";
 import { artifactCard } from "./artifacts.js";
@@ -862,6 +863,14 @@ export function show(event, live) {
 			if (card) append(current.log, forOwner(card));
 			break;
 		}
+		case "harness.approval": {
+			const card = approvalCard(current, event);
+			if (card) append(current.log, forOwner(card));
+			break;
+		}
+		case "harness.approval_answer":
+			settleApproval(current, event);
+			break;
 		case "harness.connection_answer":
 			settleConnection(current, event, live);
 			break;

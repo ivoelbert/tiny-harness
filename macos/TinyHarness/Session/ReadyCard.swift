@@ -119,7 +119,7 @@ struct ReadyCard: View {
 			let repo = app.projects.first { $0.id == session.projectId }?.repo
 			return ("GitHub", repo.map { "Clone \($0), push and open pull requests as you" } ?? "Find your repositories, push and open pull requests as you", "Connect")
 		case .service(let service):
-			return (service.title, service.name == "slack" ? "Read and write Slack as you" : MCP.host(service.url), "Connect")
+			return (service.title, app.mcp.servers(for: session.projectId).first { $0.name == service.name }?.builtin?.about ?? MCP.host(service.url), "Connect")
 		}
 	}
 

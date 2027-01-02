@@ -7,6 +7,7 @@
 //   GET  /<server>         that server's tools, name and summary
 //   GET  /<server>/<tool>  one tool's description and input schema
 //   POST /<server>/<tool>  calls the tool; the JSON body is its arguments
+//   GET  /-/result/<id>    what came of a call the person had to approve first (approvals.ts)
 // The handler adds the server's credential outside the container and sends requests only to the URL the
 // owner stored, so nothing in the container can read a credential or point one at another address.
 
@@ -29,7 +30,7 @@ export type McpServerInfo = {
 	// `open` is set once a server has answered without any sign-in.
 	oauth: { signedIn: boolean; issuer: string | null; open?: true };
 	requiresOAuth?: boolean;
-	builtin: { title: string; ready: boolean } | null;
+	builtin: { title: string; ready: boolean; about?: string } | null;
 };
 // What the gateway works with.
 export type McpServerOpen = { url: string; headers: Record<string, string>; tools: string[] | null; signedIn: boolean };

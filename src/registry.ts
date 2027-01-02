@@ -48,7 +48,7 @@ type Row = { id: string; title: string; created_at: number; updated_at: number; 
 type McpRow = { requires_oauth: number; name: string; title: string | null; url: string; header_names: string; tools: string | null };
 // `app` and `scope` are set for a built-in server. Every method that may use the deployment's OAuth apps
 // takes them from its caller as `apps`; see appsOf() for why the Registry does not read them itself.
-type OAuthLoaded = { url: string; app: OAuthApp | undefined; scope: string | undefined; record: OAuthRecord };
+type OAuthLoaded = { url: string; app: OAuthApp | undefined; scope: string | undefined; authorize: Record<string, string> | undefined; record: OAuthRecord };
 
 // An access token this close to its end is renewed before it is used.
 const RENEW_BEFORE_MS = 60_000;
@@ -2246,7 +2246,7 @@ export class Registry extends DurableObject<Env> {
 		const builtin = CATALOG.filter((entry) => !this.replaced(entry)).map((entry) => ({
 			...(stored.find((server) => server.name === entry.name) ?? { name: entry.name, url: entry.url ?? "", headerNames: [], tools: null, oauth: { signedIn: false, issuer: null } }),
 			title: entry.title,
-			builtin: { title: entry.title, ready: ready(entry, apps) },
+			builtin: { title: entry.title, ready: ready(entry, apps), ...(entry.about && { about: entry.about }) },
 		}));
 		return [...builtin, ...stored.filter((server) => !builtin.some(({ name }) => name === server.name)).map((server) => ({ ...server, builtin: null }))];
 	}
@@ -2314,10 +2314,11 @@ export class Registry extends DurableObject<Env> {
 			delete record.tokens;
 			delete record.discovery;
 			delete record.pending;
-			const provider = new StoredProvider(name, record, { app: loaded.app, interactive: true, native });
+			const provider = new StoredProvider(name, record, { app: loaded.app, interactive: true, native, authorize: loaded.authorize });
 			try {
 				const challenge = await challengeOf(loaded.url);
-				if (challenge.open) record.open = true;
+				// Google answers a ping without a sign-in, and nothing else.
+				if (challenge.open && !loaded.app) record.open = true;
 				else delete record.open;
 				const scope = loaded.scope ?? challenge.scope;
 				await auth(provider, { serverUrl: loaded.url, fetchFn: guardedFetch, ...(scope ? { scope } : {}), ...(challenge.resourceMetadataUrl ? { resourceMetadataUrl: challenge.resourceMetadataUrl } : {}) });
@@ -2427,7 +2428,7 @@ export class Registry extends DurableObject<Env> {
 		// The deployment's OAuth app is used only at an address the catalog gives its server.
 		const entry = catalogEntry(name);
 		const builtin = entry?.url === server.url ? entry : undefined;
-		return { url: server.url, app: builtin && apps[builtin.name], scope: builtin?.scope, record };
+		return { url: server.url, app: builtin && apps[builtin.name], scope: builtin?.scope, authorize: builtin?.authorize, record };
 	}
 
 	// True when the person's own server, saved while its name was not reserved, stands in for a built-in one. It keeps

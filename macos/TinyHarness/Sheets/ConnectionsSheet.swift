@@ -238,7 +238,7 @@ struct ConnectionsSheet: View {
 
 	// What a server's row says under its name, a fact to a line.
 	private func facts(_ server: Server) -> [String] {
-		if server.builtin != nil { return [] }
+		if let builtin = server.builtin { return [builtin.about].compactMap { $0 } }
 		// A server of the person's own: where the agent calls it and where that goes, then how it signs in.
 		let place = ["tiny mcp list \(server.name)", MCP.host(server.url)]
 		let signIn = MCP.facts(server)

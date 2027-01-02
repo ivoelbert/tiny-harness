@@ -9,7 +9,7 @@ import { $, el, icon, toast, confirmAction, anchorPopover } from "./ui.js";
 export const titleOf = (server) => server.builtin?.title ?? server.title ?? server.name;
 
 // The built-in servers that have a mark in the sprite. Others show their first letter.
-export const MARKS = { github: "github", slack: "slack" };
+export const MARKS = Object.fromEntries(["github", "slack", "gmail", "google-drive", "google-calendar"].map((name) => [name, name]));
 
 // A server's mark: its logo when the sprite has one, otherwise its first letter.
 export function markOf(server, className = "mark") {
@@ -234,7 +234,7 @@ function renderServers() {
 		const ready = serviceConnected(mine);
 		const drop = !project.archived && canManage(project) && mini("x", `Remove ${item.title} from the project`, (button) => declare(button, declaredIn(project).filter((other) => other !== item)));
 		const connect = ready ? signedOut(mine) : action("Connect", (button) => void connectHere(button, item));
-		return row(mine ?? item, [small(ready && !mine.builtin ? `tiny mcp list ${mine.name}` : domainOf(item.url))], ready ? "Connected" : "", connect, drop);
+		return row(mine ?? item, [small(mine?.builtin?.about ?? (ready && !mine.builtin ? `tiny mcp list ${mine.name}` : domainOf(item.url)), "server-sub wrap")], ready ? "Connected" : "", connect, drop);
 	}));
 	const rest = all.filter((server) => connecting ? server.name === connecting.event.name : !parts || (server !== github && !declared.some((item) => item.name === server.name)));
 	$("mcp-own").hidden = !parts || !rest.length;
@@ -243,7 +243,7 @@ function renderServers() {
 		const ready = serviceConnected(server);
 		const add = parts && ready && canDeclare(project, server) && action("Add to project", (button) => declare(button, [...declaredIn(project), suggestionOf(server)]), "btn-ghost");
 		if (add) add.title = "Ask everyone in this project to connect their own account";
-		if (server.builtin) return row(server, [], server.oauth.signedIn ? "Connected" : "", add, signButton(server, { in: "Connect", out: "Disconnect" }));
+		if (server.builtin) return row(server, server.builtin.about ? [small(server.builtin.about, "server-sub wrap")] : [], server.oauth.signedIn ? "Connected" : "", add, signButton(server, { in: "Connect", out: "Disconnect" }));
 		const use = connecting && !server.requiresOAuth && action("Use without OAuth", () => respond(connecting, false, true));
 		const item = row(server, factsOf(server), server.oauth.signedIn ? "Connected" : "", add, server.oauth.open || (server.headerNames.length && !connecting) ? null : signButton(server, { in: "Sign in", out: "Sign out" }), use, !connecting && removeButton(server));
 		item.className = "custom-server";
