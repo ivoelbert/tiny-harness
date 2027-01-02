@@ -555,7 +555,7 @@ final class SessionModel {
 				if let reason, items.last?.text != reason { items.append(make(.problem, text: reason)) }
 				add(.again)
 			}
-			rest(replay: replay, stopped: state == "stopped", failed: state == "failed")
+			rest(replay: replay, stopped: state == "stopped")
 		case "harness.notice":
 			items.append(make(.note, text: event["message"] as? String ?? ""))
 		case "harness.turn_end":
@@ -590,7 +590,7 @@ final class SessionModel {
 			summary = nil
 			// A turn can fail because the plan connection ended.
 			if failed { app?.refreshMe() }
-			if watched, !continuing, let id { app?.turnEnded(id, stopped: stopped, failed: failed) }
+			if watched, !continuing, let id { app?.turnEnded(id, stopped: stopped) }
 		case "harness.saved":
 			guard let turn = event["turn"] as? Int, let until = event["until"] as? Double,
 				let index = items.lastIndex(where: { $0.turn == turn }) else { break }
@@ -622,10 +622,10 @@ final class SessionModel {
 	}
 
 	// The run waits or is over, though its last turn said that more would follow.
-	private func rest(replay: Bool, stopped: Bool = false, failed: Bool = false) {
+	private func rest(replay: Bool, stopped: Bool = false) {
 		let watched = ready && running
 		setRunning(false, replay: replay)
-		if watched, let id { app?.turnEnded(id, stopped: stopped, failed: failed) }
+		if watched, let id { app?.turnEnded(id, stopped: stopped) }
 	}
 
 	private func question(_ request: String) -> Int? {

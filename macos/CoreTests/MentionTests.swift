@@ -190,18 +190,20 @@ final class MentionTests: XCTestCase {
 	func testAMentionNotifiesAndCanBeAnswered() async throws {
 		let (app, demo) = await TestApp.pair(["team"])
 		var posted: [String] = []
-		app.post = { posted.append("\($0): \($2)") }
+		app.post = { posted.append("\($0.session): \($0.subtitle): \($0.body)") }
 		Platform.isActive = { false }
 		await app.setMuted("s-max", true)
 		await demo.mention()
 		await app.refresh()
 		let row = { app.sessions.first { $0.id == "s-max" }! }
-		XCTAssertEqual(posted, ["s-max: Max Weber mentioned you."], "It gets through a mute.")
+		await TestApp.wait("the notification") { posted.count == 1 }
+		XCTAssertEqual(posted, ["s-max: Max Weber mentioned you: @Ada does every night sound right, or is once a week enough?"], "It gets through a mute.")
 		XCTAssertEqual(row().work, .unread)
 		await app.refresh()
 		XCTAssertEqual(posted.count, 1)
 		await demo.mention("@Ada are you there?")
 		await app.refresh()
+		await TestApp.wait("the second notification") { posted.count == 2 }
 		XCTAssertEqual(posted.count, 2, "Each mention is news, also while the last is unread.")
 
 		Platform.isActive = { true }

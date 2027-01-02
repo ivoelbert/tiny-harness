@@ -147,6 +147,19 @@ struct Bill: Decodable {
 }
 // The last message that named the person in a session, until they read it. `by` is the name of whoever wrote it.
 struct Mention: Decodable, Equatable { let by: String; let at: Double }
+// What is new in a session, for its notification (news() in src/session.ts).
+struct News: Decodable {
+	enum Kind: String, Decodable { case answer, question, failed, message }
+	let kind: Kind
+	let text: String?
+}
+// A notification. A subtitle says what kind of news it is when that is not simply the agent's answer.
+struct Notice: Equatable {
+	let session: String
+	let title: String
+	var subtitle = ""
+	let body: String
+}
 struct SessionRow: Decodable, Identifiable, Equatable {
 	let id: String
 	var title: String

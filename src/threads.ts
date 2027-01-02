@@ -20,6 +20,9 @@ export type ThreadState = "running" | "done" | "failed" | "stopped" | "idle";
 // `unreadMessages` counts what the parent sent and the turn cancelled by failing or stopping.
 export type ThreadReply = { state: ThreadState; reply: string | null; error: string | null; unreadMessages?: number };
 
+// What a notification says. `text` is Markdown in an answer, and null when there are no words for it.
+export type News = { kind: "answer" | "question" | "failed" | "message"; text: string | null };
+
 const PROMPT_HELP = `"prompt" is the thread's first message, up to ${MAX_THREAD_PROMPT_CHARS} characters. Write it for an agent that has not seen this conversation.`;
 
 export function threadChoices(model: Preferences["model"] = LEGACY_MODEL) {

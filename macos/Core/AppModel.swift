@@ -97,8 +97,6 @@ final class AppModel {
 	@ObservationIgnored private var blanks: [String: SessionModel] = [:]
 	@ObservationIgnored private var poller: Task<Void, Never>?
 	@ObservationIgnored private var asked = false
-	// The sessions whose last turn failed while this device followed it, which their notification says.
-	@ObservationIgnored private var failedTurns: Set<String> = []
 	@ObservationIgnored private var saving: Task<Void, Never>?
 	// The places this window showed, for Back and Forward: a session, a new session in a project (a nil `id`), or
 	// another place.
@@ -121,7 +119,7 @@ final class AppModel {
 	@ObservationIgnored private var changes = 0
 	@ObservationIgnored private var changed: [String: Int] = [:]
 	// Posts a notification. The demo keeps to itself.
-	@ObservationIgnored var post: (_ id: String, _ title: String, _ body: String) -> Void = { _, _, _ in }
+	@ObservationIgnored var post: (Notice) -> Void = { _ in }
 	// Counts each time the person asked to go somewhere, also to where the model already is. A platform whose own
 	// navigation follows the model reads it: the iPhone pushes a screen whenever it changes (Phone/PhoneApp.swift).
 	private(set) var moves = 0
@@ -410,7 +408,6 @@ final class AppModel {
 		setups = [:]
 		justRead = []
 		keptUnread = []
-		failedTurns = []
 		usage = [:]
 		sheet = nil
 		renaming = nil
@@ -1089,8 +1086,7 @@ final class AppModel {
 		UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
 	}
 
-	func turnEnded(_ id: String, stopped: Bool, failed: Bool) {
-		if failed { failedTurns.insert(id) } else { failedTurns.remove(id) }
+	func turnEnded(_ id: String, stopped: Bool) {
 		// The Worker reports the agent's archive request to the registry just after emitting turn_end.
 		refreshSessionsSoon()
 		guard !stopped else { return }
@@ -1128,9 +1124,9 @@ final class AppModel {
 				fresh[index].mention = nil
 				Task { await setUnread(item.id, false) }
 			} else if let mention = item.mention, mention.at > local.flatMap({ sessions[$0].mention?.at }) ?? 0 {
-				notify(item.id, title: item.title, body: "\(mention.by) mentioned you.")
+				notify(item, mention)
 			} else if item.unread, item.mention == nil, !item.running, local.map({ !sessions[$0].unread }) ?? true {
-				notify(item.id, title: item.title, body: failedTurns.contains(item.id) ? "The turn failed." : question(of: item) ?? "The agent finished.")
+				notify(item)
 			}
 			if let local, sessions[local].unread != fresh[index].unread || sessions[local].muted != item.muted || sessions[local].mention != fresh[index].mention {
 				sessions[local].unread = fresh[index].unread
@@ -1139,12 +1135,6 @@ final class AppModel {
 			}
 		}
 		return fresh
-	}
-
-	// What a workflow's run asks the person.
-	private func question(of row: SessionRow) -> String? {
-		guard let workflow = workflows.byId(row.scheduleId), let run = workflow.runs?.first(where: { $0.session == row.id }), workflows.asks(workflow, run) else { return nil }
-		return run.waits
 	}
 
 	func setUnread(_ id: String, _ unread: Bool) async {
@@ -1179,17 +1169,42 @@ final class AppModel {
 		if body["unread"] != false { report(failure) }
 	}
 
-	private func notify(_ id: String, title: String?, body: String) {
+	// Says the news itself, so the person can tell from the notification whether to come back for it.
+	private func notify(_ row: SessionRow, _ mention: Mention? = nil) {
 		guard !Platform.isActive() else { return }
-		post(id, Words.title(title), body)
+		Task {
+			// Tiny names people in its answer.
+			let named = mention != nil && mention?.by != "Tiny"
+			let news = try? await api.get("/sessions/\(row.id)/news\(named ? "?named=1" : "")", as: News.self)
+			// It may have been read meanwhile, here or on another device.
+			guard !Platform.isActive(), sessions.first(where: { $0.id == row.id })?.unread != false else { return }
+			post(Self.notice(row, mention, news))
+		}
 	}
 
-	private static func postNotification(_ id: String, _ title: String, _ body: String) {
+	private static func notice(_ row: SessionRow, _ mention: Mention?, _ news: News?) -> Notice {
+		let title = Words.title(row.title)
+		let text = news.flatMap { $0.kind == .answer ? Markdown.opening($0.text ?? "") : $0.text?.nonEmpty }
+		if let mention {
+			guard let text else { return Notice(session: row.id, title: title, body: "\(mention.by) mentioned you.") }
+			return Notice(session: row.id, title: title, subtitle: "\(mention.by) mentioned you", body: text)
+		}
+		switch news?.kind {
+		case .failed: return Notice(session: row.id, title: title, subtitle: "Failed", body: text ?? "Open the session to see what happened.")
+		case .question: return Notice(session: row.id, title: title, subtitle: "Waits for your answer", body: text ?? "")
+		case .answer, .message: return Notice(session: row.id, title: title, body: text ?? "The agent finished.")
+		// Without an answer from the Worker, nobody knows how it went.
+		case nil: return Notice(session: row.id, title: title, body: "There is something new to read.")
+		}
+	}
+
+	private static func postNotification(_ notice: Notice) {
 		let content = UNMutableNotificationContent()
-		content.title = title
-		content.body = body
-		content.userInfo = ["session": id]
-		UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+		content.title = notice.title
+		content.subtitle = notice.subtitle
+		content.body = notice.body
+		content.userInfo = ["session": notice.session]
+		UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: notice.session, content: content, trigger: nil))
 		Platform.requestAttention()
 	}
 }
