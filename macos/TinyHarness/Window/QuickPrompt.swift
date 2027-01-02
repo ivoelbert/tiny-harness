@@ -55,7 +55,7 @@ final class QuickPrompt {
 	private(set) var open = false
 	// Each change opens or closes its projects.
 	var choosing = 0
-	// Whether what is on the screen goes along, which its picture in the prompt shows. Each prompt takes a new one.
+	// Whether what is on the screen goes along, which its picture in the prompt shows. Every prompt opens with it off.
 	private(set) var sharing = false
 	private(set) var picture: PastedImage?
 	@ObservationIgnored private var taking: Task<Void, Never>?
@@ -125,8 +125,8 @@ final class QuickPrompt {
 		self.panel = panel
 		panel.onCancel = { [weak self] in self?.cancel() }
 		before = NSApp.isActive ? nil : NSWorkspace.shared.frontmostApplication
-		// As the person left it. Without macOS's permission it is off, and only turning it on asks.
-		sharing = defaults.bool(forKey: "quickPromptScreen") && CGPreflightScreenCaptureAccess()
+		// Off each time, however the last prompt went away.
+		stopSharing()
 		let view = NSHostingView(rootView: QuickView(session: session) { [weak self] in self?.send() } resize: { [weak panel] in panel?.fit($0) }
 			.environment(app).environment(shell))
 		let height = view.fittingSize.height
@@ -139,7 +139,6 @@ final class QuickPrompt {
 		panel.alphaValue = 0
 		panel.makeKeyAndOrderFront(nil)
 		open = true
-		if sharing { take() }
 		NSAnimationContext.runAnimationGroup({ $0.duration = 0.12; panel.animator().alphaValue = 1 }, completionHandler: nil)
 	}
 
@@ -195,12 +194,7 @@ final class QuickPrompt {
 
 	func share() {
 		guard open else { return }
-		if sharing {
-			defaults.set(false, forKey: "quickPromptScreen")
-			return stopSharing()
-		}
-		// Kept also while macOS has yet to allow it, because allowing it reopens the app.
-		defaults.set(true, forKey: "quickPromptScreen")
+		if sharing { return stopSharing() }
 		guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
 			// macOS asks only the first time, in a window that would open under the prompt. The words are kept.
 			if defaults.bool(forKey: "quickPromptScreenAsked") { Task { await Self.askForScreen() } } else { hide() }
@@ -232,7 +226,6 @@ final class QuickPrompt {
 			taking = nil
 			picture = image
 			guard image == nil else { return }
-			defaults.set(false, forKey: "quickPromptScreen")
 			stopSharing()
 			Platform.report("Couldn’t take a picture of your screen.")
 		}
