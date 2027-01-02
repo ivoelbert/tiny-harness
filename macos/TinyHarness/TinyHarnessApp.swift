@@ -127,10 +127,15 @@ struct TinyHarnessApp: App {
 					.disabled(!signedIn)
 			}
 			CommandGroup(replacing: .help) {
+				WindowVisibilityToggle(windowID: ShortcutsWindow.id)
+					.keyboardShortcut("/")
+				Divider()
 				Button("tiny-harness in the Browser") { Platform.open(app.browserAddress(app.shown)) }
 				Button("Privacy") { Platform.open(URL(string: "/privacy", relativeTo: app.api.base)!.absoluteURL) }
 			}
 		}
+
+		ShortcutsWindow(quick: shell.quick)
 
 		Settings {
 			PreferencesView()
