@@ -913,6 +913,8 @@ export default {
 			await registry.mark(id, typeof unread === "boolean" ? { unread } : { muted: muted as boolean });
 			return json({ marked: true });
 		}
+		// With `named`, what someone wrote to this person.
+		if (action === "news" && method === "GET" && !extra) return json(await env.SESSION.getByName(id).news(url.searchParams.has("named") ? user : undefined));
 		if (access.role === "member") return sharedSession(request, env, ctx, user, id, access, action, extra);
 		const defaults = await registry.preferencesFor(id);
 		if (!defaults) return json({ error: "No such session" }, 404);

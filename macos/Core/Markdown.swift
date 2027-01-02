@@ -195,6 +195,32 @@ enum Markdown {
 		return out
 	}
 
+	// How a reply begins, as plain text for a notification, which has room for a few lines. Headings, code, tables and
+	// pictures say little there and are left out.
+	static func opening(_ text: String) -> String? {
+		func plain(_ nodes: [Inline]) -> String {
+			nodes.map { node in
+				switch node {
+				case .text(let text), .code(let text): text
+				case .strong(let inner), .em(let inner), .strike(let inner), .link(let inner, _): plain(inner)
+				}
+			}.joined().replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+		}
+		func lines(_ blocks: [Block]) -> [String] {
+			blocks.flatMap { block -> [String] in
+				switch block {
+				case .paragraph(let inline): [plain(inline)]
+				case .list(let items): items.map { ($0.number.map { "\($0). " } ?? "• ") + plain($0.inline) }
+				case .quote(let inner): lines(inner)
+				case .heading, .code, .table, .rule: []
+				}
+			}
+		}
+		let words = text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("![") }.joined(separator: "\n")
+		let all = lines(parse(words)).filter { !$0.isEmpty }.joined(separator: "\n")
+		return all.count > 400 ? all.prefix(400) + "…" : all.nonEmpty
+	}
+
 	// A transcript draws the same replies again whenever it changes, so each text is parsed once.
 	@MainActor private static var parsed: [String: [Block]] = [:]
 	@MainActor static func cached(_ text: String) -> [Block] {

@@ -27,7 +27,7 @@ import type { FlowReport, Outcome, ScheduleInfo } from "./registry";
 import { privateHome } from "./runner";
 import { SECRET_LOOKAHEAD, scrubOutput, secretEnvironment, type SecretChange, type SecretInfo, type SecretProposal, type StoredSecret } from "./secrets";
 import { accessTo, type Person } from "./sharing";
-import { replyOf, type ThreadReply } from "./threads";
+import { replyOf, type News, type ThreadReply } from "./threads";
 import { advance, current, MAX_ITEMS, MAX_RUN_STEPS, named, newFlow, part, stepPrompt, trace, variables, type Flow, type Lane, type Step } from "./workflows";
 import { INSTALL_TOOL, LIST_INSTALLED, TOOLS_MS, labelOf, recipe, sameTool, toolsPrompt, type Tool, type ToolCard, type ToolProposal, type ToolState } from "./tools";
 
@@ -1432,6 +1432,33 @@ export class Session extends DurableObject<Env> {
 		}
 		const answer = replyOf(events, { running: turn === this.turn?.n, started: start !== null });
 		return { ...answer, turn };
+	}
+
+	// What a notification about this session says: what was written to `person`, or how the latest work went.
+	news(person?: string): News {
+		const text = (value?: string | null) => value?.trim().slice(0, 2000) || null;
+		if (person) {
+			const [message] = this.sql.exec<{ text: string }>(`SELECT json_extract(json, '$.text') AS text FROM events WHERE json LIKE '{"type":"harness.%'
+				AND json_extract(json, '$.type') IN ('harness.user','harness.followup','harness.chat')
+				AND EXISTS (SELECT 1 FROM json_each(events.json, '$.to') WHERE json_extract(value, '$.id') = ?) ORDER BY seq DESC LIMIT 1`, person).toArray();
+			return { kind: "message", text: text(message?.text) };
+		}
+		const answer = this.reply();
+		// Someone can go on writing in a workflow's run, and then the agent's answer is the news.
+		const flow = this.flowReport();
+		const [last] = flow ? this.sql.exec<{ type: string }>(`SELECT json_extract(json, '$.type') AS type FROM events WHERE json LIKE '{"type":"harness.%'
+			AND json_extract(json, '$.type') IN ('harness.user','harness.ask','harness.flow') ORDER BY seq DESC LIMIT 1`).toArray() : [];
+		if (flow && last && last.type !== "harness.user") {
+			if (flow.waits) return { kind: "question", text: text(flow.waits) };
+			if (flow.state === "failed") return { kind: "failed", text: text(flow.reason ?? answer.error) };
+			if (flow.out) return { kind: "answer", text: text(flow.out) };
+		}
+		if (answer.state === "failed") return { kind: "failed", text: text(answer.error) };
+		// One turn can answer several messages, and only the last is news. A postscript about a command comes after it.
+		const [latest] = this.sql.exec<{ text: string }>(`SELECT json_extract(json, '$.result') AS text FROM events
+			WHERE seq > (SELECT COALESCE(max(seq), 0) FROM events WHERE json LIKE '{"type":"harness.user",%' OR json LIKE '{"type":"harness.followup",%')
+			AND json_extract(json, '$.type') = 'result' AND trim(json_extract(json, '$.result')) != '' ORDER BY seq LIMIT 1`).toArray();
+		return { kind: "answer", text: text(latest?.text ?? answer.reply) };
 	}
 
 	// The events of one turn, the latest unless given.

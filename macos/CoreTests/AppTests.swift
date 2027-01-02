@@ -144,7 +144,7 @@ final class AppTests: XCTestCase {
 	func testWhatTurnsUnreadInTheBackgroundNotifiesOnce() async throws {
 		let app = await TestApp.make()
 		var posted: [String] = []
-		app.post = { id, _, _ in posted.append(id) }
+		app.post = { posted.append($0.session) }
 		Platform.isActive = { false }
 		defer { Platform.isActive = { true } }
 		let session = await opened("s-copy", in: app)
@@ -152,6 +152,7 @@ final class AppTests: XCTestCase {
 		await session.send()
 		await TestApp.wait("the answer to be unread") { app.sessions.first { $0.id == "s-copy" }?.unread == true }
 		await app.refresh()
+		await TestApp.wait("the notification") { !posted.isEmpty }
 		XCTAssertEqual(posted, ["s-copy"])
 		Platform.isActive = { true }
 		await app.refresh()

@@ -583,6 +583,7 @@ actor Demo: Transport {
 			if body["projectId"] != nil { sessions[index]["shared"] = nil }
 			if body["projectId"] != nil { for i in sessions.indices where sessions[i]["parentId"] as? String == at(1) { sessions[i]["projectId"] = body["projectId"] } }
 			return sessions[index]
+		case ("GET", "sessions", 3) where at(2) == "news": return news(at(1)!, named: query["named"] != nil)
 		case ("PUT", "sessions", 3) where at(2) == "mark":
 			let index = try session(at(1)!)
 			sessions[index]["mention"] = nil
@@ -967,6 +968,20 @@ actor Demo: Transport {
 		sessions[index]["unread"] = true
 		sessions[index]["mention"] = ["by": "Max Weber", "at": now()]
 		emit("s-max", ["type": "harness.chat", "followupId": UUID().uuidString, "to": [["id": Self.me, "name": "Ada Morgan"]], "text": text])
+	}
+
+	// What the Worker has a notification say.
+	private func news(_ id: String, named: Bool) -> [String: Any] {
+		let events = log(id).map(\.event)
+		if named { return ["kind": "message", "text": events.last { $0["to"] != nil && $0["text"] != nil }?["text"] ?? NSNull()] }
+		if let run = flowRuns.values.joined().first(where: { $0["session"] as? String == id }) {
+			if let asks = run["waits"] { return ["kind": "question", "text": asks] }
+			if run["state"] as? String == "failed" { return ["kind": "failed", "text": run["reason"] ?? NSNull()] }
+			if let out = run["out"] { return ["kind": "answer", "text": out] }
+		}
+		if let error = events.last(where: { $0["type"] as? String == "harness.turn_end" })?["error"] { return ["kind": "failed", "text": error] }
+		let said = events.last { $0["type"] as? String == "assistant" }?["message"] as? [String: Any]
+		return ["kind": "answer", "text": (said?["content"] as? [[String: Any]])?.last { $0["text"] != nil }?["text"] ?? NSNull()]
 	}
 
 	private func emit(_ id: String, _ event: [String: Any]) {
