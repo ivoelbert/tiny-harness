@@ -102,6 +102,7 @@ struct Icon: View {
 		case "external": line((14, 4.5), (19.5, 4.5), (19.5, 10)); line((19.5, 4.5), (11, 13)); line((17, 14), (17, 20), (4, 20), (4, 7), (10, 7))
 		case "artifact": stroke.addRect(CGRect(x: 3 * s, y: 4.5 * s, width: 18 * s, height: 15 * s)); line((3, 9.5), (21, 9.5)); dot(6.5, 7, 0.9); dot(9.5, 7, 0.9)
 		case "phone": stroke.addRect(CGRect(x: 7 * s, y: 2.5 * s, width: 10 * s, height: 19 * s)); line((11, 18.5), (13, 18.5))
+		case "screen": stroke.addRect(CGRect(x: 2.5 * s, y: 4 * s, width: 19 * s, height: 12.5 * s)); line((12, 16.5), (12, 20.5)); line((8, 20.5), (16, 20.5))
 		case "globe":
 			ring(12, 12, 8.75); line((3.5, 12), (20.5, 12))
 			for side in [7.0, 17.0] {

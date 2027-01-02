@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 
 struct PastedImage: Identifiable {
 	static let limit = 4
+	// The longest side the agent gets, in pixels.
+	static let side = 2000
 	let preview: Picture
 	var id: UUID { preview.id }
 	// The preview is ready at paste. Encode the larger image off the main thread while the person writes.
@@ -15,7 +17,7 @@ struct PastedImage: Identifiable {
 		guard let preview = Self.jpeg(bytes, side: 200, limit: 18_000) else { return nil }
 		self.preview = preview
 		data = Task.detached(priority: .userInitiated) {
-			Self.jpeg(bytes, side: 2000, limit: 750_000)?.data.base64EncodedString()
+			Self.jpeg(bytes, side: Self.side, limit: 750_000)?.data.base64EncodedString()
 		}
 	}
 
