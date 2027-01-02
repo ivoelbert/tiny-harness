@@ -576,6 +576,8 @@ Whoever runs the harness can read any session and manage access under `/ops`, wi
 
 If you installed a universal build, download the Apple silicon version manually once. The disk image has a new name so older copies on Intel Macs won't offer an incompatible update.
 
+**Press ⌃⇧Space in any app to start a session.** A prompt opens over what you're doing, where you can choose the model and a project. Return sends it and opens the session, and Esc puts it away. It works while tiny-harness is running, also with its window closed. Turn on **Open at Login** in Settings to always have it, or choose another shortcut there.
+
 `macos/` holds the Mac and iPhone apps. They share the same SwiftUI views and `macos/Core` logic for connecting plans, choosing models, working in projects, managing MCP servers and scheduling runs. They use the same `/api` routes and live transcript as the web app. A session keeps running in the cloud even after you close the app.
 
 The Mac draws the window, sidebar, toolbar, sheets and menus. The conversation, composer and calendar use the web app’s design system (`docs/mac-app.md`). The sidebar includes scheduled runs through `?runs=1`. In the background, the app notifies you when a session turns unread, and says who mentioned you.

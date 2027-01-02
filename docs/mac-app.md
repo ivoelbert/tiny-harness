@@ -16,7 +16,7 @@ The first Mac app drew everything itself: its own title bar, sidebar, dialogs, m
 | Alerts | `NSAlert` attached to the window | Every question before something that cannot be undone, and every failure of something the person asked for. |
 | Menus | The menu bar, context menus, and toolbar menus | Everything in the window is also in the menu bar, with its shortcut. |
 | Popovers | The system popover | It places itself, points at its control, and closes on Esc or a click elsewhere. What is inside it is paper. |
-| Settings | A Settings scene, opened with ⌘, | A sidebar of pages, as in System Settings: General, which has the appearance, the microphone, and the account, then AI Providers, Connections, Spending, and Invitations. The window keeps its size from page to page. The items for them in the app menu open the window at that page. The page has the same sidebar in a dialog. The iPhone shows the same settings in a sheet, where a row goes to its page and Back returns. |
+| Settings | A Settings scene, opened with ⌘, | A sidebar of pages, as in System Settings: General, which has the appearance, the microphone, the quick prompt's shortcut, Open at Login, and the account, then AI Providers, Connections, Spending, and Invitations. The window keeps its size from page to page. The items for them in the app menu open the window at that page. The page has the same sidebar in a dialog. The iPhone shows the same settings in a sheet, where a row goes to its page and Back returns. |
 
 Nothing in this table takes a custom font, color, corner, or button style. If a system control looks wrong next to the paper, the answer is not to restyle it.
 
@@ -56,6 +56,17 @@ These are decisions, not gaps. Do not "fix" them toward the page.
 - **A live app stands beside the conversation**, with an edge the person can drag (`Session/PreviewBeside.swift`). It is not the system's inspector, which crashed the app when its edge was dragged. It opens by itself when the window is at least 1080 points wide. In a narrower one it is a sheet, which only the person opens. The view in it is the page's own (`preview.html`, or `web.html` for a web app), as with the Mac's desktop.
 - **The transcript begins under the toolbar** and its words go out over 14 points there, so none stand behind the session's name.
 
+## The quick prompt
+
+⌃⇧Space opens a composer over any app, like Spotlight (`Window/QuickPrompt.swift`). It is for starting work without leaving what one is doing, so it holds only what a new session needs: the words, the model, and the project in place of the connections. It always starts without a project.
+
+- **The app goes on when its window is closed**, or the shortcut would be gone too. The Dock, a notification, a link, and anything in the menus that needs the window bring it back. Open at Login, which is off until the person turns it on, starts the app without its window.
+- **It takes the keyboard without bringing the app forward.** Esc, the shortcut, or a click elsewhere puts it away, and the person is where they were. Words left unsent are there the next time.
+- **Sending opens the session in the window**, where a plan or a repository that still has to be connected is asked for, with the words kept in the composer.
+- **Its top stays where it opened.** New lines and the names after an @ grow it downward, and its menus open below it.
+- **The shortcut is one of three, or off**, chosen in Settings. ⌃Space is not offered, because macOS uses it to switch keyboards.
+- Only the Mac has it: a web page and an iPhone app can't answer a key while another app is in front.
+
 ## Text
 
 What people and the agent wrote is set in the system font at 14 points: replies, messages, thoughts, table cells, and the composer. That is a point over the sidebar and the rest of the window, because a reply is read and a list is scanned. The size and its line heights are `Th.text`, `Th.textLine`, and `Th.messageLine` in `Design/Theme.swift`, and no view writes a size of its own for this text. Code is 12 points.
@@ -68,6 +79,7 @@ The composer's placeholder stands on the line the typed text takes: both center 
 
 A person can do everything without the pointer. These hold in every state:
 
+- ⌃⇧Space opens the quick prompt over any app.
 - ⌘N starts a new session with the keyboard in the composer. Return sends, and Shift-Return starts a new line. ⌘. stops a turn.
 - ⌘K finds. ⌘[ and ⌘] go back and forward. ⇧⌘P shows projects, ⇧⌘S shows schedules, ⇧⌘W shows workflows, and ⇧⌘A shows artifacts.
 - In the sidebar, the arrows walk the sessions and open each one passed, and Return goes on to write in the one selected.

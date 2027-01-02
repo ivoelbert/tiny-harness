@@ -53,11 +53,9 @@ struct WorkflowsPlace: View {
 private struct WorkflowMaker: View {
 	@Environment(AppModel.self) private var app
 	@FocusState private var writing: Bool
-	@State private var choosing = false
 
 	var body: some View {
 		@Bindable var workflows = app.workflows!
-		let projects = app.projects.filter { !$0.archived }, project = projects.first { $0.id == workflows.target }
 		let empty = workflows.idea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 		VStack(alignment: .leading, spacing: 8) {
 			TextField("What should happen, and when?", text: $workflows.idea, prompt: Text("What should happen, and when?").foregroundStyle(Th.ink3), axis: .vertical)
@@ -67,21 +65,7 @@ private struct WorkflowMaker: View {
 				.padding(.trailing, 9)
 				.accessibilityIdentifier("describe-workflow")
 			HStack(spacing: 4) {
-				if !projects.isEmpty {
-					Button { choosing.toggle() } label: {
-						HStack(spacing: 6) {
-							Icon(name: "folder")
-							Text(project?.name ?? "No project").lineLimit(1)
-							Icon(name: "chevron-down", size: 14).foregroundStyle(Th.ink3)
-						}
-					}
-					.buttonStyle(.chip(active: choosing))
-					.accessibilityLabel("Project: \(project?.name ?? "none")")
-					.accessibilityIdentifier("workflow-project")
-					.popover(isPresented: $choosing, attachmentAnchor: .chipStart, arrowEdge: .chipMenu) {
-						ProjectChoices(projects: projects, chosen: project?.id) { workflows.target = $0; choosing = false; write() }.paperMenu()
-					}
-				}
+				ProjectChip(chosen: workflows.target) { workflows.target = $0; write() }
 				Spacer(minLength: 0)
 				Button { Task { await workflows.make() } } label: { Icon(name: "arrow-up", size: 16, weight: 2.4) }
 					.buttonStyle(ActStyle(stop: false))
@@ -117,39 +101,6 @@ private struct WorkflowMaker: View {
 			}
 			#endif
 		}
-	}
-}
-
-private struct ProjectChoices: View {
-	let projects: [Project]
-	let chosen: String?
-	let choose: (String?) -> Void
-
-	var body: some View {
-		VStack(alignment: .leading, spacing: 0) {
-			MenuLabel(text: "Where it works")
-			// Only a long list scrolls, since that would cut the ring around the row with the keyboard.
-			if projects.count < 8 { rows } else { ScrollView { rows.padding(3) }.frame(height: Th.row * 8.5) }
-		}
-	}
-
-	private var rows: some View {
-		VStack(spacing: 0) {
-			ForEach(projects) { row($0.name, $0.id) }
-			row("No project", nil)
-		}
-	}
-
-	private func row(_ name: String, _ id: String?) -> some View {
-		Button { choose(id) } label: {
-			HStack(spacing: 6) {
-				Text(name).font(.ui(13)).lineLimit(1)
-				Spacer(minLength: 0)
-				ChosenMark().opacity(id == chosen ? 1 : 0)
-			}
-		}
-		.buttonStyle(.menuRow)
-		.accessibilityAddTraits(id == chosen ? .isSelected : [])
 	}
 }
 

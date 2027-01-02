@@ -18,7 +18,7 @@ struct TinyHarnessApp: App {
 	init() {
 		Fonts.register()
 		let model = Launch.model()
-		let shell = Shell(defaults: model.defaults)
+		let shell = Shell(app: model)
 		_app = State(initialValue: model)
 		_shell = State(initialValue: shell)
 		AppDelegate.model = model
@@ -37,7 +37,11 @@ struct TinyHarnessApp: App {
 				.environment(shell)
 		}
 		.defaultSize(width: 1180, height: 800)
+		// AppDelegate opens it, except when the Mac opened the app at login, where macOS would bring back the last one.
+		.defaultLaunchBehavior(.suppressed)
+		.restorationBehavior(.disabled)
 		.commands {
+			WindowCommands(shell: shell)
 			CommandGroup(replacing: .newItem) {
 				Button("New Session") { shell.newSession(app, in: app.projectHere) }
 					.keyboardShortcut("n")
@@ -146,14 +150,56 @@ final class Shell {
 	var finding = 0
 	var writing = 0
 	var dictationRequest = 0
-	// The page chosen in the Settings window, whose first is `.preferences`, and requests to bring that window up.
+	// The page chosen in the Settings window, whose first is `.preferences`.
 	var settings: Sheet = .preferences
-	private(set) var settingsRequest = 0
+	// The prompt a shortcut opens over any app.
+	private(set) var quick: QuickPrompt!
+	// How SwiftUI opens the windows, which WindowCommands sets.
+	@ObservationIgnored fileprivate var openMain: () -> Void = {}
+	@ObservationIgnored fileprivate var openSettings: () -> Void = {}
+	@ObservationIgnored private var starting: Task<Void, Never>?
 	@ObservationIgnored private let defaults: UserDefaults
 
-	init(defaults: UserDefaults) {
-		self.defaults = defaults
+	init(app: AppModel) {
+		defaults = app.defaults
 		appearance = defaults.string(forKey: "appearance") ?? "auto"
+		quick = QuickPrompt(app: app, shell: self)
+	}
+
+	// ---- The window, which can close while the app goes on ----
+
+	var window: NSWindow? { NSApp.windows.first { $0.identifier?.rawValue == "main" } }
+	var onScreen: Bool { window?.isVisible == true }
+
+	// Brings the window in front of every app, and opens it when it was closed.
+	func showWindow() {
+		NSApp.activate(ignoringOtherApps: true)
+		guard let window, window.isVisible || window.isMiniaturized else { return openMain() }
+		if window.isMiniaturized { window.deminiaturize(nil) }
+		window.makeKeyAndOrderFront(nil)
+	}
+
+	// Signs in once, and again when the last try found no network. Says whether the person is signed in.
+	func ready(_ app: AppModel) async -> Bool {
+		await starting?.value
+		if app.phase != .signedIn, starting == nil || (app.phase == .signedOut && app.api.token != nil) {
+			let task = Task { await app.start() }
+			starting = task
+			await task.value
+		}
+		return app.phase == .signedIn
+	}
+
+	// Going somewhere, a sheet, renaming and finding all need the window.
+	func follow(_ app: AppModel) {
+		let before = (app.moves, finding)
+		withObservationTracking { _ = (app.moves, finding, app.sheet, app.renaming) } onChange: {
+			Task { @MainActor [weak self] in
+				guard let self else { return }
+				if !onScreen, app.phase == .signedIn, (app.moves, finding) != before || app.sheet != nil || app.renaming != nil { showWindow() }
+				follow(app)
+			}
+		}
 	}
 
 	// Set on the app, so the window, its sheets, its menus, and its alerts all follow.
@@ -163,7 +209,7 @@ final class Shell {
 
 	func showSettings(_ page: Sheet?) {
 		settings = page ?? .preferences
-		settingsRequest += 1
+		openSettings()
 	}
 
 	// A new session, ready to be written in.
@@ -177,7 +223,8 @@ final class Shell {
 extension Launch {
 	// What Core asks of the Mac (Core/Platform.swift).
 	static func platform() {
-		Platform.isActive = { NSApp.isActive }
+		// Without its window the app shows nothing, so what happens is news.
+		Platform.isActive = { NSApp.isActive && AppDelegate.shell?.onScreen == true }
 		Platform.open = { NSWorkspace.shared.open($0) }
 		Platform.anchor = { NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first ?? NSWindow() }
 		Platform.requestAttention = { NSApp.requestUserAttention(.informationalRequest) }
@@ -210,7 +257,7 @@ enum Alerts {
 	}
 }
 
-// Opens the session a notification names, keeps the lists fresh, and quits with the window.
+// Starts the app, opens the session a notification names, and keeps the lists fresh.
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
 	@MainActor static var model: AppModel?
 	@MainActor static var shell: Shell?
@@ -218,6 +265,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		UNUserNotificationCenter.current().delegate = self
 		Self.shell?.apply()
+		if let app = Self.model, let shell = Self.shell {
+			app.onScreen = { shell.onScreen }
+			if !openedAtLogin { shell.showWindow() }
+			shell.follow(app)
+			shell.quick.listen()
+			Task {
+				_ = await shell.ready(app)
+				Launch.arrange(app)
+				#if DEBUG
+				if ProcessInfo.processInfo.environment["TH_DEMO_QUICK"] != nil { shell.quick.toggle() }
+				#endif
+			}
+			Task { await shell.updater.watch() }
+		}
 		#if DEBUG
 		if ProcessInfo.processInfo.environment["TH_DEMO_FRAMES"] != nil { FrameProbe.shared.start() }
 		if let path = ProcessInfo.processInfo.environment["TH_DEMO_SCROLL"], let model = Self.model { ScrollProbe.run(model, path) }
@@ -232,10 +293,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 		#endif
 	}
 
-	func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+	// The Mac says so in the event that starts the app.
+	private var openedAtLogin: Bool {
+		#if DEBUG
+		if ProcessInfo.processInfo.environment["TH_DEMO_LOGIN"] != nil { return true }
+		#endif
+		let event = NSAppleEventManager.shared().currentAppleEvent
+		return event?.eventID == AEEventID(kAEOpenApplication) && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
+	}
+
+	// The quick prompt and notifications go on without the window, and the Dock brings it back.
+	func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+	func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+		guard let shell = Self.shell, !shell.onScreen else { return true }
+		shell.showWindow()
+		return false
+	}
 
 	func applicationDidBecomeActive(_ notification: Notification) {
-		Task { @MainActor in await Self.model?.refresh() }
+		Task { @MainActor in
+			guard let app = Self.model, await Self.shell?.ready(app) == true else { return }
+			await app.refresh()
+		}
 		Task { @MainActor in await Self.shell?.updater.check() }
 	}
 
@@ -251,7 +331,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 struct RootView: View {
 	@Environment(AppModel.self) private var app
 	@Environment(Shell.self) private var shell
-	@Environment(\.openSettings) private var openSettings
 
 	var body: some View {
 		Group {
@@ -262,12 +341,43 @@ struct RootView: View {
 			}
 		}
 		.frame(minWidth: 760, minHeight: 520)
-		.task {
-			await app.start()
-			Launch.arrange(app)
+		.background(WindowFrame())
+		// It may have been closed for days.
+		.task { await app.refresh() }
+	}
+}
+
+// Where the person left the window. SwiftUI keeps it only for a window that macOS may bring back by itself.
+private struct WindowFrame: NSViewRepresentable {
+	final class Probe: NSView {
+		override func viewDidMoveToWindow() {
+			guard let window else { return }
+			window.setFrameUsingName("main")
+			window.setFrameAutosaveName("main")
 		}
-		.task { await shell.updater.watch() }
-		.onChange(of: shell.settingsRequest) { openSettings() }
+	}
+	func makeNSView(context: Context) -> Probe { Probe() }
+	func updateNSView(_ view: Probe, context: Context) {}
+}
+
+// Commands are there when no window is, so SwiftUI's ways to open one come from here.
+private struct WindowCommands: Commands {
+	let shell: Shell
+	@Environment(\.openWindow) private var openWindow
+	@Environment(\.openSettings) private var openSettings
+
+	var body: some Commands {
+		let _ = connect()
+		CommandGroup(after: .newItem) {
+			Divider()
+			Button("Quick Prompt") { shell.quick.toggle() }
+				.keyboardShortcut(shell.quick.shortcut.inMenu)
+		}
+	}
+
+	private func connect() {
+		shell.openMain = { openWindow(id: "main") }
+		shell.openSettings = { openSettings() }
 	}
 }
 
@@ -314,6 +424,7 @@ struct PreferencesView: View {
 	private var general: some View {
 		SheetPage(title: "General") {
 			DeviceSettings()
+			QuickSettings()
 			if app.phase == .signedIn, let profile = app.me?.profile {
 				Section("Account") { LabeledContent(profile.name, value: profile.email) }
 			}

@@ -38,6 +38,7 @@
 				TinyHarnessApp.swift,
 				Updater.swift,
 				Window/MainWindow.swift,
+				Window/QuickPrompt.swift,
 				Window/Sidebar.swift,
 			);
 			target = 7A0000000000000000000053 /* Phone */;

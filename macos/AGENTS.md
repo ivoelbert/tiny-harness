@@ -5,7 +5,7 @@
 ## Where things live
 
 - `Core/` is everything that is not a view: the Worker's API, the models, and the rules. It imports no AppKit, no UIKit, and no SwiftUI, because both apps build it. When Core needs something from the platform, such as an alert or opening a URL, add a closure to `Core/Platform.swift` and set it in each app's `Launch.platform()`.
-- `TinyHarness/` is the views: `Design/` (tokens, control styles, shapes, prose), `Window/` (the split view, sidebar, sign-in), `Session/`, `Sheets/`, and `Places/` (projects, the calendar and artifacts). The iPhone app builds all of it except the Mac's frame: `TinyHarnessApp.swift`, `Updater.swift`, `Window/MainWindow.swift`, and `Window/Sidebar.swift`, which the project file lists as the `Phone` target's exceptions. So a change to any other file here is a change to both apps.
+- `TinyHarness/` is the views: `Design/` (tokens, control styles, shapes, prose), `Window/` (the split view, sidebar, sign-in), `Session/`, `Sheets/`, and `Places/` (projects, the calendar and artifacts). The iPhone app builds all of it except the Mac's frame: `TinyHarnessApp.swift`, `Updater.swift`, `Window/MainWindow.swift`, `Window/QuickPrompt.swift`, and `Window/Sidebar.swift`, which the project file lists as the `Phone` target's exceptions. So a change to any other file here is a change to both apps.
 - `Phone/` is the iPhone's frame: `PhoneApp.swift` (the stack of screens, the alerts, and what Core asks of the iPhone) and `Home.swift` (the list of sessions).
 - `Fixtures/` holds the demo's saved answers. `CoreTests/` covers both apps. `UITests/` and `PhoneUITests/` hold only the frame-rate benchmarks.
 - Xcode picks up new files in these folders by itself. Two files in one target cannot share a file name, even in different folders.
@@ -33,6 +33,7 @@ Each of these cost a debugging session. They were checked on macOS 26.3.
 - A `Settings` scene centers its title as for a row of tabs and ignores `.windowToolbarStyle`. `SidebarWindow` in `TinyHarnessApp.swift` gives it the frame of a window with a sidebar. The toolbar's background draws a line under the name whatever `.scrollEdgeEffectStyle` says, so a page shows it only once it has scrolled. `dismiss()` in a page of that window closes the window.
 - `.listRowBackground(.clear)` does nothing in a grouped `Form`. Put what should have no box in a section's footer or a `.safeAreaBar`.
 - `.inspector` inside a `NavigationSplitView` can end the app while an edge is dragged: the two split views keep changing each other's least width until AppKit throws. Setting least and greatest widths only makes it rarer. `PreviewBeside` shares the width itself.
+- The Mac app runs on without its window, and a view's `.task` starts again each time the window opens. What happens once belongs in `AppDelegate`, and what opens a window in `WindowCommands`, because commands are there when no view is.
 - Bars above and below a list are `.safeAreaBar`, not `.safeAreaInset`, or rows show through them.
 
 When SwiftUI cannot do what the Mac does, wrap the AppKit control (`NSSearchField`, `NSTextView`) in an `NSViewRepresentable`. Do not rebuild the control from shapes and gestures.

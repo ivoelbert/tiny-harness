@@ -40,15 +40,19 @@ struct Composer: View {
 	@Binding var focused: Bool
 	// On a project's page it takes the column's own edges.
 	var flush = false
+	// Set in the Mac's quick prompt, which has a project in place of the connections, and sends by opening the window.
+	var quick: (() -> Void)?
 	@Environment(\.scenePhase) private var scenePhase
 	@State private var voice = Dictation()
 	@State private var height: CGFloat = Th.messageLine + 4
 	@State private var picker = MentionPicker()
+	// Changes when a menu of the quick prompt closes, which gives the keyboard back to the words.
+	@State private var returning = 0
 
-	var body: some View {
+	private var card: some View {
 		let route = session.route
 		let people = route.tiny ? nil : Mentions.list(route.to.map(\.handle))
-		VStack(alignment: .leading, spacing: 8) {
+		return VStack(alignment: .leading, spacing: 8) {
 			if !session.draftImages.isEmpty {
 				HStack(spacing: 6) {
 					ForEach(Array(session.draftImages.enumerated()), id: \.element.id) { index, image in
@@ -66,14 +70,18 @@ struct Composer: View {
 						.allowsHitTesting(false).accessibilityHidden(true)
 				}
 				// Only the session on show answers a request to write. An iPhone keeps the screens under it alive.
-				ComposerText(text: $session.draft, focused: $focused, height: $height, writing: app.current === session ? shell.writing : 0, onPaste: session.paste, mentions: picker, crowd: session.crowd) { Task { await session.send() } }
+				ComposerText(text: $session.draft, focused: $focused, height: $height, writing: quick != nil ? returning : app.current === session ? shell.writing : 0, onPaste: session.paste, mentions: picker, crowd: session.crowd, onSubmit: send)
 					.frame(height: height)
 			}
 			HStack(spacing: 4) {
 				if voice.phase == .idle {
-					ModelChip(session: session)
-					// It gives way first when the composer is narrow.
-					ConnectionsChip(session: session)
+					ModelChip(session: session, menu: quick == nil ? .chipMenu : .bottom) { returning += 1 }
+					if quick != nil {
+						ProjectChip(chosen: session.projectId, menu: .bottom) { app.file(session, in: $0) } closed: { returning += 1 }
+					} else {
+						// It gives way first when the composer is narrow.
+						ConnectionsChip(session: session)
+					}
 					Spacer(minLength: 0)
 				} else {
 					Button { voice.cancel() } label: { Icon(name: "x") }
@@ -110,7 +118,7 @@ struct Composer: View {
 					.accessibilityIdentifier("stop")
 					.padding(.trailing, 4)
 				}
-				Button { Task { await session.send() } } label: { Icon(name: "arrow-up", size: 16, weight: 2.4) }
+				Button(action: send) { Icon(name: "arrow-up", size: 16, weight: 2.4) }
 					.buttonStyle(ActStyle(stop: false))
 					.disabled(session.dictating || !session.ready || session.sending || session.stopping || !session.hasDraft || (session.planUnavailable && session.host == nil && route.tiny))
 					.help(people.map { "Send to \($0) (Return)" } ?? "Send (Return)")
@@ -134,23 +142,101 @@ struct Composer: View {
 		.card(corner: Th.composerCorner, line: focused ? Th.blueMark.opacity(0.55) : Th.fillStrong)
 		.background {
 			RoundedRectangle(cornerRadius: Th.composerCorner, style: .continuous).fill(Th.surface)
-				.shadow(color: .black.opacity(0.07), radius: 14, y: 5).shadow(color: .black.opacity(0.04), radius: 2, y: 1)
+				// The quick prompt is a window, whose shadow is the system's.
+				.shadow(color: .black.opacity(quick == nil ? 0.07 : 0), radius: 14, y: 5).shadow(color: .black.opacity(quick == nil ? 0.04 : 0), radius: 2, y: 1)
 		}
 		.animation(Th.ease(0.2), value: focused)
 		// It floats over what is above the composer, in the paper of a menu.
 		.overlay(alignment: .topLeading) {
-			if !picker.found.isEmpty { MentionMenu(picker: picker).offset(x: 8, y: -MentionMenu.height(picker.found.count) - 8) }
+			if quick == nil, !picker.found.isEmpty { MentionMenu(picker: picker).offset(x: 8, y: -MentionMenu.height(picker.found.count) - 8) }
+		}
+	}
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 8) {
+			card
+			// The quick prompt's window grows to hold it, so there it stands below.
+			if quick != nil, !picker.found.isEmpty { MentionMenu(picker: picker, lifted: false).padding(.leading, 8) }
 		}
 		// Its words begin where the conversation's do, so its edge stands a little outside them.
 		.frame(maxWidth: Th.column + (Th.phone || flush ? 0 : 36))
 		.padding(.horizontal, flush ? 0 : Th.phone ? 10 : Th.gutter - 18).padding(.bottom, flush ? 0 : Th.phone ? 10 : 18)
 		.frame(maxWidth: .infinity)
 	}
+
+	private func send() {
+		if let quick { quick() } else { Task { await session.send() } }
+	}
+}
+
+// Where a new session works.
+struct ProjectChip: View {
+	@Environment(AppModel.self) private var app
+	let chosen: String?
+	var menu = Edge.chipMenu
+	let choose: (String?) -> Void
+	var closed: () -> Void = {}
+	@State private var open = false
+
+	var body: some View {
+		let projects = app.projects.filter { !$0.archived }, project = projects.first { $0.id == chosen }
+		if !projects.isEmpty {
+			Button { open.toggle() } label: {
+				HStack(spacing: 6) {
+					Icon(name: "folder")
+					Text(project?.name ?? "No project").lineLimit(1)
+					Icon(name: "chevron-down", size: 14).foregroundStyle(Th.ink3)
+				}
+			}
+			.buttonStyle(.chip(active: open))
+			.accessibilityLabel("Project: \(project?.name ?? "none")")
+			.accessibilityIdentifier("project-chip")
+			.popover(isPresented: $open, attachmentAnchor: .chipStart, arrowEdge: menu) {
+				ProjectChoices(projects: projects, chosen: project?.id) { choose($0); open = false }.paperMenu()
+			}
+			.onChange(of: open) { if !open { closed() } }
+		}
+	}
+}
+
+private struct ProjectChoices: View {
+	let projects: [Project]
+	let chosen: String?
+	let choose: (String?) -> Void
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 0) {
+			MenuLabel(text: "Where it works")
+			// Only a long list scrolls, since that would cut the ring around the row with the keyboard.
+			if projects.count < 8 { rows } else { ScrollView { rows.padding(3) }.frame(height: Th.row * 8.5) }
+		}
+	}
+
+	private var rows: some View {
+		VStack(spacing: 0) {
+			ForEach(projects) { row($0.name, $0.id) }
+			row("No project", nil)
+		}
+	}
+
+	private func row(_ name: String, _ id: String?) -> some View {
+		Button { choose(id) } label: {
+			HStack(spacing: 6) {
+				Text(name).font(.ui(13)).lineLimit(1)
+				Spacer(minLength: 0)
+				ChosenMark().opacity(id == chosen ? 1 : 0)
+			}
+		}
+		.buttonStyle(.menuRow)
+		.accessibilityAddTraits(id == chosen ? .isSelected : [])
+	}
 }
 
 // The people an @ could mean. The arrow keys move in it and Return takes one, while the keyboard stays in the text.
 private struct MentionMenu: View {
 	let picker: MentionPicker
+	// The quick prompt's window casts the shadow itself.
+	var lifted = true
 
 	static func height(_ people: Int) -> CGFloat { min(CGFloat(people) * Th.row, Th.row * 5.5) + 12 }
 
@@ -185,7 +271,7 @@ private struct MentionMenu: View {
 		.frame(width: 248, height: Self.height(picker.found.count))
 		.background(Th.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 		.overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Th.line) }
-		.shadow(color: .black.opacity(0.16), radius: 16, y: 8)
+		.shadow(color: .black.opacity(lifted ? 0.16 : 0), radius: 16, y: 8)
 	}
 }
 
@@ -363,7 +449,9 @@ struct ComposerText: NSViewRepresentable {
 			guard let layout = field.layoutManager, let container = field.textContainer else { return }
 			layout.ensureLayout(for: container)
 			let used = layout.usedRect(for: container).height + field.textContainerInset.height * 2
-			let limit = max(120, (field.window?.frame.height ?? 800) * 0.4)
+			// The quick prompt's own window is only as tall as its words.
+			let room = field.window is NSPanel ? field.window?.screen?.visibleFrame.height : field.window?.frame.height
+			let limit = max(120, (room ?? 800) * 0.4)
 			let height = min(max(24, ceil(used)), limit)
 			if parent.height != height { parent.height = height }
 		}
@@ -546,6 +634,8 @@ struct ComposerText: UIViewRepresentable {
 
 private struct ModelChip: View {
 	let session: SessionModel
+	let menu: Edge
+	let closed: () -> Void
 	@State private var open = false
 
 	var body: some View {
@@ -570,7 +660,8 @@ private struct ModelChip: View {
 		.accessibilityLabel("\(session.modelName), \(effort.name)")
 		.allowsHitTesting(session.host == nil)
 		.disabled(session.sending && session.id == nil)
-		.popover(isPresented: $open, attachmentAnchor: .chipStart, arrowEdge: .chipMenu) { ModelMenu(session: session).paperMenu() }
+		.popover(isPresented: $open, attachmentAnchor: .chipStart, arrowEdge: menu) { ModelMenu(session: session).paperMenu() }
+		.onChange(of: open) { if !open { closed() } }
 		.help(session.host.map { "\($0.name) chooses the model of this session" } ?? "Model and effort")
 		.accessibilityIdentifier("model")
 	}
@@ -585,7 +676,7 @@ private struct ModelMenu: View {
 		VStack(spacing: 0) {
 			ForEach(options, id: \.value) { option in
 				let chosen = option.value == session.model
-				Button { app.choose(model: option.value, effort: session.effort) } label: {
+				Button { app.choose(model: option.value, effort: session.effort, for: session) } label: {
 					HStack(spacing: 6) {
 						VStack(alignment: .leading, spacing: 1) {
 							Text(option.label).font(.ui(13, chosen ? .semibold : .regular))
@@ -625,7 +716,7 @@ private struct ModelMenu: View {
 				MenuLabel(text: "effort")
 				HStack(spacing: 4) {
 					ForEach(Array(efforts.enumerated()), id: \.element.value) { index, option in
-						Button { app.choose(effort: option.value) } label: { Text(option.label) }
+						Button { app.choose(effort: option.value, for: session) } label: { Text(option.label) }
 							.buttonStyle(EffortStepStyle(index: index, chosen: index == level, below: index < level))
 							.help(option.name)
 							.accessibilityLabel(option.name)
