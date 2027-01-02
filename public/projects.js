@@ -75,7 +75,7 @@ export const onPage = () => !!state.project && !state.current.id && !state.curre
 
 // Whose sessions a project lists, as the sidebar does. An archived project still shows its own.
 function sessionsOf(project) {
-	const { groups: [group], threads } = sessionListing(state.sessions.filter((s) => s.projectId === project.id && !s.deleteAt), [{ ...project, archived: false }], null);
+	const { groups: [group], threads } = sessionListing(state.sessions.filter((s) => s.projectId === project.id && !archivedBy(s)), [{ ...project, archived: false }], null);
 	return { rows: group?.rows ?? [], older: group?.older ?? [], threads };
 }
 

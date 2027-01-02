@@ -26,7 +26,7 @@ The deployment shares 180 minutes of dictation per UTC day. Each attempt counts 
 
 Choose **Archive thread** to move a finished thread to **Archived** without affecting its session or siblings. **Archive session** moves the session and all its remaining threads together once they finish. You can also ask either agent to “archive yourself when you're done.” The agent can request this on its final turn. If that turn fails, stops, or gets another message, the conversation stays active.
 
-Press ⌃⌘A (Ctrl+Alt+A on Windows and Linux) to archive the open session or thread.
+Press ⌃⌘A (Ctrl+Alt+A on Windows and Linux) to archive the open session or thread. You go on to the next session in its project, or to the project’s page after the last one, and from a thread to its session. **Undo** brings it back for a few seconds. Archiving another session from the list, or an agent archiving itself, leaves you where you are.
 
 You can read archived conversations, restore them to continue, or delete them immediately. After seven days the harness deletes them automatically. A thread archived separately keeps its original deadline. If you archive its session too, restore the session first and then the thread. Archiving a project only hides it and does not start this timer.
 

@@ -58,10 +58,23 @@ extension AppModel {
 		return (groups, archived.sorted { $0.session.deleteAt! > $1.session.deleteAt! })
 	}
 
-	// One project's sessions as the list has them. An archived project still shows its own on its page.
-	func group(of project: Project) -> SessionGroup {
-		let mine = filed(sessions.filter { $0.projectId == project.id }).filter { $0.session.deleteAt == nil }
+	// One project's sessions as the list has them, or those without one. An archived project still shows its own on its
+	// page.
+	func group(of project: Project?) -> SessionGroup {
+		let mine = filed(sessions.filter { row in projects.first { $0.id == row.projectId }?.id == project?.id }).filter { $0.session.deleteAt == nil }
 		return SessionGroup(project: project, families: mine.filter { !isQuiet($0) }, older: mine.filter(isQuiet))
+	}
+
+	// Where to go once the open session is archived: a thread's session, or the session next in its project's list, the
+	// one below before the one above. Older comes last, because it is folded away. Without an id it is the project's page.
+	func next(to row: SessionRow) -> (id: String?, projectId: String?) {
+		if let parent = row.parentId, sessions.contains(where: { $0.id == parent }) { return (parent, nil) }
+		let project = projects.first { $0.id == row.projectId }
+		let group = group(of: project)
+		let recent = group.families.map(\.id), older = group.older.map(\.id)
+		let (own, other) = recent.contains(row.id) ? (recent, older.first) : (older, recent.last)
+		let at = own.firstIndex(of: row.id)
+		return (at.flatMap { own[($0 + 1)...].first ?? own[..<$0].last } ?? other, project?.id)
 	}
 
 	// Sessions with their threads under them, the newest first.

@@ -1748,6 +1748,12 @@ select {
 	opacity: 0; translate: -50% 12px; pointer-events: none; transition: opacity 0.2s var(--ease), translate 0.3s var(--ease-out);
 }
 #toast.show { opacity: 1; translate: -50% 0; }
+#toast.high { top: 62px; bottom: auto; left: calc(50% + var(--side-w) / 2); max-width: calc(100vw - var(--side-w) - 32px); translate: -50% -12px; }
+#toast.high.show { translate: -50% 0; }
+#toast button { margin: -6px -8px -6px 2px; padding: 6px 8px; border-radius: var(--r-control); color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+#toast button:hover { background: color-mix(in srgb, var(--bg) 16%, transparent); }
+#toast button:focus-visible { outline-color: var(--bg); }
+#toast.show button { pointer-events: auto; }
 
 /* ---- Narrow screens ---- */
 
@@ -1770,6 +1776,7 @@ select {
 	#menu { display: inline-grid; }
 	#close-sidebar { display: inline-grid; }
 	#bar { height: 56px; padding: 0 6px; gap: 4px; }
+	#toast.high { left: 50%; max-width: calc(100vw - 32px); }
 	#title, #title .rename-field, #place-title { font-size: 15px !important; }
 	#parent, #place-parent { font-size: 12.5px; }
 	#live-mark { margin-left: 4px; }

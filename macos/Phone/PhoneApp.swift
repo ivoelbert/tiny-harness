@@ -86,12 +86,16 @@ final class Shell {
 	}
 
 	// The stack follows the model, because anything may ask the model to go somewhere: a row of the list, a thread in
-	// a conversation, a run in a schedule's sheet. Each request (AppModel.moves) puts the model's place on top.
+	// a conversation, a run in a schedule's sheet. Each request (AppModel.moves) puts the model's place on top, or in
+	// place of the one on top when that one was just archived.
 	func pushed(_ app: AppModel) {
 		guard app.moves != answered else { return }
 		answered = app.moves
 		let screen = Screen(app)
-		if path.last != screen { path.append(screen) }
+		var screens = path
+		if app.swapped == app.moves { screens = screens.dropLast() }
+		if screens.last != screen { screens.append(screen) }
+		if screens != path { path = screens }
 	}
 
 	// The person went back, with the bar's button or a swipe from the edge, and the model follows them to the screen

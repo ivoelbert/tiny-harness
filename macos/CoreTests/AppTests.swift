@@ -1389,7 +1389,8 @@ final class AppTests: XCTestCase {
 		await thread.send()
 		XCTAssertEqual(thread.draft, "Check the examples")
 		XCTAssertEqual(reported.count, 1, "The archived thread tried to send.")
-		await app.setArchived(archive.id, false)
+		XCTAssertFalse(app.current === thread)
+		await app.undoArchive()
 		XCTAssertNil(app.archive(for: thread.id))
 		XCTAssertTrue(app.current === thread)
 		XCTAssertEqual(thread.draft, "Check the examples")
@@ -1480,7 +1481,7 @@ final class AppTests: XCTestCase {
 		XCTAssertTrue(app.sessions.contains { $0.id == "s-flaky" })
 		Platform.confirm = { _ in true }
 		await app.delete("s-flaky")
-		XCTAssertNil(app.shown)
+		XCTAssertEqual(app.shown, "s-nightly")
 		XCTAssertFalse(app.sessions.contains { ["s-flaky", "t-audit", "t-docs"].contains($0.id) })
 		XCTAssertTrue(app.sessions.contains { $0.id == "s-nightly" })
 	}

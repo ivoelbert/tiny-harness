@@ -4,7 +4,7 @@
 // transcript.js (drawing one session). This one ties them together.
 import { dictation } from "./dictation.js";
 import { api, onSignedOut, startup, loadSessions } from "./api.js";
-import { state, listed, hostOf, canShareWith, workOf, familyWork, sessionListing, familyRoot, archivedBy, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey, startingModel, avatarPath } from "./state.js";
+import { state, listed, hostOf, canShareWith, workOf, familyWork, sessionListing, familyRoot, archivedBy, nextTo, hasDraft, readyToSend, providers, planFor, connected, sessionModel, modelsFor, effortsFor, chosenEffort, usageKey, startingModel, avatarPath } from "./state.js";
 import "./invitations.js";
 import { agree, greet, invitationIn, joinHooks, openInvitation, renderInvitations } from "./join.js";
 import { connectedReady, missingGithub, nudgeReady, renderReady } from "./ready.js";
@@ -1510,7 +1510,8 @@ function openMenu(event, menu, entry) {
 	});
 }
 
-async function updateRetention(row, change) {
+// Archiving the open session goes on to the next one, and its toast can bring it back (`reopen`).
+async function updateRetention(row, change, reopen = null) {
 	if (!row || row.filing) return;
 	row.filing = true;
 	const affectsOpen = () => row.id === state.current.id || familyRoot(listed(state.current.id)) === row;
@@ -1518,9 +1519,23 @@ async function updateRetention(row, change) {
 	try {
 		const { deleteAt } = await api("PATCH", `/sessions/${row.id}`, change);
 		refreshes++;
+		const from = state.current.id;
+		const next = change.archived && state.view === "session" && affectsOpen() ? nextTo(row) : null;
 		delete row.ephemeralUntil;
 		row.run = false;
 		if (!change.keep) row.deleteAt = deleteAt ?? undefined;
+		if (next) {
+			openSession(next.id, { projectId: next.projectId });
+			const landed = state.current;
+			toast("Archived for 7 days", "check", {
+				label: "Undo",
+				// A project's page has its name and the composer at the top.
+				high: !!next.id || !next.projectId,
+				run: () => void updateRetention(listed(row.id), { archived: false }, () => openSession(from, { history: state.view === "session" && state.current === landed ? "replace" : "push" })),
+			});
+			return;
+		}
+		reopen?.();
 		if (change.keep) toast("Session kept");
 		else if (!affectsOpen() || state.view !== "session") {
 			toast(change.archived ? "Archived for 7 days" : row.parentId ? "Thread restored" : "Session restored");
