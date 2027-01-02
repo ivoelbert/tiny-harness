@@ -30,6 +30,14 @@ export class MacError extends Error {}
 export class MacEnded extends MacError {}
 // Asking again won't help: Namespace has no such Mac, or has none to give.
 export class MacRefused extends MacError {}
+// The Mac answered, but the file asked for isn't there or is too large.
+export class MacFileError extends MacError {
+	readonly status: 404 | 413;
+	constructor(status: 404 | 413) {
+		super("Choose a readable Mac file up to 4 MiB.");
+		this.status = status;
+	}
+}
 
 // What a command printed, once it has ended.
 export type MacRun = { exitCode: number; stdout: string; stderr: string };
@@ -77,6 +85,11 @@ fi
 (cd "$dir" && find . -type f -print0) > ~/.tiny-synced.new
 mv ~/.tiny-synced.new ~/.tiny-synced
 rsync -a --force $stale --checksum "$dir/" ./`;
+// Exits with 44 when there is no such readable file, and 43 when it is over 4 MiB.
+const FILE = `cd ~/workspace || exit 1
+[[ -f "$1" && -r "$1" ]] || exit 44
+[[ "$(stat -f %z -- "$1")" -le 4194304 ]] || exit 43
+cat -- "$1"`;
 const END = `sudo -n kill -KILL -- "-$(<"$1/pid")"`;
 
 function bytes(value = "") {
@@ -219,8 +232,10 @@ export class Namespace {
 	}
 
 	async file(mac: Mac, path: string) {
-		const result = await this.exec(mac, 'cd ~/workspace && test -f "$1" && test "$(stat -f %z -- "$1")" -le 4194304 && cat -- "$1"', path);
-		if (result.exitCode) throw new MacError("Choose a readable Mac file up to 4 MiB.");
+		const result = await this.exec(mac, FILE, path);
+		if (result.exitCode === 44) throw new MacFileError(404);
+		if (result.exitCode === 43) throw new MacFileError(413);
+		if (result.exitCode) throw new MacError("Couldn’t read the file on the Mac.");
 		return bytes(result.stdout);
 	}
 }
