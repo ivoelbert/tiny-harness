@@ -426,7 +426,7 @@ One Google app connects Gmail, Google Drive (with Docs, Sheets and Slides) and G
 
 1. Open [Personal mode](https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true) and create a new project. The page turns on the APIs it needs.
 2. Keep **Web application** and **Use this client for an AI-powered agent**. Under **Authorized redirect URIs**, add your harness's address followed by `/oauth/callback`.
-3. Run `npm run oauth-app google` and enter the client ID and the secret. They are stored as `OAUTH_GOOGLE_CLIENT_ID` and `OAUTH_GOOGLE_CLIENT_SECRET`.
+3. Run `npm run oauth-app google` and enter the client ID and the secret. They are stored as `OAUTH_GOOGLE_CLIENT_ID` and `OAUTH_GOOGLE_CLIENT_SECRET`. Or add those two in the [Cloudflare dashboard](https://dash.cloudflare.com), under **Workers & Pages**, `tiny-harness`, **Settings**, **Variables and Secrets**, each of type **Secret**, and deploy.
 
 Only the account that made a Personal app can connect, and the app can't be changed to another kind later. Anyone else sees an error from Google.
 
