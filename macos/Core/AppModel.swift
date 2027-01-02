@@ -741,6 +741,7 @@ final class AppModel {
 	// a plan in the browser, so the app reads it again when it comes back to the front.
 	func refresh() async {
 		guard phase == .signedIn else { return }
+		let before = Set(self.sessions.map(\.id))
 		async let me = try? api.get("/me", as: Me.self)
 		async let projects = try? api.get("/projects", as: [Project].self)
 		async let servers = try? api.get("/mcp", as: [Server].self)
@@ -761,7 +762,9 @@ final class AppModel {
 			if !gone.isEmpty { forget(Set(self.sessions.filter { gone.contains($0.id) || gone.contains($0.parentId ?? $0.id) }.map(\.id))) }
 			// The open session keeps the running state its own stream reported to the list.
 			let shown = self.sessions.first { $0.id == current.id }
-			let merged = newSessions.map { row in
+			// One made here since the list was asked for may not be in it yet.
+			let made = self.sessions.filter { !before.contains($0.id) && !listed.contains($0.id) }
+			let merged = made + newSessions.map { row in
 				var row = row
 				if let shown, row.id == shown.id { row.running = shown.running }
 				return row
@@ -774,6 +777,9 @@ final class AppModel {
 	// `running` is false when the first message is for people and the agent has nothing to do yet.
 	func created(_ session: SessionModel, _ row: SessionRow, running: Bool = true) {
 		var row = row
+		// A refresh can list the session before the Worker's answer to its creation arrives, as when the quick prompt
+		// brings the app forward.
+		if let index = sessions.firstIndex(where: { $0.id == row.id }) { row = sessions.remove(at: index) }
 		row.running = running
 		sessions.insert(row, at: 0)
 		opened[row.id] = session
