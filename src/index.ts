@@ -20,6 +20,7 @@ import { happening, parseSchedule, timed, validTimezone } from "./schedules";
 import { secretChange } from "./secrets";
 import { acceptInvitation, accessTo, invitationsFor, managedHost, openInvitation, sharedCalendar, sharedRuns, sharedSchedules, sharedSessions, sharedWorkflows, waitingInvites, type Access, type Person } from "./sharing";
 import { projectBase, projectTools, type Message, type Session } from "./session";
+import { checkPush, pushKey } from "./push";
 import { releaseNews } from "./releases";
 import { slackApi, slackNative, slackWebhook } from "./slack";
 import {
@@ -298,6 +299,13 @@ async function handleOps(request: Request, env: Env, url: URL, collection?: stri
 			return accessUnavailable();
 		}
 	}
+	if (url.pathname === "/ops/push" && method === "GET") {
+		try {
+			return json(await checkPush(await env.ACCOUNTS.getByName("main").pushToken()));
+		} catch (error) {
+			return json({ status: "unreadable", error: String(error) });
+		}
+	}
 	if (url.pathname === "/ops/codex" && method === "POST") {
 		try {
 			return json(await env.SESSION.get(env.SESSION.newUniqueId()).checkCodex());
@@ -572,9 +580,17 @@ export default {
 			try { admin = await env.ACCOUNTS.getByName("main").isAdmin(user); }
 			catch { return accessUnavailable(); }
 			return json({
-				id: user, profile: profile ?? null, providers: plans, ...states, mac: macToken(env) ? true : undefined,
+				id: user, profile: profile ?? null, providers: plans, ...states, mac: macToken(env) ? true : undefined, push: pushKey(env) ? true : undefined,
 				admin, billing: admin && !!billingConfig(env), invitations,
 			});
+		}
+
+		// Where Apple reaches the iPhone that asks. It is kept with its sign-in and goes when that does.
+		if (collection === "devices" && !id && method === "PUT") {
+			const { token } = await request.json<{ token?: unknown }>().catch(() => null) ?? {};
+			if (typeof token !== "string" || !/^[0-9a-f]{64,200}$/.test(token)) return json({ error: "Send the iPhone’s device token." }, 400);
+			await registry.addDevice(sessionOf(request)!.secret, token);
+			return json({ added: true });
 		}
 
 		if (collection === "invitation" && id && !action) {
@@ -991,7 +1007,7 @@ export default {
 			}
 			const { shared } = data as { shared?: unknown };
 			if (typeof shared === "boolean") {
-				const result = await registry.share(id, shared);
+				const result = await registry.share(user, id, shared);
 				return json(result, "error" in result ? 409 : 200);
 			}
 			const { archived } = data as { archived?: unknown };

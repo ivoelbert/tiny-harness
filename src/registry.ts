@@ -6,6 +6,7 @@ import type { ArtifactInfo, ArtifactVersion } from "./artifacts";
 import { CATALOG, catalogEntry, ready, type CatalogEntry, type OAuthApp, type OAuthApps } from "./catalog";
 import type { McpServerInfo, McpServerInput, McpServerOpen } from "./mcp";
 import { NeedsSignIn, StoredProvider, challengeOf, describeFailure, guardedFetch, pendingMatches, serverOfState, type OAuthRecord } from "./oauth";
+import { notice, push, pushKey } from "./push";
 import { builderKey, builderName, connectionRegistry, declarable, manages, startingPoint, type Project, type ProjectSettings, type NewSession, type Setup, type Suggestion } from "./projects";
 import { PROVIDERS, LEGACY_MODEL, enabled, planFor, plansFor, type Preferences, type Provider } from "./providers";
 import { privateHome } from "./runner";
@@ -69,6 +70,9 @@ type ScheduleRow = { id: string; settings: string | null; proposal: string | nul
 type Proposal = { id: string; at: number; session: string; settings: ScheduleSettings; remove?: true };
 type SecretRequest = { request: string; projectId: string; projectName: string; version: string | null; remove: boolean; ephemeral?: boolean; at: number };
 type SecretAccess = { error: string; secrets?: undefined; card?: undefined } | { error?: undefined; secrets?: SecretInfo[]; card?: Omit<SecretRequest, "at"> & { name: string; reason: string } };
+// A notification for this account's iPhones. `user` is this account, `named` says that someone wrote to them, and `left`
+// are the iPhones that still wait for it after a failure.
+type Alert = { user?: string; named: boolean; at: number; tries: number; left?: string[] };
 type RunRow = { id: number; schedule_id: string; at: number; state: RunState; session_id: string | null; reason: string | null; started_at: number | null; ended_at: number | null; live: string | null; title: string | null; out: string | null; waits: string | null; trace: string | null };
 
 // An artifact joined to the session that published its latest version. `family` is that session or, for a thread, its parent.
@@ -102,6 +106,10 @@ const LATE_MS = HOUR_MS;
 const KEEP_RUN_SESSIONS = 20;
 const KEEP_RECORDS_MS = 365 * DAY_MS;
 const CALENDAR_MS = 62 * DAY_MS;
+// A notification waits this long, in which a session someone is watching is marked as read.
+const ALERT_MS = 4000;
+// Then it is tried again this much later each time Apple doesn't take it.
+const ALERT_AGAIN_MS = [15_000, 60_000, 300_000];
 
 // An app from before workflows shows the steps where a schedule's prompt goes.
 const shown = (settings: ScheduleSettings): Shown => ({ ...settings, when: describe(settings.repeat), ...(settings.steps && { steps: named(settings.steps), prompt: outline(settings.steps), starts: starts(settings.repeat) }) });
@@ -236,6 +244,8 @@ export class Registry extends DurableObject<Env> {
 				created_at INTEGER NOT NULL
 			)`,
 		);
+		// The iPhones that get notifications, by the address Apple gave each. One goes with its sign-in, however that ends.
+		this.sql.exec("CREATE TABLE IF NOT EXISTS devices (login TEXT PRIMARY KEY REFERENCES logins(hash) ON DELETE CASCADE, token TEXT NOT NULL UNIQUE)");
 		// Projects once chose whether to use GitHub. Now they all do.
 		for (const [key] of ctx.storage.kv.list({ prefix: "github:" })) ctx.storage.kv.delete(key);
 		if (outdated) ctx.waitUntil(this.arm());
@@ -397,6 +407,66 @@ export class Registry extends DurableObject<Env> {
 	async signOut(secret: string): Promise<void> {
 		const hash = await sha256(secret);
 		if (!this.ctx.storage.kv.get("erased")) this.sql.exec("DELETE FROM logins WHERE hash = ?", hash);
+	}
+
+	// ---- Notifications on the iPhone ----
+
+	async addDevice(secret: string, token: string): Promise<void> {
+		const hash = await sha256(secret);
+		// It may have signed out meanwhile.
+		this.sql.exec("INSERT OR REPLACE INTO devices (login, token) SELECT hash, ? FROM logins WHERE hash = ?", token, hash);
+	}
+
+	private devices(): string[] {
+		return this.sql.exec<{ token: string }>("SELECT token FROM devices JOIN logins ON hash = login WHERE created_at > ?", Date.now() - SESSION_MS).toArray().map(row => row.token);
+	}
+
+	// A session of this account, or one shared with it, has something new for the person. `user` is this account.
+	async alert(session: string, named: boolean, user?: string): Promise<void> {
+		if (this.ctx.storage.kv.get("erased") || !pushKey(this.env) || !this.devices().length) return;
+		const key = "alert:" + session, waiting = this.ctx.storage.kv.get<Alert>(key);
+		this.ctx.storage.kv.put<Alert>(key, { user: user ?? waiting?.user, named: named || !!waiting?.named, at: Date.now() + ALERT_MS, tries: 0 });
+		await this.arm();
+	}
+
+	private alerts() {
+		return [...this.ctx.storage.kv.list<Alert>({ prefix: "alert:" })];
+	}
+
+	private async sendAlerts(now: number): Promise<void> {
+		const due = this.alerts().filter(([, alert]) => alert.at <= now);
+		if (!due.length) return;
+		await Promise.all(due.map(async ([key, alert]) => {
+			const session = key.slice("alert:".length);
+			let left: string[] | undefined;
+			try {
+				left = await this.invited() ? await this.sendAlert(session, alert) : [];
+			} catch (error) {
+				console.error(JSON.stringify({ push: "failed", session, error: String(error) }));
+			}
+			// Something newer about the session may have come meanwhile, and goes out by itself.
+			if (this.ctx.storage.kv.get<Alert>(key)?.at !== alert.at) return;
+			const again = ALERT_AGAIN_MS[alert.tries];
+			if (left?.length === 0 || again === undefined) this.ctx.storage.kv.delete(key);
+			else this.ctx.storage.kv.put<Alert>(key, { ...alert, at: Date.now() + again, tries: alert.tries + 1, left: left ?? alert.left });
+		}));
+	}
+
+	// What is unread notifies, and nothing else, as on the Mac. Answers the iPhones to try again.
+	private async sendAlert(id: string, { user, named, left }: Alert): Promise<string[]> {
+		const own = this.list().find(session => session.id === id);
+		const [session] = own ? [own] : user ? this.marked(await sharedSessions(this.env, user, { id })) : [];
+		const mention = session?.mention;
+		// Once the work goes on, its end is the news.
+		if (!session?.unread || (named ? !mention : mention || session.running)) return [];
+		// Tiny names people in its answer.
+		const news = await this.env.SESSION.getByName(id).news(mention && mention.by !== "Tiny" ? user : undefined);
+		const token = await this.env.ACCOUNTS.getByName("main").pushToken();
+		const devices = this.devices().filter(device => !left || left.includes(device));
+		if (!token || !devices.length) return [];
+		const results = await Promise.all(devices.map(device => push(token, device, notice(id, session.title, news, mention?.by))));
+		devices.forEach((device, i) => { if (results[i] === "gone") this.sql.exec("DELETE FROM devices WHERE token = ?", device); });
+		return devices.filter((_, i) => results[i] === "retry");
 	}
 
 	profile(): Profile | undefined {
@@ -816,13 +886,18 @@ export class Registry extends DurableObject<Env> {
 			person ?? null, JSON.stringify(projects), id ?? null, before?.at ?? Number.MAX_SAFE_INTEGER, before?.id ?? "", limit, JSON.stringify(invites)).toArray().map(info);
 	}
 
-	async share(id: string, shared: boolean): Promise<{ shared: boolean } | { error: string }> {
+	async share(user: string, id: string, shared: boolean): Promise<{ shared: boolean } | { error: string }> {
 		const row = this.sessionRow(id);
 		if (!row || row.delete_at) return { error: "Restore the session before sharing it." };
 		if (row.parent_id) return { error: "A thread is shared with its session." };
 		if (shared && !(row.project_id && this.activeProject(row.project_id))) return { error: "Move the session to a project to share it." };
 		this.sql.exec("UPDATE sessions SET shared = ? WHERE id = ?", Number(shared), id);
-		if (!shared) await this.dropGuests(id);
+		// This lets in everyone a message named before.
+		if (shared) for (const session of [id, ...this.threads(id).map(t => t.id)]) {
+			const named = this.sql.exec<{ person: string }>("SELECT person FROM mentions WHERE session = ?", session).toArray().map(row => row.person);
+			this.ctx.waitUntil(this.alertNamed(user, session, named));
+		}
+		else await this.dropGuests(id);
 		return { shared };
 	}
 
@@ -847,6 +922,18 @@ export class Registry extends DurableObject<Env> {
 	mention(user: string, id: string, people: Person[], by: string): void {
 		if (!this.sessionRow(id)) return;
 		for (const person of people) this.sql.exec("INSERT INTO mentions VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET sender = excluded.sender, at = excluded.at", id, person.id === user ? "" : person.id, by, Date.now());
+		this.ctx.waitUntil(this.alertNamed(user, id, people.map(person => person.id)));
+	}
+
+	// Tells the iPhones of those a message names, once they can open the session.
+	private async alertNamed(user: string, id: string, named: string[]) {
+		if (named.includes(user)) await this.alert(id, true, user);
+		const project = this.sharedScope(id), others = named.filter(person => person && person !== user);
+		if (!project || !others.length) return;
+		// Someone who has yet to answer an invitation has no account to tell.
+		const host = this.projects().find(p => p.id === project)?.owner?.id ?? user;
+		const people = await (host === user ? this : this.env.REGISTRY.getByName(host)).people(project, host, user);
+		await Promise.all(people.filter(({ id }) => others.includes(id)).map(person => this.env.REGISTRY.getByName(person.id).alert(id, true, person.id)));
 	}
 
 	private async dropGuests(id: string) {
@@ -1237,7 +1324,11 @@ export class Registry extends DurableObject<Env> {
 	// Whoever asked for the work has something to read. Nobody did when a session's agent set a thread to work: the
 	// thread reports to that session. If it is no longer waiting, the last thread to end is news in the session itself.
 	private answered(id: string, parent: string | null | undefined, { asked = [], at = Date.now() }: Outcome) {
-		const answer = (session: string, person: string) => this.sql.exec("INSERT INTO answers VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET at = MAX(at, excluded.at)", session, person, at);
+		const answer = (session: string, person: string) => {
+			// A report that comes again changes nothing.
+			if (!this.sql.exec("INSERT INTO answers VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET at = excluded.at WHERE excluded.at > at RETURNING 1", session, person, at).toArray().length) return;
+			this.ctx.waitUntil(person ? this.env.REGISTRY.getByName(person).alert(session, false, person) : this.alert(session, false));
+		};
 		if (!this.sessionRow(id)) return;
 		for (const person of asked) answer(id, person);
 		if (!asked.length && parent && this.sql.exec(`SELECT 1 FROM sessions WHERE id = ? AND running = 0 AND slack_thread IS NULL
@@ -1836,6 +1927,8 @@ export class Registry extends DurableObject<Env> {
 	// Starts the runs that are due and stops the ones that ran too long. An alarm that throws is run again,
 	// which would start the same runs twice, so this one never throws.
 	async alarm(): Promise<void> {
+		// First, because starting a run can take a while.
+		await this.sendAlerts(Date.now()).catch((error: unknown) => console.error(JSON.stringify({ push: "alarm failed", error: String(error) })));
 		try {
 			await this.fire(Date.now());
 		} catch (error) {
@@ -1965,7 +2058,7 @@ export class Registry extends DurableObject<Env> {
 		const renewals = [...this.ctx.storage.kv.list<Hook | Subscription>({ prefix: "hook:" })].flatMap(([, hook]) => ("server" in hook ? [hook.renewAt] : []));
 		// One that is still overdue failed in a way nobody foresaw.
 		const renew = renewals.length ? Math.max(Math.min(...renewals), Date.now() + (soon ? 0 : 15_000)) : null;
-		const times = [due, told, wake, started, renew].filter((time) => time !== null);
+		const times = [due, told, wake, started, renew, ...this.alerts().map(([, alert]) => alert.at)].filter((time) => time !== null);
 		if (expiry !== null) times.push(expiry <= Date.now() ? Date.now() + 60_000 : expiry);
 		if (times.length === 0) await this.ctx.storage.deleteAlarm();
 		else await this.ctx.storage.setAlarm(Math.max(Math.min(...times), Date.now() + 1000));
