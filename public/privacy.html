@@ -24,7 +24,7 @@
 </header>
 <main class="doc-body">
 	<h1>Privacy</h1>
-	<p class="doc-date">Updated December 23, 2026</p>
+	<p class="doc-date">Updated January 2, 2027</p>
 	<p><span class="nowrap">tiny-harness</span> runs coding agents in the cloud on your own plans. The model you choose determines which provider runs a session and its threads. Connecting another plan doesn’t switch an existing session.</p>
 	<p>This page lists what <span class="nowrap">tiny-harness</span> keeps, who else sees it, and how to remove it. Ivo Elbert runs <span class="nowrap">tiny-harness</span>; write to <a href="mailto:ivo.elbert1@gmail.com">ivo.elbert1@gmail.com</a> with any question.</p>
 
@@ -56,6 +56,7 @@
 		<li><strong>Ivo Elbert</strong>, who runs <span class="nowrap">tiny-harness</span>, can read your conversations and logs and run commands in your workspace to diagnose problems. This gives him access to private source code and any secrets in files or running processes. The service keeps provider logins and MCP credentials outside the workspace.</li>
 		<li><strong>Dictation</strong> sends audio to Cloudflare’s Whisper model to transcribe it. The apps discard the recording after transcription or cancellation. The server keeps a shared daily count of seconds and saves no audio. Only the draft you send becomes part of your session.</li>
 		<li><strong>Share screen</strong> in the Mac app’s quick prompt takes one picture of your display each time you turn it on. It is off whenever the prompt opens. The picture leaves your Mac only if you send the prompt, and then it is part of your session like any image you attach.</li>
+		<li><strong>Apple</strong> delivers notifications to your iPhone if you allow them there. Each one holds the session’s name and how the answer, question or message begins. <span class="nowrap">tiny-harness</span> keeps the address Apple gives your iPhone until you sign out there. You can turn notifications off in the iPhone’s Settings.</li>
 		<li><strong>Cloudflare</strong> hosts <span class="nowrap">tiny-harness</span>. Its machines run your sessions and store everything above, and it keeps request logs for a few days.</li>
 		<li><strong>Namespace</strong> hosts disposable cloud Macs. If you enable Mac access for a project, each session and thread can start its own Mac. Namespace receives the files copied to that Mac, the commands run there and your desktop activity. Stopping the Mac deletes its disk.</li>
 	</ul>

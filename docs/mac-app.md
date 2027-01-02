@@ -154,7 +154,7 @@ Where the iPhone differs from the Mac, by decision:
 - **The bar over a conversation or a project is paper**, and words are cut at its edge, as under the Mac's toolbar. The iPhone's own bar is glass, and the words behind the session's name showed through it.
 - **There is no Back and Forward.** The stack of screens is the history.
 - **A row of calls or threads names only the service or “Threads”.** What was called is one tap away, in the open step.
-- **It does not notify when a turn ends or someone names the person.** iOS suspends the app in the background, so that needs push notifications from the Worker, which it does not send.
+- **Its notifications come from the Worker, through Apple**, because iOS suspends the app in the background. They say what the Mac's say, about the same sessions (`src/push.ts`). iOS asks to allow them with the person's first message, and only if the deployment can send them. A tap opens the session. None shows while the app is in front, where the list says it, and one goes away once its session was read on any device.
 - **A live app is a sheet** that only Close puts away, because swipes belong to the app in it.
 - **It does not update itself.** TestFlight does.
 - **It is for the iPhone, held upright.** An iPad would want the Mac's split view.

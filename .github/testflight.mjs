@@ -7,6 +7,18 @@ const app = "6848173452";
 const team = "c3ef986e-2927-452a-aee5-f3a67de8bbb3";
 const { BUILD_NUMBER: number, RUNNER_TEMP: dir } = process.env;
 
+// Apple signs the app for notifications only once its identifier has them.
+async function allowPush() {
+	const identifier = "dev.tinyharness.ios";
+	const { data } = await apple(`bundleIds?filter[identifier]=${identifier}&limit=200`);
+	const bundleId = data.find(({ attributes }) => attributes.identifier === identifier);
+	if (!bundleId) throw new Error(`The Apple account has no identifier ${identifier}`);
+	const { data: capabilities } = await apple(`bundleIds/${bundleId.id}/bundleIdCapabilities`);
+	if (capabilities.some(({ attributes }) => attributes.capabilityType === "PUSH_NOTIFICATIONS")) return;
+	await apple("bundleIdCapabilities", "POST", { type: "bundleIdCapabilities", attributes: { capabilityType: "PUSH_NOTIFICATIONS" }, relationships: { bundleId: { data: { type: "bundleIds", id: bundleId.id } } } });
+	console.log("Turned on push notifications for the app.");
+}
+
 function upload() {
 	const path = `${dir}/AuthKey_${kid}.p8`;
 	writeFileSync(path, privateKey, { mode: 0o600, flag: "wx" });
@@ -44,7 +56,10 @@ if (!number) throw new Error("Missing TestFlight build number");
 const query = `builds?filter[app]=${app}&filter[version]=${number}&include=betaGroups,buildBetaDetail,betaBuildLocalizations`;
 if (process.argv[2] === "upload") {
 	if ((await apple(query)).data.length) console.log(`Apple already has build ${number}.`);
-	else upload();
+	else {
+		await allowPush();
+		upload();
+	}
 	process.exit(0);
 }
 

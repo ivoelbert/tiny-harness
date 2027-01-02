@@ -416,6 +416,16 @@ Slack has two separate apps, and you can set up either or both. The one below le
 
 Slack's MCP server also signs in only apps registered with it, and only apps that stay inside one Slack workspace. Run `npm run oauth-app slack`: it asks for your harness's address and prints a link that creates the app with everything filled in, which are the callback URL, MCP access, and the user scopes Slack's tools need. Pick the workspace, create the app, and enter its client ID and secret from Basic Information. They are stored as `OAUTH_SLACK_CLIENT_ID` and `OAUTH_SLACK_CLIENT_SECRET`, apart from the Slack Channels bot's own. People of that workspace can then connect Slack. Until the deployment has the app, Slack is not offered.
 
+### Notifications on the iPhone, once per deployment
+
+The Worker sends these through Apple, which takes them only with a key of the team that signs the app. Until the deployment has one, the app doesn't ask to allow notifications.
+
+1. At <https://developer.apple.com/account/resources/authkeys/add>, name a key, turn on **Apple Push Notifications service (APNs)** and choose **Configure**: environment **Production** (or **Sandbox & Production**), and **Team Scoped** or the app `dev.tinyharness.ios`. Register it and download the `.p8` file, which Apple offers only once.
+2. In the [Cloudflare dashboard](https://dash.cloudflare.com), under **Workers & Pages**, open `tiny-harness`, then **Settings**, **Variables and Secrets**. Add two of type **Secret** and deploy: `APNS_KEY_ID`, the key's 10-character ID, and `APNS_KEY`, the whole text of the file.
+3. `GET /ops/push` answers `ready` when Apple takes the key.
+
+Each account's registry (`src/registry.ts`) keeps the iPhones signed in to it. Signing out, or losing access, removes them. A notification waits four seconds and is dropped if the session was read by then. If Apple can't be reached it is tried three more times within about six minutes. Apple receives the session's name and the first 400 characters or so of the news.
+
 ### Deleting old snapshots, once per deployment
 
 A session's disk is saved after every turn, and each save stays at Cloudflare for 30 days. To have the harness delete the saves no session needs any more:
@@ -520,6 +530,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `GET /api/sessions/<id>`, `DELETE /api/sessions/<id>` | A session's state; delete it with its container |
 | `PATCH /api/sessions/<id>` | Rename a session with `title`, move it with `projectId`, or change `model` and `effort` together. Send `{"shared":true}` to share it with its project. Send `{"archived":true}` to archive a session or thread or `{"archived":false}` to restore it. The response gives `deleteAt` in epoch milliseconds or `null` on restore. The session list includes `deleteAt` only on rows archived directly. |
 | `GET /api/sessions/<id>/files/<file-id>` | Read a saved attachment, optionally with a byte range. Use `?preview` for a poster or thumbnail and `?download` for a named download. |
+| `PUT /api/devices` | Send this sign-in’s notifications to an iPhone: `{"token"}`, the device token Apple gave the app. It ends with the sign-in |
 | `PUT /api/sessions/<id>/mark` | What the person asking did with a session, theirs or shared with them: `{"unread": true}` or `false`, or `{"muted": true}` or `false`. On a scheduled run, muting covers its schedule. Lists show both as `unread` and `muted`. |
 | `POST /api/sessions/<id>/messages` | Start a turn: `{"text", "model", "effort"}`. Choose a `models[].value` and one of the `efforts` listed for the session’s provider in `/api/me`. Optional `images` holds up to four `{data, preview}` pairs of base64 JPEGs (up to 750,000 and 18,000 bytes before encoding). With images, `text` can be `""`. An optional `timezone`, such as `Europe/Berlin`, is the one a schedule proposed in this session is set in. `mentions` lists the IDs of people in the project the message names. An admin can also name someone by the ID of an invitation in `invites`, and the session is unread for them once they join. A member’s `invite` is the ID they joined with |
 | `POST /api/sessions/<id>/messages` to people only | Send `{"text", "mentions", "chat": true}` with a fresh UUID in `followupId`. No turn starts, and the transcript gets `harness.chat`. Send the same text and `followupId` again without `chat` to hand it to the agent. When a turn’s answer names people, its `harness.turn_end` lists them in `to`. Naming someone in a session that isn’t shared answers 409 with the code `private` |
@@ -571,6 +582,7 @@ Whoever runs the harness can read any session and manage access under `/ops`, wi
 | `POST /ops/access/owner` | Set or recover the deployment’s owner: `{"email"}` |
 | `POST /ops/access` | Check every account’s access now and retry outstanding shutdowns |
 | `POST /ops/accounts/preview`, `POST /ops/accounts/delete` | Preview and permanently delete an account. Use the [deletion procedure](docs/account-deletion.md) rather than calling these directly |
+| `GET /ops/push` | Whether Apple takes the key for [notifications](#notifications-on-the-iphone-once-per-deployment) |
 | `GET /ops/snapshot-cleanup` | The [latest snapshot cleanup](docs/snapshot-cleanup.md) and its status |
 | `POST /ops/codex` | Check the deployed Codex runner with scripted replies (see [Develop](#develop)) |
 
@@ -598,7 +610,7 @@ Debug builds run on a demo that stands in for the Worker, with no sign-in and no
 
 ## iPhone app
 
-`macos/Phone` holds the iPhone app, for iOS 26 or later. It is the Mac app's places and sheets in the iPhone's own navigation: the list of sessions is the first screen, and a session, the calendar, and the projects are screens pushed over it (`docs/mac-app.md`, "The iPhone"). It signs in the way the Mac app does and talks to the same `/api` routes. It does not notify when a turn ends, because iOS suspends it in the background and the Worker sends no push notifications.
+`macos/Phone` holds the iPhone app, for iOS 26 or later. It is the Mac app's places and sheets in the iPhone's own navigation: the list of sessions is the first screen, and a session, the calendar, and the projects are screens pushed over it (`docs/mac-app.md`, "The iPhone"). It signs in the way the Mac app does and talks to the same `/api` routes. It notifies you when a session turns unread, as the Mac app does, once the deployment has [a key for Apple’s push service](#notifications-on-the-iphone-once-per-deployment).
 
 To run it, build the `Phone` scheme of `macos/TinyHarness.xcodeproj`; `macos/AGENTS.md` shows how to start it on the demo in a simulator.
 

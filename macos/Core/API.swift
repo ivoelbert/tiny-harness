@@ -67,10 +67,12 @@ struct Me: Decodable {
 	let admin: Bool?
 	let billing: Bool?
 	let mac: Bool?
+	// Whether the Worker can send notifications to an iPhone.
+	let push: Bool?
 	// The projects this person was asked to join and has not answered yet.
 	var invitations: [ProjectInvitation]
 
-	private enum CodingKeys: CodingKey { case id, profile, providers, billing, mac, admin, invitations }
+	private enum CodingKeys: CodingKey { case id, profile, providers, billing, mac, push, admin, invitations }
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: CodingKeys.self)
 		id = try c.decodeIfPresent(String.self, forKey: .id)
@@ -78,6 +80,7 @@ struct Me: Decodable {
 		admin = try c.decodeIfPresent(Bool.self, forKey: .admin)
 		billing = try c.decodeIfPresent(Bool.self, forKey: .billing)
 		mac = try c.decodeIfPresent(Bool.self, forKey: .mac)
+		push = try c.decodeIfPresent(Bool.self, forKey: .push)
 		invitations = try c.decodeIfPresent([ProjectInvitation].self, forKey: .invitations) ?? []
 		let catalog = try c.decodeIfPresent([ModelProvider].self, forKey: .providers) ?? []
 		// A null connection offers sign-in. A missing key or an unfamiliar sign-in flow does not.

@@ -102,6 +102,8 @@ final class AppModel {
 	@ObservationIgnored private var blanks: [String: SessionModel] = [:]
 	@ObservationIgnored private var poller: Task<Void, Never>?
 	@ObservationIgnored private var asked = false
+	// The address for notifications that the Worker has.
+	@ObservationIgnored private var device: String?
 	@ObservationIgnored private var saving: Task<Void, Never>?
 	// The places this window showed, for Back and Forward: a session, a new session in a project (a nil `id`), or
 	// another place.
@@ -289,9 +291,17 @@ final class AppModel {
 	@discardableResult
 	func openLink(_ url: URL) -> Bool {
 		guard let link = link(for: url) else { return false }
+		follow(link)
+		return true
+	}
+
+	// Opens the session a tapped notification is about, which can be what starts the app.
+	func openNotice(_ session: String) { follow(.session(session)) }
+
+	private func follow(_ link: Link) {
 		guard phase == .signedIn else {
 			pending = link
-			return true
+			return
 		}
 		linkTask?.cancel()
 		let id: String
@@ -299,7 +309,7 @@ final class AppModel {
 		case .artifact(let artifact, let version):
 			sheet = nil
 			showArtifact(artifact, version: version)
-			return true
+			return
 		case .session(let session): id = session
 		}
 		if sessions.contains(where: { $0.id == id }) {
@@ -309,7 +319,6 @@ final class AppModel {
 			// Slack may have created the session since the last refresh.
 			linkTask = Task { await openRun(id, gone: Self.unavailableSession, fromLink: true) }
 		}
-		return true
 	}
 
 	private static let unavailableSession = "This session is unavailable. Check that you’re signed in to the right account, or ask its owner to share it."
@@ -398,6 +407,8 @@ final class AppModel {
 	}
 
 	func signOut() async {
+		// Also when the Worker can't be told.
+		Platform.receiveNotices(false)
 		await api.signOut()
 		signInError = nil
 		reset()
@@ -412,6 +423,7 @@ final class AppModel {
 		poller?.cancel()
 		listingTask?.cancel()
 		api.token = nil
+		device = nil
 		if persists { SavedSignIn.delete(signInKey) }
 		me = nil
 		avatar = nil
@@ -1190,9 +1202,19 @@ final class AppModel {
 
 	// A turn that ends while the window is in the background says so, the way a person would want from a long task.
 	func askToNotify() {
-		guard !asked, persists, Platform.notifies else { return }
+		guard !asked, persists, Platform.notifies || me?.push == true else { return }
 		asked = true
-		UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+		Task {
+			guard (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true else { return }
+			Platform.receiveNotices(true)
+		}
+	}
+
+	// The iPhone's address for notifications, which the Worker keeps with this sign-in. Apple can change it, so the app
+	// asks for it each time it opens.
+	func addDevice(_ token: String) async {
+		guard phase == .signedIn, persists, device != token else { return }
+		if (try? await api.call("PUT", "/devices", ["token": token])) != nil { device = token }
 	}
 
 	func turnEnded(_ id: String, stopped: Bool) {
@@ -1281,7 +1303,7 @@ final class AppModel {
 
 	// Says the news itself, so the person can tell from the notification whether to come back for it.
 	private func notify(_ row: SessionRow, _ mention: Mention? = nil) {
-		guard !Platform.isActive() else { return }
+		guard Platform.notifies, !Platform.isActive() else { return }
 		Task {
 			// Tiny names people in its answer.
 			let named = mention != nil && mention?.by != "Tiny"

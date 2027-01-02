@@ -1,9 +1,11 @@
 // The one Durable Object that knows which accounts exist and which Google and GitHub sign-ins reach each.
 // Everything else about an account, its sessions included, is in the registry named after the account's ID.
 import { DurableObject } from "cloudflare:workers";
+import { pushKey, signToken, TOKEN_MS } from "./push";
 import type { CleanupReport } from "./snapshots";
 import type { Role } from "./sharing";
 import { addressOf, invitations, type Identity } from "./signin";
+import { seal, unseal } from "./vault";
 
 export type DeletionRequest = { email?: unknown; user?: unknown; confirm?: unknown };
 // An invitation to one project, for whoever proves they own its address. Its ID is what a link carries. `host` owns
@@ -287,6 +289,18 @@ export class Accounts extends DurableObject<Env> {
 		if (used > 180 * 60) return false;
 		this.ctx.storage.kv.put("dictation", { day, used });
 		return true;
+	}
+
+	// What signs the deployment's notifications to Apple. One is made for all accounts, because Apple refuses a provider
+	// that makes them often.
+	async pushToken(): Promise<string | undefined> {
+		const key = pushKey(this.env), kv = this.ctx.storage.kv;
+		if (!key) return;
+		const label = "push:" + key.id, last = kv.get<{ id: string; at: number; sealed: string }>("pushToken");
+		if (last?.id === key.id && Date.now() - last.at < TOKEN_MS) return unseal(this.env.MCP_KEY, label, last.sealed);
+		const at = Date.now(), token = await signToken(key, at);
+		kv.put("pushToken", { id: key.id, at, sealed: await seal(this.env.MCP_KEY, label, token) });
+		return token;
 	}
 
 	// Reach dormant registries too, independently of optional snapshot cleanup.
