@@ -17,8 +17,10 @@ enum Platform {
 	// Whether the app is in front, which decides whether a turn's end is worth a notification.
 	static var isActive: () -> Bool = { true }
 	// Whether the app keeps running in the background, so it can say there that a turn ended. An iPhone suspends it,
-	// so its app asks for no permission to send notifications it could never send.
+	// and its notifications come from the Worker through Apple.
 	static var notifies = true
+	// Asks the system for this device's address for such notifications, or with false gives it up.
+	static var receiveNotices: (Bool) -> Void = { _ in }
 	static var open: (URL) -> Void = { _ in }
 	// Shows a page of the app's settings, or their first page. The Mac has a window for them, and without one they are a
 	// sheet.

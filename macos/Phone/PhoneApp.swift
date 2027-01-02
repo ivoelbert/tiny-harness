@@ -7,9 +7,11 @@
 // (Core/Platform.swift).
 import SwiftUI
 import UIKit
+import UserNotifications
 
 @main
 struct PhoneApp: App {
+	@UIApplicationDelegateAdaptor(PhoneDelegate.self) private var delegate
 	@State private var app: AppModel
 	@State private var shell: Shell
 
@@ -19,6 +21,7 @@ struct PhoneApp: App {
 		_app = State(initialValue: model)
 		_shell = State(initialValue: Shell(defaults: model.defaults))
 		Launch.platform()
+		PhoneDelegate.model = model
 		#if DEBUG
 		if ProcessInfo.processInfo.environment["TH_DEMO_FRAMES"] != nil { FrameProbe.shared.start() }
 		#endif
@@ -31,6 +34,45 @@ struct PhoneApp: App {
 				.environment(app)
 				.environment(shell)
 		}
+	}
+}
+
+// What iOS tells an app and not its views: this iPhone's address for notifications, and a tap on one. While the app is in
+// front, the list says what is new, and iOS shows no notification.
+final class PhoneDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+	static var model: AppModel?
+
+	func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+		UNUserNotificationCenter.current().delegate = self
+		#if DEBUG
+		// The demo asks at once, so a notification can be looked at with `simctl push`.
+		if ProcessInfo.processInfo.environment["TH_DEMO_NOTIFY"] != nil { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in } }
+		#endif
+		return true
+	}
+
+	func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+		let address = token.map { String(format: "%02x", $0) }.joined()
+		Task { await Self.model?.addDevice(address) }
+	}
+
+	func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+		guard let id = response.notification.request.content.userInfo["session"] as? String else { return }
+		Self.model?.openNotice(id)
+	}
+
+	// Once the person has allowed notifications. Until then the app asks with their first message (askToNotify).
+	static func register() async {
+		guard await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .authorized else { return }
+		UIApplication.shared.registerForRemoteNotifications()
+	}
+
+	// A notification goes once its session was read, here or on another device.
+	static func clearRead(_ app: AppModel) async {
+		let center = UNUserNotificationCenter.current()
+		let shown = await center.deliveredNotifications().map { ($0.request.identifier, $0.request.content.userInfo["session"] as? String) }
+		let unread = Set(app.sessions.filter(\.unread).map(\.id))
+		center.removeDeliveredNotifications(withIdentifiers: shown.filter { !unread.contains($0.1 ?? "") }.map(\.0))
 	}
 }
 
@@ -169,9 +211,18 @@ struct RootView: View {
 			shell.arrange(app)
 			Launch.arrange(app)
 		}
-		.onChange(of: app.phase) { if app.phase != .signedIn { shell.reset() } }
+		.onChange(of: app.phase) {
+			if app.phase == .signedIn { Task { await PhoneDelegate.register() } } else { shell.reset() }
+		}
+		.onChange(of: app.sessions.filter(\.unread).map(\.id)) { Task { await PhoneDelegate.clearRead(app) } }
 		// Another device or the page may have changed anything while the app was away.
-		.onChange(of: scene) { if scene == .active { Task { await app.refresh() } } }
+		.onChange(of: scene) {
+			guard scene == .active, app.phase == .signedIn else { return }
+			Task {
+				await app.refresh()
+				await PhoneDelegate.clearRead(app)
+			}
+		}
 	}
 }
 
@@ -230,8 +281,13 @@ private struct Screens: View {
 // What Core asks of the iPhone (Core/Platform.swift).
 extension Launch {
 	static func platform() {
-		// An iPhone suspends the app in the background, so it has no turn's end to announce from there.
+		// An iPhone suspends the app in the background, so the Worker announces a turn's end.
 		Platform.notifies = false
+		Platform.receiveNotices = { on in
+			if on { return UIApplication.shared.registerForRemoteNotifications() }
+			UIApplication.shared.unregisterForRemoteNotifications()
+			UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+		}
 		Platform.isActive = { UIApplication.shared.applicationState == .active }
 		Platform.open = { UIApplication.shared.open($0) }
 		Platform.anchor = {
