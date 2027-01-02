@@ -1,6 +1,6 @@
 // The list of keyboard shortcuts (⌘/, or the Help menu). It floats over the app without taking its place, so a person
-// can try what they read. It only describes them: the menus in TinyHarnessApp.swift and SessionActions.swift, and the
-// composer, hold the shortcuts themselves. The page has its own in public/shortcuts.js.
+// can try what they read. It only describes them: the menus in TinyHarnessApp.swift and SessionActions.swift
+// hold the shortcuts themselves. The page has its own in public/shortcuts.js.
 import SwiftUI
 
 struct ShortcutsWindow: Scene {
@@ -23,18 +23,21 @@ private struct ShortcutsView: View {
 
 	var body: some View {
 		Form {
+			// Only shortcuts. That Return sends and @ names someone is how writing works, and goes without saying.
 			Section("Sessions") {
 				row("New Session", "⌘N")
 				row("Choose Its Project", "⌘P")
+				row("Start or Finish Dictation", "⇧⌘D")
+				row("Stop the Agent", "⌘.")
 				row("Archive", "⌃⌘A")
 				row("Open in Browser", "⇧⌘O")
 			}
-			Section("Writing") {
-				row("Send", "Return")
-				row("New Line", "⇧Return")
-				row("Mention Someone", "@")
-				row("Start or Finish Dictation", "⇧⌘D")
-				row("Stop the Agent", "⌘.")
+			// The person chooses its shortcut in Settings, or turns it off.
+			if quick.shortcut != .off {
+				Section("Quick Prompt") {
+					row("Open over Any App", quick.shortcut.name)
+					row("Share Screen", "⌃S")
+				}
 			}
 			Section("Getting Around") {
 				row("Find Sessions and Projects", "⌘K")
@@ -47,14 +50,6 @@ private struct ShortcutsView: View {
 				row("Settings", "⌘,")
 				row("Keyboard Shortcuts", "⌘/")
 			}
-			// The person chooses its shortcut in Settings, or turns it off.
-			if quick.shortcut != .off {
-				Section("Quick Prompt") {
-					row("Open over Any App", quick.shortcut.name)
-					row("Share Screen", "⌃S")
-				}
-			}
-			Section("Live iPhone App") { row("Pinch", "⌥Drag") }
 		}
 		.formStyle(.grouped)
 		.frame(width: 340)
