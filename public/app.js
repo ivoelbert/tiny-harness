@@ -702,6 +702,7 @@ workflowHooks.ask = async ({ projectId, model, effort }, text) => {
 	const session = await api("POST", "/sessions", { projectId, model, effort });
 	const answer = await api("POST", `/sessions/${session.id}/messages`, { text, model, effort, timezone });
 	if (!answer.accepted) throw new Error(answer.reason);
+	state.sessions = state.sessions.filter((other) => other.id !== session.id);
 	state.sessions.unshift({ ...session, model, running: true });
 	openSession(session.id, { history: "push" });
 	return true;
