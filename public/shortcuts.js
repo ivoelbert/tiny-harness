@@ -7,27 +7,16 @@ export const onApple = /^(mac|ip)/i.test(navigator.platform);
 
 // What is on the key, and what it is called where only a sign is.
 const KEYS = onApple
-	? { mod: ["⌘", "Command"], ctrl: ["⌃", "Control"], alt: ["⌥", "Option"], shift: ["⇧", "Shift"], enter: ["Return"] }
-	: { mod: ["Ctrl"], ctrl: ["Ctrl"], alt: ["Alt"], shift: ["Shift"], enter: ["Enter"] };
+	? { mod: ["⌘", "Command"], ctrl: ["⌃", "Control"] }
+	: { mod: ["Ctrl"], ctrl: ["Ctrl"], alt: ["Alt"] };
 
-const SHORTCUTS = {
-	"Anywhere": [
-		["Find projects and sessions", ["mod", "K"]],
-		["Show keyboard shortcuts", ["mod", "/"]],
-	],
-	"Sessions": [
-		["Choose a new session’s project", ["mod", "P"]],
-		["Archive the open session", onApple ? ["ctrl", "mod", "A"] : ["ctrl", "alt", "A"]],
-	],
-	"Writing": [
-		["Send", ["enter"]],
-		["Start a new line", ["shift", "enter"]],
-		["Mention someone in the project", ["@"]],
-	],
-	"Live iPhone app": [
-		["Pinch", ["alt", "Drag"]],
-	],
-};
+// Only shortcuts. That Return sends and @ names someone is how writing works, and goes without saying.
+const SHORTCUTS = [
+	["Find projects and sessions", ["mod", "K"]],
+	["Choose a new session’s project", ["mod", "P"]],
+	["Archive the open session", onApple ? ["ctrl", "mod", "A"] : ["ctrl", "alt", "A"]],
+	["Show keyboard shortcuts", ["mod", "/"]],
+];
 
 function key(name) {
 	const [sign, title] = KEYS[name] ?? [name];
@@ -36,15 +25,11 @@ function key(name) {
 	return node;
 }
 
-$("shortcuts-list").append(...Object.entries(SHORTCUTS).flatMap(([group, rows]) => {
-	const list = el("dl");
-	for (const [what, keys] of rows) {
-		const row = el("div"), held = el("dd");
-		held.append(...keys.map(key));
-		row.append(el("dt", "", what), held);
-		list.append(row);
-	}
-	return [el("h3", "", group), list];
+$("shortcuts-list").append(...SHORTCUTS.map(([what, keys]) => {
+	const row = el("div"), held = el("dd");
+	held.append(...keys.map(key));
+	row.append(el("dt", "", what), held);
+	return row;
 }));
 
 const dialog = $("shortcuts");
