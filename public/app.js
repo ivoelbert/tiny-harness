@@ -11,6 +11,7 @@ import { connectedReady, missingGithub, nudgeReady, renderReady } from "./ready.
 import { TINY, listNames, mentionAt, mentionsIn, peopleIn, route, suggested } from "./mentions.js";
 import { $, el, icon, toast, confirmAction, anchorPopover, titleText, plural, closeDialogs, onPlainClick } from "./ui.js";
 import { offerPage, onSettingsPage, openSettings, settingsPages } from "./settings.js";
+import { onApple, showShortcuts } from "./shortcuts.js";
 import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { openChannels } from "./channels.js";
@@ -351,12 +352,14 @@ document.addEventListener("visibilitychange", () => {
 });
 
 anchorPopover($("account-menu"), $("account-button"));
+$("account-menu").querySelector("kbd").textContent = onApple ? "⌘/" : "Ctrl+/";
 $("account-menu").addEventListener("click", (event) => {
 	const item = event.target.closest("[data-action]");
 	if (!item) return;
 	$("account-menu").hidePopover();
 	$("app").classList.remove("menu-open");
 	if (item.dataset.action === "settings") openSettings();
+	else if (item.dataset.action === "shortcuts") showShortcuts();
 	else if (item.dataset.action === "signout") void signOut();
 });
 
@@ -1376,7 +1379,6 @@ document.addEventListener("keydown", (event) => {
 
 // Archives the open session: ⌃⌘A on Apple's keyboards, as in Mail and the apps, and Ctrl+Alt+A elsewhere. AltGr counts
 // as Ctrl+Alt on Windows, and types letters.
-const onApple = /^(mac|ip)/i.test(navigator.platform);
 const archiveKeys = onApple ? "⌃⌘A" : "Ctrl+Alt+A";
 document.addEventListener("keydown", (event) => {
 	const held = event.ctrlKey && !event.shiftKey && (onApple ? event.metaKey && !event.altKey : event.altKey && !event.metaKey && !event.getModifierState("AltGraph"));

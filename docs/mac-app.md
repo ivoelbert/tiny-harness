@@ -84,6 +84,7 @@ A person can do everything without the pointer. These hold in every state:
 - ⌃⇧Space opens the quick prompt over any app. ⌃S there shares the screen or stops sharing it.
 - ⌘N starts a new session with the keyboard in the composer, in the project the window shows. ⌘P chooses another, there and in the quick prompt: type some of its name or use the arrows, then Return. The words stay, and the keyboard goes back to them. Return sends, and Shift-Return starts a new line. ⌘. stops a turn. ⌃⌘A archives the open session or thread, as in Mail.
 - ⌘K finds. ⌘[ and ⌘] go back and forward. ⇧⌘P shows projects, ⇧⌘S shows schedules, ⇧⌘W shows workflows, and ⇧⌘A shows artifacts.
+- ⌘/ shows every shortcut in a small window that floats over the app, so they can be tried while it is open (`Window/Shortcuts.swift`). The keyboard stays where it was, and ⌘/ closes it again. It is in the Help menu too. A new shortcut goes in it, and the page's in `public/shortcuts.js`.
 - In the sidebar, the arrows walk the sessions and open each one passed, and Return goes on to write in the one selected.
 - A sheet that has a field opens with the keyboard in it. Return confirms, and Esc closes.
 

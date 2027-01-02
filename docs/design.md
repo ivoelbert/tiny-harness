@@ -220,6 +220,7 @@ The details. Text that turns into a field keeps its exact place. Focus rings are
   - `live.js` shows a live app beside the conversation, and its card. The view in it is `preview.html` for an app on a Mac and `web.html` for a web app, which the apps load too.
   - `mac-app.js` decides whether a Mac can run the app the sidebar suggests.
   - `settings.js` holds Settings and moves between its pages, and `microphones.js` the microphone chosen there.
+  - `shortcuts.js` lists the keyboard shortcuts. Add a new one there, and for the Mac in `macos/TinyHarness/Window/Shortcuts.swift`.
   - `ui.js` has the small shared pieces.
   - `api.js` talks to the Worker.
   - `state.js` holds what the page knows and chooses models and effort levels from the account’s catalog.

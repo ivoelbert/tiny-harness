@@ -774,7 +774,7 @@ a.menu-item { text-decoration: none; }
 .menu-item.danger:is(:hover, :focus-visible) { background: var(--danger-soft); }
 .menu-item.off { color: var(--ink-2); }
 .menu-item kbd { font-family: var(--sans); font-size: 12px; color: var(--ink-3); }
-@media (hover: none) { .menu-item kbd { display: none; } }
+@media (hover: none) { .menu-item kbd, .menu-item[data-action="shortcuts"] { display: none; } }
 .menu-item.still { background: none; }
 .menu-item.still small { font-size: 11.5px; color: var(--ink-3); }
 .menu-item:disabled { color: var(--ink-3); background: none; }
@@ -982,6 +982,18 @@ dialog:not([open])::backdrop { opacity: 0; }
 /* Keep one sheet and one scrim in view when opening a plan from the list or a scheduled run. */
 #plan[open] ~ #schedule, #plan:has(~ #confirm[open]) { opacity: 0; }
 #plan:has(~ #schedule[open])::backdrop, #plan[open] ~ #confirm::backdrop { background: none; }
+
+/* Keyboard shortcuts: what each does, and its keys in one column at the end. */
+#shortcuts .sheet-head { padding-bottom: 8px; }
+#shortcuts h2 { margin: 0; }
+#shortcuts h3 { margin: 18px 0 2px; font-size: 11.5px; font-weight: 600; color: var(--ink-3); }
+#shortcuts h3:first-child { margin-top: 0; }
+#shortcuts dl { margin: 0; }
+#shortcuts dl > div { display: flex; align-items: center; gap: 16px; min-height: 36px; font-size: 13px; }
+#shortcuts dl > div + div { border-top: var(--hair); }
+#shortcuts dt { flex: 1; min-width: 0; }
+#shortcuts dd { display: flex; gap: 4px; margin: 0; }
+#shortcuts kbd { display: grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 6px; background: var(--field); box-shadow: var(--edge); font: 500 12px/1 var(--sans); color: var(--ink-2); }
 
 /* Settings is one dialog with its pages beside them, in the sidebar's tone. It keeps one size, so nothing moves from
    page to page. */
