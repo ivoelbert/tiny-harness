@@ -67,10 +67,28 @@ struct SessionActions: View {
 				// The Mac leaves an empty line for it in a context menu and a toolbar's menu.
 				if Th.phone { Text("Deleted after 7 days") }
 			}
+			// As Archive in Mail. A sheet over the session keeps it from going unseen. The iPhone has ArchiveKey.
+			.keyboardShortcut(!Th.phone && app.shown == row.id && app.sheet == nil ? KeyboardShortcut("a", modifiers: [.control, .command]) : nil)
 			.disabled(app.filing.contains(row.id))
 		}
 		if app.canDelete(row) {
 			Button(thread ? "Delete Thread…" : "Delete Session…", role: .destructive) { Task { await app.delete(row.id) } }
+		}
+	}
+}
+
+// ⌃⌘A on a keyboard connected to the iPhone, which does not reach the shortcuts in a closed menu. It belongs to the
+// session's screen, because over the list the model still has the last session and a menu of commands would archive it.
+struct ArchiveKey: View {
+	let app: AppModel
+	let row: SessionRow?
+
+	var body: some View {
+		if Th.phone, let row, row.owner == nil, app.shown == row.id, app.sheet == nil, app.archive(for: row.id) == nil {
+			Button("Archive") { Task { await app.setArchived(row.id, true) } }
+				.keyboardShortcut("a", modifiers: [.control, .command])
+				.hidden()
+				.accessibilityHidden(true)
 		}
 	}
 }

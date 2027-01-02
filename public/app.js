@@ -1374,6 +1374,20 @@ document.addEventListener("keydown", (event) => {
 
 // ---- Session actions ----
 
+// Archives the open session: ⌃⌘A on Apple's keyboards, as in Mail and the apps, and Ctrl+Alt+A elsewhere. AltGr counts
+// as Ctrl+Alt on Windows, and types letters.
+const onApple = /^(mac|ip)/i.test(navigator.platform);
+const archiveKeys = onApple ? "⌃⌘A" : "Ctrl+Alt+A";
+document.addEventListener("keydown", (event) => {
+	const held = event.ctrlKey && !event.shiftKey && (onApple ? event.metaKey && !event.altKey : event.altKey && !event.metaKey && !event.getModifierState("AltGraph"));
+	if (!held || event.key.toLowerCase() !== "a" || event.repeat || event.defaultPrevented || $("app").hidden || document.querySelector("dialog[open]")) return;
+	const row = state.view === "session" ? listed(state.current.id) : null;
+	if (!row || row.owner || archivedBy(row)) return;
+	event.preventDefault();
+	for (const menu of document.querySelectorAll(".menu:popover-open")) menu.hidePopover();
+	void updateRetention(row, { archived: true });
+});
+
 // The session menu acts on the open session from the header's button, and on any session from a right-click on
 // its entry in the list. Both show the same items.
 // Some browsers keep even Universal Links on the web. Only request the app on an explicit click.
@@ -1429,6 +1443,7 @@ for (const [menu, target, inList] of [[$("session-menu"), () => state.current.id
 		item("parent").querySelector("span").textContent = `Open “${titleText(root?.title)}”`;
 		if (slack) item("slack").href = slack;
 		item("archive").querySelector(".option-text span").textContent = thread ? "Archive thread" : "Archive session";
+		item("archive").querySelector("kbd").textContent = open ? archiveKeys : "";
 		item("delete").querySelector("span").textContent = thread ? "Delete thread" : "Delete session";
 	});
 	menu.addEventListener("click", (event) => {

@@ -109,6 +109,7 @@ struct TinyHarnessApp: App {
 				// A session with no row yet is the new one being written, which has only a starting point.
 				if let row {
 					SessionActions(app: app, row: row)
+						.disabled(inSettings == true)
 				} else {
 					Button("Starting Point…") { app.sheet = .settings }
 						.disabled(!signedIn || app.place != .session || app.current.setup == nil)
