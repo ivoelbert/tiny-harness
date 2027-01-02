@@ -630,16 +630,39 @@ final class AppModel {
 
 	// Starts a session with these words, beside any draft the person has.
 	func begin(_ text: String, in projectId: String?, model: String, effort: String) {
-		let session = SessionModel(id: nil, projectId: projectId, model: model, effort: effort, app: self)
-		if let project = projects.first(where: { $0.id == projectId }), !project.repo.isEmpty { session.setup = (project.repo, project.branch) }
+		let session = unfiled()
+		file(session, in: projectId)
+		session.model = model
+		session.effort = effort
 		session.draft = text
+		begin(session)
+	}
+
+	// A new session beside the one in the window, which the Mac's quick prompt writes in.
+	func unfiled() -> SessionModel {
+		SessionModel(id: nil, projectId: nil, model: startingModel(nil), effort: effort, app: self)
+	}
+
+	// Files a session that isn't sent yet in another project, whose default model it takes unless the person chose one.
+	func file(_ session: SessionModel, in projectId: String?) {
+		let project = projects.first { $0.id == projectId }
+		session.projectId = project?.id
+		session.setup = project.flatMap { $0.repo.isEmpty ? nil : ($0.repo, $0.branch) }
+		if !session.choseModel { session.model = startingModel(project?.id) }
+	}
+
+	func begin(_ session: SessionModel) {
 		moves += 1
 		remember()
 		place = .session
 		current.unfollow()
 		renaming = nil
 		current = session
-		Task { await session.send() }
+		Task {
+			await session.send()
+			// What could not be sent stays the project's draft, unless it has one.
+			if session.id == nil, session.hasDraft, !hasBlankDraft(session.projectId) { blanks[session.projectId ?? ""] = session }
+		}
 	}
 
 	var canGoBack: Bool { !back.isEmpty }
@@ -764,13 +787,14 @@ final class AppModel {
 	}
 
 	// Choosing effort alone must not turn a project's model into the last model used everywhere.
-	func choose(model choice: String? = nil, effort: String) {
-		let model = choice ?? current.model
-		guard current.models.contains(where: { $0.value == model }), !(current.sending && current.id == nil) else { return }
+	func choose(model choice: String? = nil, effort: String, for session: SessionModel? = nil) {
+		let session = session ?? current!
+		let model = choice ?? session.model
+		guard session.models.contains(where: { $0.value == model }), !(session.sending && session.id == nil) else { return }
 		let effort = adjustedEffort(effort, for: model)
-		current.model = model
-		current.effort = effort
-		if let id = current.id {
+		session.model = model
+		session.effort = effort
+		if let id = session.id {
 			if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index].model = model; sessions[index].effort = effort }
 			// One change at a time, so quick changes arrive in the order they were made.
 			let previous = saving
@@ -780,7 +804,7 @@ final class AppModel {
 			}
 		} else {
 			if let choice {
-				current.choseModel = true
+				session.choseModel = true
 				self.model = choice
 			}
 			self.effort = effort

@@ -96,7 +96,6 @@ final class Dictation {
 			do {
 				let reply = try await app.api.object("POST", "/dictation", samples)
 				guard !Task.isCancelled else { return }
-				guard app.current === owner else { return cancel() }
 				guard let text = reply["text"] as? String, !text.isEmpty else { throw APIError(message: "No speech detected. Try again.") }
 				if owner.draft.last?.isWhitespace == false { owner.draft += " " }
 				owner.draft += text
