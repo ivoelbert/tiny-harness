@@ -26,7 +26,56 @@
 		},
 		"builtin": {
 			"title": "Slack",
-			"ready": true
+			"ready": true,
+			"about": "Read and write Slack as you"
+		}
+	},
+	{
+		"name": "gmail",
+		"title": "Gmail",
+		"url": "https://gmailmcp.googleapis.com/mcp/v1",
+		"headerNames": [],
+		"tools": null,
+		"oauth": {
+			"signedIn": false,
+			"issuer": null
+		},
+		"builtin": {
+			"title": "Gmail",
+			"ready": true,
+			"about": "Read, sort and send email as you"
+		}
+	},
+	{
+		"name": "google-drive",
+		"title": "Google Drive",
+		"url": "https://drivemcp.googleapis.com/mcp/v1",
+		"headerNames": [],
+		"tools": null,
+		"oauth": {
+			"signedIn": false,
+			"issuer": null
+		},
+		"builtin": {
+			"title": "Google Drive",
+			"ready": true,
+			"about": "Read your files, and edit Docs, Sheets and Slides"
+		}
+	},
+	{
+		"name": "google-calendar",
+		"title": "Google Calendar",
+		"url": "https://calendarmcp.googleapis.com/mcp/v1",
+		"headerNames": [],
+		"tools": null,
+		"oauth": {
+			"signedIn": false,
+			"issuer": null
+		},
+		"builtin": {
+			"title": "Google Calendar",
+			"ready": true,
+			"about": "See and change your events"
 		}
 	},
 	{

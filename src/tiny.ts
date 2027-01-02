@@ -361,6 +361,7 @@ the turn. Approval continues the conversation. Never ask for credentials.""",
 tiny mcp list SERVER                  List available tools
 tiny mcp describe SERVER TOOL         Check the input schema before calling
 tiny mcp call SERVER TOOL '{"key":"value"}'
+tiny mcp result ID                    What came of a call the user had to approve
 tiny mcp events SERVER [EVENT]        What it can report by itself, to start a workflow
 
 The harness adds credentials outside the workspace. A tool error exits 1.""",
@@ -589,6 +590,8 @@ def service_command(args):
             return api('mcp', '/-/events/' + segment(server) + ('/' + segment(name[0]) if name else ''))
         case ['mcp', 'call', server, tool, data] if server != '-':
             return api('mcp', '/' + segment(server) + '/' + segment(tool), 'POST', payload(data))
+        case ['mcp', 'result', name]:
+            return api('mcp', '/-/result/' + segment(name))
         case ['slack', 'read']:
             return api('mcp', '/-/slack')
         case ['slack', 'read', '--before' | '--thread' as option, ts]:

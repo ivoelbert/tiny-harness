@@ -468,7 +468,7 @@ struct Spinner: View {
 // A server's mark: a yellow square with its logo when the app has one, otherwise its first letter (markOf in
 // public/connections.js).
 struct ServerMark: View {
-	static let logos: Set<String> = ["github", "slack"]
+	static let logos: Set<String> = ["github", "slack", "gmail", "google-drive", "google-calendar"]
 	let name: String
 	let title: String
 	var size: CGFloat = 22
@@ -500,7 +500,7 @@ struct WhoMark: View {
 	var ground = Ground.quiet
 
 	private static let signs = ["calendar": "calendar", "wait": "clock", "command": "terminal", "each": "retry"]
-	private static let logos: Set<String> = ["github", "slack", "cloudflare", "linear", "notion", "sentry", "figma", "stripe", "posthog", "vercel"]
+	private static let logos: Set<String> = ["github", "slack", "gmail", "google-drive", "google-calendar", "cloudflare", "linear", "notion", "sentry", "figma", "stripe", "posthog", "vercel"]
 
 	var body: some View {
 		Group {

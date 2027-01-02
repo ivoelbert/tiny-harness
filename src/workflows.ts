@@ -57,7 +57,7 @@ const long = (value: unknown, where: string, max: number) => {
 
 // Who a command reaches, which says more than that it is a command. It often looks something up before it acts, so the
 // last service it calls counts. One that only its text mentions, as in a message it posts, doesn't.
-const NAMES: Record<string, string> = { github: "GitHub", linear: "Linear", slack: "Slack", notion: "Notion", sentry: "Sentry", figma: "Figma", stripe: "Stripe", posthog: "PostHog", vercel: "Vercel", cloudflare: "Cloudflare" };
+const NAMES: Record<string, string> = { github: "GitHub", linear: "Linear", slack: "Slack", notion: "Notion", sentry: "Sentry", figma: "Figma", stripe: "Stripe", posthog: "PostHog", vercel: "Vercel", cloudflare: "Cloudflare", gmail: "Gmail", "google-drive": "Google Drive", "google-calendar": "Google Calendar" };
 const CALLS = /(?:^|[;|&(]|\b(?:then|do|else|if|while|until)\s)[ \t]*(?:\w+=\S*[ \t]+)*(?:tiny mcp call ([\w-]+)|tiny (slack) post|gh\s)/gm;
 function reaches(command: string): Pick<Said, "who" | "label"> {
 	const calls = [...command.matchAll(CALLS)], server = calls.map(call => call[1] ?? call[2]).findLast(Boolean) ?? (calls.length ? "github" : undefined);

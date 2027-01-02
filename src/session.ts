@@ -5,6 +5,8 @@
 // follows that file, copies the events into its SQLite log, and forwards them to open pages.
 import { DurableObject } from "cloudflare:workers";
 import { capabilities, connectionTarget, type ConnectionRequest, type Target } from "./connect";
+import { CUT_OFF_MS, MAX_WAITING_CHARS, WAITS_MS, runApproved, type Approval, type ApprovalResult, type WaitingCall } from "./approvals";
+import { catalogEntry } from "./catalog";
 import { CHECKOUT, GIT_HOST, PREBUILD } from "./checkout";
 import { history, indexConversation, match } from "./conversations";
 import { ARTIFACTS_HOST, GITHUB_HOSTS, MAC_HOST, SCHEDULES_HOST, SECRETS_HOST, THREADS_HOST, TOOLS_HOST } from "./egress";
@@ -1011,7 +1013,7 @@ export class Session extends DurableObject<Env> {
 		for (const { seq, at, json } of rows) {
 			const event = JSON.parse(json);
 			// A fork owns neither the source's name nor its actionable proposals. Older logs also hold a queue.
-			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.ask", "harness.ask_answer", "harness.wait", "harness.flow", "harness.connection", "harness.connection_answer", "harness.secret", "harness.secret_answer", "harness.mac", "harness.mac_request", "harness.mac_answer", "harness.preview", "harness.preview_ended", "harness.tool", "harness.tool_answer"].includes(event.type)) continue;
+			if (["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer", "harness.ask", "harness.ask_answer", "harness.wait", "harness.flow", "harness.connection", "harness.connection_answer", "harness.approval", "harness.approval_answer", "harness.secret", "harness.secret_answer", "harness.mac", "harness.mac_request", "harness.mac_answer", "harness.preview", "harness.preview_ended", "harness.tool", "harness.tool_answer"].includes(event.type)) continue;
 			if (event.type === "harness.turn_end") delete event.continuing;
 			if (guest) {
 				// Only the source can restore the state behind an earlier reply.
@@ -1129,6 +1131,94 @@ export class Session extends DurableObject<Env> {
 			await this.continueCard(card.turn, text);
 		}
 		return answer;
+	}
+
+	// ---- Calls that wait for the person (approvals.ts) ----
+
+	private approvals() {
+		const all = [...this.kv.list<Approval>({ prefix: "approval:" })];
+		return all.filter(([key, { request, server, tool, at, running }]) => {
+			// A restart can cut off an allowed call, and then nobody knows whether it happened.
+			const cut = running !== undefined && Date.now() - running > CUT_OFF_MS;
+			if (cut) this.kv.put<ApprovalResult>(`approved:${request}`, { at: Date.now(), server, tool, ok: false, text: JSON.stringify({ error: "The harness restarted during this call. Check whether it happened before you try again." }) });
+			else if (running !== undefined || Date.now() - at <= WAITS_MS) return true;
+			this.kv.delete(key);
+			return false;
+		}).map(([, call]) => call);
+	}
+
+	// Called by the MCP gateway when a server wants the person's word before it does what the agent asked.
+	async requestApproval(user: string, call: WaitingCall): Promise<{ message: string; request: string } | { error: string }> {
+		const turn = this.turn, title = catalogEntry(call.server)?.title ?? call.server;
+		const unavailable = { error: `Nothing was done. ${title} wants the user to approve this, and only a conversation of their own can ask them, not a thread, a scheduled run, a workflow or Slack. Say in your reply what you wanted to do. Once they choose “Always allow” for it in a conversation, it works here too.` };
+		if (!turn || turn.agent || turn.stopping || turn.waiting || turn.runnerDone || user !== this.owner() || this.kv.get("flow")) return unavailable;
+		const { scope } = this.mcpAccess();
+		if (!await this.env.REGISTRY.getByName(user).connectionScope(turn.id, scope)) return unavailable;
+		if (turn !== this.turn || turn.stopping || turn.runnerDone) return unavailable;
+		const shown = (request: string) => ({ request, message: `Nothing was done yet. ${title} wants the user to approve this, and a card now asks them. Ask for anything else that needs approval, then end the turn and say what waits. If they allow it, the call runs as it is and the conversation continues. If they decline, leave it.` });
+		const waiting = this.approvals(), args = JSON.stringify(call.args);
+		const same = waiting.find((other) => other.server === call.server && other.tool === call.tool && JSON.stringify(other.args) === args);
+		if (same) return shown(same.request);
+		if (waiting.length >= 20) return { error: "Nothing was done. Too many calls already wait for the user’s approval. End the turn." };
+		if (args.length + (call.state?.length ?? 0) > MAX_WAITING_CHARS) return { error: "Nothing was done. This needs the user’s approval and is too large to keep until then. Send it with smaller attachments." };
+		const request = crypto.randomUUID();
+		this.kv.put<Approval>(`approval:${request}`, { ...call, request, at: Date.now() });
+		this.showApproval(request, call);
+		return shown(request);
+	}
+
+	private showApproval(request: string, { server, tool, question }: WaitingCall) {
+		this.append({ type: "harness.approval", request, server, tool, title: catalogEntry(server)?.title ?? server, message: question.message, question: question.title, choices: question.choices });
+	}
+
+	// The owner answered a card. An allowed call is made right here with the arguments the agent gave, and never twice.
+	async answerApproval(request: string, value: string): Promise<{ request: string; label: string; allowed: boolean } | { error: string }> {
+		const key = `approval:${request}`, user = this.owner(), call = this.approvals().find((one) => one.request === request);
+		const choice = call?.question.choices.find((one) => one.value === value);
+		if (!user || !call || call.running || !choice) return { error: "This is no longer waiting for an answer." };
+		const { scope, choice: on } = this.mcpAccess();
+		if (choice.allows && ("on" in on ? !on.on.includes(call.server) : on.off.includes(call.server))) return { error: `Turn ${catalogEntry(call.server)?.title ?? call.server} on in this session first.` };
+		const answer = { request, label: choice.label, allowed: choice.allows };
+		const store = (result: Omit<ApprovalResult, "at" | "server" | "tool">) => this.kv.put<ApprovalResult>(`approved:${request}`, { at: Date.now(), server: call.server, tool: call.tool, ...result });
+		for (const [old, { at }] of this.kv.list<ApprovalResult>({ prefix: "approved:" })) if (Date.now() - at > WAITS_MS) this.kv.delete(old);
+		this.append({ type: "harness.approval_answer", ...answer });
+		if (!choice.allows) {
+			this.kv.delete(key);
+			store({ declined: true });
+		} else {
+			// Marked before the call leaves, so an interrupted one is never sent again.
+			this.kv.put<Approval>(key, { ...call, running: Date.now() });
+			const started = Date.now();
+			const done = await runApproved(this.env, user, scope, call, value);
+			this.kv.delete(key);
+			if (this.owner() !== user) return answer;
+			if ("asked" in done) {
+				// The question had expired, so the server asks again.
+				const again = { ...call, ...done.asked, request: crypto.randomUUID(), at: Date.now() };
+				this.kv.put<Approval>(`approval:${again.request}`, again);
+				this.showApproval(again.request, again);
+				return answer;
+			}
+			store({ ok: done.ok, text: done.text });
+			await this.recordMcp({ server: call.server, tool: call.tool, ok: done.ok, ms: Date.now() - started, arguments: JSON.stringify(call.args).slice(0, 2000 + SECRET_LOOKAHEAD), error: done.why?.slice(0, 300 + SECRET_LOOKAHEAD) });
+		}
+		// The agent goes on once, after the last answer, and only when something was allowed.
+		this.kv.put("approvalsAnswered", [...(this.kv.get<string[]>("approvalsAnswered") ?? []), ...(choice.allows || this.kv.get("approvalsAnswered") ? [request] : [])]);
+		const answered = this.kv.get<string[]>("approvalsAnswered")!;
+		if (answered.length && !this.approvals().length) {
+			this.kv.delete("approvalsAnswered");
+			await this.continueCard(this.kv.get<number>("turns")!, `Automatic message: the user answered what you asked them to approve. See what came of it with tiny mcp result, for ${answered.join(" and ")}. Then continue.`);
+		}
+		return answer;
+	}
+
+	approvalResult(user: string, request: string): { status: number; text: string } | { status: number; text?: undefined; body: object } {
+		const waiting = this.approvals().find((one) => one.request === request);
+		const result = user === this.owner() && /^[0-9a-f-]{36}$/.test(request) ? this.kv.get<ApprovalResult>(`approved:${request}`) : undefined;
+		if (result?.declined) return { status: 200, body: { state: "declined", tool: result.tool, note: "The user said no. Nothing was done. Don't try it another way unless they ask." } };
+		if (result?.text !== undefined) return { status: 200, text: result.text };
+		if (waiting) return { status: 200, body: { state: waiting.running ? "running" : "waiting", tool: waiting.tool } };
+		return { status: 404, body: { error: "No such call, or it is older than seven days." } };
 	}
 
 	mcpAccess() {

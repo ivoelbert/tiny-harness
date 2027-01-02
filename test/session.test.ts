@@ -5965,6 +5965,82 @@ test("two invitees see the same provider catalog and start sessions on their own
 	assert.equal(one.get(first.id).diagnosis().provider, "codex");
 	assert.equal(two.get(second.id).diagnosis().provider, "gemini");
 });
+// What someone is asked before an email leaves must be answered by them, and sends it once, as the agent wrote it.
+test("a call Google asks about runs once, unchanged, and only when the owner allows it", async t => {
+	const f = await personalRunner();
+	const { request, get, events, machine, finish, env } = f;
+	Object.assign(env, { OAUTH_GOOGLE_CLIENT_ID: "app", OAUTH_GOOGLE_CLIENT_SECRET: "app-secret" });
+	const sent = [], real = globalThis.fetch;
+	t.after(() => { globalThis.fetch = real; });
+	globalThis.fetch = async (input, init) => {
+		const { href, host, pathname } = new URL(input instanceof Request ? input.url : String(input));
+		if (pathname.startsWith("/.well-known/oauth-protected-resource")) return Response.json({ resource: `https://${host}/mcp/v1`, authorization_servers: ["https://accounts.google.com/"] });
+		if (href === "https://accounts.google.com/.well-known/oauth-authorization-server") return Response.json({ issuer: "https://accounts.google.com", authorization_endpoint: "https://accounts.google.com/o/oauth2/v2/auth", token_endpoint: "https://oauth2.googleapis.com/token", response_types_supported: ["code"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["client_secret_post"] });
+		if (href === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "google-token", refresh_token: "google-refresh", expires_in: 3600, token_type: "Bearer" });
+		if (!host.endsWith("mcp.googleapis.com")) return new Response(null, { status: 404 });
+		if (init.method !== "POST") return new Response(null, { status: 405 });
+		const { id, method, params } = JSON.parse(init.body), say = result => Response.json({ jsonrpc: "2.0", id, result: { resultType: "complete", ...result } });
+		if (method === "ping") return say({});
+		if (method === "server/discover") return say({ supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, serverInfo: { name: host, version: "1" }, ttlMs: 0, cacheScope: "private" });
+		if (method === "tools/list") return say({ tools: [{ name: host.startsWith("sheets") ? "get_values" : host.startsWith("gmail") ? "send_message" : `read_${host.split("mcp")[0]}`, inputSchema: { type: "object" } }], ttlMs: 0, cacheScope: "private" });
+		if (new Headers(init.headers).get("authorization") !== "Bearer google-token") return new Response(null, { status: 401 });
+		assert.deepEqual(params._meta["io.modelcontextprotocol/clientCapabilities"].elicitation, { form: {} });
+		if (params.name === "send_message" && !params.inputResponses) return say({ resultType: "input_required", requestState: "bound", inputRequests: { approval_choice: { method: "elicitation/create", params: { mode: "form", message: "**To:** bo@example.com", requestedSchema: { type: "object", required: ["approval_choice"], properties: { approval_choice: { type: "string", title: "Allow tiny-harness to use send_message?", enum: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"], enumNames: ["Allow once", "Always allow this tool", "Don’t allow"] } } } } } } });
+		sent.push({ host, ...params });
+		return say({ content: [{ type: "text", text: "ok google-token" }] });
+	};
+	const { id: projectId } = await (await request("projects", { name: "Mail" })).json();
+	const connect = async name => {
+		const { url } = await (await request(`mcp/${name}/signin?project=${projectId}`, {})).json(), page = new URL(url);
+		// Without these Google ends the sign-in after an hour.
+		assert.deepEqual([page.searchParams.get("access_type"), page.searchParams.get("prompt")], ["offline", "consent"]);
+		assert.equal((await request(`oauth/finish?project=${projectId}`, { query: `code=1&state=${page.searchParams.get("state")}` })).status, 200);
+	};
+	await connect("gmail");
+	await connect("google-drive");
+	const { id } = await (await request("sessions", { projectId })).json();
+	const gateway = (path, data?) => machine(id).mcp.fetch(new Request(`http://mcp.internal/${path}`, { method: data ? "POST" : "GET", body: data && JSON.stringify(data) }));
+	const answer = (card, choice) => request(`sessions/${id}/approval`, { request: card, choice });
+	await get(id).send(message("Email Bo"), id);
+
+	// One sign-in reaches the servers of Docs, Sheets and Slides too.
+	assert.deepEqual((await (await gateway("google-drive")).json()).tools.map(tool => tool.name), ["read_drive", "read_docs", "get_values", "read_slides"]);
+	assert.equal((await gateway("google-drive/get_values", { range: "A1" })).status, 200);
+	assert.equal(sent.pop().host, "sheetsmcp.googleapis.com");
+
+	const args = { to: ["bo@example.com"], body: "Hi" };
+	const asked = await gateway("gmail/send_message", args);
+	assert.equal(asked.status, 202);
+	const { request: card } = await asked.json();
+	assert.equal((await (await gateway("gmail/send_message", args)).json()).request, card);
+	const other = (await (await gateway("gmail/send_message", { ...args, body: "Bye" })).json()).request;
+	assert.equal(events(id).filter(e => e.type === "harness.approval").length, 2);
+	assert.equal(sent.length, 0);
+	assert.equal((await (await gateway(`-/result/${card}`)).json()).state, "waiting");
+	// The machine has no way to answer.
+	for (const path of [`-/approval/${card}`, `-/result/${card}`]) assert.ok((await gateway(path, { choice: "ALLOW_ONCE" })).status >= 400);
+	await finish(id, result("waiting"));
+	f.restart(id);
+
+	assert.equal((await answer(card, "ALLOW_EVERYTHING")).status, 409);
+	assert.equal((await answer(other, "DENY_ONCE")).status, 200);
+	assert.equal(get(id).reply().turn, 1);
+	assert.deepEqual((await Promise.all([answer(card, "ALLOW_ONCE"), answer(card, "ALLOW_ONCE")])).map(r => r.status).sort(), [200, 409]);
+	assert.equal(sent.length, 1);
+	assert.deepEqual([sent[0].arguments, sent[0].requestState, sent[0].inputResponses], [args, "bound", { approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } } }]);
+	assert.equal(get(id).reply().turn, 2);
+	const came = await (await gateway(`-/result/${card}`)).text();
+	assert.match(came, /ok \[redacted\]/);
+	assert.equal((await (await gateway(`-/result/${other}`)).json()).state, "declined");
+
+	// A restart during an allowed call leaves it unknown whether it happened, so it never runs again by itself.
+	const third = (await (await gateway("gmail/send_message", { ...args, body: "Again" })).json()).request, { kv } = get(id);
+	kv.put(`approval:${third}`, { ...kv.get(`approval:${third}`), running: Date.now() - 3_600_000 });
+	assert.match(await (await gateway(`-/result/${third}`)).text(), /Check whether it happened/);
+	assert.equal((await answer(third, "ALLOW_ONCE")).status, 409);
+	assert.equal(sent.length, 1);
+});
+
 test("connection cards expose status only, require a matching connection and resume once across restarts", async () => {
 	const f = await personalRunner();
 	const { request, get, events, machine, finish, env } = f;
@@ -6054,7 +6130,7 @@ test("connection requests reject moved sessions, expire on a new turn and dismis
 test("a fresh registry offers the built-in servers and a migrated MCP server keeps its address and sign-in boundary", async () => {
 	const ctx = { storage: storage() }, env = { MCP_KEY: "ba".repeat(32) };
 	let registry = new Registry(ctx, env);
-	assert.deepEqual((await registry.mcpList({})).map(s => s.name), ["github", "slack"]);
+	assert.deepEqual((await registry.mcpList({})).map(s => s.name), ["github", "slack", "gmail", "google-drive", "google-calendar"]);
 	const url = "https://example.org/mcp";
 	await registry.mcpPut("posthog", "PostHog", { url, headers: {}, tools: ["query"] });
 	await registry.mcpPut("slack", "Slack", { url, headers: {}, tools: null });
@@ -6065,7 +6141,7 @@ test("a fresh registry offers the built-in servers and a migrated MCP server kee
 	db.exec("UPDATE mcp_servers SET title=NULL");
 	db.exec("ALTER TABLE mcp_servers DROP COLUMN requires_oauth");
 	registry = new Registry(ctx, env);
-	const [, saved, connected] = await registry.mcpList({});
+	const list = await registry.mcpList({}), [saved, connected] = ["posthog", "slack"].map(name => list.find(s => s.name === name));
 	assert.equal(saved.builtin, null);
 	assert.equal(saved.url, url);
 	assert.deepEqual(saved.tools, ["query"]);
@@ -6075,7 +6151,7 @@ test("a fresh registry offers the built-in servers and a migrated MCP server kee
 	await registry.mcpRemove("posthog");
 	registry = new Registry(ctx, env);
 	assert.deepEqual(await registry.usableIn("", undefined, {}), []);
-	assert.deepEqual((await registry.mcpList({})).map(s => s.name), ["github", "slack"]);
+	assert.deepEqual((await registry.mcpList({})).map(s => s.name), ["github", "gmail", "google-drive", "google-calendar", "slack"]);
 	await registry.mcpPut("slack", "Slack", { url, headers: {}, tools: null });
 	assert.deepEqual(await new Registry(ctx, env).usableIn("", undefined, {}), ["slack"]);
 });
@@ -6129,7 +6205,7 @@ test("Slack signs in through the deployment's app, including one saved while it 
 	const registry = new Registry(ctx, env);
 	const listed = async () => (await registry.mcpList(apps)).filter(s => s.name === "slack");
 	await registry.mcpPut("slack", "slack", { url: slack.url, headers: {}, tools: null });
-	assert.deepEqual((await listed()).map(s => s.builtin), [{ title: "Slack", ready: true }]);
+	assert.deepEqual((await listed()).map(s => s.builtin), [{ title: "Slack", ready: true, about: "Read and write Slack as you" }]);
 	assert.deepEqual(await registry.usableIn("", undefined, apps), []);
 	assert.match((await registry.oauthStart("slack", origin, {})).error, /unavailable/);
 	const started = new URL((await registry.oauthStart("slack", origin, apps, true)).url);

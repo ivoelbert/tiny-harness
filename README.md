@@ -330,7 +330,7 @@ Limit: there is no per-call approval. A server a session can reach can be called
 
 ### Connecting with OAuth
 
-GitHub and Slack are built in (`src/catalog.ts`), because each only signs in apps registered with it by hand. Press **Connect** and approve access at the provider. For any other MCP server, choose **Add a server**, enter its URL and choose **Sign in** if it uses OAuth. Include the correct regional endpoint in the URL.
+GitHub, Slack, Gmail, Google Drive and Google Calendar are built in (`src/catalog.ts`), because each only signs in apps registered with it by hand. Google Drive includes Docs, Sheets and Slides: paste a link to one and the agent opens it as you. Press **Connect** and approve access at the provider. For any other MCP server, choose **Add a server**, enter its URL and choose **Sign in** if it uses OAuth. Include the correct regional endpoint in the URL.
 
 An upgrade keeps saved endpoints, tokens, tool limits and session choices. PostHog and Datadog, which used to be built in, still require sign-in. A server of your own that was saved as “Slack” with another address, a token or a tool limit stays as it is. Remove it to get the built-in Slack back. The built-in connection lets a session use Slack as you. [Slack Channels](docs/slack.md) uses a separate bot.
 
@@ -342,7 +342,7 @@ How the harness introduces itself depends on what the provider accepts:
 |---|---|---|
 | A client ID metadata document | Nobody does anything. The harness publishes one at `/oauth/client.json` | PostHog, Linear, Notion, Sentry |
 | Dynamic client registration | Nobody does anything. The harness registers itself once | Datadog, Cloudflare |
-| Only apps registered by hand | Whoever deploys the harness registers one app, once (see [Set up](#set-up)). Every user's sign-in goes through it | GitHub, Slack |
+| Only apps registered by hand | Whoever deploys the harness registers one app, once (see [Set up](#set-up)). Every user's sign-in goes through it | GitHub, Slack, Google |
 
 What keeps a sign-in safe:
 
@@ -352,6 +352,8 @@ What keeps a sign-in safe:
 - **One use, ten minutes.** A sign-in's `state` and PKCE verifier work once and for ten minutes. The provider's error text is never shown, because anyone can put text in a link.
 - **Public HTTPS only.** An MCP server chooses the addresses of its metadata and its authorization server, so the Worker contacts them only at public HTTPS addresses and follows no redirect.
 - **The agent cannot sign in.** When a sign-in is missing or has ended, the gateway answers 401 and tells the agent to ask you.
+
+Some servers ask before they act. Google does before an agent emails someone, changes a shared file or moves something to the trash. The conversation then shows a card with Google's own question, preview and answers (`src/approvals.ts`). The call waits in the Worker for up to seven days, and only the owner's click sends it, once and exactly as the agent wrote it. Nothing in the container can answer. Threads, scheduled runs, workflows and Slack threads have nobody to ask, so there such a call does nothing unless you chose “Always allow” for it earlier. Google keeps those choices for 90 days, and you can remove them in [Workspace Studio](https://studio.workspace.google.com/).
 
 Disconnect and Sign out forget the tokens. They do not revoke them at the provider; do that in the provider's settings.
 
@@ -415,6 +417,22 @@ The button works a few seconds later. The harness asks GitHub for the scopes `gh
 Slack has two separate apps, and you can set up either or both. The one below lets a session use Slack as the person who connected it. To mention `@Tiny` in Slack channels, run `npm run slack` and follow [Enable Tiny once per deployment](docs/slack.md#enable-tiny-once-per-deployment).
 
 Slack's MCP server also signs in only apps registered with it, and only apps that stay inside one Slack workspace. Run `npm run oauth-app slack`: it asks for your harness's address and prints a link that creates the app with everything filled in, which are the callback URL, MCP access, and the user scopes Slack's tools need. Pick the workspace, create the app, and enter its client ID and secret from Basic Information. They are stored as `OAUTH_SLACK_CLIENT_ID` and `OAUTH_SLACK_CLIENT_SECRET`, apart from the Slack Channels bot's own. People of that workspace can then connect Slack. Until the deployment has the app, Slack is not offered.
+
+### Google, once per deployment
+
+One Google app connects Gmail, Google Drive (with Docs, Sheets and Slides) and Google Calendar. Until the deployment has one, they aren't offered. It is separate from the app people sign in to tiny-harness with, because Google wants apps for agents marked as such.
+
+**For your own Google Account alone**, which needs no organization and no review:
+
+1. Open [Personal mode](https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true) and create a new project. The page turns on the APIs it needs.
+2. Keep **Web application** and **Use this client for an AI-powered agent**. Under **Authorized redirect URIs**, add your harness's address followed by `/oauth/callback`.
+3. Run `npm run oauth-app google` and enter the client ID and the secret. They are stored as `OAUTH_GOOGLE_CLIENT_ID` and `OAUTH_GOOGLE_CLIENT_SECRET`.
+
+Only the account that made a Personal app can connect, and the app can't be changed to another kind later. Anyone else sees an error from Google.
+
+**For more people**, [set up the servers by hand](https://developers.google.com/workspace/guides/configure-mcp-servers#enable-mcp-services) with the scopes in `src/catalog.ts` and the same redirect URI. In a Google Workspace, choose **Internal**, and everyone in the organization can connect without a review. Otherwise choose **External** and publish the app. Up to 100 people can then connect past Google's “unverified app” warning, and removing the warning takes Google's review. Don't leave it in **Testing**, where every sign-in ends after seven days. To change apps, run the command again and have everyone reconnect.
+
+Each connection asks for its own access. Gmail can read, sort and send, but not delete for good. Google Drive can read every file you can open, and can change Docs, Sheets, Slides and the files it made itself.
 
 ### Deleting old snapshots, once per deployment
 
@@ -545,6 +563,7 @@ For project connections, append `?project=<id>` to `/api/mcp` routes and `/api/o
 | `GET /api/artifacts` | List your artifacts with their `url`, latest `version` and who can open them. `?shared=1` lists your coworkers' |
 | `GET /api/artifacts/<id>`, `PATCH /api/artifacts/<id>`, `DELETE /api/artifacts/<id>` | One artifact with its `versions`; change its `title`, `shared` or `public`, which answers with a `publicUrl`; delete it with every version. Only its owner can change it |
 | `GET /api/artifacts/<id>/page`, `GET /api/artifacts/<id>/preview` | The page as sandboxed HTML and its picture as JPEG, at the latest version unless you add `?version=<n>` |
+| `POST /api/sessions/<id>/approval` | Answer what a service asks before a call, with the card's request and one of its choices: `{"request", "choice"}` |
 | `GET /api/mcp` | The built-in MCP servers and your own, with whether each is connected |
 | `PUT /api/mcp/<name>`, `DELETE /api/mcp/<key>` | Add a server of your own under any name, such as `GlideOS` (`{"url", "headers", "tools"}`), which the agent calls by a key made from it (`glideos`); remove one by its key |
 | `POST /api/mcp/<name>/signin`, `POST /api/mcp/<name>/signout` | Connect a server with OAuth (answers `{"url"}` for the browser to visit); forget its tokens |

@@ -50,6 +50,7 @@ struct TranscriptView: View {
 		case .steps, .thought: 44
 		case .proposal: item.proposal?.steps.map { CGFloat($0.every.count) * 90 + 200 } ?? 200
 		case .secret, .connection, .macRequest: 200
+		case .approval: 280
 		case .tool: 280
 		case .artifact: 320
 		case .preview: 72
@@ -368,6 +369,10 @@ private struct ItemView: View, Equatable {
 		case .connection:
 			if let card = item.connection {
 				ConnectionCard(card: card, session: session).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)
+			}
+		case .approval:
+			if let card = item.approval {
+				ApprovalCard(card: card, session: session).frame(maxWidth: Th.measure, alignment: .leading).padding(.bottom, 16).enter(item, session)
 			}
 		case .macRequest:
 			if let info = item.macRequest {

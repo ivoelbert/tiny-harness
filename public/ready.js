@@ -5,7 +5,6 @@ import { $, el, icon, toast } from "./ui.js";
 import { planStep } from "./plans.js";
 import { MARKS, connectService, domainOf, projectServers, serverHooks, startOAuth } from "./connections.js";
 
-const SERVICES = { slack: "Read and write Slack as you" };
 const card = $("ready");
 let painted;
 let returned = false;
@@ -40,7 +39,7 @@ function describe(step) {
 	};
 	return {
 		mark: MARKS[step.name], title: step.title, action: "Connect", open: (button) => connectService(button, step, project),
-		text: SERVICES[step.name] ?? domainOf(step.url),
+		text: projectServers(project.id)?.find((server) => server.name === step.name)?.builtin?.about ?? domainOf(step.url),
 	};
 }
 

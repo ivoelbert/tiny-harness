@@ -127,6 +127,9 @@ actor Demo: Transport {
 			sessions.insert(["id": "s-connect", "title": "Review the latest PR", "projectId": "p-harness", "updatedAt": Date().timeIntervalSince1970 * 1000], at: 0)
 			choices["s-connect"] = ["on": [String]()]
 		}
+		if !empty && state.contains("approval") {
+			sessions.insert(["id": "s-approval", "title": "Send Bo and Kim the signups", "projectId": "p-harness", "updatedAt": Date().timeIntervalSince1970 * 1000], at: 0)
+		}
 		if !empty && macRequest {
 			sessions.insert(["id": "s-mac", "title": "Test the iPhone app", "projectId": "p-harness", "updatedAt": Date().timeIntervalSince1970 * 1000], at: 0)
 		}
@@ -613,6 +616,12 @@ actor Demo: Transport {
 			}
 			emit(id, answer.merging(["type": "harness.connection_answer"]) { $1 })
 			return answer
+		case ("POST", "sessions", 3) where at(2) == "approval":
+			guard let id = at(1), let key = body["request"] as? String, let event = log(id).last(where: { $0.event["request"] as? String == key })?.event,
+				let choice = ApprovalRequest(event)?.choices.first(where: { $0.value == body["choice"] as? String }) else { throw none }
+			let answer: [String: Any] = ["request": key, "label": choice.label, "allowed": choice.allows]
+			emit(id, answer.merging(["type": "harness.approval_answer"]) { $1 })
+			return answer
 		case ("POST", "sessions", 4) where at(2) == "mac" && at(3) == "access":
 			let id = at(1)!
 			let row = sessions[try session(id)]
@@ -928,7 +937,7 @@ actor Demo: Transport {
 		sessions[0]["title"] = "Fork of \(row["title"] as? String ?? "Untitled session")"
 		choices[id] = choices[source]
 		let omitted = ["harness.title", "harness.queued", "harness.unqueued", "harness.schedule", "harness.schedule_answer",
-			"harness.connection", "harness.connection_answer", "harness.secret", "harness.secret_answer", "harness.mac_request", "harness.mac_answer", "harness.tool", "harness.tool_answer"]
+			"harness.connection", "harness.connection_answer", "harness.approval", "harness.approval_answer", "harness.secret", "harness.secret_answer", "harness.mac_request", "harness.mac_answer", "harness.tool", "harness.tool_answer"]
 		logs[id] = history[...end].filter { !omitted.contains($0.event["type"] as? String ?? "") }
 		return sessions[0]
 	}

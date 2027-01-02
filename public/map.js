@@ -5,7 +5,7 @@ import { el, icon } from "./ui.js";
 
 // Who does a step, as a mark: the agent's triangle, the person's circle, or the sign of what a command reaches.
 const SIGNS = { calendar: "calendar", wait: "clock", command: "terminal", each: "retry" };
-const LOGOS = ["github", "slack", "cloudflare", "linear", "notion", "sentry", "figma", "stripe", "posthog", "vercel"];
+const LOGOS = ["github", "slack", "gmail", "google-drive", "google-calendar", "cloudflare", "linear", "notion", "sentry", "figma", "stripe", "posthog", "vercel"];
 export function whoMark(who) {
 	const mark = el("span", `who who-${who}`);
 	if (who === "agent" || who === "together") mark.append(el("i", "tri"));
