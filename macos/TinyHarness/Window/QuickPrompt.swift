@@ -51,6 +51,9 @@ final class QuickPrompt {
 	}
 	// Another app holds the shortcut for itself.
 	private(set) var taken = false
+	private(set) var open = false
+	// Each change opens or closes its projects.
+	var choosing = 0
 	@ObservationIgnored private let defaults: UserDefaults
 	@ObservationIgnored private let app: AppModel
 	@ObservationIgnored private unowned let shell: Shell
@@ -115,6 +118,7 @@ final class QuickPrompt {
 		if let field = Self.field(in: view) { panel.makeFirstResponder(field) }
 		panel.alphaValue = 0
 		panel.makeKeyAndOrderFront(nil)
+		open = true
 		NSAnimationContext.runAnimationGroup({ $0.duration = 0.12; panel.animator().alphaValue = 1 }, completionHandler: nil)
 	}
 
@@ -130,6 +134,7 @@ final class QuickPrompt {
 			return session
 		}
 		let fresh = app.unfiled()
+		app.file(fresh, in: app.recentProject)
 		session = fresh
 		account = app.me?.id
 		return fresh
@@ -143,6 +148,7 @@ final class QuickPrompt {
 
 	private func hide() {
 		panel?.orderOut(nil)
+		open = false
 		// Nothing of it stays alive, and a dictation ends.
 		panel?.contentView = nil
 	}
@@ -171,10 +177,11 @@ private struct QuickView: View {
 	let session: SessionModel
 	let send: () -> Void
 	let resize: (CGFloat) -> Void
+	@Environment(Shell.self) private var shell
 	@State private var focused = false
 
 	var body: some View {
-		Composer(session: session, focused: $focused, flush: true, quick: send)
+		Composer(session: session, focused: $focused, flush: true, quick: send, choosing: shell.quick.choosing)
 			.fixedSize(horizontal: false, vertical: true)
 			.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { resize($0) }
 			.frame(width: QuickPanel.width)

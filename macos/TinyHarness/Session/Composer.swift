@@ -42,6 +42,8 @@ struct Composer: View {
 	var flush = false
 	// Set in the Mac's quick prompt, which has a project in place of the connections, and sends by opening the window.
 	var quick: (() -> Void)?
+	// Changes when ⌘P asks for the quick prompt's projects.
+	var choosing = 0
 	@Environment(\.scenePhase) private var scenePhase
 	@State private var voice = Dictation()
 	@State private var height: CGFloat = Th.messageLine + 4
@@ -77,7 +79,8 @@ struct Composer: View {
 				if voice.phase == .idle {
 					ModelChip(session: session, menu: quick == nil ? .chipMenu : .bottom) { returning += 1 }
 					if quick != nil {
-						ProjectChip(chosen: session.projectId, menu: .bottom) { app.file(session, in: $0) } closed: { returning += 1 }
+						ProjectChip(chosen: session.projectId, menu: .bottom, asked: choosing) { app.file(session, in: $0) } closed: { returning += 1 }
+							.help("Project (⌘P)")
 					} else {
 						// It gives way first when the composer is narrow.
 						ConnectionsChip(session: session)
@@ -174,6 +177,8 @@ struct ProjectChip: View {
 	@Environment(AppModel.self) private var app
 	let chosen: String?
 	var menu = Edge.chipMenu
+	// Each change opens or closes its menu.
+	var asked = 0
 	let choose: (String?) -> Void
 	var closed: () -> Void = {}
 	@State private var open = false
@@ -192,43 +197,120 @@ struct ProjectChip: View {
 			.accessibilityLabel("Project: \(project?.name ?? "none")")
 			.accessibilityIdentifier("project-chip")
 			.popover(isPresented: $open, attachmentAnchor: .chipStart, arrowEdge: menu) {
-				ProjectChoices(projects: projects, chosen: project?.id) { choose($0); open = false }.paperMenu()
+				ProjectChoices(all: app.projectChoices, chosen: project?.id) { choose($0); open = false } close: { open = false }.paperMenu()
 			}
+			.onChange(of: asked) { open.toggle() }
 			.onChange(of: open) { if !open { closed() } }
 		}
 	}
 }
 
-private struct ProjectChoices: View {
-	let projects: [Project]
-	let chosen: String?
-	let choose: (String?) -> Void
+// The projects a new session can start in, the last used first. On the Mac the keyboard is in a field that finds one by
+// its name, the arrows move in the list, and Return takes the row they are on. That begins at the last project used
+// besides the chosen one, so ⌘P and Return go back to it. A phone shows the list alone, which a keyboard would cover.
+struct ProjectChoices: View {
+	// As they were when the menu opened, so a session that moves meanwhile moves no row.
+	@State private var all: [Project?]
+	private let chosen: String?
+	private let create: (() -> Void)?
+	private let choose: (String?) -> Void
+	private let close: () -> Void
+	@State private var query = ""
+	@State private var index: Int
+	@State private var pointer: CGPoint?
+	@FocusState private var typing: Bool
+
+	init(all: [Project?], chosen: String?, create: (() -> Void)? = nil, choose: @escaping (String?) -> Void, close: @escaping () -> Void) {
+		_all = State(initialValue: all)
+		_index = State(initialValue: all.firstIndex { $0?.id != chosen } ?? 0)
+		self.chosen = chosen
+		self.create = create
+		self.choose = choose
+		self.close = close
+	}
+
+	private func name(_ project: Project?) -> String { project?.name ?? "No project" }
+
+	private var found: [Project?] {
+		let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
+		return needle.isEmpty ? all : all.filter { name($0).lowercased().contains(needle) }
+	}
 
 	var body: some View {
+		let found = found
 		VStack(alignment: .leading, spacing: 0) {
-			MenuLabel(text: "Where it works")
-			// Only a long list scrolls, since that would cut the ring around the row with the keyboard.
-			if projects.count < 8 { rows } else { ScrollView { rows.padding(3) }.frame(height: Th.row * 8.5) }
-		}
-	}
-
-	private var rows: some View {
-		VStack(spacing: 0) {
-			ForEach(projects) { row($0.name, $0.id) }
-			row("No project", nil)
-		}
-	}
-
-	private func row(_ name: String, _ id: String?) -> some View {
-		Button { choose(id) } label: {
-			HStack(spacing: 6) {
-				Text(name).font(.ui(13)).lineLimit(1)
-				Spacer(minLength: 0)
-				ChosenMark().opacity(id == chosen ? 1 : 0)
+			if Th.phone { MenuLabel(text: "Where it works") } else {
+				field
+				MenuRule()
+			}
+			// The list keeps its height while it is searched. Only a long one scrolls, since that would cut the ring around
+			// the row with the keyboard.
+			if all.count < 9 {
+				rows(found).frame(height: Th.row * CGFloat(all.count), alignment: .top)
+			} else {
+				ScrollViewReader { list in
+					ScrollView { rows(found).padding(3) }.frame(height: Th.row * 8.5)
+						.onChange(of: index) { if found.indices.contains(index) { list.scrollTo(found[index]?.id ?? "") } }
+				}
+			}
+			if let create {
+				MenuRule()
+				Button("New project…", action: create).buttonStyle(.menuRow)
 			}
 		}
-		.buttonStyle(.menuRow)
-		.accessibilityAddTraits(id == chosen ? .isSelected : [])
+	}
+
+	private var field: some View {
+		HStack(spacing: 6) {
+			Icon(name: "search", size: 16).foregroundStyle(Th.ink3)
+			TextField("Choose a project", text: $query, prompt: Text("Choose a project").foregroundStyle(Th.ink3))
+				.textFieldStyle(.plain).font(.ui(13))
+				.focused($typing)
+				.onKeyPress(.downArrow) { step(1) }
+				.onKeyPress(.upArrow) { step(-1) }
+				.onKeyPress(.escape) { close(); return .handled }
+				.onSubmit { if found.indices.contains(index) { choose(found[index]?.id) } }
+				.accessibilityIdentifier("find-project")
+		}
+		.padding(.horizontal, 10).frame(height: Th.row)
+		.onAppear { typing = true }
+		.onChange(of: query) { index = query.isEmpty ? all.firstIndex { $0?.id != chosen } ?? 0 : 0 }
+	}
+
+	private func step(_ by: Int) -> KeyPress.Result {
+		if !found.isEmpty { index = (index + by + found.count) % found.count }
+		return .handled
+	}
+
+	@ViewBuilder private func rows(_ found: [Project?]) -> some View {
+		if found.isEmpty {
+			Text("No project has that name.").font(.ui(13)).foregroundStyle(Th.ink2).padding(.horizontal, 10).frame(height: Th.row)
+		} else {
+			VStack(spacing: 0) {
+				ForEach(Array(found.enumerated()), id: \.element?.id) { at, project in
+					row(project, lit: Th.phone ? nil : at == index)
+						// The pointer takes the list only once it moves, not where it lay when the list opened or scrolled under it.
+						.onContinuousHover(coordinateSpace: .global) { phase in
+							guard case .active(let point) = phase else { return }
+							if let pointer, pointer != point { index = at }
+							pointer = point
+						}
+						.id(project?.id ?? "")
+				}
+			}
+		}
+	}
+
+	private func row(_ project: Project?, lit: Bool?) -> some View {
+		Button { choose(project?.id) } label: {
+			HStack(spacing: 6) {
+				Text(name(project)).font(.ui(13)).lineLimit(1)
+				Spacer(minLength: 0)
+				ChosenMark().opacity(project?.id == chosen ? 1 : 0)
+			}
+		}
+		.buttonStyle(.menuRow(lit: lit))
+		.accessibilityAddTraits(project?.id == chosen ? .isSelected : [])
 	}
 }
 

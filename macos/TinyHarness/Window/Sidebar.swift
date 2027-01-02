@@ -45,7 +45,8 @@ struct Sidebar: View {
 				// The second click of a double click stays on the project's page that the first one opened.
 				guard !writingNew, NSApp.currentEvent?.repeatsClick != true else { return }
 				releaseAfterClick()
-				app.fresh(app.projectHere, carry: false)
+				// A project's page is already a new session in it, so from there the row leads to one without a project.
+				app.fresh(app.projectShown == nil ? app.projectHere : nil, carry: false)
 			case .schedules: if app.place != .schedules { app.showSchedules() }
 			case .workflows: if app.place != .workflows { app.show(.workflows) }
 			case .artifacts: if app.place != .artifacts { app.show(.artifacts) }

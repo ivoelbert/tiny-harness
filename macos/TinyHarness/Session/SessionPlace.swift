@@ -75,23 +75,8 @@ struct SessionPlace: View {
 						.menuIndicator(.hidden)
 						.help("Session options")
 				} else if !session.sending && page?.archived != true {
-					Menu {
-						// Changing the project takes the words written so far along.
-						Picker("Project", selection: Binding { session.projectId } set: { app.fresh($0, carry: true) }) {
-							ForEach(app.projects.filter { !$0.archived || $0.id == session.projectId }) { Text($0.name).tag(Optional($0.id)) }
-							Divider()
-							Text("No Project").tag(String?.none)
-						}
-						.pickerStyle(.inline)
-						Divider()
-						Button("New Project…") { app.sheet = .projectEditor(nil) }
-					} label: {
-						// The page has the project's name already.
-						let label = Label(page == nil ? "No Project" : "Change Project", systemImage: "folder")
-						if Th.phone && page != nil { label.labelStyle(.iconOnly) } else { label.labelStyle(.titleAndIcon) }
-					}
-					.help("The project this session starts in")
-					.accessibilityIdentifier("project")
+					// The iPhone has the system's menu, and the Mac one that the keyboard searches.
+					if Th.phone { ProjectMenu(app: app, session: session, page: page) } else { ProjectButton(session: session, page: page) }
 				}
 			}
 		}
@@ -106,6 +91,63 @@ private extension View {
 		#else
 		self
 		#endif
+	}
+}
+
+private struct ProjectMenu: View {
+	let app: AppModel
+	let session: SessionModel
+	let page: Project?
+
+	var body: some View {
+		Menu {
+			// Changing the project takes the words written so far along.
+			Picker("Project", selection: Binding { session.projectId } set: { app.fresh($0, carry: true) }) {
+				ForEach(app.projects.filter { !$0.archived || $0.id == session.projectId }) { Text($0.name).tag(Optional($0.id)) }
+				Divider()
+				Text("No Project").tag(String?.none)
+			}
+			.pickerStyle(.inline)
+			Divider()
+			Button("New Project…") { app.sheet = .projectEditor(nil) }
+		} label: {
+			// The page has the project's name already.
+			let label = Label(page == nil ? "No Project" : "Change Project", systemImage: "folder")
+			if page == nil { label.labelStyle(.titleAndIcon) } else { label.labelStyle(.iconOnly) }
+		}
+		.accessibilityLabel(page == nil ? "No Project" : "Change Project")
+		.accessibilityIdentifier("project")
+	}
+}
+
+// Where the new session in the window starts. ⌘P opens it too, and the keyboard goes back to the words when it closes.
+private struct ProjectButton: View {
+	@Environment(AppModel.self) private var app
+	@Environment(Shell.self) private var shell
+	let session: SessionModel
+	let page: Project?
+	@State private var open = false
+
+	var body: some View {
+		Button { open.toggle() } label: {
+			// The page has the project's name already.
+			Label(page == nil ? "No Project" : "Change Project", systemImage: "folder").labelStyle(.titleAndIcon)
+		}
+		.help("The project this session starts in (⌘P)")
+		.accessibilityIdentifier("project")
+		.popover(isPresented: $open, arrowEdge: .bottom) {
+			ProjectChoices(all: app.projectChoices, chosen: session.projectId, create: {
+				open = false
+				app.sheet = .projectEditor(nil)
+			}) { id in
+				open = false
+				// The words written so far go along.
+				if id != session.projectId { app.fresh(id, carry: true) }
+			} close: { open = false }
+				.paperMenu()
+		}
+		.onChange(of: shell.choosing) { open.toggle() }
+		.onChange(of: open) { if !open { shell.writing += 1 } }
 	}
 }
 

@@ -54,6 +54,10 @@ struct TinyHarnessApp: App {
 					Button("No Project") { shell.newSession(app, in: nil) }
 				}
 				.disabled(!signedIn)
+				// The quick prompt's while it is open, or the window's.
+				Button("Choose Project…") { if shell.quick.open { shell.quick.choosing += 1 } else { shell.choosing += 1 } }
+					.keyboardShortcut("p")
+					.disabled(!signedIn || !(shell.quick.open || (inSettings != true && app.sheet == nil && app.choosesProject)))
 				Divider()
 				Button("New Project…") { app.sheet = .projectEditor(nil) }
 					.disabled(!signedIn)
@@ -150,6 +154,8 @@ final class Shell {
 	var finding = 0
 	var writing = 0
 	var dictationRequest = 0
+	// Each change opens or closes the projects a new session can start in.
+	var choosing = 0
 	// The page chosen in the Settings window, whose first is `.preferences`.
 	var settings: Sheet = .preferences
 	// The prompt a shortcut opens over any app.

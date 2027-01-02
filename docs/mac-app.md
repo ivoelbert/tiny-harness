@@ -51,14 +51,15 @@ These are decisions, not gaps. Do not "fix" them toward the page.
 - **Find is the field at the top of the sidebar**, not a dialog. ⌘K puts the keyboard there, the list shows the matches as you type, Return opens the first, and the down arrow walks into them.
 - **The composer's menus are paper inside the system's popover.** Their rows answer the pointer with the quiet fill, and a hairline divides them. A menu hangs from the start of its chip, so it stays still while a choice in it changes the chip's words.
 - **The working shape has no edge.** In the sidebar it is its color alone, as everywhere else.
-- **Moving a session and choosing a project are menus**, as are a session's other actions, offered in the toolbar, on a right click, and in the Session menu.
+- **Moving a session is a menu**, as are its other actions, offered in the toolbar, on a right click, and in the Session menu.
+- **Choosing a new session's project is a paper menu with a field**, the same in the toolbar and the quick prompt (`ProjectChoices` in `Session/Composer.swift`). The projects used last come first, and the one it starts on is the last used besides the chosen one, so ⌘P and Return switch to it. The list keeps its height and order while it is open. The iPhone keeps the system's menu.
 - **The calendar's view, its project filter, and New Schedule are in the toolbar**, as in Calendar. The month's name and its arrows stay on the paper.
 - **A live app stands beside the conversation**, with an edge the person can drag (`Session/PreviewBeside.swift`). It is not the system's inspector, which crashed the app when its edge was dragged. It opens by itself when the window is at least 1080 points wide. In a narrower one it is a sheet, which only the person opens. The view in it is the page's own (`preview.html`, or `web.html` for a web app), as with the Mac's desktop.
 - **The transcript begins under the toolbar** and its words go out over 14 points there, so none stand behind the session's name.
 
 ## The quick prompt
 
-⌃⇧Space opens a composer over any app, like Spotlight (`Window/QuickPrompt.swift`). It is for starting work without leaving what one is doing, so it holds only what a new session needs: the words, the model, and the project in place of the connections. It always starts without a project.
+⌃⇧Space opens a composer over any app, like Spotlight (`Window/QuickPrompt.swift`). It is for starting work without leaving what one is doing, so it holds only what a new session needs: the words, the model, and the project in place of the connections. It starts in the project used last: the one in the window, or that of the newest session the person started.
 
 - **The app goes on when its window is closed**, or the shortcut would be gone too. The Dock, a notification, a link, and anything in the menus that needs the window bring it back. Open at Login, which is off until the person turns it on, starts the app without its window.
 - **It takes the keyboard without bringing the app forward.** Esc, the shortcut, or a click elsewhere puts it away, and the person is where they were. Words left unsent are there the next time.
@@ -80,7 +81,7 @@ The composer's placeholder stands on the line the typed text takes: both center 
 A person can do everything without the pointer. These hold in every state:
 
 - ⌃⇧Space opens the quick prompt over any app.
-- ⌘N starts a new session with the keyboard in the composer. Return sends, and Shift-Return starts a new line. ⌘. stops a turn.
+- ⌘N starts a new session with the keyboard in the composer, in the project the window shows. ⌘P chooses another, there and in the quick prompt: type some of its name or use the arrows, then Return. The words stay, and the keyboard goes back to them. Return sends, and Shift-Return starts a new line. ⌘. stops a turn.
 - ⌘K finds. ⌘[ and ⌘] go back and forward. ⇧⌘P shows projects, ⇧⌘S shows schedules, ⇧⌘W shows workflows, and ⇧⌘A shows artifacts.
 - In the sidebar, the arrows walk the sessions and open each one passed, and Return goes on to write in the one selected.
 - A sheet that has a field opens with the keyboard in it. Return confirms, and Esc closes.
