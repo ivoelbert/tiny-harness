@@ -126,13 +126,15 @@ extension AppModel {
 		)
 	}
 
-	// The project a new session would start in, from where the window is. An archived one takes none. A project's page is
-	// already a new session in it, so from there it starts without a project.
+	// The project a new session would start in, from where the window is. An archived one takes none.
 	var projectHere: String? {
-		guard place == .session, projectShown == nil, let id = current.projectId, projects.contains(where: { $0.id == id && !$0.archived }) else { return nil }
+		guard place == .session, let id = current.projectId, projects.contains(where: { $0.id == id && !$0.archived }) else { return nil }
 		return id
 	}
 
 	// The project whose page the window shows: a new session in it, until its first message is on its way.
 	var projectShown: Project? { place == .session && current.id == nil && current.welcoming ? project : nil }
+
+	// Whether the window shows a session that can still start in another project.
+	var choosesProject: Bool { place == .session && current.id == nil && !current.sending && projectShown?.archived != true }
 }

@@ -262,12 +262,11 @@ final class AppTests: XCTestCase {
 		let app = await TestApp.make()
 		app.open("s-flaky")
 		XCTAssertEqual(app.projectHere, "p-harness")
-		// The project's page is already a new session in it, so the next one has no project. The draft stays behind.
 		app.fresh(app.projectHere, carry: false)
 		XCTAssertEqual(app.projectShown?.id, "p-harness")
 		app.current.draft = "Make the header smaller"
-		XCTAssertNil(app.projectHere)
-		app.fresh(app.projectHere, carry: false)
+		XCTAssertEqual(app.projectHere, "p-harness")
+		app.fresh(nil, carry: false)
 		XCTAssertNil(app.current.projectId)
 		XCTAssertEqual(app.current.draft, "")
 		app.goBack()

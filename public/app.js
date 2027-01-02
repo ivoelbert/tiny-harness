@@ -15,7 +15,7 @@ import { openPlan, planHooks, renderPlan, renderPlans } from "./plans.js";
 import { enabledServers, loadSessionServers, renderSessionMcp, openConnections } from "./connections.js";
 import { openChannels } from "./channels.js";
 import { refreshToolCards } from "./tools.js";
-import { projectHooks, projectOf, showProjects, renderProjects, openPage, onPage, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
+import { projectHooks, projectOf, usedProjects, showProjects, renderProjects, openPage, onPage, resumePicker, renderProjectHeader, refreshProjectModels, refreshMacRequests, showSetup, find } from "./projects.js";
 import { peopleHooks } from "./people.js";
 import { artifactHooks, artifactPath, artifactsPath, closeArtifact, openArtifact, openArtifacts, openTitle } from "./artifacts.js";
 import { workflowHooks, workflowOf, workflowPath, workflowTitle, workflowsPath, loadWorkflows, openWorkflow, openWorkflows, sessionsChanged } from "./workflows.js";
@@ -673,7 +673,7 @@ workflowHooks.title = (title) => {
 	document.title = `${title} · tiny-harness`;
 };
 // Where a new workflow most likely belongs: the project the person was in last.
-workflowHooks.recent = () => [state.current.projectId, ...state.sessions.map((session) => session.projectId)].find((id) => id && projectOf(id) && !projectOf(id).archived) ?? null;
+workflowHooks.recent = () => usedProjects()[0]?.id ?? null;
 // Sends these words in a session of their own. What the person already wrote for a new session in that project stays.
 // Answers whether they went out.
 workflowHooks.begin = (projectId, text) => {

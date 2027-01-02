@@ -238,6 +238,8 @@ struct EmblemStyle: ButtonStyle {
 // edge; a black block inside a rounded popover fights the popover's shape.
 struct MenuRowStyle: ButtonStyle {
 	var danger = false
+	// Set in a list that the arrow keys and the pointer move in together, so only one row is ever lit.
+	var lit: Bool?
 
 	func makeBody(configuration: Configuration) -> some View {
 		ControlStyle { label, state in
@@ -246,7 +248,7 @@ struct MenuRowStyle: ButtonStyle {
 				.foregroundStyle(state.enabled ? (danger ? Th.danger : Th.ink) : Th.ink3)
 				.padding(.horizontal, 10).padding(.vertical, 6)
 				.frame(maxWidth: .infinity, minHeight: Th.row, alignment: .leading)
-				.background(state.down ? (danger ? Th.danger.opacity(0.2) : Th.fillStrong) : state.lit ? (danger ? Th.dangerSoft : Th.fill) : .clear, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
+				.background(state.down ? (danger ? Th.danger.opacity(0.2) : Th.fillStrong) : lit ?? state.lit ? (danger ? Th.dangerSoft : Th.fill) : .clear, in: RoundedRectangle(cornerRadius: Th.control, style: .continuous))
 		}
 		.makeBody(configuration: configuration)
 	}
@@ -254,6 +256,7 @@ struct MenuRowStyle: ButtonStyle {
 
 extension ButtonStyle where Self == MenuRowStyle {
 	static var menuRow: MenuRowStyle { MenuRowStyle() }
+	static func menuRow(lit: Bool?) -> MenuRowStyle { MenuRowStyle(lit: lit) }
 	static func menuRow(danger: Bool) -> MenuRowStyle { MenuRowStyle(danger: danger) }
 }
 

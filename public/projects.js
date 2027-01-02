@@ -12,8 +12,13 @@ import { openTools, toolNames, hooks as toolHooks } from "./tools.js";
 import { runDetail, nextRun } from "./schedules.js";
 
 export const projectHooks = {};
+const onMac = /^mac/i.test(navigator.platform);
 const unfiled = { id: null, name: "No project" };
 export const projectOf = (id) => state.projects.find((project) => project.id === id) ?? null;
+
+// The projects the person worked in, the last one first. What a schedule or a coworker started says nothing of that.
+export const usedProjects = () => [...new Set([state.current.projectId, ...state.sessions.filter((session) => !session.owner && !session.run).map((session) => session.projectId)])]
+	.map(projectOf).filter((project) => project && !project.archived);
 
 // The session whose agent started the open one, when the open one is a thread.
 const above = () => listed(listed(state.current.id)?.parentId);
@@ -34,6 +39,7 @@ export function renderProjectHeader() {
 	$("parent").textContent = session ? titleText(session.title) : workflow ? runParent(workflow) : page ? "Projects" : project?.name ?? "";
 	if (!current.id) $("title").textContent = page ? project.name : titleText();
 	$("choose-project").hidden = !!current.id || current.sending || !!project?.archived;
+	$("choose-project").title = `The project this session starts in (${onMac ? "⌘P" : "Ctrl+P"})`;
 	$("choose-project").replaceChildren(icon("folder"), project ? "Change project" : "Choose project", icon("chevron-down", "icon-sm"));
 	$("poster").textContent = project?.name ?? "what should we work on?";
 	$("welcome").classList.toggle("project-page", !!project && !current.id);
@@ -697,16 +703,18 @@ export function find(mode = "all", moving = null) {
 		$("input").setSelectionRange(selectionStart, selectionEnd);
 		action();
 	}
+	const here = (p) => p.id === (state.current.projectId ?? null);
+	// The last used first, as they were when it opened.
+	const used = usedProjects(), all = changing ? [...used, ...state.projects.filter((p) => !used.includes(p))] : state.projects;
 	query.oninput = () => {
 		const needle = query.value.trim().toLowerCase();
 		const matches = (text) => text.toLowerCase().includes(needle);
 		results.replaceChildren();
-		const projects = state.projects.filter((p) => matches(p.name) && (mode === "all" || !p.archived) && p.id !== moving?.projectId);
+		const projects = all.filter((p) => matches(p.name) && (mode === "all" || !p.archived) && p.id !== moving?.projectId);
 		if (mode !== "all" && matches(unfiled.name) && moving?.projectId !== null) projects.push(unfiled);
-		if (changing) projects.sort((a, b) => Number(b.id === state.current.projectId) - Number(a.id === state.current.projectId));
 		if (projects.length) results.append(el("p", "group-label", changing ? "New session in" : "Projects"));
 		for (const p of projects) {
-			const detail = p.archived ? "Archived" : changing && projectHooks.hasDraft(p.id) ? "Draft" : p.repo;
+			const detail = p.archived ? "Archived" : changing && here(p) ? "Current" : changing && projectHooks.hasDraft(p.id) ? "Draft" : p.repo;
 			results.append(row(p.name, detail, () => choose(() => {
 				if (moving) return projectHooks.move(moving, p.id);
 				if (changing) return projectHooks.fresh(p.id, true);
@@ -726,7 +734,9 @@ export function find(mode = "all", moving = null) {
 		}
 		if (!results.children.length) results.append(el("p", "sessions-empty", "No matches. Try another name."));
 		results.scrollTop = 0;
-		results.querySelector("button")?.classList.add("chosen");
+		// Return goes back to the last project used besides the current one.
+		const other = changing && !needle ? projects.findIndex((p) => !here(p)) : 0;
+		results.querySelectorAll("button")[Math.max(other, 0)]?.classList.add("chosen");
 	};
 	query.oninput();
 	$("finder").showModal();
@@ -761,7 +771,10 @@ $("create-project").onclick = () => {
 $("choose-project").onclick = () => find("change");
 $("find").addEventListener("click", () => find());
 document.addEventListener("keydown", (event) => {
-	if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || $("app").hidden || document.querySelector("dialog[open]")) return;
+	const key = event.key.toLowerCase();
+	if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || !["k", "p"].includes(key) || $("app").hidden || document.querySelector("dialog[open]")) return;
+	// Only a new session has a project to choose. Elsewhere the browser prints, and on a Mac ⌃P moves up a line.
+	if (key === "p" && ((onMac && !event.metaKey) || !$("choose-project").checkVisibility())) return;
 	event.preventDefault();
-	find();
+	find(key === "p" ? "change" : "all");
 });

@@ -620,9 +620,23 @@ final class AppModel {
 		if schedules.byId(id)?.isWorkflow == true { showWorkflow(id) } else { sheet = .schedule(id) }
 	}
 
-	// The project a new workflow is most likely for: where the person was last.
-	var recentProject: String? {
-		([current.projectId] + sessions.map(\.projectId)).compactMap { $0 }.first { id in projects.contains { $0.id == id && !$0.archived } }
+	// The projects the person worked in, the last one first. What a schedule or a coworker started says nothing of that.
+	var usedProjects: [Project] {
+		var used: [Project] = []
+		for id in [current.projectId] + sessions.filter({ $0.owner == nil && !$0.run }).map(\.projectId) {
+			guard let project = projects.first(where: { $0.id == id && !$0.archived }), !used.contains(where: { $0.id == id }) else { continue }
+			used.append(project)
+		}
+		return used
+	}
+
+	// The project the quick prompt and a new workflow are most likely for.
+	var recentProject: String? { usedProjects.first?.id }
+
+	// Where a new session can work: the projects used last, the others as the directory has them, then none.
+	var projectChoices: [Project?] {
+		let used = usedProjects
+		return used + projects.filter { project in !project.archived && !used.contains { $0.id == project.id } } + [nil]
 	}
 
 	// Starts a session with these words, beside any draft the person has.
