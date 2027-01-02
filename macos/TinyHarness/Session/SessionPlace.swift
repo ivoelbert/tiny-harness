@@ -51,6 +51,7 @@ struct SessionPlace: View {
 		// A thread is read under its session, a workflow's run under its workflow, and a session under its project.
 		.navigationSubtitle(page.map { $0.archived ? "Archived project" : "Project" } ?? parent.map { Words.title($0.title) } ?? app.workflows.byId(row?.scheduleId).map { $0.name == row?.title ? "Workflow run" : $0.name } ?? project?.name ?? "")
 		.previewBeside(session)
+		.background { ArchiveKey(app: app, row: row) }
 		.toolbar {
 			if let preview = session.preview {
 				ToolbarItem(placement: .primaryAction) {

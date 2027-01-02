@@ -26,6 +26,8 @@ The deployment shares 180 minutes of dictation per UTC day. Each attempt counts 
 
 Choose **Archive thread** to move a finished thread to **Archived** without affecting its session or siblings. **Archive session** moves the session and all its remaining threads together once they finish. You can also ask either agent to “archive yourself when you're done.” The agent can request this on its final turn. If that turn fails, stops, or gets another message, the conversation stays active.
 
+Press ⌃⌘A (Ctrl+Alt+A on Windows and Linux) to archive the open session or thread.
+
 You can read archived conversations, restore them to continue, or delete them immediately. After seven days the harness deletes them automatically. A thread archived separately keeps its original deadline. If you archive its session too, restore the session first and then the thread. Archiving a project only hides it and does not start this timer.
 
 Choose **Channels** to [connect Tiny to Slack](docs/slack.md). Each person connects their own Slack account once per workspace. A project’s channels belong to everyone in it. A Slack thread is one session, shared with the project and owned by whoever started it. Open it to follow along, continue without posting to Slack, or keep it. Unless you choose **Keep session**, it expires after seven days of inactivity.
